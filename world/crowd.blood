@@ -48,6 +48,10 @@ pub struct Walker {
     pub outfit: u8
     /// What they do while they wait, as `stage.pose` says.
     pub act: u8 = 0
+    /// The tool of their trade is in their hands, also on the way home.
+    pub tool: bool = false
+    /// Gone indoors for the night.
+    pub indoors: bool = false
     /// True when heading to a civic place, false when heading back home.
     pub going_out: bool
     /// True for half-size children unlocked by Family.
@@ -235,27 +239,18 @@ pub fn Crowd.step_living(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, sky:
     let dt = std.f32.clamp(seconds, 0.0, MAX_STEP_S)
     let is_night = has_time && (sky.hour < 0.22 || sky.hour > 0.78)
     let music_on = sky.music > 0.25
-    // At night folk move calmly back toward home; in daylight they hop energetically.
-    let step_dt = if is_night { dt * 0.45 } else { dt }
+    let step_dt = dt
     c.step(grid, obs, step_dt)
-    if is_night {
-        for i in 0..c.walkers.len() {
-            let w = c.walkers[i]
-            if w.going_out {
-                w.going_out = false
-                w.tx = w.home_x
-                w.tz = w.home_z
-                c.walkers[i] = w
-            }
-        }
-    } else if music_on {
+    c.keep_hours(is_night)
+    if !is_night && music_on {
         // Cheerful rhythmic idle bounce near the Home hearth / lake when Music is playing.
         for i in 0..c.walkers.len() {
             let w = c.walkers[i]
             if w.wait > 0.0 && w.home_plate == content.PLATE_HOME {
-                w.phase += dt * 7.5
-                if w.phase > std.f32.TAU { w.phase -= std.f32.TAU }
-                c.walkers[i] = w
+                if (w.act >> 4u8) == stage.STAND && !w.tool && i % 3 != 0 {
+                    w.act = stage.pose(if i % 2 == 0 { stage.CHEER } else { stage.HANG }, stage.DANCE)
+                    c.walkers[i] = w
+                }
             }
         }
     }
@@ -635,6 +630,44 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
 
 /// Appends every moving walker, offshore boat, and drifting cloud into `things`.
 /// Allocates zero heap memory when `things` has sufficient capacity.
+/// How the tool is carried on the way home.
+fn carries(kind: u8, era: u8) -> u8 { if kind == 1u8 { stage.HOLD } else if kind == 0u8 && era < 3u8 { stage.SHOULDER } else { stage.HANG } }
+
+/// So near their door, in units, people slip in for the night.
+const AT_THE_DOOR: f32 = 0.9
+
+/// Evening: most go home and in, and out they come again in the morning.
+fn Crowd.keep_hours(mut c: Crowd, is_night: bool) {
+    for i in 0..c.walkers.len() {
+        let w = c.walkers[i]
+        if !is_night {
+            if w.indoors {
+                w.indoors = false
+                // Not all doors open at once.
+                w.wait = (i % 23).to_f32() * 0.35
+                w.act = 0u8
+                c.walkers[i] = w
+            }
+            continue
+        }
+        // One in five sits up late.
+        if w.indoors || i % 5 == 0 { continue }
+        let dx = w.home_x - w.x
+        let dz = w.home_z - w.z
+        if dx * dx + dz * dz < AT_THE_DOOR * AT_THE_DOOR {
+            w.indoors = true
+            w.tool = false
+            w.wait = 1.0
+        } else if w.going_out || w.wait > 0.0 {
+            w.going_out = false
+            w.wait = 0.0
+            w.tx = w.home_x
+            w.tz = w.home_z
+        }
+        c.walkers[i] = w
+    }
+}
+
 /// Somebody has come to where they wanted to be: they stay a while, talk to whoever is there, sit
 /// down in the grass, or do a bit of work.
 fn Crowd.settle_down(mut c: Crowd, i: u64) {
@@ -646,6 +679,34 @@ fn Crowd.settle_down(mut c: Crowd, i: u64) {
         c.walkers[i] = w
         return
     }
+    let trade = trade_at(w.x, w.z)
+    if trade > 0u8 && w.going_out == false && !w.child && luck < 0.80 {
+        let kind = kind_of(i.to_u32(), false)
+        w.wait = 5.0 + next_f32(mut c.rng) * 7.0
+        w.tool = false
+        w.act = match trade {
+            1u8 => {
+                w.tool = true
+                if kind == 1u8 { stage.pose(stage.HOLD, stage.STAND) } else if kind == 3u8 { stage.pose(stage.READ, stage.STAND) } else if kind == 0u8 && c.era >= 3u8 { stage.pose(stage.PLAY, stage.STAND) } else { stage.pose(stage.WORK, stage.STAND) }
+            }
+            2u8 => {
+                w.tool = kind == 1u8
+                stage.pose(if kind == 1u8 { stage.HOLD } else { stage.CHAT }, stage.STAND)
+            }
+            3u8 => {
+                w.tool = kind == 3u8
+                stage.pose(if kind == 3u8 { stage.READ } else { stage.HANG }, if kind == 3u8 { stage.STAND } else { stage.SIT })
+            }
+            4u8 => {
+                w.tool = kind == 0u8 && c.era >= 3u8
+                if w.tool { stage.pose(stage.PLAY, stage.STAND) } else { stage.pose(stage.CHEER, stage.DANCE) }
+            }
+            _ => stage.pose(stage.HANG, stage.SIT)
+        }
+        c.walkers[i] = w
+        return
+    }
+    w.tool = false
     // Is somebody standing here already?
     for k in 0..c.walkers.len() {
         let o = c.walkers[k]
@@ -691,6 +752,7 @@ pub fn Crowd.push_things_limited(c: Crowd, grid: HeightGrid, max_walkers: u64, h
     let limit = if max_walkers < c.walkers.len() { max_walkers } else { c.walkers.len() }
     for idx in 0..limit {
         let w = c.walkers[idx]
+        if w.indoors { continue }
         let hop: f32 = 0.0
         let tilt: f32 = 0.0
         let act = w.act
@@ -707,7 +769,7 @@ pub fn Crowd.push_things_limited(c: Crowd, grid: HeightGrid, max_walkers: u64, h
                 act = stage.pose(stage.CHEER, stage.STAND)
             }
         } else if w.wait <= 0.0 {
-            act = stage.pose(if hush > 0.5 { stage.POINT } else { stage.HANG }, stage.WALK)
+            act = stage.pose(if hush > 0.5 { stage.POINT } else if w.tool { carries(kind_of(idx.to_u32(), w.child), c.era) } else { stage.HANG }, stage.WALK)
         }
         if joy > 0.0 {
             hop += std.f32.abs(std.f32.sin(c.time * 8.5 + idx.to_f32() * 1.7)) * JOY_HOP * joy
@@ -721,7 +783,8 @@ pub fn Crowd.push_things_limited(c: Crowd, grid: HeightGrid, max_walkers: u64, h
         } else {
             math.Quat.from_rotation_y(w.facing)
         }
-        things.push(person(idx.to_u32(), c.era, w.child, math.Vec3 { x: w.x, y, z: w.z }, turn, act, w.phase))
+        let who = person(idx.to_u32(), c.era, w.child, math.Vec3 { x: w.x, y, z: w.z }, turn, act, w.phase)
+        things.push(if w.tool { with_tool(who) } else { who })
     }
     for b in c.boats {
         let bob = std.f32.sin(c.time * 1.8 + b.phase) * 0.08
