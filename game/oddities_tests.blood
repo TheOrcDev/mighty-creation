@@ -1,0 +1,102 @@
+/// Tests for Milestone 5 Oddities rules: core recipes always win, Oddities never touch
+/// found count, population, needs, eras, or plan checksum, and Oddities persist cleanly in saves.
+namespace game
+
+test "core recipes always win over Oddities and every Oddity pair resolves symmetrically" {
+    // Every core recipe must return .None from resolve_oddity.
+    for r in content.RECIPES {
+        assert resolve(r.first, r.second) == .Some(r.result)
+        assert resolve_oddity(r.first, r.second) == .None
+        assert resolve_oddity(r.second, r.first) == .None
+    }
+    // Every Oddity pair must resolve symmetrically to its Oddity id.
+    for p in content.ODDITY_PAIRS {
+        assert resolve(p.first, p.second) == .None
+        assert resolve_oddity(p.first, p.second) == .Some(p.oddity)
+        assert resolve_oddity(p.second, p.first) == .Some(p.oddity)
+    }
+}
+
+test "discovering Oddities never changes found count, people, needs, era, or island Plan" {
+    let st = SaveData.new(42u32)
+    st.found.insert(content.ITEM_CLOUD)
+    st.found.insert(content.ITEM_FOLK)
+    st.era = content.ERA_EMBERS
+    let plan_before = st.plan()
+    let found_before = st.found.discovery_count()
+    let gen_before = st.generation
+
+    // Cloud + Folk -> Oddity 1 (Cloud With Shoes), first time.
+    let step1 = apply_clash(st, content.ITEM_CLOUD, content.ITEM_FOLK)
+    assert step1.outcome == .Oddity { id: 1u16, first: true }
+    assert !step1.raft_arrived
+    assert !step1.entered_embers
+    assert step1.state.found.discovery_count() == found_before
+    assert step1.state.era == content.ERA_EMBERS
+    assert step1.state.oddities.len() == 1
+    assert step1.state.oddities[0] == 1u16
+    assert step1.state.generation == gen_before + 1u32
+    assert plan_checksum(step1.state.plan()) == plan_checksum(plan_before)
+
+    // Repeat pair -> known Oddity (first: false), oddities list does not duplicate.
+    let step2 = apply_clash(step1.state, content.ITEM_FOLK, content.ITEM_CLOUD)
+    assert step2.outcome == .Oddity { id: 1u16, first: false }
+    assert step2.state.oddities.len() == 1
+
+    // Different pair for the same Oddity (Cloud + Earth) -> still first: false!
+    let step3 = apply_clash(step2.state, content.ITEM_CLOUD, content.ITEM_EARTH)
+    assert step3.outcome == .Oddity { id: 1u16, first: false }
+    assert step3.state.oddities.len() == 1
+
+    // Save round-trip preserves oddities identically in both storage and share links.
+    let encoded = encode_link(step3.state)
+    let .Ok(decoded) = decode_link(encoded) else { assert false; return }
+    assert decoded.oddities.len() == 1
+    assert decoded.oddities[0] == 1u16
+    assert plan_checksum(decoded.plan()) == plan_checksum(plan_before)
+}
+
+test "existing pre-Oddity saves open unchanged and saves with Oddities survive reload and link" {
+    // 1. Pre-Oddity save (0 oddities) opens identically from storage bytes, text, and share link.
+    let plain = SaveData.new(777u32)
+    plain.found.insert(content.ITEM_CLOUD)
+    plain.found.insert(content.ITEM_FOLK)
+    plain.era = content.ERA_EMBERS
+    plain.generation = 5u32
+    let plain_bytes = encode_save(plain)
+    let .Ok(plain_reloaded) = decode_save(plain_bytes.view_of()) else { assert false; return }
+    assert plain_reloaded.oddities.len() == 0
+    assert plain_reloaded.found == plain.found
+    assert plain_reloaded.era == plain.era
+    assert plain_reloaded.generation == plain.generation
+
+    let plain_link = encode_link(plain)
+    let .Ok(plain_from_link) = decode_link(plain_link) else { assert false; return }
+    assert plain_from_link.oddities.len() == 0
+    assert plain_from_link.found == plain.found
+    assert plain_from_link.era == plain.era
+
+    // 2. Save with multiple Oddities survives storage reload (binary + text) and share link.
+    let s1 = apply_clash(plain, content.ITEM_CLOUD, content.ITEM_FOLK) // Oddity 1
+    let s2 = apply_clash(s1.state, content.ITEM_FIRE, content.ITEM_FOLK)
+    let with_odd = s1.state
+    let r2 = apply_clash(with_odd, content.ODDITY_PAIRS[0].first, content.ODDITY_PAIRS[0].second) // Oddity 0
+    let r3 = apply_clash(r2.state, content.ODDITY_PAIRS[195].first, content.ODDITY_PAIRS[195].second) // Oddity 39
+    assert r3.state.oddities.len() == 3
+
+    let bin = encode_save(r3.state)
+    let .Ok(from_bin) = decode_save(bin.view_of()) else { assert false; return }
+    assert from_bin.oddities == r3.state.oddities
+    assert from_bin.found == plain.found
+    assert from_bin.generation == r3.state.generation
+
+    let txt = encode_save_text(r3.state)
+    let .Ok(from_txt) = decode_save_text(txt) else { assert false; return }
+    assert from_txt.oddities == r3.state.oddities
+
+    let lnk = encode_link(r3.state)
+    let .Ok(from_lnk) = decode_link(lnk) else { assert false; return }
+    assert from_lnk.oddities == r3.state.oddities
+    assert from_lnk.found == plain.found
+    let _ = s2
+}
