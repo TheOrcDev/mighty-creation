@@ -36,6 +36,7 @@ priv fn length_of(kind: VehicleKind) -> f32 {
         .Tram => 0.72
         .Car => 0.48
         .Bus => 0.72
+        .Bike => 0.30
     }
 }
 
@@ -48,7 +49,9 @@ fn in_front(v: Vehicle, street: content.StreetKind, w: Walker) -> bool {
     if dx * dx + dz * dz > (reach + 0.4) * (reach + 0.4) { return false }
     let ahead = dx * std.f32.sin(v.facing) + dz * std.f32.cos(v.facing)
     let aside = std.f32.abs(dx * std.f32.cos(v.facing) - dz * std.f32.sin(v.facing))
-    ahead > 0.1 && ahead < reach && aside < walks_at(street) - street_right_lane_offset(street) - 0.03
+    // Beside a long tram people may stand as on any pavement; only its nose needs room.
+    let room = if ahead > length_of(v.kind) - 0.1 { walks_at(street) - street_right_lane_offset(street) - 0.03 } else { 0.2 }
+    ahead > 0.1 && ahead < reach && aside < room
 }
 
 /// It swings round a corner instead of jumping from one lane to the next.
@@ -180,6 +183,9 @@ pub struct TrafficUnlocks {
     pub trams: bool = false
     pub cars: bool = false
     pub buses: bool = false
+    /// The find Car: more of them in any era, and a taxi. The find Bike.
+    pub many_cars: bool = false
+    pub bikes: bool = false
 }
 
 /// Decides which street vehicle kinds are unlocked for `plan` right now.
@@ -192,13 +198,16 @@ pub fn traffic_unlocks(plan: game.Plan) -> TrafficUnlocks {
     let has_road = has_bit(plan.terrains, TERRAIN_ROAD)
     let has_engine = has_plan_site(plan, 31u8)
     let has_elec = has_plan_site(plan, 30u8)
+    let has_car = has_bit(plan.lives, ACTOR_CAR.to_u32())
     let has_town_or_city = era >= content.ERA_BELLS || plan.people >= 45
     TrafficUnlocks {
         carts: has_cart || has_wheel
         wagons: (has_cart || has_wheel) && has_horse
         riders: has_horse
         trams: has_elec && has_road && has_town_or_city
-        cars: has_engine && has_road && era >= content.ERA_BRASS
+        cars: has_car || (has_engine && has_road && era >= content.ERA_BRASS)
+        many_cars: has_car
+        bikes: has_bit(plan.lives, ACTOR_BIKE.to_u32())
         buses: has_engine && has_road && era >= content.ERA_STARS
     }
 }
@@ -219,6 +228,8 @@ pub fn TrafficWorld.apply(mut tw: TrafficWorld, plan: game.Plan, t: Terrain) {
         | ((if u.trams { 1u64 } else { 0u64 }) << 28u64)
         | ((if u.cars { 1u64 } else { 0u64 }) << 29u64)
         | ((if u.buses { 1u64 } else { 0u64 }) << 30u64)
+        | ((if u.many_cars { 1u64 } else { 0u64 }) << 48u64)
+        | ((if u.bikes { 1u64 } else { 0u64 }) << 49u64)
         | ((plan.seed.to_u64() & 0xFFFFu64) << 32u64)
     for i in 0..tw.clear.len() { next_sig = mix_open(next_sig, tw.clear[i]) }
     if next_sig == tw.sig { return }
@@ -259,6 +270,9 @@ pub fn TrafficWorld.apply(mut tw: TrafficWorld, plan: game.Plan, t: Terrain) {
         spawn_vehicles_of_kind(mut tw, .Bus, 2u32, false, t, mut rng)
     }
 
+    // Three cyclists, ringing their bells.
+    if u.bikes { spawn_vehicles_of_kind(mut tw, .Bike, if laptop { 4u32 } else { 3u32 }, false, t, mut rng) }
+
     // Town cars & delivery vans on Streets and Avenues.
     if u.cars {
         let want_cars: u32 = if laptop {
@@ -266,8 +280,12 @@ pub fn TrafficWorld.apply(mut tw: TrafficWorld, plan: game.Plan, t: Terrain) {
         } else {
             5u32
         }
+        if u.many_cars { want_cars += if laptop { 4u32 } else { 2u32 } }
+        let first_car = tw.vehicles.len()
         spawn_vehicles_of_kind(mut tw, .Car, want_cars, false, t, mut rng)
-        let want_parked_cars: u32 = if laptop { 6u32 } else { 2u32 }
+        // One of them is the yellow taxi.
+        if u.many_cars && first_car < tw.vehicles.len() { tw.vehicles[first_car].paint = 2u8 }
+        let want_parked_cars: u32 = (if laptop { 6u32 } else { 2u32 }) + (if u.many_cars { 2u32 } else { 0u32 })
         spawn_vehicles_of_kind(mut tw, .Car, want_parked_cars, true, t, mut rng)
     }
 
@@ -343,8 +361,9 @@ pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32, wal
                     blocked = true
                     break
                 }
-            } else if st_kind == .Lane && i > j {
+            } else if st_kind == .Lane && i > j && v.held < PUSHES_AFTER {
                 // On a narrow 1.0-wide Lane, one cart politely pauses if another approaches head-on!
+                // Not for ever: the other may be waiting for somebody behind this one.
                 let opp_pos = 1.0 - o.t
                 let gap = opp_pos - v.t
                 if gap > -0.10 && gap < 0.35 {
