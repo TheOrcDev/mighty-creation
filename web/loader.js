@@ -1,7 +1,6 @@
-// The only JavaScript in the game. It starts the Blood program, tells it what happened, and
-// carries out the list of records it answers with. It must not know what any of it means:
-// no names, no rules, no arithmetic about the game. `./mc check` enforces that and the size.
-// The contract is wire/ops.blood.
+// The only JavaScript here. It starts the Blood program, tells it what happened and carries out
+// the records it answers with, without knowing what they mean. `./mc check` enforces that and
+// the size. The contract is wire/ops.blood.
 
 /* wire:begin (written by ./mc pack, do not edit) */
 const W = { OUT_MESH: 1, OUT_MESH_FREE: 2, OUT_BATCH: 3, OUT_BATCH_FREE: 4, OUT_PROGRAM: 5, OUT_UNIFORMS: 6, OUT_PASS: 7, OUT_STATE: 8, OUT_DRAW: 9, OUT_SHARPNESS: 10, PASS_SCREEN: 0, PASS_CLEAR_COLOR: 1, PASS_CLEAR_DEPTH: 2, DRAW_DEPTH_TEST: 1, DRAW_DEPTH_WRITE: 2, DRAW_BLEND: 4, DRAW_ADD: 8, DRAW_CULL: 16, OUT_SAMPLE: 20, OUT_PLAY: 21, OUT_STOP: 22, OUT_LOUDNESS: 23, OUT_REGION: 40, OUT_LABEL_TEXT: 41, OUT_LABEL_AT: 42, OUT_FOCUS: 43, OUT_COPY: 44, OUT_SHARE: 45, OUT_VIBRATE: 46, OUT_CANVAS: 47, OUT_SAVE: 60, OUT_FORGET: 61, OUT_REPORT: 62, OUT_LOSE_GRAPHICS: 63, EVENT_WORDS: 8, IN_DOWN: 1, IN_MOVE: 2, IN_UP: 3, IN_CANCEL: 4, IN_WHEEL: 5, IN_KEY: 6, IN_CLICK: 7, IN_SIZE: 8, IN_HIDDEN: 9, IN_SHOWN: 10, IN_GRAPHICS_LOST: 11, IN_FLAGS: 12, IN_SOUND_READY: 13, IN_SAVE_FAILED: 14, IN_TIMING: 16, IN_EDGES: 17, KEY_ENTER: 0x110001, KEY_ESCAPE: 0x110002, KEY_BACKSPACE: 0x110003, KEY_LEFT: 0x110004, KEY_RIGHT: 0x110005, KEY_UP: 0x110006, KEY_DOWN: 0x110007, KEY_HOME: 0x110008, KEY_TAB: 0x110009, FLAG_REDUCED_MOTION: 1, FLAG_HIGH_CONTRAST: 2, FLAG_NO_GRAPHICS: 4, FLAG_TOUCH: 8, FLAG_SELF_TEST: 16, FLAG_BENCH: 32, FLAG_RECOVERED: 64, FLAG_NAMES_TEST: 128, VERTEX_WORDS: 4, INSTANCE_WORDS: 8, UNIFORM_FLOATS: 128, };
@@ -24,7 +23,7 @@ let inbox = 0, outbox = 0, room = ROOM;
 let words, floats, bytes, viewed; // views over the game's memory, remade when it grows
 let stopped = false;
 
-// ---- What happened ------------------------------------------------------------------------
+// ---- What happened ----
 const INBOX_EVENTS = 256;
 const waiting = [];
 const recent = []; // the last 50 events, for the crash report
@@ -125,7 +124,7 @@ function measure() {
   tell(W.IN_EDGES, 0, edge('Left'), edge('Top'), bits(edge('Right')), bits(edge('Bottom')));
 }
 
-// ---- Graphics: WebGL 2 --------------------------------------------------------------------
+// ---- Graphics: WebGL 2 ----
 let gl, meshes = [], batches = [], programs = [], uniforms, shadows = [];
 
 function graphics(anew) {
@@ -234,7 +233,7 @@ function drawState(b) {
   gl.depthMask(!!(b & W.DRAW_DEPTH_WRITE));
 }
 
-// ---- Sound: Web Audio ---------------------------------------------------------------------
+// ---- Sound: Web Audio ----
 let audio, master, volume = 1;
 const samples = [];
 const voices = new Map();
@@ -305,7 +304,7 @@ function sound(op, p, size) {
   }
 }
 
-// ---- Page and saves -----------------------------------------------------------------------
+// ---- Page and saves ----
 const labels = [];
 
 function region(index, html) {
@@ -328,7 +327,7 @@ const stored = (slot) => { try { return (localStorage.getItem(shelf + slot) || '
 const copy = (text) => navigator.clipboard?.writeText(text).catch(() => {});
 const link = (text) => (text[0] === '#' ? location.origin + location.pathname + text : text);
 
-// ---- Carrying out the list ----------------------------------------------------------------
+// ---- Carrying out the list ----
 const text = (at) => decoder.decode(bytes.subarray((at + 1) * 4, (at + 1) * 4 + words[at])); // [bytes, text..]
 
 function carryOut(count) {
@@ -421,7 +420,7 @@ function carryOut(count) {
   }
 }
 
-// ---- Starting, running, and starting again ------------------------------------------------
+// ---- Starting, running, and starting again ----
 function look() {
   if (viewed === game.memory.buffer) return;
   viewed = game.memory.buffer;
@@ -440,7 +439,7 @@ function start(extra) {
   game = new WebAssembly.Instance(program, {}).exports;
   game.__wasm_call_ctors?.();
   const saves = encoder.encode([stored(0), stored(1), location.hash.slice(1)].join('\n'));
-  if (location.hash) history.replaceState(null, '', location.pathname + location.search); // a reload goes home
+  if (location.hash) history.replaceState(0, '', location.search || '.'); // reload goes home
   const at = lend(saves.length);
   inbox = lend(INBOX_EVENTS * W.EVENT_WORDS * 4);
   outbox = lend((room = ROOM) * 4);
