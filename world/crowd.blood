@@ -201,6 +201,43 @@ pub fn Crowd.watch_spot(mut c: Crowd, tx: f32, tz: f32) {
     }
 }
 
+/// Speed at which passers-by step out of a scene, in units a second.
+const WAY_SPEED: f32 = 3.2
+
+/// Keeps passers-by out of the round clearing at (x, z) where others act out a need. Whoever wanted
+/// to go there stops at its edge and watches.
+pub fn Crowd.make_way(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32, radius: f32, seconds: f32) {
+    for i in 0..c.walkers.len() {
+        let w = c.walkers[i]
+        let goal_x = w.tx - x
+        let goal_z = w.tz - z
+        let goal_d = std.f32.hypot(goal_x, goal_z)
+        let dx = w.x - x
+        let dz = w.z - z
+        let d = std.f32.hypot(dx, dz)
+        if d > radius + 0.7 { continue }
+        let nx: f32 = if d > 0.01 { dx / d } else { 1.0 }
+        let nz: f32 = if d > 0.01 { dz / d } else { 0.0 }
+        if goal_d < radius {
+            w.tx = x + nx * (radius + 0.3)
+            w.tz = z + nz * (radius + 0.3)
+        }
+        if d < radius {
+            // Out and a little to the side, so nobody walks on the spot against the edge.
+            let go = std.f32.min(radius - d, WAY_SPEED * seconds)
+            let to_x = w.x + nx * go - nz * go * 0.5
+            let to_z = w.z + nz * go + nx * go * 0.5
+            if is_walkable_fast(grid, obs, to_x, to_z) {
+                w.x = to_x
+                w.z = to_z
+            }
+        } else if w.wait > 0.0 {
+            w.facing = std.f32.atan2(-nx, -nz)
+        }
+        c.walkers[i] = w
+    }
+}
+
 /// One offshore boat gently bobbing in open sea.
 @derive(Copy, Eq)
 pub struct Boat {
@@ -498,15 +535,15 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
 
 /// Appends every moving walker, offshore boat, and drifting cloud into `things`.
 /// Allocates zero heap memory when `things` has sufficient capacity.
-pub fn Crowd.push_things(c: Crowd, grid: HeightGrid, mut things: Vec<stage.Thing>) {
+pub fn Crowd.push_things(c: Crowd, grid: HeightGrid, hush: f32, mut things: Vec<stage.Thing>) {
     for w in c.walkers {
-        let hop = if w.wait > 0.0 { 0.0 } else { std.f32.abs(std.f32.sin(w.phase)) * WALKER_HOP }
+        let hop = if w.wait > 0.0 { 0.0 } else { std.f32.abs(std.f32.sin(w.phase)) * WALKER_HOP * (1.0 - hush) }
         let y = grid.height(w.x, w.z) + hop
         let scale: f32 = if w.child { 0.62 } else { 1.0 }
         things.push(stage.Thing {
             form: FORM_PERSON_0 + w.outfit.to_u16()
             place: math.Vec3 { x: w.x, y, z: w.z }
-            turn: math.Quat.from_rotation_y(w.facing)
+            turn: if hush > 0.0 { math.Quat.from_rotation_y(w.facing).mul(math.Quat.from_rotation_x(-0.5 * hush)) } else { math.Quat.from_rotation_y(w.facing) }
             wide: scale
             tall: scale
             shadow: false

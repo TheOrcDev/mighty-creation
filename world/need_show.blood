@@ -16,7 +16,7 @@ pub const FLOATING_SIGN_MIN_PX: f32 = 44.0
 const FLOATING_SIGN_TARGET_PX: f32 = 52.0
 /// World height above the group centre where the big floating sign hovers, in world units.
 /// High enough to clear the lake and frame cleanly above the group like concept look A.
-const FLOATING_SIGN_HEIGHT: f32 = 4.25
+const FLOATING_SIGN_HEIGHT: f32 = 4.7
 /// Clamp bounds on the floating sign's world scale so it never vanishes or fills the whole screen.
 const FLOATING_SIGN_MIN_SCALE: f32 = 1.05
 const FLOATING_SIGN_MAX_SCALE: f32 = 3.40
@@ -32,7 +32,14 @@ const KEYSTONE_CROWD_COUNT: u64 = 7
 const KEYSTONE_X: f32 = -5.55
 const KEYSTONE_Z: f32 = 4.22
 /// Pick sphere radius around a group's pegs for finger taps, in world units.
-const GROUP_HIT_RADIUS: f32 = 2.4
+const GROUP_HIT_RADIUS: f32 = 2.9
+/// Actors and their things are this much bigger than passers-by, so a phone shows what they do.
+const SCENE_SCALE: f32 = 1.35
+/// Passers-by keep this far from the middle of a scene, in world units.
+pub const SCENE_CLEARING: f32 = 3.3
+/// With Wonder missing the whole island stops and looks up: how often, and for how long, in seconds.
+const HUSH_EVERY_S: f32 = 9.0
+const HUSH_LASTS_S: f32 = 3.6
 
 /// Form ID for the shared 3D need sign (Charm, floating sign, boat flag) for `need` (0..8).
 /// Uses Ground's shared `forms.FORM_NEED_SIGN + need` (240..248) so Charm, floating sign, and boat
@@ -75,6 +82,14 @@ pub struct NeedGroup {
     pub z: f32 = 4.8
     pub phase_offset: f32 = 0.0
     pub outfit_seed: u8 = 0
+    /// How many act here: never more than there are people.
+    pub actors: u64 = 5
+    /// Open grass was found for it; only then does it move when something is built there.
+    pub open: bool = false
+    /// The queue at the lake: its middle and half its length round the water, in radians. A length
+    /// of 0 is a straight line.
+    pub bank: f32 = 0.0
+    pub bank_half: f32 = 0.0
 }
 
 /// One home doorstep visited during the 3-second door-to-door celebration.
@@ -150,23 +165,23 @@ pub fn NeedShow.new() -> NeedShow {
 }
 
 /// Anchors pantomime group spots, Keystone height, and offshore boat moorings onto `t` and `obs`.
-pub fn NeedShow.anchor(mut s: NeedShow, t: Terrain, obs: ObstacleGrid, dark: bool) {
+pub fn NeedShow.anchor(mut s: NeedShow, t: Terrain, obs: ObstacleGrid, stills: [stage.Still], dark: bool) {
     s.on_dark = dark
     s.fleet.anchor(t, dark)
     s.keystone_y = std.f32.max(DRY_LAND_Y, need_ground_y(t, dark, KEYSTONE_X, KEYSTONE_Z))
-    s.place_groups(t, obs, dark)
+    s.place_groups(t, obs, stills, dark)
     s.anchored = true
 }
 
 /// Updates what the island is asking for right now. Re-anchors groups if the need or era changed.
-pub fn NeedShow.set_asking(mut s: NeedShow, asking: stage.Asking, t: Terrain, obs: ObstacleGrid, dark: bool) {
+pub fn NeedShow.set_asking(mut s: NeedShow, asking: stage.Asking, t: Terrain, obs: ObstacleGrid, stills: [stage.Still], dark: bool) {
     let need_changed = asking.need != s.asking.need || asking.era != s.asking.era || asking.acted != s.asking.acted || dark != s.on_dark
     s.asking = asking
     if !s.anchored {
-        s.anchor(t, obs, dark)
-    } else if need_changed {
+        s.anchor(t, obs, stills, dark)
+    } else if need_changed || s.is_built_over(obs) {
         s.on_dark = dark
-        s.place_groups(t, obs, dark)
+        s.place_groups(t, obs, stills, dark)
     }
     s.fleet.sync(asking)
     if !asking.acted || asking.quiet || asking.need >= content.NEED_COUNT.to_u8() {
@@ -335,7 +350,21 @@ pub fn NeedShow.push_things(s: NeedShow, t: Terrain, mut things: Vec<stage.Thing
         for gi in 0..s.group_count {
             let g = s.groups[gi]
             if !g.active { continue }
+            let first = things.len()
             push_need_scene(s.asking.need, g, t, s.on_dark, s.time, s.turning, s.turning_t, mut things)
+            // The nine scenes are written at the size of passers-by; here they grow round their middle.
+            for k in first..things.len() {
+                let th = things[k]
+                let old_y = need_ground_y(t, s.on_dark, th.place.x, th.place.z)
+                if g.bank_half == 0.0 {
+                    th.place.x = g.x + (th.place.x - g.x) * SCENE_SCALE
+                    th.place.z = g.z + (th.place.z - g.z) * SCENE_SCALE
+                }
+                th.place.y = need_ground_y(t, s.on_dark, th.place.x, th.place.z) + (th.place.y - old_y) * SCENE_SCALE
+                th.wide *= SCENE_SCALE
+                th.tall *= SCENE_SCALE
+                things[k] = th
+            }
         }
         if s.sign_visible {
             let bob = std.f32.sin(s.time * 2.2) * 0.16
@@ -373,7 +402,7 @@ pub fn need_ground_y(t: Terrain, dark: bool, x: f32, z: f32) -> f32 {
     std.f32.max(DRY_LAND_Y, raw)
 }
 
-priv fn NeedShow.place_groups(mut s: NeedShow, t: Terrain, obs: ObstacleGrid, dark: bool) {
+priv fn NeedShow.place_groups(mut s: NeedShow, t: Terrain, obs: ObstacleGrid, stills: [stage.Still], dark: bool) {
     let want: u64 = if s.asking.era == 0u8 {
         0
     } else if s.asking.era == 1u8 && s.asking.people < 15u32 {
@@ -383,54 +412,76 @@ priv fn NeedShow.place_groups(mut s: NeedShow, t: Terrain, obs: ObstacleGrid, da
     } else {
         3
     }
-
-    // Candidate group centres: group 0 is always right in working view in front of the lake!
-    let c0 = if s.asking.need == content.NEED_WATER { (0.2f32, 4.1f32) } else { (1.8f32, 4.7f32) }
-    let candidates: [(u8, f32, f32); 3] = [
-        (0u8, c0.0, c0.1)
+    // The first group always acts where the player looks from the start, beside the lake.
+    let wishes: [(u8, f32, f32); 3] = [
+        (0u8, 1.8, 5.8)
         (4u8, 13.4, 9.6)
         (10u8, 1.4, 15.6)
     ]
-    let fallbacks: [(u8, f32, f32); 3] = [
-        (0u8, -1.8, 5.2)
-        (0u8, 4.6, 3.8)
-        (0u8, -4.2, -2.6)
-    ]
-
-    let count: u64 = 0
+    for i in 0..MAX_NEED_GROUPS { s.groups[i].active = false }
+    s.group_count = 0
+    let left = s.asking.people.to_u64()
     for i in 0..want {
-        let cand = candidates[i]
-        let spot = find_clear_group_spot(t, obs, cand.1, cand.2)
-            ?? find_clear_group_spot(t, obs, fallbacks[i].1, fallbacks[i].2)
-            ?? (cand.1, cand.2)
-        let y = std.f32.max(DRY_LAND_Y, need_ground_y(t, dark, spot.0, spot.1))
-        s.groups[count] = NeedGroup {
-            active: true
-            plate: cand.0
-            x: spot.0
-            y
-            z: spot.1
-            phase_offset: count.to_f32() * 1.75
-            outfit_seed: (count * 2).to_u8()
+        if left == 0 { break }
+        let wish = wishes[i]
+        let spot: (f32, f32) = (wish.1, wish.2)
+        let bank: f32 = 0.0
+        let bank_half: f32 = 0.0
+        let is_open = false
+        let at_lake: Option<(f32, f32)> = if i == 0 && !dark && s.asking.need == content.NEED_WATER { find_bank(t, obs, stills) } else { .None }
+        if at_lake is .Some(b) {
+            bank = b.0
+            bank_half = b.1
+            spot = queue_point(bank)
+        } else if !dark {
+            let open = find_open_spot(t, obs, stills, wish.1, wish.2, s.groups[..])
+            if open is .Some(o) {
+                spot = o
+                is_open = true
+            } else if i > 0 { continue }
         }
-        count += 1
+        let actors = std.num.min(ACTORS_PER_GROUP, left)
+        left -= actors
+        s.groups[s.group_count] = NeedGroup {
+            active: true
+            plate: wish.0
+            x: spot.0
+            y: std.f32.max(DRY_LAND_Y, need_ground_y(t, dark, spot.0, spot.1))
+            z: spot.1
+            phase_offset: i.to_f32() * 1.75
+            outfit_seed: (i * 2).to_u8()
+            actors
+            open: is_open
+            bank
+            bank_half
+        }
+        s.group_count += 1
     }
-    for i in count..MAX_NEED_GROUPS {
-        s.groups[i].active = false
-    }
-    s.group_count = count
 }
 
-priv fn find_clear_group_spot(t: Terrain, obs: ObstacleGrid, cx: f32, cz: f32) -> Option<(f32, f32)> {
-    if t.is_dry_land(cx, cz) && !obs.hits(cx, cz, 1.0) { return .Some((cx, cz)) }
-    for k in 0..16u32 {
-        let a = (k.to_f32() / 16.0) * std.f32.TAU
-        let r: f32 = if k < 8u32 { 1.4 } else { 2.6 }
-        let px = cx + std.f32.cos(a) * r
-        let pz = cz + std.f32.sin(a) * r
-        if t.is_dry_land(px, pz) && !obs.hits(px, pz, 0.9) { return .Some((px, pz)) }
+/// True when something was built where a group stands.
+priv fn NeedShow.is_built_over(s: NeedShow, obs: ObstacleGrid) -> bool {
+    if !s.is_acting() { return false }
+    for i in 0..s.group_count {
+        let g = s.groups[i]
+        if g.active && g.open && obs.hits(g.x, g.z, 0.9) { return true }
     }
-    .None
+    false
+}
+
+/// How many people are acting now. They are part of the island's people, not extra ones.
+pub fn NeedShow.pegs(s: NeedShow) -> u64 {
+    if !s.is_acting() { return 0 }
+    let sum: u64 = 0
+    for i in 0..s.group_count { sum += s.groups[i].actors }
+    sum
+}
+
+/// How still the whole island stands, looking up at a sky without wonders: 0 busy, 1 dead still.
+pub fn NeedShow.hush(s: NeedShow) -> f32 {
+    if !s.is_acting() || s.asking.need != content.NEED_WONDER || s.turning || s.stone_lifted { return 0.0 }
+    let at = std.f32.rem_euclid(s.time, HUSH_EVERY_S)
+    std.f32.clamp(std.f32.min(at, HUSH_LASTS_S - at) / 0.35, 0.0, 1.0)
 }
 
 priv fn NeedShow.pick_nearest_group(s: NeedShow, view: stage.View) -> u64 {
@@ -457,7 +508,9 @@ priv fn NeedShow.update_floating_sign(mut s: NeedShow, view: stage.View) {
     let idx = s.pick_nearest_group(view)
     s.nearest_group = idx
     let g = s.groups[idx]
-    let pos = math.Vec3 { x: g.x, y: g.y + FLOATING_SIGN_HEIGHT, z: g.z }
+    let tall = s.asking.need == content.NEED_CARRYING || s.asking.need == content.NEED_CULTURE || s.asking.need == content.NEED_LEARNING
+    let lift: f32 = if tall { 1.3 } else { 0.0 }
+    let pos = math.Vec3 { x: g.x, y: g.y + FLOATING_SIGN_HEIGHT + lift, z: g.z }
     s.sign_place = pos
     s.sign_visible = true
 
@@ -531,8 +584,8 @@ priv fn push_scene_food(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turning
         tall: 0.92
         shadow: false
     })
-    for i in 0..ACTORS_PER_GROUP {
-        let ang = (i.to_f32() / ACTORS_PER_GROUP.to_f32()) * std.f32.TAU + 0.35
+    for i in 0..g.actors {
+        let ang = (i.to_f32() / g.actors.to_f32()) * std.f32.TAU + 0.35
         let px = g.x + std.f32.cos(ang) * 1.55
         let pz = g.z + std.f32.sin(ang) * 1.55
         let py = need_ground_y(terr, dark, px, pz)
@@ -554,7 +607,7 @@ priv fn push_scene_food(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turning
 
 /// 1. Homes: lie flat in neat rows on the grass, hats slid over their faces.
 priv fn push_scene_homes(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
-    for i in 0..ACTORS_PER_GROUP {
+    for i in 0..g.actors {
         let row = if i < 3 { 0.0f32 } else { 1.0f32 }
         let col = if i < 3 { i.to_f32() - 1.0 } else { (i - 3).to_f32() - 0.5 }
         let px = g.x + col * 0.95
@@ -580,8 +633,8 @@ priv fn push_scene_homes(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turnin
 
 /// 2. Warmth: pack tight together in a huddle and tremble, puffing chilly blue breath.
 priv fn push_scene_warmth(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
-    for i in 0..ACTORS_PER_GROUP {
-        let ang = (i.to_f32() / ACTORS_PER_GROUP.to_f32()) * std.f32.TAU
+    for i in 0..g.actors {
+        let ang = (i.to_f32() / g.actors.to_f32()) * std.f32.TAU
         let ph = i.to_f32() * 1.7
         let shiver_x = std.f32.sin(t * 34.0 + ph) * 0.045
         let shiver_z = std.f32.cos(t * 31.0 + ph * 1.3) * 0.045
@@ -621,56 +674,64 @@ priv fn push_scene_warmth(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turni
     }
 }
 
-/// 3. Water: queue slowly from the lake with tilted buckets balanced on their heads, spilling drops.
+/// 3. Water: walk in a row along the lake with full buckets on their heads, spilling as they go.
 priv fn push_scene_water(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
-    for i in 0..ACTORS_PER_GROUP {
-        let u = std.f32.rem_euclid(t * 0.15 + i.to_f32() / ACTORS_PER_GROUP.to_f32(), 1.0)
-        // Queue line stretching southward from the lake bank outward.
-        let line_z = -1.6 + u * 3.8
-        let line_x = std.f32.sin(u * std.f32.PI) * 0.65
-        let px = g.x + line_x
-        let pz = g.z + line_z
+    for i in 0..g.actors {
+        let u = std.f32.rem_euclid(t * 0.075 + i.to_f32() / g.actors.to_f32(), 1.0)
+        let along = u * 2.0 - 1.0
+        let px = g.x + along * 2.1
+        let pz = g.z + std.f32.sin(along * 2.6) * 0.45
+        let yaw = std.f32.HALF_PI
+        if g.bank_half > 0.0 {
+            let a = g.bank - along * g.bank_half
+            let at = queue_point(a)
+            px = at.0
+            pz = at.1
+            yaw = std.f32.atan2(std.f32.sin(a), -std.f32.cos(a))
+        }
+        // They come up out of the grass at one end and are gone at the other, never in one frame.
+        let size = std.f32.clamp(std.f32.min(u, 1.0 - u) * 14.0, 0.05, 1.0)
+        let ph = t * 6.4 + i.to_f32() * 1.4
+        let waddle = std.f32.sin(ph) * 0.17
+        let hop = std.f32.abs(std.f32.cos(ph)) * 0.12
         let py = need_ground_y(terr, dark, px, pz)
-        let waddle = std.f32.sin(t * 7.8 + i.to_f32() * 1.4) * 0.16
-        let step_hop = std.f32.abs(std.f32.sin(t * 7.8 + i.to_f32() * 1.4)) * 0.10
         let boost = turning_boost(px, pz, turning, turning_t, i.to_f32())
-        let yaw: f32 = 0.12 + boost.1
         things.push(stage.Thing {
             form: actor_outfit(g, i)
-            place: math.Vec3 { x: px, y: py + step_hop + boost.0, z: pz }
-            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_z(waddle))
+            place: math.Vec3 { x: px, y: py + hop + boost.0, z: pz }
+            turn: math.Quat.from_rotation_y(yaw + boost.1).mul(math.Quat.from_rotation_z(waddle))
+            wide: size
+            tall: size
             shadow: false
         })
-        // Tilted bucket carried on the peg's head.
-        let tip = 0.42 + waddle * 1.2
         things.push(stage.Thing {
             form: need_sign_form(content.NEED_WATER)
-            place: math.Vec3 { x: px + waddle * 0.18, y: py + 1.08 + step_hop + boost.0, z: pz }
-            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_z(tip))
-            wide: 0.34
-            tall: 0.34
+            place: math.Vec3 { x: px - waddle * 0.5, y: py + (1.22 + hop) * size + boost.0, z: pz }
+            turn: math.Quat.from_rotation_z(waddle * 2.4).mul(math.Quat.from_rotation_y(yaw))
+            wide: 0.46 * size
+            tall: 0.46 * size
             shadow: false
         })
-        // Sparkling blue water drop falling from the tilted bucket down to the ground.
-        let drop_u = std.f32.rem_euclid(t * 1.6 + i.to_f32() * 0.37, 1.0)
-        let drop_y = py + 1.02 - drop_u * drop_u * 0.92
-        let drop_x = px + 0.24 + drop_u * 0.14
-        things.push(stage.Thing {
-            form: need_puff_form()
-            place: math.Vec3 { x: drop_x, y: drop_y, z: pz }
-            wide: 0.055
-            tall: 0.095
-            r: 96, g: 204, b: 255
-            alpha: 225
-            glow: 80
-            shadow: false
-        })
+        // Two drops at a time jump over the rim, on the side the bucket leans to.
+        for d in 0..2u32 {
+            let fall = std.f32.rem_euclid(t * 1.3 + i.to_f32() * 0.37 + d.to_f32() * 0.5, 1.0)
+            let side: f32 = if d == 0u32 { -1.0 } else { 1.0 }
+            things.push(stage.Thing {
+                form: need_puff_form()
+                place: math.Vec3 { x: px + side * (0.30 + fall * 0.26), y: py + (1.45 + fall * 0.5 - fall * fall * 1.9) * size, z: pz + 0.12 }
+                wide: 0.10 * size
+                tall: 0.15 * size
+                r: 70, g: 180, b: 255
+                glow: 90
+                shadow: false
+            })
+        }
     }
 }
 
 /// 4. Cleanliness: 2 muddy pegs circled by buzzing flies; 3 clean pegs hop away from them.
 priv fn push_scene_cleanliness(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
-    for i in 0..ACTORS_PER_GROUP {
+    for i in 0..g.actors {
         let ph = i.to_f32() * 1.3
         if i < 2 {
             // Muddy splashed pegs drooping near center, circled by dark buzzing flies.
@@ -686,6 +747,15 @@ priv fn push_scene_cleanliness(g: NeedGroup, terr: Terrain, dark: bool, t: f32, 
                 r: 148, g: 112, b: 82
                 shadow: false
             })
+            // The puddle they stand in.
+            things.push(stage.Thing {
+                form: need_puff_form()
+                place: math.Vec3 { x: mx, y: my - 0.02, z: mz }
+                wide: 0.92
+                tall: 0.07
+                r: 92, g: 62, b: 40
+                shadow: false
+            })
             // Three buzzing dark flies orbiting each muddy hat.
             for fl in 0..3u64 {
                 let fa = t * (8.5 + fl.to_f32() * 1.7) + ph + fl.to_f32() * 2.1
@@ -694,8 +764,8 @@ priv fn push_scene_cleanliness(g: NeedGroup, terr: Terrain, dark: bool, t: f32, 
                 things.push(stage.Thing {
                     form: need_puff_form()
                     place: math.Vec3 { x: mx + std.f32.cos(fa) * fr, y: fy, z: mz + std.f32.sin(fa) * fr }
-                    wide: 0.06
-                    tall: 0.06
+                    wide: 0.10
+                    tall: 0.10
                     r: 34, g: 30, b: 40
                     shadow: false
                 })
@@ -736,11 +806,12 @@ priv fn push_scene_culture(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turn
     let cycle = std.f32.rem_euclid(t, 5.8)
     let stopped = cycle > 4.2
     let rates: [f32; 5] = [2.3, 3.1, 1.7, 2.9, 1.9]
-    for i in 0..ACTORS_PER_GROUP {
-        let frac = i.to_f32() / (ACTORS_PER_GROUP.to_f32() - 1.0)
-        let ang = -0.35 + frac * 3.84
-        let px = g.x + std.f32.cos(ang) * 1.85
-        let pz = g.z + std.f32.sin(ang) * 1.85
+    let seats: [f32; 5] = [0.0, 3.14, 0.62, 2.52, 1.57]
+    for i in 0..g.actors {
+        // At both sides and at the front corners: the empty stage in the middle stays in sight.
+        let ang = seats[i]
+        let px = g.x + std.f32.cos(ang) * 1.95
+        let pz = g.z + std.f32.sin(ang) * 1.95
         let py = need_ground_y(terr, dark, px, pz)
         let ph = i.to_f32() * 1.4
         let sway: f32 = if stopped { 0.0 } else { std.f32.sin(t * rates[i] + ph) * 0.28 }
@@ -821,7 +892,7 @@ priv fn push_scene_carrying(g: NeedGroup, terr: Terrain, dark: bool, t: f32, tur
         shadow: false
     })
     // Four onlookers facing the carrier and hopping in alarm when the crate tips.
-    for i in 1..ACTORS_PER_GROUP {
+    for i in 1..g.actors {
         let ang = ((i - 1).to_f32() / 4.0) * std.f32.TAU + 0.78
         let px = g.x + std.f32.cos(ang) * 1.95
         let pz = g.z + std.f32.sin(ang) * 1.95
@@ -843,14 +914,14 @@ priv fn push_scene_learning(g: NeedGroup, terr: Terrain, dark: bool, t: f32, tur
     let gy = need_ground_y(terr, dark, g.x, g.z)
     let cycle = std.f32.rem_euclid(t, 3.8)
     let tints: [(u8, u8, u8); 4] = [
-        (235, 198, 128)
-        (225, 134, 112)
-        (132, 196, 232)
-        (246, 232, 152)
+        (232, 62, 48)
+        (44, 132, 232)
+        (62, 184, 78)
+        (255, 196, 40)
     ]
     for b in 0..4u64 {
         let bf = b.to_f32()
-        let base_y = gy + bf * 0.44
+        let base_y = gy + bf * 0.58
         let bx = g.x
         let by = base_y
         let bz = g.z
@@ -890,16 +961,18 @@ priv fn push_scene_learning(g: NeedGroup, terr: Terrain, dark: bool, t: f32, tur
             form: need_block_form()
             place: math.Vec3 { x: bx, y: by, z: bz }
             turn: math.Quat.from_rotation_x(tilt_x).mul(math.Quat.from_rotation_z(tilt_z))
-            wide: 0.44
-            tall: 0.42
+            wide: 0.62
+            tall: 0.58
             r: tints[b].0, g: tints[b].1, b: tints[b].2
             shadow: false
         })
     }
     // Five pegs gathered round, hopping excitedly while building and leaning back when it falls.
+    let seats: [f32; 5] = [0.30, 2.84, 5.65, 3.78, 4.71]
     let fell = cycle >= 2.65 && cycle < 3.45
-    for i in 0..ACTORS_PER_GROUP {
-        let ang = (i.to_f32() / ACTORS_PER_GROUP.to_f32()) * std.f32.TAU + 0.2
+    for i in 0..g.actors {
+        // Beside and behind the tower, never in front of it.
+        let ang = seats[i]
         let px = g.x + std.f32.cos(ang) * 1.65
         let pz = g.z + std.f32.sin(ang) * 1.65
         let py = need_ground_y(terr, dark, px, pz)
@@ -919,8 +992,8 @@ priv fn push_scene_learning(g: NeedGroup, terr: Terrain, dark: bool, t: f32, tur
 
 /// 8. Wonder: everyone stands dead still, tilted far back, looking straight up at the sky.
 priv fn push_scene_wonder(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
-    for i in 0..ACTORS_PER_GROUP {
-        let ang = (i.to_f32() / ACTORS_PER_GROUP.to_f32()) * std.f32.TAU + 0.5
+    for i in 0..g.actors {
+        let ang = (i.to_f32() / g.actors.to_f32()) * std.f32.TAU + 0.5
         let r: f32 = if i == 0 { 0.0 } else { 1.35 }
         let px = g.x + std.f32.cos(ang) * r
         let pz = g.z + std.f32.sin(ang) * r
@@ -928,7 +1001,7 @@ priv fn push_scene_wonder(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turni
         let ph = i.to_f32() * 1.3
         let boost = turning_boost(px, pz, turning, turning_t, ph)
         // Dead still, tilted sharply backward (~32 deg) gazing upward at the sky.
-        let yaw = ang * 0.4 + 0.25 + boost.1
+        let yaw = std.f32.sin(ang) * 0.35 + boost.1
         let gaze_pitch: f32 = if boost.0 > 0.1 { 0.0 } else { -0.56 }
         let hush = std.f32.sin(t * 0.9 + ph) * 0.02
         things.push(stage.Thing {
