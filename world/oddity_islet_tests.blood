@@ -1,0 +1,89 @@
+/// Tests for the Milestone 5 drifting Oddity islet: open-water clearance against all 19 plates,
+/// short silly reveal, pickup/drag/throw with comic bounce, 24-slot cap, and zero per-frame allocs.
+namespace world
+
+test "drifting Oddity islet stays clear of all 19 risen land plates in early and late eras" {
+    // Early island (only Home plate 0): clear of Home plate (r=10) and off to the right.
+    let early = oddity_islet_center(1u32)
+    assert std.f32.hypot(early.x, early.z) > 12.0
+
+    // Full 19-plate island: clear of every single plate by at least 2.5 units!
+    let all_plates: u32 = (1u32 << content.PLATE_COUNT.to_u32()) - 1u32
+    let late = oddity_islet_center(all_plates)
+    for p in content.PLATES {
+        let px = p.center_x_centi.to_f32() / 100.0
+        let pz = p.center_z_centi.to_f32() / 100.0
+        let pr = p.radius_centi.to_f32() / 100.0
+        let d = std.f32.hypot(late.x - px, late.z - pz)
+        assert d > pr + 2.5
+    }
+}
+
+test "Oddity reveal plays a short ~1.15s animation, settles on the islet, and caps at 24" {
+    let w = World.living(DEFAULT_SEED, PHONE_PEOPLE_CAP)
+    assert !w.oddities.visible()
+
+    // Reveal Oddity 0 (Tea Volcano) from air.
+    w.oddity_reveal(0u16, math.Vec3 { x: 0.0, y: 4.5, z: 8.0 })
+    assert w.oddities.visible()
+    assert w.oddities.count == 1
+    assert w.oddities.phase == .Revealing
+
+    let active_things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(64)
+    w.oddities.push_things(mut active_things)
+    assert active_things.len() == 1
+    assert active_things[0].form == forms.oddity_form(0u16)
+    assert !active_things[0].shadow
+
+    // Step 1.3 s -> settles onto the islet and leaves 0 dynamic things.
+    for _ in 0..30u32 { w.step(0.05) }
+    assert w.oddities.phase == .Idle
+    active_things.clear()
+    w.oddities.push_things(mut active_things)
+    assert active_things.len() == 0
+
+    // Syncing 35 Oddities caps the first islet cleanly at 24.
+    let many: Vec<u16> = []
+    for i in 0..35u16 { many.push(i) }
+    w.sync_oddities(many)
+    assert w.oddities.count == MAX_ISLET_ODDITIES
+}
+
+test "Oddities on the drifting islet can be picked up, dragged, thrown, and bounced with zero allocs" {
+    let w = World.living(DEFAULT_SEED, PHONE_PEOPLE_CAP)
+    let ids: [u16; 3] = [0u16, 1u16, 2u16]
+    w.sync_oddities(ids)
+    let center = oddity_islet_center(w.plates())
+    let view = stage.View.looking(
+        math.Vec3 { x: center.x, y: 12.0, z: center.z + 14.0 }
+        math.Vec3 { x: center.x, y: ISLET_TOP_Y, z: center.z }
+        0.65, 9.0, 390.0, 844.0
+    )
+
+    // Pick up slot 0 (right at center of the islet, screen centre).
+    assert w.oddity_touched(wire.Event { kind: wire.IN_DOWN, id: 1, x: 195.0, y: 422.0 }, view)
+    assert w.oddities.phase == .Held
+    assert w.oddity_line().len() > 0
+
+    // Drag and throw out into the sea -> bounces and boomerangs back onto the islet!
+    assert w.oddity_touched(wire.Event { kind: wire.IN_MOVE, id: 1, x: 260.0, y: 360.0 }, view)
+    assert w.oddity_touched(wire.Event { kind: wire.IN_MOVE, id: 1, x: 330.0, y: 290.0 }, view)
+    assert w.oddity_touched(wire.Event { kind: wire.IN_UP, id: 1, x: 330.0, y: 290.0 }, view)
+    assert w.oddities.phase == .Thrown
+
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(128)
+    // Zero heap allocations while stepping thrown physics and emitting things!
+    w.step(0.016)
+    let before = std.perf.heap_allocs()
+    for _ in 0..30u32 {
+        things.clear()
+        w.oddities.step(0.016, w.terrain)
+        w.oddities.push_things(mut things)
+    }
+    assert std.perf.heap_allocs() == before
+
+    // Stepping enough seconds always lands and settles back on the islet.
+    for _ in 0..120u32 { w.step(0.05) }
+    assert w.oddities.phase == .Idle
+    assert w.oddities.count == 3
+}
