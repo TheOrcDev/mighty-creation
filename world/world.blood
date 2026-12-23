@@ -30,8 +30,7 @@ pub struct World {
     /// Maximum drawn walkers (120 on phone, 240 on laptop).
     pub people_cap: u32 = LAPTOP_PEOPLE_CAP
     scenery_data: stage.Scenery
-    /// Cached per-plate terrain meshes and hashes so `apply`/`reveal` skip untouched plates.
-    plate_cache: Vec<stage.Land>
+    /// Per-plate terrain hashes: unchanged plates are moved directly from previous scenery with zero cloning.
     plate_hashes: [u64; 19]
     /// Number of plate meshes rebuilt on the most recent `apply`/`reveal` (for perf tests).
     pub last_rebuilt_plates: u64 = 0
@@ -76,10 +75,6 @@ pub struct World {
 pub fn World.living(seed: u32, people_cap: u32) -> World {
     let cap = if people_cap > LAPTOP_PEOPLE_CAP { LAPTOP_PEOPLE_CAP } else { people_cap }
     let initial_plan = game.plan(game.Found.initial(), content.ERA_BEFORE_PEOPLE, seed)
-    let plate_cache: Vec<stage.Land> = Vec.with_capacity<stage.Land>(PLATE_COUNT)
-    for i in 0..PLATE_COUNT {
-        plate_cache.push(stage.Land { plate: i.to_u8(), middle: math.Vec3.ZERO, reach: 0.0, corners: [] })
-    }
     let creature_cap = if cap <= PHONE_PEOPLE_CAP { PHONE_CREATURE_CAP } else { LAPTOP_CREATURE_CAP }
     let w = World {
         kind: .Living
@@ -89,7 +84,6 @@ pub fn World.living(seed: u32, people_cap: u32) -> World {
         seed
         people_cap: cap
         scenery_data: stage.Scenery.empty()
-        plate_cache: move plate_cache
         plate_hashes: [0u64; 19]
         height_grid: HeightGrid.empty()
         obstacles: ObstacleGrid.build([])
@@ -194,7 +188,6 @@ pub fn World.dark_island(seed: u32) -> World {
         seed
         people_cap: 0
         scenery_data: move scenery_data
-        plate_cache: []
         plate_hashes: [0u64; 19]
         height_grid: HeightGrid.empty()
         obstacles: ObstacleGrid.build([])
@@ -249,7 +242,6 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
         seed
         people_cap: people
         scenery_data: move scenery_data
-        plate_cache: []
         plate_hashes: [0u64; 19]
         height_grid: move height_grid
         obstacles: move obstacles
@@ -591,54 +583,54 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     let roads = RoadNet.from_plan(terrain, plan)
 
     // 1. Rebuild only the plate meshes whose terrain, neighbour, or road hash changed.
+    // Unchanged plates are moved straight out of `w.scenery_data.lands` (ascending plate order)
+    // with zero vertex-buffer cloning, and `w.height_grid` is updated incrementally per changed plate.
     let rebuilt: u64 = 0
-    let need_walkers = plan.people > 0 || has_bit(plan.lives, LIFE_FOLK) || has_bit(plan.lives, LIFE_FAMILY)
-    let need_grid = need_walkers || plan.lives != 0u32
-    let any_plate_changed = false
-    for i in 0..PLATE_COUNT {
-        let h = terrain.plate_hash_with_roads(i.to_u8(), roads.plate_sigs[i])
-        if h != w.plate_hashes[i] {
-            w.plate_hashes[i] = h
-            any_plate_changed = true
-            if h == 0u64 {
-                w.plate_cache[i] = stage.Land { plate: i.to_u8(), middle: math.Vec3.ZERO, reach: 0.0, corners: [] }
-            } else {
-                w.plate_cache[i] = terrain.build_plate_mesh_with_roads(i.to_u8(), roads)
-                rebuilt += 1
-                if need_grid {
-                    w.height_grid.update_plate(terrain, i.to_u8(), WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
-                }
+    let rev_lands: Vec<stage.Land> = Vec.with_capacity<stage.Land>(PLATE_COUNT)
+    for rev in 0..PLATE_COUNT {
+        let i = PLATE_COUNT - 1 - rev
+        let p_id = i.to_u8()
+        let h = terrain.plate_hash_with_roads(p_id, roads.plate_sigs[i])
+        // Discard any trailing cached plates above `p_id` (only possible if plates lowered).
+        while w.scenery_data.lands.len() > 0 && w.scenery_data.lands[w.scenery_data.lands.len() - 1].plate > p_id {
+            let _ = w.scenery_data.lands.pop() ?? stage.Land { plate: 0, middle: math.Vec3.ZERO, reach: 0.0, corners: [] }
+        }
+        let had_prev = w.scenery_data.lands.len() > 0 && w.scenery_data.lands[w.scenery_data.lands.len() - 1].plate == p_id
+        if h == w.plate_hashes[i] && had_prev {
+            if h != 0u64 {
+                let reused = w.scenery_data.lands.pop() ?? stage.Land { plate: p_id, middle: math.Vec3.ZERO, reach: 0.0, corners: [] }
+                rev_lands.push(move reused)
             }
+        } else {
+            if had_prev {
+                let _ = w.scenery_data.lands.pop() ?? stage.Land { plate: p_id, middle: math.Vec3.ZERO, reach: 0.0, corners: [] }
+            }
+            w.plate_hashes[i] = h
+            if h != 0u64 {
+                rev_lands.push(terrain.build_plate_mesh_with_roads(p_id, roads))
+                rebuilt += 1
+            }
+            w.height_grid.update_plate(terrain, p_id, WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
         }
     }
     w.last_rebuilt_plates = rebuilt
 
-    // Collect active plate meshes in plate order (0..18).
-    let lands: Vec<stage.Land> = Vec.with_capacity<stage.Land>(PLATE_COUNT)
-    for i in 0..PLATE_COUNT {
-        if w.plate_hashes[i] != 0u64 {
-            lands.push(w.plate_cache[i].clone())
-        }
+    // Restore ascending plate order (0..18) by popping from `rev_lands` (pointer moves only).
+    let lands: Vec<stage.Land> = Vec.with_capacity<stage.Land>(rev_lands.len())
+    while rev_lands.len() > 0 {
+        let land = rev_lands.pop() ?? stage.Land { plate: 0, middle: math.Vec3.ZERO, reach: 0.0, corners: [] }
+        lands.push(move land)
     }
 
     // 2. Build inland water pools (Lake, River, Marsh, Waterfall, Ice). Sea stays empty so `draw` traces foam.
     let pools = terrain.build_pools()
 
     // 3. Build static things (including home need dress props), signs, obstacles, and home anchors.
-    let layout = build_living_layout(terrain, plan, roads, next_mask, mut w.item_feet)
+    let layout = build_living_layout(terrain, w.height_grid, plan, roads, next_mask, mut w.item_feet)
     let home_count = layout.home_count
     let site_count = layout.site_count
     let tree_count = layout.tree_count
     let prop_count = layout.prop_count
-
-    // Lazily populate HeightGrid across active plates if walkers or creatures just appeared.
-    if need_grid && w.height_grid.heights.len() == 0 {
-        for i in 0..PLATE_COUNT {
-            if w.plate_hashes[i] != 0u64 {
-                w.height_grid.update_plate(terrain, i.to_u8(), WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
-            }
-        }
-    }
 
     // 4. Update walkers strictly from `plan.people` so what walks on the grass never contradicts
     // the population shown on the Charm. On `apply()` build deterministically from scratch; on
@@ -648,6 +640,7 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
         if grown is .Some(g) && w.crowd.walkers.len() > 0 && plan.seed == w.plan.seed {
             w.crowd.sync_living(
                 terrain,
+                w.height_grid,
                 layout.obstacles,
                 layout.home_spots,
                 layout.visit_spots,
@@ -659,6 +652,7 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
         } else {
             w.crowd = Crowd.new_living(
                 terrain,
+                w.height_grid,
                 layout.obstacles,
                 layout.home_spots,
                 layout.visit_spots,
@@ -717,5 +711,4 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     w.site_count = site_count
     w.tree_count = tree_count
     w.prop_count = prop_count
-    let _ = any_plate_changed
 }

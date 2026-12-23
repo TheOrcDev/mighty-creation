@@ -224,28 +224,43 @@ pub fn Terrain.from_plan(plan: game.Plan) -> Terrain {
 }
 
 /// Distance from the lake centre on Home plate (in world units, slightly oval).
+@inline
 pub fn lake_distance(x: f32, z: f32) -> f32 {
-    std.f32.hypot(x - LAKE_CENTER_X, (z - LAKE_CENTER_Z) * LAKE_Z_SQUASH)
+    let dx = x - LAKE_CENTER_X
+    let dz = (z - LAKE_CENTER_Z) * LAKE_Z_SQUASH
+    std.f32.sqrt(dx * dx + dz * dz)
 }
 
 /// Distance from the volcano crater centre on Crag plate, in world units.
+@inline
 pub fn volcano_distance(x: f32, z: f32) -> f32 {
-    std.f32.hypot(x - VOLCANO_X, z - VOLCANO_Z)
+    let dx = x - VOLCANO_X
+    let dz = z - VOLCANO_Z
+    std.f32.sqrt(dx * dx + dz * dz)
 }
 
 /// Distance from the mountain peak centre on High Crag plate, in world units.
+@inline
 pub fn mountain_distance(x: f32, z: f32) -> f32 {
-    std.f32.hypot(x - MOUNTAIN_X, z - MOUNTAIN_Z)
+    let dx = x - MOUNTAIN_X
+    let dz = z - MOUNTAIN_Z
+    std.f32.sqrt(dx * dx + dz * dz)
 }
 
 /// Distance from the marsh basin centre on Grove plate, in world units.
+@inline
 pub fn marsh_distance(x: f32, z: f32) -> f32 {
-    std.f32.hypot(x - MARSH_X, z - MARSH_Z)
+    let dx = x - MARSH_X
+    let dz = z - MARSH_Z
+    std.f32.sqrt(dx * dx + dz * dz)
 }
 
 /// Distance from the High Crag ice tarn centre, in world units.
+@inline
 pub fn ice_tarn_distance(x: f32, z: f32) -> f32 {
-    std.f32.hypot(x - ICE_TARN_X, z - ICE_TARN_Z)
+    let dx = x - ICE_TARN_X
+    let dz = z - ICE_TARN_Z
+    std.f32.sqrt(dx * dx + dz * dz)
 }
 
 /// River channel centreline X as a function of Z on Home plate (flows from back ridge through
@@ -275,9 +290,18 @@ pub fn Terrain.shore(t: Terrain, x: f32, z: f32) -> f32 {
         let s = t.plates[i]
         if s <= 0.001 { continue }
         let r = plate_radius(i) * (0.25 + 0.75 * std.f32.clamp(s, 0.0, 1.0))
-        let di = std.f32.hypot(x - plate_cx(i), z - plate_cz(i)) - r
-        d = if any { rounded_min(d, di) } else { di }
-        any = true
+        let dx = x - plate_cx(i)
+        let dz = z - plate_cz(i)
+        let d2 = dx * dx + dz * dz
+        if any {
+            let lim = d + JOIN + r
+            if lim <= 0.0 || d2 >= lim * lim { continue }
+            let di = std.f32.sqrt(d2) - r
+            d = rounded_min(d, di)
+        } else {
+            d = std.f32.sqrt(d2) - r
+            any = true
+        }
     }
     if !any { return 100.0 }
     // Subtle front cove on Home when Low Cottages has not yet risen in front of it.
@@ -295,7 +319,12 @@ pub fn Terrain.nearest_plate(t: Terrain, x: f32, z: f32) -> u8 {
         let s = t.plates[i]
         if s <= 0.001 { continue }
         let r = plate_radius(i) * (0.25 + 0.75 * std.f32.clamp(s, 0.0, 1.0))
-        let di = std.f32.hypot(x - plate_cx(i), z - plate_cz(i)) - r
+        let dx = x - plate_cx(i)
+        let dz = z - plate_cz(i)
+        let d2 = dx * dx + dz * dz
+        let lim = least + r
+        if lim <= 0.0 || d2 >= lim * lim { continue }
+        let di = std.f32.sqrt(d2) - r
         if di < least {
             least = di
             best = i.to_u8()
@@ -804,13 +833,13 @@ pub fn HeightGrid.ensure_sized(mut g: HeightGrid) {
 }
 
 /// Updates only the cells overlapping plate `plate_id` (and its smooth join margin),
-/// keeping single-plate `reveal` updates well under 0.2 ms.
+/// evaluating `t.height` once per cell and deriving surface slope from grid neighbours.
 pub fn HeightGrid.update_plate(mut g: HeightGrid, t: Terrain, plate_id: u8, min_slope: f32, volcano_clear: f32) {
     g.ensure_sized()
     let pi = plate_id.to_u64()
     let cx = plate_cx(pi)
     let cz = plate_cz(pi)
-    let reach = plate_radius(pi) + 6.0
+    let reach = plate_radius(pi) + 4.8
     let c0_i = std.f32.floor(cx - reach - HGRID_X0).to_i32()
     let c1_i = std.f32.ceil(cx + reach - HGRID_X0).to_i32()
     let r0_i = std.f32.floor(cz - reach - HGRID_Z0).to_i32()
@@ -820,16 +849,62 @@ pub fn HeightGrid.update_plate(mut g: HeightGrid, t: Terrain, plate_id: u8, min_
     let r0 = if r0_i < 0 { 0u64 } else if r0_i.to_u64() >= HGRID_ROWS { HGRID_ROWS - 1 } else { r0_i.to_u64() }
     let r1 = if r1_i < 0 { 0u64 } else if r1_i.to_u64() >= HGRID_ROWS { HGRID_ROWS - 1 } else { r1_i.to_u64() }
 
+    // Pass 1: evaluate exact height once per cell (including 1-cell border for finite-difference slopes).
+    let pc0 = if c0 > 0 { c0 - 1 } else { 0 }
+    let pc1 = if c1 + 1 < HGRID_COLS { c1 + 1 } else { HGRID_COLS - 1 }
+    let pr0 = if r0 > 0 { r0 - 1 } else { 0 }
+    let pr1 = if r1 + 1 < HGRID_ROWS { r1 + 1 } else { HGRID_ROWS - 1 }
+    for r in pr0..=pr1 {
+        let z = HGRID_Z0 + r.to_f32()
+        let row_off = r * HGRID_COLS
+        for c in pc0..=pc1 {
+            let x = HGRID_X0 + c.to_f32()
+            g.heights[row_off + c] = t.height(x, z)
+        }
+    }
+
+    // Pass 2: derive walkability in O(1) from the cached heights (zero extra `t.height` calls).
+    let has_lake = !t.bare && t.lake > 0.5
+    let has_volc = !t.bare && t.volcano > 0.5 && t.plates[1] > 0.5
+    let lake_lim2 = (LAKE_RADIUS + 0.15) * (LAKE_RADIUS + 0.15)
+    let volc_lim = std.f32.max(volcano_clear, VOLCANO_CRATER_RADIUS + 0.45)
+    let volc_lim2 = volc_lim * volc_lim
+    let max_grad2 = (1.0 / (min_slope * min_slope)) - 1.0
+
     for r in r0..=r1 {
         let z = HGRID_Z0 + r.to_f32()
+        let row_off = r * HGRID_COLS
+        let r_up = if r > 0 { (r - 1) * HGRID_COLS } else { row_off }
+        let r_dn = if r + 1 < HGRID_ROWS { (r + 1) * HGRID_COLS } else { row_off }
         for c in c0..=c1 {
+            let idx = row_off + c
+            let h = g.heights[idx]
+            if h < DRY_LAND_Y {
+                g.walkable[idx] = 0u8
+                continue
+            }
             let x = HGRID_X0 + c.to_f32()
-            let idx = r * HGRID_COLS + c
-            g.heights[idx] = t.height(x, z)
-            let ok = t.is_dry_land(x, z)
-                && !(!t.bare && t.volcano > 0.5 && t.plates[1] > 0.5 && volcano_distance(x, z) < volcano_clear)
-                && t.normal(x, z).y >= min_slope
-            g.walkable[idx] = if ok { 1u8 } else { 0u8 }
+            if has_lake {
+                let ldx = x - LAKE_CENTER_X
+                let ldz = (z - LAKE_CENTER_Z) * LAKE_Z_SQUASH
+                if ldx * ldx + ldz * ldz < lake_lim2 {
+                    g.walkable[idx] = 0u8
+                    continue
+                }
+            }
+            if has_volc {
+                let vdx = x - VOLCANO_X
+                let vdz = z - VOLCANO_Z
+                if vdx * vdx + vdz * vdz < volc_lim2 {
+                    g.walkable[idx] = 0u8
+                    continue
+                }
+            }
+            let cl = if c > 0 { c - 1 } else { 0 }
+            let cr = if c + 1 < HGRID_COLS { c + 1 } else { HGRID_COLS - 1 }
+            let hx = (g.heights[row_off + cr] - g.heights[row_off + cl]) * 0.5
+            let hz = (g.heights[r_dn + c] - g.heights[r_up + c]) * 0.5
+            g.walkable[idx] = if hx * hx + hz * hz <= max_grad2 { 1u8 } else { 0u8 }
         }
     }
 }
@@ -837,16 +912,44 @@ pub fn HeightGrid.update_plate(mut g: HeightGrid, t: Terrain, plate_id: u8, min_
 pub fn HeightGrid.build(t: Terrain, min_slope: f32, volcano_clear: f32) -> HeightGrid {
     let n = HGRID_COLS * HGRID_ROWS
     let heights: Vec<f32> = Vec.with_capacity<f32>(n)
-    let walkable: Vec<u8> = Vec.with_capacity<u8>(n)
     for r in 0..HGRID_ROWS {
         let z = HGRID_Z0 + r.to_f32()
         for c in 0..HGRID_COLS {
             let x = HGRID_X0 + c.to_f32()
             heights.push(t.height(x, z))
-            let ok = t.is_dry_land(x, z)
-                && !(!t.bare && t.volcano > 0.5 && t.plates[1] > 0.5 && volcano_distance(x, z) < volcano_clear)
-                && t.normal(x, z).y >= min_slope
-            walkable.push(if ok { 1u8 } else { 0u8 })
+        }
+    }
+    let walkable: Vec<u8> = Vec.filled(n, 0u8)
+    let has_lake = !t.bare && t.lake > 0.5
+    let has_volc = !t.bare && t.volcano > 0.5 && t.plates[1] > 0.5
+    let lake_lim2 = (LAKE_RADIUS + 0.15) * (LAKE_RADIUS + 0.15)
+    let volc_lim = std.f32.max(volcano_clear, VOLCANO_CRATER_RADIUS + 0.45)
+    let volc_lim2 = volc_lim * volc_lim
+    let max_grad2 = (1.0 / (min_slope * min_slope)) - 1.0
+    for r in 0..HGRID_ROWS {
+        let z = HGRID_Z0 + r.to_f32()
+        let row_off = r * HGRID_COLS
+        let r_up = if r > 0 { (r - 1) * HGRID_COLS } else { row_off }
+        let r_dn = if r + 1 < HGRID_ROWS { (r + 1) * HGRID_COLS } else { row_off }
+        for c in 0..HGRID_COLS {
+            let idx = row_off + c
+            if heights[idx] < DRY_LAND_Y { continue }
+            let x = HGRID_X0 + c.to_f32()
+            if has_lake {
+                let ldx = x - LAKE_CENTER_X
+                let ldz = (z - LAKE_CENTER_Z) * LAKE_Z_SQUASH
+                if ldx * ldx + ldz * ldz < lake_lim2 { continue }
+            }
+            if has_volc {
+                let vdx = x - VOLCANO_X
+                let vdz = z - VOLCANO_Z
+                if vdx * vdx + vdz * vdz < volc_lim2 { continue }
+            }
+            let cl = if c > 0 { c - 1 } else { 0 }
+            let cr = if c + 1 < HGRID_COLS { c + 1 } else { HGRID_COLS - 1 }
+            let hx = (heights[row_off + cr] - heights[row_off + cl]) * 0.5
+            let hz = (heights[r_dn + c] - heights[r_up + c]) * 0.5
+            if hx * hx + hz * hz <= max_grad2 { walkable[idx] = 1u8 }
         }
     }
     HeightGrid { heights: move heights, walkable: move walkable }
@@ -896,9 +999,12 @@ priv fn rounded_min(a: f32, b: f32) -> f32 {
 
 @inline
 priv fn mound(x: f32, z: f32, ax: f32, az: f32, radius: f32, height: f32) -> f32 {
-    let d = std.f32.hypot(x - ax, z - az) / radius
-    if d >= 1.0 { return 0.0 }
-    let u = 1.0 - d * d
+    let dx = x - ax
+    let dz = z - az
+    let r2 = radius * radius
+    let d2 = dx * dx + dz * dz
+    if d2 >= r2 { return 0.0 }
+    let u = 1.0 - d2 / r2
     height * u * u
 }
 
