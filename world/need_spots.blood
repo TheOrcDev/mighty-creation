@@ -1,0 +1,153 @@
+/// Where people act out what is missing: open grass that a phone can see, never behind a tree or a
+/// roof, and for Water the bank of the lake. Works only when a need begins, never every frame.
+namespace world
+
+/// How far from the middle of a group nothing should stand, in world units.
+const SPOT_ROOM: f32 = 3.0
+/// Less room than this is no place to act, in world units.
+const SPOT_TIGHT: f32 = 1.5
+/// How far the search goes from where the group would like to be, in world units.
+const SPOT_REACH: f32 = 8.4
+const SPOT_STEP: f32 = 0.7
+/// The camera looks from the south: what stands this far in front of a group can hide it.
+const SPOT_FRONT: f32 = 6.2
+/// Groups keep this far from each other, in world units.
+const SPOT_APART: f32 = 8.0
+/// Groups keep this far from the Keystone, so their sign never hides it, in world units.
+const SPOT_FROM_STONE: f32 = 6.0
+/// A tree's crown, in world units at its normal size.
+const CROWN_RADIUS: f32 = 0.85
+/// How far from the water the queue with the buckets walks, in world units.
+const QUEUE_BANK: f32 = 1.05
+
+/// Something that stands in the way: a house, a place, a tree.
+@derive(Copy, Eq)
+struct Blocker {
+    x: f32 = 0.0
+    z: f32 = 0.0
+    radius: f32 = 0.0
+}
+
+/// Everything near one spot that could stand in the way.
+pub struct Nearby {
+    list: [Blocker; 160]
+    count: u64 = 0
+}
+
+/// Gathers what stands within `reach` of (x, z).
+pub fn Nearby.of(obs: ObstacleGrid, stills: [stage.Still], x: f32, z: f32, reach: f32) -> Nearby {
+    let n = Nearby { list: [Blocker {}; 160] }
+    for o in obs.list { n.add(x, z, reach, Blocker { x: o.x, z: o.z, radius: o.radius }) }
+    for s in stills {
+        if s.thing.form == FORM_TREE || s.thing.form == FORM_PINE {
+            n.add(x, z, reach, Blocker { x: s.thing.place.x, z: s.thing.place.z, radius: CROWN_RADIUS * s.thing.wide })
+        }
+    }
+    n
+}
+
+priv fn Nearby.add(mut n: Nearby, x: f32, z: f32, reach: f32, b: Blocker) {
+    if n.count >= 160 || std.f32.hypot(b.x - x, b.z - z) > reach + b.radius { return }
+    n.list[n.count] = b
+    n.count += 1
+}
+
+/// Distance from (x, z) to the nearest thing that stands there, in world units.
+pub fn Nearby.room(n: Nearby, x: f32, z: f32) -> f32 {
+    let room: f32 = 99.0
+    for i in 0..n.count {
+        let b = n.list[i]
+        room = std.f32.min(room, std.f32.hypot(b.x - x, b.z - z) - b.radius)
+    }
+    room
+}
+
+/// How much of a group at (x, z) is hidden from the south: 0 is nothing.
+pub fn Nearby.hidden(n: Nearby, x: f32, z: f32) -> f32 {
+    let hidden: f32 = 0.0
+    for i in 0..n.count {
+        let b = n.list[i]
+        let ahead = b.z - z
+        if ahead <= 0.0 || ahead > SPOT_FRONT + b.radius { continue }
+        let aside = std.f32.abs(b.x - x)
+        if aside > b.radius + 1.8 { continue }
+        hidden += std.f32.min(1.0, (SPOT_FRONT + b.radius - ahead) / 2.6)
+    }
+    hidden
+}
+
+/// Dry, even grass all round (x, z).
+priv fn is_even(t: Terrain, x: f32, z: f32) -> bool {
+    if !t.is_dry_land(x, z) { return false }
+    let y = t.height(x, z)
+    for k in 0..8u32 {
+        let a = (k.to_f32() / 8.0) * std.f32.TAU
+        let px = x + std.f32.cos(a) * 2.3
+        let pz = z + std.f32.sin(a) * 2.3
+        if !t.is_dry_land(px, pz) || std.f32.abs(t.height(px, pz) - y) > 0.8 { return false }
+    }
+    true
+}
+
+/// The best open place near (x, z) that keeps clear of the groups placed before it.
+pub fn find_open_spot(t: Terrain, obs: ObstacleGrid, stills: [stage.Still], x: f32, z: f32, placed: [NeedGroup]) -> Option<(f32, f32)> {
+    let near = Nearby.of(obs, stills, x, z, SPOT_REACH * 1.5 + SPOT_FRONT)
+    let best: Option<(f32, f32)> = .None
+    let best_score: f32 = -99.0
+    let steps = (SPOT_REACH / SPOT_STEP).to_i32()
+    for iz in -steps..=steps {
+        for ix in -steps..=steps {
+            let px = x + ix.to_f32() * SPOT_STEP
+            let pz = z + iz.to_f32() * SPOT_STEP
+            let room = near.room(px, pz)
+            if room < SPOT_TIGHT { continue }
+            let score = std.f32.min(room, SPOT_ROOM) * 1.6 - std.f32.hypot(px - x, pz - z) * 0.32 - near.hidden(px, pz) * 2.4
+            if score <= best_score || !is_even(t, px, pz) { continue }
+            let apart = std.f32.hypot(px - KEYSTONE_X, pz - KEYSTONE_Z) > SPOT_FROM_STONE
+            for g in placed {
+                if g.active && std.f32.hypot(g.x - px, g.z - pz) < SPOT_APART { apart = false }
+            }
+            if !apart { continue }
+            best_score = score
+            best = .Some((px, pz))
+        }
+    }
+    best
+}
+
+/// A point of the queue: `a` is the angle round the lake, 0 east and a quarter turn south.
+pub fn queue_point(a: f32) -> (f32, f32) {
+    let r = LAKE_RADIUS + QUEUE_BANK
+    (LAKE_CENTER_X + std.f32.cos(a) * r, LAKE_CENTER_Z + std.f32.sin(a) * r / LAKE_Z_SQUASH)
+}
+
+/// The best stretch of the lake's south bank for a queue: its middle angle and half its length,
+/// both in radians. Seen from the south it runs across the picture with the water behind it.
+pub fn find_bank(t: Terrain, obs: ObstacleGrid, stills: [stage.Still]) -> Option<(f32, f32)> {
+    if t.bare || t.lake < 0.5 { return .None }
+    let near = Nearby.of(obs, stills, LAKE_CENTER_X, LAKE_CENTER_Z, 10.0)
+    let best: Option<(f32, f32)> = .None
+    let best_score: f32 = -99.0
+    let halves: [f32; 3] = [0.95, 0.75, 0.55]
+    for half in halves {
+        for k in 0..=16u32 {
+            let middle = std.f32.HALF_PI + (k.to_f32() - 8.0) * 0.16
+            let room: f32 = 1.4
+            let hidden: f32 = 0.0
+            let dry = true
+            for p in 0..=8u32 {
+                let at = queue_point(middle + (p.to_f32() / 4.0 - 1.0) * half)
+                if !t.is_dry_land(at.0, at.1) { dry = false }
+                room = std.f32.min(room, near.room(at.0, at.1))
+                hidden += near.hidden(at.0, at.1) / 9.0
+            }
+            if !dry || room < 0.4 { continue }
+            let score = room + half * 2.0 - hidden * 1.2 - std.f32.abs(middle - std.f32.HALF_PI) * 0.5
+            if score > best_score {
+                best_score = score
+                best = .Some((middle, half))
+            }
+        }
+    }
+    best
+}
