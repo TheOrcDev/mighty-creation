@@ -1,0 +1,208 @@
+/// "My combinations": what an old, a new, an empty and a full island show, and what they never show.
+namespace page
+
+fn Desk.mixes(d: Desk) -> str { d.regions[wire.REGION_MIXES.to_u64()].clone() }
+
+fn desk_with(state: game.SaveData) -> Desk fails { std.Malformed } {
+    let d = desk(0)?
+    d.state = state.clone()
+    d.page.know(d.state)
+    d.frame([])?
+    d.press(BUTTON_GEAR)?
+    d
+}
+
+/// One line of the list as the player reads it.
+fn line(a: str, b: str, made: str) -> str { "$a + $b = $made" }
+
+/// The list without its tags.
+fn Desk.read(d: Desk) -> str {
+    let raw = d.mixes()
+    let text: str = ""
+    for part in raw.split("<") {
+        let halves = part.split(">")
+        if halves.len() < 2 { continue }
+        if part.starts_with("b>") || part.starts_with("/b>") { text.push(" ") }
+        if part.starts_with("li") || part.starts_with("h3") { text.push("|") }
+        text.push(halves[1])
+    }
+    text
+}
+
+fn played(pairs: [(u8, u8)]) -> game.SaveData {
+    let s = game.SaveData.new(5)
+    for p in pairs { s = game.apply_clash(s, p.0, p.1).state }
+    s
+}
+
+test "a new island lists the mixes that were made, and only those" {
+    let d = desk_with(played([(0, 1), (3, 0), (1, 0), (3, 3)]))?
+    assert corner_text(d).contains("My combinations: 3<")
+    d.press(BUTTON_MIXES)?
+    assert d.focus == "b$BUTTON_MIXES_CLOSE"
+    let text = d.read()
+    assert text.contains(line("Water", "Earth", "Mud"))
+    assert text.contains(line("Fire", "Water", "Steam"))
+    assert text.contains(line("Fire", "Fire", "Sun"))
+    assert count(text, " = ") == 3
+    assert !text.contains("before this list") && !text.contains("?")
+}
+
+test "a thing made in two ways shows both once both were used, and never one that was not" {
+    // Steam is Fire and Water, and also Lake and Fire.
+    let d = desk_with(played([(0, 0), (0, 3)]))?
+    d.press(BUTTON_MIXES)?
+    assert !d.read().contains("Lake + Fire")
+    d.state = game.apply_clash(d.state, 3, content.ITEM_LAKE).state
+    d.page.know(d.state)
+    d.frame([])?
+    assert d.read().contains(line("Lake", "Fire", "Steam"))
+    assert d.read().contains(line("Fire", "Water", "Steam"))
+}
+
+test "an empty island says how the list begins" {
+    let d = desk_with(game.SaveData.new(5))?
+    assert corner_text(d).contains("My combinations<")
+    d.press(BUTTON_MIXES)?
+    assert d.read().contains("Nothing yet. Smash two things together")
+    assert count(d.mixes(), "<li>") == 0
+    d.press(BUTTON_MIXES_NOTHING)?
+    assert d.read().contains("No pair you tried made nothing.")
+}
+
+test "an old island with 140 finds shows what can only have been made one way, and names the rest" {
+    let s = game.SaveData.new(5)
+    s.found = game.Found.first_items(140)
+    let d = desk_with(s)?
+    d.press(BUTTON_MIXES)?
+    let text = d.read()
+    let lines: u64 = 0
+    let named: u64 = 0
+    for item in content.ELEMENT_COUNT..140 {
+        let ways: u32 = 0
+        for r in content.RECIPES { if r.result == item.to_u8() { ways += 1 } }
+        if item == content.ITEM_FOLK.to_u64() { continue }
+        if ways == 1 { lines += 1 } else { named += 1 }
+    }
+    assert count(text, " = ") == lines
+    let before = text.split("Made before this list began")
+    assert before.len() == 2
+    assert count(before[1], "|") == named
+    let _ = dbg("old island: $lines mixes, $named made before")
+    // Nobody knows how the first people came, so nothing is claimed about them.
+    assert !text.contains("= Folk") && !before[1].contains("|Folk")
+}
+
+test "with everything found and every way used all 301 mixes are there, and every Oddity" {
+    let s = game.SaveData.new(5)
+    for r in content.RECIPES { s = game.apply_clash(s, r.first, r.second).state }
+    for p in content.ODDITY_PAIRS { s = game.apply_clash(s, p.first, p.second).state }
+    let d = desk_with(s)?
+    d.press(BUTTON_MIXES)?
+    let odd: u64 = 0
+    for p in content.ODDITY_PAIRS { if game.resolve_oddity(p.first, p.second).is_some() { odd += 1 } }
+    assert count(d.read(), " = ") == content.RECIPE_COUNT + odd
+    assert !d.read().contains("before this list")
+    assert corner_text(d).contains("My combinations: ${content.RECIPE_COUNT + odd}<")
+    // Every button has its own number, or the keyboard would lose its place.
+    let seen: Vec<str> = []
+    for part in d.mixes().split("id=\"b") { if !part.starts_with("<div") { seen.push(part.split("\"")[0].clone()) } }
+    seen.sort()
+    for i in 1..seen.len() { assert seen[i] != seen[i - 1] }
+}
+
+test "a thing in the list shows what made it and what it helped to make, and back leads to the same place" {
+    let d = desk_with(played([(0, 1), (3, 0), (1, 3), (3, 3)]))?
+    d.press(BUTTON_MIXES)?
+    let steam: u32 = 0
+    let all = d.page.list.mixes()
+    for row in 0..all.len() { if all[row].made == content.ITEM_STEAM.to_u64() { steam = BUTTON_MIX + (row.to_u32() * 4 + 2) * 256 + content.ITEM_STEAM.to_u32() } }
+    d.press(steam)?
+    assert d.focus == "b$BUTTON_MIXES_ALL"
+    assert d.read().contains("|How you made it|Fire + Water = Steam")
+    assert count(d.read(), " = ") == 1
+    // Water made Mud and Steam.
+    d.press(BUTTON_MIXES_ALL)?
+    assert d.focus == "b$steam"
+    d.page.mixes.about = content.ITEM_WATER
+    d.page.mixes.stale = true
+    d.frame([])?
+    assert d.read().contains("|What you made with it|")
+    assert count(d.read(), " = ") == 2
+}
+
+test "pairs that made nothing have their own quiet tab, and a pair with something unfound in it is in neither" {
+    let s = played([(0, 0), (0, 1)])
+    let _ = s.tried.mark(content.ITEM_LAKE, content.ITEM_MUD)
+    let _ = s.tried.mark(content.ITEM_AIR, content.ITEM_AIR)
+    let made_nothing = game.resolve(content.ITEM_LAKE, content.ITEM_MUD).is_none() && game.resolve_oddity(content.ITEM_LAKE, content.ITEM_MUD).is_none()
+    assert made_nothing
+    let d = desk_with(s)?
+    d.press(BUTTON_MIXES)?
+    // Air and Air make Wind today. An older game may have said nothing, so it stays untold.
+    assert !d.mixes().contains("Wind")
+    d.press(BUTTON_MIXES_NOTHING)?
+    assert d.read().contains("Lake  with Mud") && d.read().contains("Mud  with Lake")
+    assert !d.mixes().contains("Wind") && !d.read().contains("Air  with")
+}
+
+test "Escape closes the list first and the settings after it, and the keyboard goes back" {
+    let d = desk_with(played([(0, 1)]))?
+    d.press(BUTTON_MIXES)?
+    d.page.touched(wire.Event { kind: wire.IN_KEY, id: wire.KEY_ESCAPE }, mut d.asked)
+    d.frame([])?
+    assert d.mixes() == "" && d.focus == "b$BUTTON_MIXES"
+    assert corner_text(d).contains("My combinations: 1<")
+    d.page.touched(wire.Event { kind: wire.IN_KEY, id: wire.KEY_ESCAPE }, mut d.asked)
+    d.frame([])?
+    assert !corner_text(d).contains("My combinations")
+    assert d.asked.is_empty()
+}
+
+test "a new island empties the list, and the question before it says so" {
+    let d = desk_with(played([(0, 1), (3, 0)]))?
+    d.press(BUTTON_NEW)?
+    assert corner_text(d).contains("and your combinations")
+    d.state = game.SaveData.new(6)
+    d.page.know(d.state)
+    d.frame([])?
+    assert corner_text(d).contains("My combinations<")
+}
+
+test "on somebody else's island there is no list, and an open one closes" {
+    let d = desk_with(played([(0, 1), (3, 0)]))?
+    d.press(BUTTON_MIXES)?
+    d.page.visiting(Visit { on: true })
+    d.frame([])?
+    assert d.mixes() == ""
+    assert !corner_text(d).contains("My combinations")
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_MIXES }, mut d.asked)
+    d.frame([])?
+    assert d.mixes() == ""
+    d.page.visiting(Visit {})
+    d.frame([])?
+    assert corner_text(d).contains("My combinations: 2<")
+}
+
+test "pictures are made only while the settings are open, and written once" {
+    let d = desk_with(played([(0, 1)]))?
+    let made: u32 = 0
+    let flat = wire.Vertex { x: 0.0, y: 0.0, z: 0.0, nx: 0.0, ny: 0.0, nz: 1.0, r: 255, g: 0, b: 0 }
+    let model: [wire.Vertex; 3] = [flat, wire.Vertex { x: 1.0, ..flat }, wire.Vertex { y: 1.0, ..flat }]
+    while d.page.picture_due() is .Some(which) {
+        d.page.draw_picture(which, model)
+        made += 1
+    }
+    assert made == 5
+    d.frame([])?
+    assert d.regions[wire.REGION_PICTURES.to_u64()] == ""
+    d.press(BUTTON_MIXES)?
+    let style = d.regions[wire.REGION_PICTURES.to_u64()].clone()
+    assert count(style, "background-image") == 5
+    assert style.contains("<path color='%23e11' d='M") || style.contains("<path color='%23f00' d='M") || style.contains("d='M")
+    d.press(BUTTON_MIXES_CLOSE)?
+    d.press(BUTTON_GEAR)?
+    d.state.found.insert(content.ITEM_LAKE)
+    d.page.know(d.state)
+    assert d.page.picture_due().is_none()
+}

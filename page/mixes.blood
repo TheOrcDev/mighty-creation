@@ -1,0 +1,290 @@
+/// "My combinations", opened from the settings: every pair the player clashed that made something,
+/// and in a second tab the pairs that made nothing. What is not found yet is never shown, hinted at
+/// or counted.
+///
+/// Islands from before 2026-12-23 kept only the pairs that made nothing or an Oddity. A find from
+/// then with one recipe must have been made that way, so it is shown; the others are named without one.
+namespace page
+
+pub const BUTTON_MIXES: u32 = 344
+const BUTTON_MIXES_CLOSE: u32 = 345
+const BUTTON_MIXES_MADE: u32 = 346
+const BUTTON_MIXES_NOTHING: u32 = 347
+const BUTTON_MIXES_ALL: u32 = 348
+/// A thing in the list: this, 1024 times its row, 256 times its place in the row, and the item.
+const BUTTON_MIX: u32 = 0x1000000
+/// Rows for things named by themselves: under "Pick one thing", and with no known way.
+const ROW_PICK: u32 = 4095
+const ROW_BEFORE: u32 = 4094
+
+/// Pictures of Oddities have this and the Oddity's number, those of items the item's.
+pub const PICTURE_ODDITY: u64 = 256
+
+/// One line of the list. `made` is numbered like the pictures.
+@derive(Copy, Eq)
+struct Mix {
+    a: u8
+    b: u8
+    made: u64
+}
+
+struct Mixes {
+    open: bool = false
+    /// The second tab.
+    nothing: bool = false
+    /// Only what has to do with this item, and the button that asked for it.
+    about: u8 = stage.NO_ITEM
+    asked_from: u32 = 0
+    stale: bool = false
+    /// The pictures made so far; "" where there is none. They are written once all are there.
+    pictures: Vec<str>
+    pictures_new: bool = false
+}
+
+// ---- What was made ---------------------------------------------------------------------------
+
+fn List.has_both(l: List, a: u8, b: u8) -> bool { l.found.has(a) && l.found.has(b) }
+
+/// Whether the player made something this way, as far as anybody can know. `ways` is how many there are.
+fn List.did(l: List, a: u8, b: u8, ways: u32) -> bool { l.has_both(a, b) && (ways == 1 || l.tried.has(a, b)) }
+
+/// How many ways there are to an item. The elements were always there, and the first people may have
+/// come on their raft, so for those the only way is no proof: they count as many.
+fn ways_to(item: u8) -> u32 {
+    if content.is_element(item) || item == content.ITEM_FOLK { return 99 }
+    let n: u32 = 0
+    for r in content.RECIPES { if r.result == item { n += 1 } }
+    n
+}
+
+/// Every mix the player made: by family, and the Oddities last, newest first.
+fn List.mixes(l: List) -> Vec<Mix> {
+    let all: Vec<Mix> = []
+    for family in FAMILIES {
+        for item in 0..content.ITEM_COUNT {
+            let made = item.to_u8()
+            if !l.found.has(made) || content.ITEMS[item].family != family { continue }
+            let ways = ways_to(made)
+            for r in content.RECIPES { if r.result == made && l.did(r.first, r.second, ways) { all.push(Mix { a: r.first, b: r.second, made: item }) } }
+        }
+    }
+    for back in 1..=l.oddities.len() {
+        let id = l.oddities[l.oddities.len() - back]
+        for p in content.ODDITY_PAIRS {
+            if p.oddity == id && l.did(p.first, p.second, 0) && game.resolve(p.first, p.second).is_none() { all.push(Mix { a: p.first, b: p.second, made: PICTURE_ODDITY + id.to_u64() }) }
+        }
+    }
+    all
+}
+
+/// Found, but nobody wrote down how.
+fn List.made_before(l: List, all: [Mix], item: u8) -> bool {
+    if content.is_element(item) || item == content.ITEM_FOLK { return false }
+    for m in all { if m.made == item.to_u64() { return false } }
+    true
+}
+
+// ---- Pictures --------------------------------------------------------------------------------
+
+/// The next picture the list needs, or `.None`. `app` builds the model and answers with `draw_picture`.
+/// While only the settings are open they are made ahead, a few in each frame.
+pub fn Page.picture_due(p: Page) -> Option<u64> {
+    if !p.corner.open || p.visit.on { return .None }
+    for i in 0..content.ITEM_COUNT { if p.list.found.has(i.to_u8()) && !p.has_picture(i) { return .Some(i) } }
+    for id in p.list.oddities { if !p.has_picture(PICTURE_ODDITY + id.to_u64()) { return .Some(PICTURE_ODDITY + id.to_u64()) } }
+    .None
+}
+
+/// Whether the list is open, so its pictures are wanted soon.
+pub fn Page.is_showing_mixes(p: Page) -> bool { p.mixes.open }
+
+fn Page.has_picture(p: Page, which: u64) -> bool { which < p.mixes.pictures.len() && p.mixes.pictures[which] != "" }
+
+pub fn Page.draw_picture(mut p: Page, which: u64, corners: [wire.Vertex]) {
+    while p.mixes.pictures.len() <= which { p.mixes.pictures.push("") }
+    p.mixes.pictures[which] = picture(corners)
+    p.mixes.pictures_new = true
+}
+
+// ---- Buttons ---------------------------------------------------------------------------------
+
+fn Page.open_mixes(mut p: Page, open: bool) {
+    if p.mixes.open == open { return }
+    p.mixes.open = open
+    p.mixes.nothing = false
+    p.mixes.about = stage.NO_ITEM
+    p.mixes.stale = true
+    p.focus = if open { BUTTON_MIXES_CLOSE } else { BUTTON_MIXES }
+}
+
+/// True when the button was one of these.
+fn Page.mixes_pressed(mut p: Page, id: u32) -> bool {
+    if id == BUTTON_MIXES {
+        if p.corner.open && !p.visit.on { p.open_mixes(true) }
+        return true
+    }
+    if id > BUTTON_MIXES && id <= BUTTON_MIXES_ALL || id >= BUTTON_MIX {
+        if !p.mixes.open { return true }
+        p.mixes.stale = true
+        if id == BUTTON_MIXES_CLOSE {
+            p.open_mixes(false)
+        } else if id == BUTTON_MIXES_ALL {
+            // Back to where the player was in the long list. What can be picked is folded away again.
+            p.mixes.about = stage.NO_ITEM
+            p.focus = p.mixes.asked_from
+        } else if id >= BUTTON_MIX {
+            let item = (id & 255).to_u8()
+            if !p.list.found.has(item) { return true }
+            if p.mixes.about == stage.NO_ITEM { p.mixes.asked_from = if id >= BUTTON_MIX + ROW_PICK * 1024 { BUTTON_MIXES_MADE } else { id } }
+            p.mixes.about = item
+            p.focus = BUTTON_MIXES_ALL
+        } else {
+            p.mixes.nothing = id == BUTTON_MIXES_NOTHING
+        }
+        return true
+    }
+    false
+}
+
+// ---- Writing it ------------------------------------------------------------------------------
+
+fn Page.write_mixes(mut p: Page, mut out: wire.Out) {
+    if p.mixes.pictures_new && p.mixes.open && p.picture_due().is_none() {
+        p.mixes.pictures_new = false
+        p.html = "<style>"
+        for i in 0..p.mixes.pictures.len() {
+            if p.mixes.pictures[i] == "" { continue }
+            add(mut p.html, "i.p$i{background-image:")
+            add(mut p.html, p.mixes.pictures[i])
+            add(mut p.html, "}")
+        }
+        add(mut p.html, "</style>")
+        out.text(wire.OUT_REGION, [wire.REGION_PICTURES], p.html)
+    }
+    if !p.mixes.stale { return }
+    p.mixes.stale = false
+    p.html = ""
+    if p.mixes.open { p.mixes.write(p.list, mut p.html) }
+    out.text(wire.OUT_REGION, [wire.REGION_MIXES], p.html)
+}
+
+fn Mixes.write(m: Mixes, l: List, mut html: str) {
+    let all = l.mixes()
+    add(mut html, "<div class=\"mixes\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"mixes\"><div class=\"sheet\"><div class=\"top\"><h2 id=\"mixes\">My combinations</h2>")
+    button(mut html, BUTTON_MIXES_CLOSE, "quiet", .Plain, "Close")
+    add(mut html, "</div><div class=\"tabs\">")
+    button(mut html, BUTTON_MIXES_MADE, "", if m.nothing { .Plain } else { .Chosen }, "Made something")
+    button(mut html, BUTTON_MIXES_NOTHING, "", if m.nothing { .Chosen } else { .Plain }, "Made nothing")
+    add(mut html, "</div>")
+    if m.about != stage.NO_ITEM {
+        add(mut html, "<div class=\"about\">")
+        shown(mut html, m.about.to_u64())
+        button(mut html, BUTTON_MIXES_ALL, "", .Plain, "Show everything")
+        add(mut html, "</div>")
+    } else if l.found.discovery_count() > 0 {
+        add(mut html, "<details><summary>Pick one thing</summary><ul class=\"picks\">")
+        for item in game.all_items_ordered(l.found) { pick(mut html, ROW_PICK, item) }
+        add(mut html, "</ul></details>")
+    }
+    if m.nothing { l.write_nothing(m.about, mut html) } else { l.write_mixes(all, m.about, mut html) }
+    add(mut html, "</div></div>")
+}
+
+fn List.write_mixes(l: List, all: [Mix], about: u8, mut html: str) {
+    let is_all = about == stage.NO_ITEM
+    // Once for everything, or what made the item and then what it helped to make.
+    let heading: str = ""
+    let parts: u32 = if is_all { 1 } else { 2 }
+    for uses in 0..parts {
+        for row in 0..all.len() {
+            let m = all[row]
+            let makes = m.made == about.to_u64()
+            if !is_all && (if uses == 0 { !makes } else { makes || m.a != about && m.b != about }) { continue }
+            let now = if !is_all {
+                if uses == 0 { "How you made it" } else { "What you made with it" }
+            } else if m.made >= PICTURE_ODDITY {
+                "Oddities"
+            } else {
+                content.family_name(content.family(m.made.to_u8()))
+            }
+            if now != heading {
+                if heading != "" { add(mut html, "</ul>") }
+                title(mut html, now)
+                heading = now.clone()
+            }
+            add(mut html, "<li>")
+            thing(mut html, row.to_u32() * 4, m.a)
+            add(mut html, "<b>+</b>")
+            thing(mut html, row.to_u32() * 4 + 1, m.b)
+            add(mut html, "<b>=</b>")
+            if m.made < PICTURE_ODDITY { thing(mut html, row.to_u32() * 4 + 2, m.made.to_u8()) } else { shown(mut html, m.made) }
+            add(mut html, "</li>")
+        }
+    }
+    if heading != "" { add(mut html, "</ul>") }
+    let is_any = heading != ""
+    let is_begun = false
+    for item in game.all_items_ordered(l.found) {
+        if !is_all && item != about || !l.made_before(all, item) { continue }
+        if !is_begun {
+            title(mut html, "Made before this list began")
+            is_begun = true
+        }
+        pick(mut html, ROW_BEFORE, item)
+    }
+    if is_begun { add(mut html, "</ul>") }
+    if !is_any && !is_begun { add(mut html, if is_all { "<p>Nothing yet. Smash two things together, and what they make is kept here.</p>" } else { "<p>Nothing made with it yet.</p>" }) }
+}
+
+/// Every thing with all it was tried with in vain, so one look tells what not to do again.
+fn List.write_nothing(l: List, about: u8, mut html: str) {
+    let items = game.all_items_ordered(l.found)
+    add(mut html, "<ul class=\"nothing\">")
+    let is_any = false
+    for a in items {
+        if about != stage.NO_ITEM && a != about { continue }
+        let is_first = true
+        for b in items {
+            if !l.tried.is_known_dud(a, b) { continue }
+            add(mut html, if is_first { "<li><b>" } else { ", " })
+            if is_first {
+                words(mut html, name_of(a))
+                add(mut html, "</b> with ")
+            }
+            words(mut html, if a == b { "another" } else { name_of(b) })
+            is_first = false
+        }
+        if !is_first {
+            add(mut html, "</li>")
+            is_any = true
+        }
+    }
+    add(mut html, "</ul>")
+    if !is_any { add(mut html, "<p>No pair you tried made nothing.</p>") }
+}
+
+fn title(mut html: str, text: str) {
+    add(mut html, "<h3>")
+    words(mut html, text)
+    add(mut html, "</h3><ul>")
+}
+
+/// The picture of a thing and its name.
+fn shown(mut html: str, which: u64) {
+    add(mut html, "<span><i class=\"p$which\"></i>")
+    words(mut html, if which >= PICTURE_ODDITY { content.oddity_name((which - PICTURE_ODDITY).to_u16()) } else { name_of(which.to_u8()) })
+    add(mut html, "</span>")
+}
+
+/// The same as a button that shows all there is about it. `place` is its row times 4 and its place there.
+fn thing(mut html: str, place: u32, item: u8) {
+    begin_button(mut html, BUTTON_MIX + place * 256 + item.to_u32(), "", .Plain)
+    shown(mut html, item.to_u64())
+    end_button(mut html)
+}
+
+fn pick(mut html: str, row: u32, item: u8) {
+    add(mut html, "<li>")
+    thing(mut html, row * 4, item)
+    add(mut html, "</li>")
+}
