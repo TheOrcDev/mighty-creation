@@ -22,6 +22,10 @@ const WELCOME_HOP: f32 = 0.36
 const WELCOME_HOP_S: f32 = 0.42
 /// Hop cycle rate in radians per second.
 const WALKER_HOP_RATE: f32 = 11.0
+/// Radians of a stride for each unit walked, so that no foot slides over the ground.
+const STRIDE: f32 = 5.6
+/// How near two people who wait must be to talk with each other, in units.
+const TALKS_WITHIN: f32 = 2.4
 /// Maximum step delta clamped per update, in seconds.
 const MAX_STEP_S: f32 = 0.05
 
@@ -42,6 +46,8 @@ pub struct Walker {
     pub wait: f32
     /// Outfit index 0..4 (maps to FORM_PERSON_0..FORM_PERSON_4).
     pub outfit: u8
+    /// What they do while they wait, as `stage.pose` says.
+    pub act: u8 = 0
     /// True when heading to a civic place, false when heading back home.
     pub going_out: bool
     /// True for half-size children unlocked by Family.
@@ -337,6 +343,8 @@ pub struct Crowd {
     waypoints: Vec<Waypoint>
     rng: u32
     time: f32
+    /// The era everybody is dressed for.
+    pub era: u8 = 1
 }
 
 /// Whether (x, z) is a legal position for a walker: dry land, gentle slope, outside lake,
@@ -579,7 +587,7 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
                 }
                 w.x = adj.0
                 w.z = adj.1
-                w.phase += dt * WALKER_HOP_RATE
+                w.phase += dt * w.speed * STRIDE
                 if w.phase > std.f32.TAU { w.phase -= std.f32.TAU }
             } else {
                 // Blocked by shoreline, lake, or tight pinch: try sliding along perpendiculars, else retarget.
@@ -591,12 +599,12 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
                     w.x = slide1_x
                     w.z = slide1_z
                     w.facing = std.f32.atan2(-nz, nx)
-                    w.phase += dt * WALKER_HOP_RATE
+                    w.phase += dt * w.speed * STRIDE
                 } else if is_walkable_fast(grid, obs, slide2_x, slide2_z) {
                     w.x = slide2_x
                     w.z = slide2_z
                     w.facing = std.f32.atan2(nz, -nx)
-                    w.phase += dt * WALKER_HOP_RATE
+                    w.phase += dt * w.speed * STRIDE
                 } else {
                     w.going_out = !w.going_out
                     let goal = pick_goal(c.waypoints, w.home_plate, w.home_x, w.home_z, w.going_out, mut c.rng)
@@ -611,7 +619,9 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
             let goal = pick_goal(c.waypoints, w.home_plate, w.home_x, w.home_z, w.going_out, mut c.rng)
             w.tx = goal.0
             w.tz = goal.1
-            w.wait = 0.4 + next_f32(mut c.rng) * 1.4
+            c.walkers[i] = w
+            c.settle_down(i)
+            continue
         }
         c.walkers[i] = w
     }
@@ -625,6 +635,50 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
 
 /// Appends every moving walker, offshore boat, and drifting cloud into `things`.
 /// Allocates zero heap memory when `things` has sufficient capacity.
+/// Somebody has come to where they wanted to be: they stay a while, talk to whoever is there, sit
+/// down in the grass, or do a bit of work.
+fn Crowd.settle_down(mut c: Crowd, i: u64) {
+    let w = c.walkers[i]
+    let luck = next_f32(mut c.rng)
+    if luck < 0.34 {
+        w.act = 0u8
+        w.wait = 0.4 + next_f32(mut c.rng) * 1.4
+        c.walkers[i] = w
+        return
+    }
+    // Is somebody standing here already?
+    for k in 0..c.walkers.len() {
+        let o = c.walkers[k]
+        if k == i || o.wait < 1.0 || o.child != w.child { continue }
+        let dx = o.x - w.x
+        let dz = o.z - w.z
+        if dx * dx + dz * dz > TALKS_WITHIN * TALKS_WITHIN { continue }
+        w.facing = std.f32.atan2(dx, dz)
+        o.facing = std.f32.atan2(-dx, -dz)
+        let long = 4.0 + next_f32(mut c.rng) * 5.0
+        w.wait = long
+        o.wait = std.f32.max(o.wait, long)
+        w.act = stage.pose(stage.CHAT, stage.STAND)
+        if (o.act >> 4u8) != stage.SIT { o.act = stage.pose(stage.CHAT, stage.STAND) }
+        c.walkers[k] = o
+        c.walkers[i] = w
+        return
+    }
+    w.act = if luck < 0.52 {
+        stage.pose(stage.HANG, stage.SIT)
+    } else if luck < 0.66 && !w.child {
+        stage.pose(stage.WORK, stage.STAND)
+    } else if luck < 0.74 {
+        stage.pose(stage.WAVE, stage.STAND)
+    } else if w.child && luck < 0.92 {
+        stage.pose(stage.CHEER, stage.DANCE)
+    } else {
+        0u8
+    }
+    w.wait = 3.0 + next_f32(mut c.rng) * 5.0
+    c.walkers[i] = w
+}
+
 pub fn Crowd.push_things(c: Crowd, grid: HeightGrid, mut things: Vec<stage.Thing>) {
     c.push_things_limited(grid, c.walkers.len(), 0.0, 0.0, mut things)
 }
@@ -639,6 +693,7 @@ pub fn Crowd.push_things_limited(c: Crowd, grid: HeightGrid, max_walkers: u64, h
         let w = c.walkers[idx]
         let hop: f32 = 0.0
         let tilt: f32 = 0.0
+        let act = w.act
         if w.welcome_hops != 0u8 && w.welcome_time > 0.0 {
             let hops_f = (w.welcome_hops & 0x0Fu8).to_f32()
             let total = hops_f * WELCOME_HOP_S
@@ -646,16 +701,19 @@ pub fn Crowd.push_things_limited(c: Crowd, grid: HeightGrid, max_walkers: u64, h
             let cycle = (elapsed / WELCOME_HOP_S) * std.f32.PI
             hop = std.f32.abs(std.f32.sin(cycle)) * WELCOME_HOP
             if (w.welcome_hops & 0x80u8) != 0u8 {
-                tilt = std.f32.sin(cycle * 2.0) * 0.24
+                tilt = std.f32.sin(cycle * 2.0) * 0.12
+                act = stage.pose(stage.WAVE, stage.STAND)
+            } else {
+                act = stage.pose(stage.CHEER, stage.STAND)
             }
         } else if w.wait <= 0.0 {
-            hop = std.f32.abs(std.f32.sin(w.phase)) * WALKER_HOP * (1.0 - hush)
+            act = stage.pose(if hush > 0.5 { stage.POINT } else { stage.HANG }, stage.WALK)
         }
         if joy > 0.0 {
             hop += std.f32.abs(std.f32.sin(c.time * 8.5 + idx.to_f32() * 1.7)) * JOY_HOP * joy
+            if joy > 0.3 { act = stage.pose(stage.CHEER, stage.STAND) }
         }
         let y = grid.height(w.x, w.z) + hop
-        let scale: f32 = if w.child { 0.62 } else { 1.0 }
         let turn = if hush > 0.0 {
             math.Quat.from_rotation_y(w.facing).mul(math.Quat.from_rotation_x(-0.5 * hush))
         } else if tilt != 0.0 {
@@ -663,14 +721,7 @@ pub fn Crowd.push_things_limited(c: Crowd, grid: HeightGrid, max_walkers: u64, h
         } else {
             math.Quat.from_rotation_y(w.facing)
         }
-        things.push(stage.Thing {
-            form: FORM_PERSON_0 + w.outfit.to_u16()
-            place: math.Vec3 { x: w.x, y, z: w.z }
-            turn
-            wide: scale
-            tall: scale
-            shadow: false
-        })
+        things.push(person(idx.to_u32(), c.era, w.child, math.Vec3 { x: w.x, y, z: w.z }, turn, act, w.phase))
     }
     for b in c.boats {
         let bob = std.f32.sin(c.time * 1.8 + b.phase) * 0.08
