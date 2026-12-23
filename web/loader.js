@@ -518,7 +518,8 @@ function loop(now) {
 
 (async () => {
   try {
-    const answer = await fetch(document.querySelector('script[data-game]').dataset.game);
+    // Only asked for in this way do Safari, Firefox and Chrome all use the copy the page preloads.
+    const answer = await fetch(document.querySelector('script[data-game]').dataset.game, { mode: 'no-cors', credentials: 'include' });
     if (!answer.ok) throw Error('download ' + answer.status);
     program = await WebAssembly.compile(await answer.arrayBuffer());
     graphics();
