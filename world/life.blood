@@ -214,6 +214,8 @@ pub struct LifeWorld {
     feet: [f32; 17]
     /// Bitmask of currently spawned creature species (bits 0..16).
     active_species: u32
+    /// Bitmask of risen open-country plates (19..27) reflected in the current creature roster.
+    active_country_plates: u32
     /// Bitmask of risen plates seen so far.
     known_plates: u32
     /// Countdown per plate while rising (0.0 = settled and safe for ground creatures).
@@ -293,6 +295,7 @@ pub fn LifeWorld.new(seed: u32, cap: u32) -> LifeWorld {
         seed
         feet: measure_species_feet()
         active_species: 0u32
+        active_country_plates: 0u32
         known_plates: 0u32
         plate_wait: [0.0; 32]
         peace: false
@@ -632,18 +635,17 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
                 }
             }
             .Fish => {
+                let water_y = c.y
                 if c.state == 2u8 {
                     // Glittering parabolic silver leap out of the water!
                     let u = std.f32.clamp(c.timer / 1.15, 0.0, 1.0)
                     let arc = 4.0 * u * (1.0 - u)
-                    let water_y = if c.tag == 1u8 { LAKE_LEVEL } else { SEA_LEVEL }
                     y = water_y - 0.14 + arc * 1.85
                     pitch = (1.0 - 2.0 * u) * 0.88
                     tall = base_scale * (1.0 + arc * 0.14)
                     glow = (arc * 80.0).to_u8()
                 } else {
                     // Swimming just under/at surface with tail wiggle roll.
-                    let water_y = if c.tag == 1u8 { LAKE_LEVEL } else { SEA_LEVEL }
                     y = water_y - 0.14 + std.f32.sin(c.phase * 2.5) * 0.05
                     roll = std.f32.sin(c.phase * 7.5) * 0.18
                 }
@@ -902,7 +904,7 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
                 }
             }
             .Duck => {
-                let water_y = if c.tag == 1u8 { LAKE_LEVEL } else { SEA_LEVEL }
+                let water_y = c.y
                 let bob = std.f32.sin(c.phase * 3.0) * 0.035
                 if c.state == 1u8 {
                     // Cute nose-down dabbling dip (tail tipped up in the pond!).
@@ -997,10 +999,12 @@ priv fn LifeWorld.rebuild_from_plan(mut lw: LifeWorld, plan: game.Plan, t: Terra
     }
     lw.update_landmarks(plan, t)
 
-    // Determine desired species bitmask from plan.lives + Peace doves.
+    // Determine desired species bitmask from plan.lives + Peace doves + open-country wild life.
     let want_mask = species_mask_for_plan(plan)
-    if want_mask == lw.active_species && lw.creatures.len() > 0 { return }
+    let country_bits = plan.plates & 0x0FF8_0000u32
+    if want_mask == lw.active_species && country_bits == lw.active_country_plates && lw.creatures.len() > 0 { return }
     lw.active_species = want_mask
+    lw.active_country_plates = country_bits
 
     // Deterministic rebuild from seed so discovery order never changes who lives where.
     lw.creatures.clear()
@@ -1157,15 +1161,15 @@ fn plate_active(plates: u32, plate: u8) -> bool {
     plate < PLATE_COUNT.to_u8() && ((plates >> plate.to_u32()) & 1u32) != 0u32
 }
 
-priv fn habitat_plate(sp: Species, plates: u32, peace: bool) -> u8 {
+priv fn habitat_plate(sp: Species, slot: u64, plates: u32, peace: bool) -> u8 {
     let want: u8 = match sp {
-        .Turtle => if plate_active(plates, content.PLATE_LONG_BEACH) { content.PLATE_LONG_BEACH } else { content.PLATE_HOME }
+        .Turtle => if slot % 2 == 1 && plate_active(plates, content.PLATE_SANDY_BAY) { content.PLATE_SANDY_BAY } else if plate_active(plates, content.PLATE_LONG_BEACH) { content.PLATE_LONG_BEACH } else { content.PLATE_HOME }
         .Frog => if plate_active(plates, content.PLATE_GROVE) { content.PLATE_GROVE } else { content.PLATE_HOME }
-        .Deer => if plate_active(plates, content.PLATE_DEEPWOOD) { content.PLATE_DEEPWOOD } else if plate_active(plates, content.PLATE_GROVE) { content.PLATE_GROVE } else { content.PLATE_HOME }
+        .Deer => if slot % 2 == 1 && plate_active(plates, content.PLATE_OLD_FOREST) { content.PLATE_OLD_FOREST } else if plate_active(plates, content.PLATE_DEEPWOOD) { content.PLATE_DEEPWOOD } else if plate_active(plates, content.PLATE_GROVE) { content.PLATE_GROVE } else { content.PLATE_HOME }
         .Bee => if plate_active(plates, content.PLATE_VILLAGE_GREEN) { content.PLATE_VILLAGE_GREEN } else { content.PLATE_HOME }
         .Dragon => if plate_active(plates, content.PLATE_CRAG) { content.PLATE_CRAG } else { content.PLATE_HOME }
         .Wolf => if peace && plate_active(plates, content.PLATE_MEADOW) { content.PLATE_MEADOW } else if plate_active(plates, content.PLATE_DEEPWOOD) { content.PLATE_DEEPWOOD } else if plate_active(plates, content.PLATE_GROVE) { content.PLATE_GROVE } else { content.PLATE_HOME }
-        .Sheep | .Horse => if plate_active(plates, content.PLATE_MEADOW) { content.PLATE_MEADOW } else { content.PLATE_HOME }
+        .Sheep | .Horse => if slot % 2 == 1 && plate_active(plates, content.PLATE_HIGH_MEADOW) { content.PLATE_HIGH_MEADOW } else if plate_active(plates, content.PLATE_MEADOW) { content.PLATE_MEADOW } else { content.PLATE_HOME }
         .Dog | .Cat => if plate_active(plates, content.PLATE_VILLAGE_GREEN) { content.PLATE_VILLAGE_GREEN } else { content.PLATE_HOME }
         .Robot => if plate_active(plates, content.PLATE_WORKS_SLOPE) { content.PLATE_WORKS_SLOPE } else { content.PLATE_HOME }
         _ => NO_PLATE
@@ -1186,7 +1190,7 @@ priv fn spawn_creature(
     bird_perch: math.Vec3,
     mut rng: u32,
 ) -> Creature {
-    let plate = habitat_plate(sp, plates, peace)
+    let plate = habitat_plate(sp, slot, plates, peace)
     let phase = next_life_f32(mut rng) * std.f32.TAU
     let frac = (slot.to_f32() + 0.5) / std.f32.max(1.0, total.to_f32())
 
@@ -1208,23 +1212,40 @@ priv fn spawn_creature(
             }
         }
         .Fish => {
-            // Put 2 fish inside the Home lake if Lake exists; the rest cruise sea shallows.
-            let in_lake = has_lake && slot < 2
-            let pos = if in_lake {
-                let a = frac * std.f32.TAU
-                (LAKE_CENTER_X + std.f32.cos(a) * 1.2, LAKE_CENTER_Z + std.f32.sin(a) * 1.0)
-            } else {
-                find_water_spot(t, 2.2, 6.2, slot, total, mut rng)
-            }
+            // Distribute pond fish across active terrain ponds (Home Lake, Quiet Lake, High Meadow
+            // tarn) and keep the remaining fish cruising and leaping in coastal sea shallows.
+            let ponds = t.ponds()
+            let half_fish: u64 = if total / 2 > 1 { total / 2 } else { 1 }
+            let want_pond: u64 = ponds.len() + 1
+            let pond_slots: u64 = if ponds.len() == 0 { 0 } else if want_pond < half_fish { want_pond } else { half_fish }
+            let in_pond = slot < pond_slots
             let ang = next_life_f32(mut rng) * std.f32.TAU
+            if in_pond {
+                let p = ponds[slot % ponds.len()]
+                let a = frac * std.f32.TAU
+                let rad = std.f32.min(std.f32.max(0.35, p.radius - 0.9), 1.1)
+                let fx = p.x + std.f32.cos(a) * rad
+                let fz = p.z + std.f32.sin(a) * rad
+                return Creature {
+                    species: .Fish, state: 0u8, plate: p.plate, tag: 1u8
+                    x: fx, y: p.y, z: fz
+                    tx: fx, tz: fz
+                    home_x: p.x, home_z: p.z
+                    facing: ang, phase
+                    timer: 2.5 + slot.to_f32() * 1.4 + next_life_f32(mut rng) * 3.0
+                    extra: 1.15
+                    react: 0.0
+                }
+            }
+            let pos = find_water_spot(t, 2.2, 6.2, slot, total, mut rng)
             Creature {
-                species: .Fish, state: 0u8, plate: NO_PLATE, tag: if in_lake { 1u8 } else { 0u8 }
-                x: pos.0, y: if in_lake { LAKE_LEVEL - 0.16 } else { SEA_LEVEL - 0.16 }, z: pos.1
+                species: .Fish, state: 0u8, plate: NO_PLATE, tag: 0u8
+                x: pos.0, y: SEA_LEVEL, z: pos.1
                 tx: pos.0, tz: pos.1
                 home_x: pos.0, home_z: pos.1
                 facing: ang, phase
                 timer: 2.5 + slot.to_f32() * 1.4 + next_life_f32(mut rng) * 3.0
-                extra: if in_lake { 1.15 } else { 1.6 + next_life_f32(mut rng) * 0.9 }
+                extra: 1.6 + next_life_f32(mut rng) * 0.9
                 react: 0.0
             }
         }
@@ -1244,8 +1265,12 @@ priv fn spawn_creature(
             }
         }
         .Whale => {
-            // Deep sea beyond the front reef (south/front of Home & Long Beach).
-            let pos = find_deep_sea_spot(t, -6.0, 29.0, 6.0, mut rng)
+            // Deep sea beyond the front beaches (further south once Sandy Bay / Fisher Shore rise).
+            let has_front_beaches = plate_active(plates, content.PLATE_SANDY_BAY)
+                || plate_active(plates, content.PLATE_FISHER_SHORE)
+            let want_x: f32 = if has_front_beaches { -2.0 } else { -6.0 }
+            let want_z: f32 = if has_front_beaches { 54.0 } else { 29.0 }
+            let pos = find_deep_sea_spot(t, want_x, want_z, 6.0, mut rng)
             Creature {
                 species: .Whale, state: 0u8, plate: NO_PLATE, tag: 0u8
                 x: pos.0, y: SEA_LEVEL - 0.35, z: pos.1
@@ -1851,10 +1876,10 @@ priv fn step_dove(mut c: Creature, time: f32, dt: f32) {
 
 /// Returns whether (x, z) is dry, gentle-sloped, clear of volcano crater, and free of buildings.
 pub fn is_creature_ground(t: Terrain, grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32) -> bool {
+    if !t.is_dry_land(x, z) || t.ground_at(x, z) == .Pond { return false }
     if grid.heights.len() > 0 {
         if !grid.walkable_ground(x, z) { return false }
     } else {
-        if !t.is_dry_land(x, z) { return false }
         if !t.bare && t.volcano > 0.5 && t.plates[1] > 0.5 && volcano_distance(x, z) < WALKER_VOLCANO_CLEAR { return false }
         if t.normal(x, z).y < CREATURE_MIN_SLOPE { return false }
     }
@@ -1969,8 +1994,12 @@ priv fn measure_species_feet() -> [f32; 17] {
     let feet: [f32; 17] = [0.5; 17]
     let m = forms.Mesh.new()
     for i in 0..SPECIES_COUNT {
-        let shape = m.build(SPECIES_FORMS[i], .Near)
-        feet[i] = shape.foot
+        let form = SPECIES_FORMS[i]
+        feet[i] = if form.to_u64() < forms.ITEM_FOOT_MILLI.len() {
+            forms.item_foot(form.to_u8())
+        } else {
+            m.build(form, .Near).foot
+        }
     }
     feet
 }
