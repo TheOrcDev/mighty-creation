@@ -1,0 +1,127 @@
+/// Batch 6 ("Hills, fields and holidays", items 222..239) tests for the 12 finds in `HillsHolidays`.
+namespace world
+
+const HILLS_BATCH: [u8; 12] = [
+    content.ITEM_SKIING, content.ITEM_CLIMBING, content.ITEM_TENT, content.ITEM_POPCORN
+    content.ITEM_CIRCUS, content.ITEM_MAZE, content.ITEM_ROSE, content.ITEM_RICE
+    content.ITEM_VINEYARD, content.ITEM_UMBRELLA, content.ITEM_AQUARIUM, content.ITEM_NEW_YEAR
+]
+
+test "hills and holidays borrows only the island's own people and stays inside its peg limit" {
+    let w = town_with([])
+    let old = town_with(HILLS_BATCH)
+    for _ in 0..30 { w.step(0.05); old.step(0.05) }
+    assert people_drawn(w) == people_drawn(old)
+    assert w.hills.desired_pegs() >= 12 && w.hills.desired_pegs() <= 20
+    assert old.hills.desired_pegs() == 0
+
+    let things: Vec<stage.Thing> = []
+    w.hills.push_things(w.height_grid, w.crowd.walkers, 4, 0, mut things)
+    for t in things { assert t.form < forms.FORM_PERSON || t.form >= forms.FORM_PERSON + forms.PERSON_OUTFITS }
+
+    for most in [1u64, 5, 24] {
+        things.clear()
+        w.hills.push_things(w.height_grid, w.crowd.walkers, 4, most, mut things)
+        let n: u64 = 0
+        for t in things {
+            assert std.f32.is_finite(t.place.x) && std.f32.is_finite(t.place.y) && std.f32.is_finite(t.place.z) && t.wide > 0.0
+            if t.form >= forms.FORM_PERSON && t.form < forms.FORM_PERSON + forms.PERSON_OUTFITS { n += 1 }
+        }
+        assert n <= std.num.min(most, w.hills.desired_pegs())
+        if most == 24 { assert n == w.hills.desired_pegs() }
+    }
+}
+
+test "every one of the 12 hills and holidays finds shows itself only once found" {
+    let w = town_with([])
+    let old = town_with(HILLS_BATCH)
+    for _ in 0..30 { w.step(0.05); old.step(0.05) }
+    for item in HILLS_BATCH {
+        if item == content.ITEM_NEW_YEAR { continue }
+        assert seen(w, content.shape(item)) >= 1
+        assert seen(old, content.shape(item)) == 0
+    }
+    assert w.hills.new_year_on() && !old.hills.new_year_on()
+}
+
+test "rice sculpts Quiet lake clear of the lake pond and Tent, and adds a terraced pool" {
+    let w = town_with([])
+    assert w.hills.rice_on()
+    assert w.terrain.nearest_plate(RICE_X, RICE_Z) == content.PLATE_QUIET_LAKE
+    // Clear of Quiet lake pond (-48, -6, r=3.45) and Tent (-52.4, -4.2).
+    assert std.f32.hypot(RICE_X + 48.0, RICE_Z + 6.0) > 6.0
+    assert std.f32.hypot(RICE_X + 52.4, RICE_Z + 4.2) > 8.0
+    let no_rice = town_with([content.ITEM_RICE])
+    assert w.scenery().pools.len() > no_rice.scenery().pools.len()
+}
+
+test "umbrella pops canopies over walkers during rain, and popcorn bursts on tap" {
+    let w = town_with([])
+    assert w.hills.umbrella_on()
+    let dry: Vec<stage.Thing> = []
+    w.hills.step(stage.Sky { hour: 0.42, rain: 0.0, wind: 0.1 }, 0.05)
+    w.hills.push_things(w.height_grid, w.crowd.walkers, 4, 0, mut dry)
+    let wet: Vec<stage.Thing> = []
+    w.hills.step(stage.Sky { hour: 0.42, rain: 0.9, wind: 0.6 }, 0.05)
+    w.hills.push_things(w.height_grid, w.crowd.walkers, 4, 0, mut wet)
+    assert wet.len() >= dry.len() + 6
+
+    let pop = w.hills.at[S_POP]
+    assert w.tap_spot(math.Vec3 { x: pop.x, y: pop.y, z: pop.z })
+    assert w.hills.pop_burst > 0.0
+}
+
+test "new year triggers dusk and fireworks on reveal and celebrates every 12th midnight" {
+    let found_base = game.Found.initial().with(content.ITEM_MUD).with(content.ITEM_SUN)
+    let lw = LawsWorld.new(77)
+    let p0 = game.plan(found_base, content.ERA_BEFORE_PEOPLE, 77)
+    let t = Terrain.from_plan(p0)
+    lw.apply(p0, t)
+    lw.reveal(game.plan(found_base.with(content.ITEM_NEW_YEAR), content.ERA_BEFORE_PEOPLE, 77), t, content.ITEM_NEW_YEAR)
+    assert lw.stars_dusk_timer > 0.0 && lw.fireworks_timer > 0.0
+
+    let w = town_with([])
+    w.hills.new_year_timer = 0.0
+    for _ in 0..NEW_YEAR_NIGHTS {
+        w.hills.step(stage.Sky { hour: 0.96 }, 0.05)
+        w.hills.step(stage.Sky { hour: 0.04 }, 0.05)
+    }
+    assert w.hills.new_year_timer > 0.0
+}
+
+test "an opened save with New Year at noon has no fireworks" {
+    let w = World.living(77, PHONE_PEOPLE_CAP)
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, 77)
+    w.apply(plan)
+    w.laws.current.hour = 0.5
+    for _ in 0..60 { w.step(0.05) }
+    assert w.hills.new_year_on()
+    assert w.hills.new_year_timer == 0.0
+    assert w.laws.fireworks_timer == 0.0
+}
+
+test "moved Shipyard, Sushi and Popcorn keep dry ground on their own plate clear of streets and walkers" {
+    let w = town_with([])
+    let moved: [u64; 3] = [93, 96, 102]
+    for idx in moved {
+        let s = content.SITE_SPOTS[idx]
+        let x = s.x_centi.to_f32() / 100.0
+        let z = s.z_centi.to_f32() / 100.0
+        assert w.terrain.nearest_plate(x, z) == s.plate
+        let solo = Terrain.from_plan(game.plan(game.Found.initial().with(s.item), content.ERA_BEFORE_PEOPLE, 77))
+        assert solo.is_dry_land(x, z)
+    }
+    for _ in 0..300 {
+        for idx in moved {
+            let s = content.SITE_SPOTS[idx]
+            let x = s.x_centi.to_f32() / 100.0
+            let z = s.z_centi.to_f32() / 100.0
+            assert w.terrain.height(x, z) > 0.2
+            assert is_beside_streets(w.traffic.open, x, z, s.footprint())
+            for p in w.crowd.walkers {
+                assert p.indoors || std.f32.hypot(p.x - x, p.z - z) > 0.45
+            }
+        }
+        w.step(0.05)
+    }
+}
