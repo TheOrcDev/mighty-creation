@@ -1,0 +1,317 @@
+/// Ground classification, ponds, scenic viewpoints, and pastime ground props for the island and
+/// the expanded outer lands (`SANDY_BAY`, `FISHER_SHORE`, `QUIET_LAKE`, `OLD_FOREST`, `HIGH_MEADOW`,
+/// `EAST_FIELDS`, `GREEN_SHORE`, `SOUTH_SANDS`, `CAPE`).
+///
+/// Gives `world/plants.blood` and other packages a clean `Terrain.ground_at(x, z)` and
+/// `Terrain.ponds()` contract without colliding with ongoing edits to `world/terrain.blood`, and
+/// places coastal lifeguard chairs, beach nets, camp tents, scenic overlook benches, forest paths,
+/// and pond reeds once their plates and discoveries exist.
+namespace world
+
+/// What kind of ground lies at a world point `(x, z)`.
+@derive(Copy, Eq)
+pub enum GroundKind {
+    Water
+    WetSand
+    Beach
+    Dune
+    Meadow
+    Forest
+    Heath
+    Pond
+    Path
+    Rock
+    Paved
+}
+
+/// An inland pond or tarn whose water basin exists on a risen plate.
+@derive(Copy)
+pub struct Pond {
+    pub plate: u8
+    pub x: f32
+    pub z: f32
+    pub radius: f32
+    pub y: f32
+}
+
+const WET_SAND_TOP_Y: f32 = 0.56
+const DRY_BEACH_TOP_Y: f32 = 0.90
+
+/// Lists every active inland pond on risen plates (Home's lake plus expanded-island ponds once
+/// plates 21 `QUIET_LAKE` and 23 `HIGH_MEADOW` exist and are risen).
+pub fn Terrain.ponds(t: Terrain) -> Vec<Pond> {
+    let out: Vec<Pond> = []
+    if t.bare { return out }
+    if t.lake > 0.5 && t.plates[content.PLATE_HOME.to_u64()] > 0.001 {
+        out.push(Pond {
+            plate: content.PLATE_HOME
+            x: LAKE_CENTER_X
+            z: LAKE_CENTER_Z
+            radius: LAKE_RADIUS
+            y: LAKE_LEVEL
+        })
+    }
+    if QUIET_LAKE < PLATE_COUNT && t.plates[QUIET_LAKE] > 0.001 {
+        let qx = plate_cx(QUIET_LAKE)
+        let qz = plate_cz(QUIET_LAKE)
+        out.push(Pond {
+            plate: QUIET_LAKE.to_u8()
+            x: qx
+            z: qz
+            radius: 3.1
+            y: std.f32.max(SEA_LEVEL + 0.45, t.height(qx, qz) - 0.05)
+        })
+    }
+    if HIGH_MEADOW < PLATE_COUNT && t.plates[HIGH_MEADOW] > 0.001 {
+        let hx = plate_cx(HIGH_MEADOW) + 1.4
+        let hz = plate_cz(HIGH_MEADOW) - 1.2
+        out.push(Pond {
+            plate: HIGH_MEADOW.to_u8()
+            x: hx
+            z: hz
+            radius: 1.9
+            y: std.f32.max(SEA_LEVEL + 0.65, t.height(hx, hz) - 0.05)
+        })
+    }
+    out
+}
+
+/// Classifies the ground cover at `(x, z)` in O(1), accounting for sea level, wet tide-line sand,
+/// dry beach, dunes, ponds, heath, forest, meadow, rock, and paved town plates.
+pub fn Terrain.ground_at(t: Terrain, x: f32, z: f32) -> GroundKind {
+    if !t.bare && t.lake > 0.5 && lake_distance(x, z) < LAKE_RADIUS + 0.15 { return .Pond }
+    if QUIET_LAKE < PLATE_COUNT && t.plates[QUIET_LAKE] > 0.001 {
+        let dq = std.f32.hypot(x - plate_cx(QUIET_LAKE), z - plate_cz(QUIET_LAKE))
+        if dq < 3.1 { return .Pond }
+    }
+    let y = t.height(x, z)
+    if y < DRY_LAND_Y - 0.04 { return .Water }
+    let plate = t.nearest_plate(x, z)
+    let pi = plate.to_u64()
+    if t.bare { return .Rock }
+
+    // Wet tide-line strip and dry sandy shore where coastal plates meet the sea.
+    if t.sand > 0.5 && y < WET_SAND_TOP_Y {
+        return .WetSand
+    }
+    if pi == SANDY_BAY || pi == SOUTH_SANDS {
+        return if y < 1.15 { .Beach } else { .Dune }
+    }
+    if pi == CAPE {
+        return if y < 0.72 { .Rock } else { .Heath }
+    }
+    if pi == FISHER_SHORE {
+        return if y < 0.85 { .Beach } else { .Rock }
+    }
+    if pi == OLD_FOREST { return .Forest }
+    if pi == QUIET_LAKE || pi == HIGH_MEADOW || pi == EAST_FIELDS || pi == GREEN_SHORE {
+        return .Meadow
+    }
+
+    if plate == content.PLATE_DUNES {
+        return if y < 0.85 { .Beach } else { .Dune }
+    }
+    if plate == content.PLATE_LONG_BEACH && y < 1.05 { return .Beach }
+    if t.sand > 0.5 && y < DRY_BEACH_TOP_Y && t.shore(x, z) > -1.8 { return .Beach }
+    if plate == content.PLATE_CRAG || plate == content.PLATE_HIGH_CRAG { return .Rock }
+    if plate == content.PLATE_GROVE || plate == content.PLATE_DEEPWOOD { return .Forest }
+    if plate == content.PLATE_BELL_QUARTER
+        || plate == content.PLATE_BRASS_TERRACES
+        || plate == content.PLATE_UPTOWN
+        || plate == content.PLATE_CITY_SHELF
+        || plate == content.PLATE_WORKS_SLOPE {
+        return .Paved
+    }
+    .Meadow
+}
+
+/// Appends the pastime fixtures not placed per-party by `world/pastimes.blood` (lifeguard chair,
+/// beach volleyball net, camp tents) plus scenic viewpoints, forest stepping paths, and pond reeds
+/// for the expanded outer plates once they rise.
+pub fn push_pastime_and_new_ground_props(
+    t: Terrain,
+    hgrid: HeightGrid,
+    plan: game.Plan,
+    grid: ObstacleGrid,
+    roads: RoadNet,
+    mut still: Vec<stage.Still>,
+    mut prop_count: u64,
+) {
+    if t.bare { return }
+    let has_folk = plan.people > 0u32 || has_bit(plan.lives, LIFE_FOLK)
+    if !has_folk { return }
+    let has_cloth = has_bit(plan.dresses, DRESS_CLOTH)
+    let has_timber = detail_has_site(plan, content.ITEM_TIMBER)
+    let has_hearth = detail_has_site(plan, content.ITEM_HEARTH)
+    let has_sand = has_bit(plan.terrains, TERRAIN_SAND)
+    let has_sprout = has_bit(plan.scatters, SCATTER_SPROUT)
+
+    // 1. Long Beach bathing cove fixtures: white lifeguard chair overlooking swimmers, beach net
+    //    on dry upper sand, and pitched camp tent beside the evening beach campfire.
+    if has_sand && t.plates[content.PLATE_LONG_BEACH.to_u64()] > 0.001 {
+        if has_timber || plan.people >= 10u32 {
+            let lg_cands: [(f32, f32); 3] = [(-7.8, 15.3), (-8.5, 14.8), (-11.2, 15.2)]
+            for c in lg_cands {
+                if !pastime_spot_clear(hgrid, grid, roads, content.PLATE_LONG_BEACH, c.0, c.1, 0.55) { continue }
+                still.push(stage.Still {
+                    plate: content.PLATE_LONG_BEACH
+                    fine: false
+                    thing: stage.Thing {
+                        form: forms.FORM_LIFEGUARD_CHAIR
+                        place: math.Vec3 { x: c.0, y: hgrid.height(c.0, c.1), z: c.1 }
+                        turn: math.Quat.from_rotation_y(0.10)
+                        wide: 1.0, tall: 1.0
+                        shadow: false
+                    }
+                })
+                prop_count += 1
+                break
+            }
+        }
+        if has_cloth && plan.people >= 30u32 {
+            let net_cands: [(f32, f32); 6] = [
+                (-6.4, 15.0), (-11.0, 15.6), (-15.0, 16.5)
+                (-7.0, 14.6), (-5.8, 14.8), (-13.6, 15.2)
+            ]
+            for c in net_cands {
+                if !pastime_spot_clear(hgrid, grid, roads, content.PLATE_LONG_BEACH, c.0, c.1, 0.55) { continue }
+                still.push(stage.Still {
+                    plate: content.PLATE_LONG_BEACH
+                    fine: false
+                    thing: stage.Thing {
+                        form: forms.FORM_BEACH_NET
+                        place: math.Vec3 { x: c.0, y: hgrid.height(c.0, c.1), z: c.1 }
+                        turn: math.Quat.from_rotation_y(0.18)
+                        wide: 1.0, tall: 1.0
+                        shadow: false
+                    }
+                })
+                prop_count += 1
+                break
+            }
+        }
+        if has_cloth && (has_timber || has_hearth) {
+            let tent_cands: [(f32, f32); 5] = [
+                (-14.8, 16.6), (-14.0, 16.8), (-9.2, 14.5), (-7.2, 13.8), (-15.2, 16.2)
+            ]
+            for c in tent_cands {
+                if !pastime_spot_clear(hgrid, grid, roads, content.PLATE_LONG_BEACH, c.0, c.1, 0.55) { continue }
+                still.push(stage.Still {
+                    plate: content.PLATE_LONG_BEACH
+                    fine: false
+                    thing: stage.Thing {
+                        form: forms.FORM_CAMP_TENT
+                        place: math.Vec3 { x: c.0, y: hgrid.height(c.0, c.1), z: c.1 }
+                        turn: math.Quat.from_rotation_y(0.65)
+                        wide: 1.0, tall: 1.0
+                        r: 236, g: 122, b: 64
+                        shadow: false
+                    }
+                })
+                prop_count += 1
+                break
+            }
+        }
+    }
+
+    // 2. Crag trail camp tent pitched beside the Crag campfire once Cloth + Hearth exist.
+    if has_cloth && has_hearth && t.plates[content.PLATE_CRAG.to_u64()] > 0.001 {
+        let crag_tents: [(f32, f32); 3] = [(-5.6, -10.8), (-5.2, -12.4), (-2.2, -12.6)]
+        for c in crag_tents {
+            if !pastime_spot_clear(hgrid, grid, roads, content.PLATE_CRAG, c.0, c.1, 0.65) { continue }
+            still.push(stage.Still {
+                plate: content.PLATE_CRAG
+                fine: false
+                thing: stage.Thing {
+                    form: forms.FORM_CAMP_TENT
+                    place: math.Vec3 { x: c.0, y: hgrid.height(c.0, c.1), z: c.1 }
+                    turn: math.Quat.from_rotation_y(1.20)
+                    wide: 1.0, tall: 1.0
+                    r: 108, g: 168, b: 96
+                    shadow: false
+                }
+            })
+            prop_count += 1
+            break
+        }
+    }
+
+    // 3. Expanded outer plates (19..27): beach amenities on Sandy Bay & South Sands, reeds around
+    //    Quiet Lake & High Meadow ponds, forest stepping paths in Old Forest, and benches with a
+    //    view on Cape, High Meadow, and Green Shore.
+    let sandy_plates: [u64; 2] = [SANDY_BAY, SOUTH_SANDS]
+    for sp in sandy_plates {
+        if sp >= PLATE_COUNT || t.plates[sp] <= 0.001 { continue }
+        let p_id = sp.to_u8()
+        let cx = plate_cx(sp)
+        let cz = plate_cz(sp)
+        if has_timber && pastime_spot_clear(hgrid, grid, roads, p_id, cx - 2.6, cz - 1.2, 0.60) {
+            still.push(stage.Still {
+                plate: p_id, fine: false
+                thing: stage.Thing { form: forms.FORM_LIFEGUARD_CHAIR, place: math.Vec3 { x: cx - 2.6, y: hgrid.height(cx - 2.6, cz - 1.2), z: cz - 1.2 }, wide: 1.0, tall: 1.0, shadow: false }
+            })
+            prop_count += 1
+        }
+        if has_cloth && pastime_spot_clear(hgrid, grid, roads, p_id, cx + 2.4, cz - 0.6, 0.90) {
+            still.push(stage.Still {
+                plate: p_id, fine: false
+                thing: stage.Thing { form: forms.FORM_BEACH_NET, place: math.Vec3 { x: cx + 2.4, y: hgrid.height(cx + 2.4, cz - 0.6), z: cz - 0.6 }, wide: 1.0, tall: 1.0, shadow: false }
+            })
+            prop_count += 1
+        }
+    }
+
+    if has_sprout && QUIET_LAKE < PLATE_COUNT && t.plates[QUIET_LAKE] > 0.001 {
+        let qx = plate_cx(QUIET_LAKE)
+        let qz = plate_cz(QUIET_LAKE)
+        for k in 0..8u64 {
+            let a = k.to_f32() * (std.f32.TAU / 8.0) + 0.2
+            let rx = qx + std.f32.cos(a) * 3.35
+            let rz = qz + std.f32.sin(a) * 3.35
+            if !pastime_spot_clear(hgrid, grid, roads, QUIET_LAKE.to_u8(), rx, rz, 0.45) { continue }
+            still.push(stage.Still {
+                plate: QUIET_LAKE.to_u8(), fine: true
+                thing: stage.Thing { form: forms.FORM_REEDS, place: math.Vec3 { x: rx, y: hgrid.height(rx, rz) - 0.03, z: rz }, turn: math.Quat.from_rotation_y(a), shadow: false }
+            })
+            prop_count += 1
+        }
+    }
+
+    let view_plates: [u64; 3] = [CAPE, HIGH_MEADOW, GREEN_SHORE]
+    for vp in view_plates {
+        if vp >= PLATE_COUNT || t.plates[vp] <= 0.001 { continue }
+        let p_id = vp.to_u8()
+        let vx = plate_cx(vp)
+        let vz = plate_cz(vp) + 1.8
+        if pastime_spot_clear(hgrid, grid, roads, p_id, vx, vz, 0.55) {
+            still.push(stage.Still {
+                plate: p_id, fine: false
+                thing: stage.Thing { form: forms.FORM_BENCH, place: math.Vec3 { x: vx, y: hgrid.height(vx, vz), z: vz }, wide: 0.96, tall: 0.96, shadow: false }
+            })
+            prop_count += 1
+        }
+    }
+
+    if OLD_FOREST < PLATE_COUNT && t.plates[OLD_FOREST] > 0.001 {
+        let fx = plate_cx(OLD_FOREST)
+        let fz = plate_cz(OLD_FOREST)
+        for k in 0..6u64 {
+            let u = k.to_f32() - 2.5
+            let sx = fx + u * 1.4
+            let sz = fz + std.f32.sin(u * 0.7) * 1.2
+            if !pastime_spot_clear(hgrid, grid, roads, OLD_FOREST.to_u8(), sx, sz, 0.40) { continue }
+            still.push(stage.Still {
+                plate: OLD_FOREST.to_u8(), fine: true
+                thing: stage.Thing { form: forms.FORM_SLAB, place: math.Vec3 { x: sx, y: hgrid.height(sx, sz) + 0.02, z: sz }, turn: math.Quat.from_rotation_y(u * 0.3), wide: 0.62, tall: 0.04, r: 196, g: 178, b: 146, shadow: false }
+            })
+            prop_count += 1
+        }
+    }
+}
+
+priv fn pastime_spot_clear(hgrid: HeightGrid, grid: ObstacleGrid, roads: RoadNet, plate: u8, x: f32, z: f32, room: f32) -> bool {
+    if !hgrid.walkable_ground(x, z) { return false }
+    if grid.hits(x, z, room) || hits_wish_circle(x, z, 0.45) { return false }
+    if roads.on_road(plate, x, z, 0.40) { return false }
+    true
+}
