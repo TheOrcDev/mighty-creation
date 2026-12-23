@@ -25,6 +25,7 @@ The whole game is written in **Blood**. The plan is `docs/PLAN.md`: read section
 | `content/`, `game/` | Tables and pure rules | B, Rules |
 | `forms/`, `draw/` | Parts kit, meshes, light, camera, picking | C, Engine |
 | `hand/` | Gestures, held objects, physics, the clash (D); the Ring | D, Hand and Ring |
+| `wishes/` | The wishes on the land, the Hint button, and the limit of help: a clue and one ingredient | Wishes |
 | `sound/`, `page/`, `web/page.css` | Sounds and score; labels, settings and plain list mode | E, Sound and page |
 | `world/` | Land, homes and everything that grows on it (World, Engine); people acting, boats, the homes' small things in `need_*.blood` (Rules) |  World, Rules |
 | `asks/` | What the island asks for: its patience, the Charm, the Keystone and the Turning, wishes | A, Asks |

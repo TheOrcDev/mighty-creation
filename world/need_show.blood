@@ -129,6 +129,8 @@ pub struct NeedShow {
     pub turning_t: f32 = 0.0
     pub turning_era: u8 = 0
     pub turning_boats_sent: bool = false
+    /// True once `LandStands` has been told (or `turning_t >= BEAT_HOMES + 0.3`) during a Turning.
+    pub turning_land_stood: bool = false
     /// True when anchored on the milestone 1 dark rock dome (`dark_height` instead of `Terrain.height`).
     pub on_dark: bool = false
     pub anchored: bool = false
@@ -197,6 +199,12 @@ pub fn NeedShow.told(mut s: NeedShow, happenings: [stage.Happening], t: Terrain,
                 s.turning_t = 0.0
                 s.turning_era = era
                 s.turning_boats_sent = false
+                s.turning_land_stood = false
+            }
+            .LandStands { .. } => {
+                if s.turning {
+                    s.turning_land_stood = true
+                }
             }
             .EraNamed { era, .. } => {
                 if s.turning && s.turning_t < stage.BEAT_CHEER {
@@ -244,6 +252,9 @@ pub fn NeedShow.step(mut s: NeedShow, seconds: f32, view: stage.View, mut told: 
     // 4. Step Turning crowd & boat timeline using shared `stage.BEAT_*` seconds.
     if s.turning {
         s.turning_t += dt
+        if !s.turning_land_stood && s.turning_t >= stage.BEAT_HOMES + 0.3 {
+            s.turning_land_stood = true
+        }
         if !s.turning_boats_sent && s.turning_t >= stage.BEAT_HOMES {
             s.turning_boats_sent = true
             let rush = std.num.max(10u32, s.asking.waiting)
@@ -346,7 +357,7 @@ pub fn NeedShow.push_things(s: NeedShow, t: Terrain, mut things: Vec<stage.Thing
 
     // 3. Keystone gathering when ready to smash (or stone lifted) and throughout the whole Turning!
     if (s.asking.gems >= 3u8 && s.asking.ready) || s.stone_lifted || s.turning {
-        push_keystone_crowd(t, s.on_dark, s.time, s.asking.era, s.stone_lifted, s.turning, s.turning_t, s.turning_era, mut things)
+        push_keystone_crowd(t, s.on_dark, s.time, s.asking.era, s.stone_lifted, s.turning, s.turning_t, s.turning_era, s.turning_land_stood, mut things)
     }
 
     // 4. Door-to-door celebration courier carrying the new thing on its head + home glow pulses.
@@ -931,16 +942,28 @@ priv fn push_scene_wonder(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turni
 
 // ---- Keystone gathering & Turning cheer --------------------------------------------------------
 
-/// Target shore coordinates where the Keystone crowd runs from BEAT_LAND (2.5 s) onward
-/// to greet the rising new quarter and incoming boats.
-priv fn turning_shore_target(era: u8, dark: bool) -> (f32, f32) {
-    if dark { return (0.4, 6.2) }
+/// Old dry shoreline edge on Home plate where the crowd waits and hops until `LandStands` (4.3 s),
+/// so nobody ever runs across foam or open water while the new quarter is still rising.
+priv fn turning_old_shore(era: u8) -> (f32, f32) {
     match era {
-        2u8 => (0.2, 8.6)
+        2u8 => (-1.2, 6.0)
+        3u8 => (3.8, 6.2)
+        4u8 => (5.2, 4.4)
+        5u8 => (-5.6, -3.2)
+        _ => (-0.8, 6.0)
+    }
+}
+
+/// Target new-land shore where the Keystone crowd runs AFTER `LandStands` (BEAT_HOMES + 0.3)
+/// to greet the incoming boats landing at BEAT_BOATS (5.6 s).
+priv fn turning_shore_target(era: u8, dark: bool) -> (f32, f32) {
+    if dark { return (0.2, 6.0) }
+    match era {
+        2u8 => (0.2, 9.8)
         3u8 => (7.8, 13.5)
         4u8 => (16.5, 13.0)
         5u8 => (-14.0, -10.5)
-        _ => (0.4, 7.2)
+        _ => (0.2, 7.2)
     }
 }
 
@@ -953,9 +976,11 @@ priv fn push_keystone_crowd(
     turning: bool
     turning_t: f32
     turning_era: u8
+    land_stood: bool
     mut things: Vec<stage.Thing>
 ) {
     let radii: [f32; 7] = [2.25, 2.85, 2.45, 3.35, 2.60, 3.15, 2.35]
+    let old_shore = turning_old_shore(turning_era)
     let shore = turning_shore_target(turning_era, dark)
     for i in 0..KEYSTONE_CROWD_COUNT {
         let ang = (i.to_f32() / KEYSTONE_CROWD_COUNT.to_f32()) * std.f32.TAU + 0.30
@@ -991,22 +1016,43 @@ priv fn push_keystone_crowd(
                 hop = turning_boost(px, pz, turning, turning_t, ph).0
                 pitch = -0.18
             } else if turning_t < stage.BEAT_CHEER {
-                // Phase 3 (2.5..6.5 s): running eagerly toward the new shore to greet the incoming boats!
-                let run_u = std.f32.clamp((turning_t - stage.BEAT_LAND) / (stage.BEAT_BOATS - stage.BEAT_LAND), 0.0, 1.0)
+                // Phase 3a (2.5 s -> LandStands / 4.3 s): run only to the OLD dry shoreline and hop while
+                // watching the new quarter heave up; Phase 3b (after LandStands -> 5.6 s): run onto the new land!
                 let start_x = base_x + std.f32.cos(ang) * 1.15
                 let start_z = base_z + std.f32.sin(ang) * 1.15
+                let wait_x = old_shore.0 + (i.to_f32() - 3.0) * 0.72
+                let wait_z = old_shore.1 + (if i % 2 == 0 { -0.40 } else { 0.35 })
                 let dst_x = shore.0 + (i.to_f32() - 3.0) * 0.95
                 let dst_z = shore.1 + (if i % 2 == 0 { -0.55 } else { 0.45 })
-                px = std.f32.lerp(start_x, dst_x, run_u)
-                pz = std.f32.lerp(start_z, dst_z, run_u)
-                let running = run_u < 0.98
-                hop = if running {
-                    std.f32.abs(std.f32.sin(turning_t * 11.0 + ph)) * 0.34
+                if !land_stood {
+                    let run_u = std.f32.clamp((turning_t - stage.BEAT_LAND) / 1.15, 0.0, 1.0)
+                    px = std.f32.lerp(start_x, wait_x, run_u)
+                    pz = std.f32.lerp(start_z, wait_z, run_u)
+                    let running = run_u < 0.98
+                    hop = if running {
+                        std.f32.abs(std.f32.sin(turning_t * 11.0 + ph)) * 0.34
+                    } else {
+                        std.f32.abs(std.f32.sin(turning_t * 8.5 + ph)) * 0.28
+                    }
+                    yaw = if running {
+                        std.f32.atan2(wait_x - start_x, wait_z - start_z)
+                    } else {
+                        std.f32.atan2(dst_x - wait_x, dst_z - wait_z)
+                    }
+                    pitch = if running { 0.16 } else { -0.14 }
                 } else {
-                    std.f32.abs(std.f32.sin(turning_t * 8.0 + ph)) * 0.26
+                    let onto_u = std.f32.clamp((turning_t - (stage.BEAT_HOMES + 0.3)) / 1.25, 0.0, 1.0)
+                    px = std.f32.lerp(wait_x, dst_x, onto_u)
+                    pz = std.f32.lerp(wait_z, dst_z, onto_u)
+                    let running = onto_u < 0.98
+                    hop = if running {
+                        std.f32.abs(std.f32.sin(turning_t * 11.5 + ph)) * 0.36
+                    } else {
+                        std.f32.abs(std.f32.sin(turning_t * 8.0 + ph)) * 0.26
+                    }
+                    yaw = std.f32.atan2(dst_x - wait_x, dst_z - wait_z)
+                    pitch = if running { 0.16 } else { -0.12 }
                 }
-                yaw = std.f32.atan2(dst_x - start_x, dst_z - start_z)
-                pitch = if running { 0.16 } else { -0.12 }
             } else if turning_t <= stage.BEAT_CRUMBLE {
                 // Phase 4 (6.5..8.3 s, EraNamed): high jubilant cheer hops and celebratory spins!
                 px = shore.0 + (i.to_f32() - 3.0) * 0.95
