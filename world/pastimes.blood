@@ -39,7 +39,7 @@ const CASTS: f32 = 0.12
 const PULLS: f32 = 0.82
 /// One round of the rowing boat in seconds, and how far from the middle of the lake it goes, in units.
 const ROUND_TAKES: f32 = 34.0
-const ROUND_WIDE: f32 = 2.55
+const ROUND_WIDE: f32 = 1.55
 /// From its landing to the middle of the lake, in units.
 const LANDING: f32 = 3.62
 /// Hikers walk so long, and then they sit down for the rest of the time, in seconds.
@@ -124,7 +124,7 @@ const PASTIMES: [Pastime; 40] = [
     Pastime { doing: .Birds, plate: content.PLATE_GROVE, x: -17.1, z: -8.4, people: 2, room: 0.9, any: [content.ITEM_BIRD, content.ITEM_BIRD] }
     Pastime { doing: .Hike, plate: content.PLATE_GROVE, x: -21.4, z: -7.8, people: 3, room: 0.0, any: [content.ITEM_FOREST, content.ITEM_TREE] }
     // Between the homes.
-    Pastime { doing: .Dance, plate: content.PLATE_BELL_QUARTER, x: 8.1, z: 20.5, people: 6, room: 1.7, any: [content.ITEM_MUSIC, content.ITEM_BELL], era: 3 }
+    Pastime { doing: .Dance, plate: content.PLATE_HOME, x: 8.0, z: 13.2, people: 6, room: 1.6, any: [content.ITEM_MUSIC, content.ITEM_BELL], era: 3 }
     Pastime { doing: .Garden, plate: content.PLATE_HOME, x: 3.8, z: 9.4, people: 3, room: 1.1, any: [content.ITEM_FLOWER, content.ITEM_FARM] }
     Pastime { doing: .Bench, plate: content.PLATE_LONG_BEACH, x: -11.1, z: 4.9, people: 3, room: 1.2, any: [content.ITEM_TIMBER, content.ITEM_TOOLS] }
     Pastime { doing: .Picnic, plate: content.PLATE_MEADOW, x: 21.4, z: 1.4, people: 4, room: 1.5, any: [content.ITEM_BREAD, content.ITEM_CLOTH] }
@@ -224,6 +224,9 @@ pub struct Pastimes {
     next: u64 = 0
     /// The land there is.
     plates: u32 = 0
+    /// Where the player looks, if anybody said so: every second group goes to a free place near it.
+    look: Option<(f32, f32)> = .None
+    turn: u32 = 0
 }
 
 /// Whether an item is on the island, read from its plan.
@@ -387,20 +390,41 @@ fn Crowd.begin_one(mut c: Crowd, hour: f32, has_time: bool, now: bool) {
     let most = (c.walkers.len().to_f32() * AT_PLAY).to_u64()
     let busy = c.at_play()
     let first: u64 = if c.walkers.len() >= BEACH_ALL_FROM { 7 } else { 5 }
-    for step in 0..first + ROWS {
-        let i = if step < first { BEACH[step] } else { (c.fun.next + step - first) % ROWS }
+    let near = c.free_near_look(hour, has_time)
+    for step in 0..first + 1 + ROWS {
+        if step == first && near == ROWS { continue }
+        let i = if step < first { BEACH[step] } else if step == first { near } else { (c.fun.next + step - first - 1) % ROWS }
         let p = c.fun.row(i)
         let s = c.fun.parties[i]
         if !s.open || s.on || s.blocked || s.left > 0.0 || !may_play(p, hour, has_time) { continue }
         // A big group waits until so many are free, or it would never have its turn.
         if busy + p.people.to_u64() > most { return }
-        if step >= first { c.fun.next = (i + 1) % ROWS }
+        if step > first { c.fun.next = (i + 1) % ROWS }
+        if step >= first { c.fun.turn = 1 - c.fun.turn }
         let came = c.call_people(i, now)
         c.fun.parties[i].on = came > 0
         c.fun.parties[i].left = if came > 0 { (if now { 0.3 } else { 1.0 }) * STAYS + next_f32(mut c.rng) * STAYS_MORE } else { EMPTY }
         return
     }
 }
+
+/// When it is their turn: the free place nearest to where the player looks, or ROWS.
+fn Crowd.free_near_look(c: Crowd, hour: f32, has_time: bool) -> u64 {
+    let best = ROWS
+    let .Some(at) = c.fun.look else { return best }
+    if c.fun.turn != 0 { return best }
+    let nearest: f32 = SEEN_WITHIN
+    for i in 0..ROWS {
+        let p = c.fun.row(i)
+        let s = c.fun.parties[i]
+        if !s.open || s.on || s.blocked || s.left > 0.0 || !may_play(p, hour, has_time) { continue }
+        let far = std.f32.hypot(p.x - at.0, p.z - at.1)
+        if far < nearest { nearest = far; best = i }
+    }
+    best
+}
+/// So far round the middle of the picture, in units.
+const SEEN_WITHIN: f32 = 14.0
 
 /// Somebody for every place of a row that nobody has. Answers how many were found.
 fn Crowd.call_people(mut c: Crowd, row: u64, now: bool) -> u32 {
@@ -842,12 +866,6 @@ fn Pastimes.push_props(f: Pastimes, time: f32, grid: HeightGrid, mut things: Vec
                     // Now and then one dips its head for a crumb.
                     let dips: f32 = if std.f32.fract(time * 0.45 + n * 0.31) < 0.25 { 0.5 } else { 0.0 }
                     things.push(stage.Thing { form: forms.FORM_DUCK, place: math.Vec3 { x: q.0, y: s.water + 0.02 + std.f32.sin(time * 2.1 + n) * 0.02, z: q.1 }, turn: math.Quat.from_rotation_y(front(p.yaw) + std.f32.PI + std.f32.sin(time * 0.6 + n) * 0.4).mul(math.Quat.from_rotation_x(dips)), wide: 1.1, tall: 1.1, shadow: false })
-                }
-            }
-            .Dance => {
-                for k in 0..2u32 {
-                    let a = time * 1.3 + k.to_f32() * std.f32.PI
-                    things.push(stage.Thing { form: content.shape(content.ITEM_MUSIC), place: math.Vec3 { x: p.x + std.f32.sin(a) * 0.5, y: grid.height(p.x, p.z) + 2.25 + std.f32.sin(time * 2.4 + k.to_f32()) * 0.12, z: p.z + std.f32.cos(a) * 0.3 }, turn: math.Quat.from_rotation_y(std.f32.sin(time) * 0.4), wide: 0.5, tall: 0.5, shadow: false })
                 }
             }
             .Ball | .WaterBall => {
