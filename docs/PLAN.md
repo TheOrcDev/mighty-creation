@@ -330,7 +330,7 @@ A person combining purely at random therefore meets people after 16 discoveries,
 
 Shortages belong to people. Wishes belong to the land, and carry the game before people arrive and between shortages.
 
-- Up to three spots on the island show something missing: a dry hollow, an empty jetty, a bare patch of sky. When a shortage is being acted out it takes one of the three places. Each wish is for something you can make right now.
+- Up to three spots on the island show something missing, as its own faint shape in pale light, breathing where the real thing will stand one day. What has no place near the middle of the home ground yet waits on one of three spots that are kept free for this. A wish stays until it comes true, and makes room for scenes of the people and for the Keystone. When a shortage is being acted out it takes one of the three places. Each wish is for something you can make right now.
 - **One wish always leads somewhere big:** towards the first people, then towards whatever is scarcest, then towards New World. The others are picked from anything open.
 - **Tap a wish** for one line of text. Tap again and one ingredient hops on the Ring. **That is the most help there is, anywhere in the game:** wishes, the Hint button, the Charm, the people and the plain list give a clue and at most one ingredient, never the second. Finding the partner is the game. No clue names what it is about, or both things that make it, and a test checks every line.
 - **The Hint button** sits beside sound and settings while anything is left to find. The first press gives a clue: what the island needs most, or else what opens up the most. A second press gives one ingredient, but only after the player has tried a pair or thought for 20 seconds; until then it repeats the clue. Then it rests for a minute, or until the next discovery, so that pressing it again and again leads nowhere.
@@ -450,7 +450,9 @@ content/    tables: items, recipes, needs, plates, sites, words, forms, Oddities
 game/       pure rules: resolve, plan, needs, eras, wishes, save code. No floats, no clock
 forms/      parts kit: a part list becomes a mesh; palette; two levels of detail
 world/      terrain, scatter, laws, crowd, animals, and the director that animates plan changes
+wishes/     the wishes on the land and the Hint button
 hand/       gestures, the Ring, held objects, the solver, the clash timeline
+turning/    the Keystone, the beats and the camera of a Turning, the era's name in stone, the lantern night
 draw/       camera, visibility, shadows, particles, water, the draw list, shaders
 sound/      materials, notes, the score, the sound list
 page/       names, settings, list mode, wish text: builds HTML text, never touches a browser
@@ -716,7 +718,7 @@ Phone means a mid-range one from about 2023 (Samsung Galaxy A54 or similar) and 
 | Sharpness (pixel ratio) | 1.5, may drop to 1 | 2, may drop to 1 | Quality log in `?bench` |
 | Memory, whole WebAssembly instance | 96 MB | 160 MB | Reported by the game after 20 minutes; it may grow only at start-up and on a rising |
 | Memory taken from the heap per frame | None | None | Test over 600 frames |
-| Download before first clash, font included | 400 KB | 400 KB | Size check on every push. Raised from 250 KB on 2026-12-23, the most OrcDev allowed: with the living island, animals, weather and the Turnings the game is 300 KB. Raised from 150 KB on 2026-12-23: the first joined game with 45 models is 150 KB, and it takes a fifth of a second at 10 Mbps |
+| Download before first clash, font included | 400 KB | 400 KB | Size check on every push. Raised from 250 KB on 2026-12-23. The coordinator set 400 KB; OrcDev has not named a number. With the living island, animals, weather and the Turnings the game is 300 KB. Raised from 150 KB on 2026-12-23: the first joined game with 45 models is 150 KB, and it takes a fifth of a second at 10 Mbps |
 | Whole game, Oddities included | 500 KB | 500 KB | Same |
 | Loader | 24 KB before compression | - | Same |
 | First frame / first grab | 2 s / 3 s | 1 s / 2 s | Chrome slowed to 10 Mbps; then by hand on the phone |
