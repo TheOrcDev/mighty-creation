@@ -1,0 +1,451 @@
+/// Pure island rules for land plates, need supplies, population, era turning, and shortage routing.
+/// Whole numbers only: no floats, no clock, no randomness.
+namespace game
+
+@derive(Copy, Eq)
+pub struct Supply {
+    pub need: u8
+    pub capacity: u32
+}
+
+/// Raises `plate` and every ancestor plate up to Home so the island is always one piece.
+priv fn raise_plate_chain(up: u32, plate: u8) -> u32 {
+    loop (p: u8 = plate, acc: u32 = up) {
+        if p == content.NO_PLATE || !content.is_valid_plate(p) {
+            break acc
+        }
+        let next_acc = acc | (1u32 << p.to_u32())
+        continue(content.PLATES[p.to_u64()].parent, next_acc)
+    }
+}
+
+/// Bitmask of plates above water (bits 0..18). Home (bit 0) is always above water.
+pub fn land(found: Found, era: u8) -> u32 {
+    let up: u32 = 1u32
+    for i in content.ELEMENT_COUNT..content.ITEM_COUNT {
+        if found.has(i.to_u8()) {
+            let p = content.ITEMS[i].plate
+            if p != content.NO_PLATE {
+                up = raise_plate_chain(up, p)
+            }
+        }
+    }
+    for q in 0..content.PLATE_COUNT {
+        let q_era = content.PLATES[q].quarter_era
+        if q_era > 0u8 && era >= q_era {
+            up = raise_plate_chain(up, q.to_u8())
+        }
+    }
+    up
+}
+
+pub fn plate_is_risen(plates_mask: u32, plate: u8) -> bool {
+    if !content.is_valid_plate(plate) {
+        return false
+    }
+    ((plates_mask >> plate.to_u32()) & 1u32) == 1u32
+}
+
+/// How many people one need can serve for the given found set and era.
+pub fn supply(found: Found, era: u8, need_id: u8) -> u32 {
+    if !content.is_valid_need(need_id) {
+        return 0
+    }
+    let need = content.NEEDS[need_id.to_u64()]
+    let sum = need.alone
+    let start = need.serves_start.to_u64()
+    let end = start + need.serves_len.to_u64()
+    for s in start..end {
+        let serve = content.SERVES[s]
+        if found.has(serve.item) {
+            sum += serve.people
+        }
+    }
+    if need_id != content.NEED_HOMES {
+        if era > need.from_era {
+            let extra_eras = (era - need.from_era).to_u32()
+            return sum + content.ERA_PROVISION_GIFT * extra_eras
+        }
+        return sum
+    }
+    // Homes: once House is found, every risen discovery-plate (not Home, not an era quarter)
+    // gets a 4-room homestead, and every risen era quarter adds its quarter rooms.
+    let up = land(found, era)
+    let has_house = found.has(content.ITEM_HOUSE)
+    for p in 1..content.PLATE_COUNT {
+        let risen = ((up >> p.to_u32()) & 1u32) == 1u32
+        let q_era = content.PLATES[p].quarter_era
+        if risen && q_era == 0u8 && has_house {
+            sum += content.HOMESTEAD_ROOMS
+        }
+        if q_era > 0u8 && era >= q_era {
+            sum += content.PLATES[p].quarter_total_rooms()
+        }
+    }
+    sum
+}
+
+/// Active needs for `era`, sorted scarcest first (ties preserve table order).
+pub fn supplies(found: Found, era: u8) -> Vec<Supply> {
+    let result: Vec<Supply> = []
+    if era == 0u8 || !content.is_valid_era(era) {
+        return result
+    }
+    for n in 0..content.NEED_COUNT {
+        if content.NEEDS[n].from_era <= era {
+            let cap = supply(found, era, n.to_u8())
+            result.push(Supply { need: n.to_u8(), capacity: cap })
+        }
+    }
+    // Stable insertion sort by capacity ascending, tie-breaking by need id ascending.
+    let len = result.len()
+    for i in 1..len {
+        let key = result[i]
+        let j = i
+        while j > 0 {
+            let prev = result[j - 1]
+            let should_swap = prev.capacity > key.capacity
+                || (prev.capacity == key.capacity && prev.need > key.need)
+            if !should_swap {
+                break
+            }
+            result[j] = prev
+            j -= 1
+        }
+        result[j] = key
+    }
+    result
+}
+
+/// Current population: the smallest active supply, capped by the era's limit.
+pub fn people(found: Found, era: u8) -> u32 {
+    if era == 0u8 || !content.is_valid_era(era) || !found.has(content.ITEM_FOLK) {
+        return 0
+    }
+    let best = content.ERAS[era.to_u64()].full_at
+    for n in 0..content.NEED_COUNT {
+        if content.NEEDS[n].from_era <= era {
+            best = std.num.min(best, supply(found, era, n.to_u8()))
+        }
+    }
+    best
+}
+
+/// True when every active supply has caught up to the current era's limit.
+pub fn is_full(found: Found, era: u8) -> bool {
+    if era == 0u8 || !content.is_valid_era(era) || !found.has(content.ITEM_FOLK) {
+        return false
+    }
+    people(found, era) >= content.ERAS[era.to_u64()].full_at
+}
+
+/// True when the Keystone has warmed up after a Turning (at least 5 discoveries in this era,
+/// or fewer than 10 core discoveries left in the whole game).
+pub fn stone_warm(found: Found, era_started_at: u32) -> bool {
+    let discovered = found.discovery_count()
+    let remaining = found.remaining_core()
+    if remaining < content.LATE_GAME_REMAINING {
+        return true
+    }
+    discovered >= era_started_at + content.ERA_PAUSE_DISCOVERIES
+}
+
+/// True when the Keystone may be smashed to turn from `era` (1..4) into `era + 1`.
+pub fn can_turn(found: Found, era: u8, era_started_at: u32) -> bool {
+    if era < content.ERA_EMBERS || era >= content.ERA_STARS {
+        return false
+    }
+    is_full(found, era) && stone_warm(found, era_started_at)
+}
+
+/// True when the fifth and final era is full and ready for the lantern-night celebration smash.
+pub fn can_celebrate_final_era(found: Found, era: u8, already_celebrated: bool) -> bool {
+    era == content.ERA_STARS && !already_celebrated && is_full(found, era)
+}
+
+/// True when 15 discoveries have passed without Folk, so the raft arrives with three people.
+pub fn needs_raft(found: Found) -> bool {
+    !found.has(content.ITEM_FOLK) && found.discovery_count() >= content.RAFT_AT_DISCOVERIES
+}
+
+/// Number of lit gems on the Keystone (0..3): a third, two thirds, full.
+pub fn keystone_gems(found: Found, era: u8) -> u8 {
+    if era == 0u8 || !content.is_valid_era(era) || !found.has(content.ITEM_FOLK) {
+        return 0
+    }
+    let cap = content.ERAS[era.to_u64()].full_at
+    if cap == 0u32 {
+        return 0
+    }
+    let pop = people(found, era)
+    if pop >= cap {
+        return 3
+    }
+    if pop * 3u32 >= cap * 2u32 {
+        return 2
+    }
+    if pop * 3u32 >= cap {
+        return 1
+    }
+    0
+}
+
+/// People waiting offshore in boats because a shortage caps growth below the era's limit.
+pub fn waiting_people(found: Found, era: u8) -> u32 {
+    if era == 0u8 || !content.is_valid_era(era) || !found.has(content.ITEM_FOLK) {
+        return 0
+    }
+    let cap = content.ERAS[era.to_u64()].full_at
+    let pop = people(found, era)
+    if pop >= cap {
+        0
+    } else {
+        cap - pop
+    }
+}
+
+/// The scarcest active need when the island is not yet full, or .None.
+pub fn shortage_need(found: Found, era: u8) -> Option<u8> {
+    if era == 0u8 || !content.is_valid_era(era) || !found.has(content.ITEM_FOLK) {
+        return .None
+    }
+    if is_full(found, era) {
+        return .None
+    }
+    let ranked = supplies(found, era)
+    if ranked.is_empty() {
+        return .None
+    }
+    .Some(ranked[0].need)
+}
+
+/// Undiscovered items that directly raise the supply of `need_id`.
+/// For Homes once House is found, any undiscovered item on an unrisen land plate also answers it
+/// because raising that plate adds a 4-room homestead.
+pub fn shortage_answers(found: Found, era: u8, need_id: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if !content.is_valid_need(need_id) {
+        return out
+    }
+    let seen: [bool; 140] = [false; 140]
+    let need = content.NEEDS[need_id.to_u64()]
+    let start = need.serves_start.to_u64()
+    let end = start + need.serves_len.to_u64()
+    for s in start..end {
+        let item = content.SERVES[s].item
+        if !found.has(item) && !seen[item.to_u64()] {
+            seen[item.to_u64()] = true
+            out.push(item)
+        }
+    }
+    if need_id == content.NEED_HOMES && found.has(content.ITEM_HOUSE) {
+        let up = land(found, era)
+        for i in content.ELEMENT_COUNT..content.ITEM_COUNT {
+            let item = i.to_u8()
+            let p = content.ITEMS[i].plate
+            if !found.has(item)
+                && p != content.NO_PLATE
+                && !plate_is_risen(up, p)
+                && !seen[i]
+            {
+                seen[i] = true
+                out.push(item)
+            }
+        }
+    }
+    out
+}
+
+/// Internal recursive solver finding the smallest ordered list of discoveries (size <= budget)
+/// that yields `target`, matching PLAN.md section 4's exact <= 3-step shortage reach rule.
+priv fn derive_item(
+    have: Found,
+    target: u8,
+    budget: u8,
+    visiting: Found,
+    slice_only: bool,
+) -> Option<Vec<u8>> {
+    if have.has(target) {
+        return .Some([])
+    }
+    if budget == 0u8 || visiting.has(target) || !content.is_valid_item(target) {
+        return .None
+    }
+    let next_visiting = visiting.with(target)
+    let best: Option<Vec<u8>> = .None
+
+    for i in 0..content.RECIPES.len() {
+        let r = content.RECIPES[i]
+        if r.result != target {
+            continue
+        }
+        if slice_only && !content.is_slice_recipe(r) {
+            continue
+        }
+        let max_sub = budget - 1u8
+        let .Some(sa) = derive_item(have, r.first, max_sub, next_visiting, slice_only) else {
+            continue
+        }
+        let sa_len = sa.len().to_u8()
+        if sa_len > max_sub {
+            continue
+        }
+        let have_after_a = have
+        for item in sa {
+            have_after_a = have_after_a.with(item)
+        }
+        let rem_for_b = max_sub - sa_len
+        let .Some(sb) = derive_item(have_after_a, r.second, rem_for_b, next_visiting, slice_only) else {
+            continue
+        }
+        let combined_len = sa.len() + sb.len() + 1
+        if combined_len <= budget.to_u64() {
+            let is_better = match best {
+                .None => true
+                .Some(cur) => combined_len < cur.len()
+            }
+            if is_better {
+                let seq: Vec<u8> = Vec.with_capacity(combined_len)
+                for item in sa {
+                    seq.push(item)
+                }
+                for item in sb {
+                    if !have_after_a.has(item) {
+                        seq.push(item)
+                    }
+                }
+                seq.push(target)
+                best = .Some(move seq)
+            }
+        }
+    }
+    best
+}
+
+/// Shortest ordered list of new discoveries (up to `max_steps`) reaching any item in `targets`.
+/// Step 0 is always craftable immediately from `found`, and the final step is in `targets`.
+/// Returns an empty Vec if no target is reachable within `max_steps`.
+pub fn shortest_route(found: Found, targets: [u8], max_steps: u8, slice_only: bool) -> Vec<u8> {
+    if targets.len() == 0 || max_steps == 0u8 {
+        return []
+    }
+    let limit = max_steps.to_u64()
+    for depth in 1..=limit {
+        for i in 0..targets.len() {
+            let target = targets[i]
+            if found.has(target) {
+                continue
+            }
+            let res = derive_item(found, target, depth.to_u8(), Found.empty(), slice_only)
+            if res is .Some(seq) {
+                return seq
+            }
+        }
+    }
+    []
+}
+
+/// Shortest route (<= 3 steps) to answer the current shortage, or empty if full or > 3 steps away.
+pub fn shortage_steps(found: Found, era: u8, slice_only: bool) -> Vec<u8> {
+    let .Some(need_id) = shortage_need(found, era) else { return [] }
+    let answers = shortage_answers(found, era, need_id)
+    shortest_route(found, answers.view_of(), content.SHORTAGE_MAX_STEPS, slice_only)
+}
+
+/// True when a shortage exists and has an answer within 3 discoveries, so people act it out.
+pub fn shortage_is_acted_out(found: Found, era: u8, slice_only: bool) -> bool {
+    !shortage_steps(found, era, slice_only).is_empty()
+}
+
+/// Fast forward-distance helper for finding an immediately craftable first step toward any
+/// distant target (e.g., Folk, a shortage >3 steps away, or New World 11 steps deep).
+pub fn first_step_toward(found: Found, targets: [u8], slice_only: bool) -> Option<u8> {
+    if targets.len() == 0 {
+        return .None
+    }
+    // Try exact shortest route up to 3 steps first.
+    let near = shortest_route(found, targets, content.SHORTAGE_MAX_STEPS, slice_only)
+    if !near.is_empty() {
+        return .Some(near[0])
+    }
+
+    // Compute recipe-layer depth from `found` across all 140 items.
+    let inf: u16 = 1000u16
+    let dist: [u16; 140] = [1000u16; 140]
+    let parent_a: [u8; 140] = [255u8; 140]
+    let parent_b: [u8; 140] = [255u8; 140]
+    for i in 0..content.ITEM_COUNT {
+        if found.has(i.to_u8()) {
+            dist[i] = 0u16
+        }
+    }
+    let changed = true
+    let rounds: u64 = 0
+    while changed && rounds < content.ITEM_COUNT {
+        changed = false
+        rounds += 1
+        for i in 0..content.RECIPES.len() {
+            let r = content.RECIPES[i]
+            if slice_only && !content.is_slice_recipe(r) {
+                continue
+            }
+            let da = dist[r.first.to_u64()]
+            let db = dist[r.second.to_u64()]
+            if da < inf && db < inf {
+                let d_max = if da > db { da } else { db }
+                let cand = d_max + 1u16
+                let out_idx = r.result.to_u64()
+                if cand < dist[out_idx] {
+                    dist[out_idx] = cand
+                    parent_a[out_idx] = r.first
+                    parent_b[out_idx] = r.second
+                    changed = true
+                }
+            }
+        }
+    }
+
+    // Pick the closest reachable target.
+    let best_target: u8 = 255u8
+    let best_dist: u16 = inf
+    for i in 0..targets.len() {
+        let t = targets[i]
+        if !content.is_valid_item(t) || found.has(t) {
+            continue
+        }
+        let d = dist[t.to_u64()]
+        if d < best_dist {
+            best_dist = d
+            best_target = t
+        }
+    }
+    if best_target == 255u8 || best_dist >= inf {
+        return .None
+    }
+
+    // Walk back from `best_target` until we hit an item with dist == 1 (craftable right now).
+    let cur = best_target
+    let guard: u64 = 0
+    while dist[cur.to_u64()] > 1u16 && guard < content.ITEM_COUNT {
+        guard += 1
+        let a = parent_a[cur.to_u64()]
+        let b = parent_b[cur.to_u64()]
+        if a == 255u8 || b == 255u8 {
+            return .None
+        }
+        let da = dist[a.to_u64()]
+        let db = dist[b.to_u64()]
+        if da > 0u16 && (db == 0u16 || da <= db) {
+            cur = a
+        } else if db > 0u16 {
+            cur = b
+        } else {
+            break
+        }
+    }
+    if dist[cur.to_u64()] == 1u16 {
+        .Some(cur)
+    } else {
+        .None
+    }
+}
