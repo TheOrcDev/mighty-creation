@@ -10,6 +10,7 @@ const PROGRAM_HAND: u32 = 1
 const PROGRAM_SHADOW: u32 = 2
 const PROGRAM_SHADOW_HAND: u32 = 3
 const PROGRAM_SEA: u32 = 4
+const PROGRAM_SPRITE: u32 = 5
 
 /// A form's mesh has the form's own number. Its batches are `layer * FORMS + form`.
 const FORMS: u32 = 256
@@ -28,9 +29,18 @@ const MESH_LAND: u32 = 300
 const MESH_FAR: u32 = 512
 const MESH_SEA: u32 = 340
 const MESH_RIM: u32 = 341
+/// A square from -1 to 1, for every sprite.
+const MESH_SPRITE: u32 = 342
 const BATCH_LAND: u32 = 2000
 const BATCH_SEA: u32 = 2040
 const BATCH_RIM: u32 = 2041
+/// Four groups of sprites: `BATCH_SPRITES + (in the hand: 2) + (adds light: 1)`.
+const BATCH_SPRITES: u32 = 2050
+/// Under a person, and under a cloud: how wide the soft shadow is and how dark.
+const PERSON_BLOB: f32 = 0.42
+const CLOUD_BLOB: f32 = 2.4
+const BLOB_COLOR: [u8; 3] = [16, 14, 44]
+const HALO: f32 = 1.7
 
 const SHADOW_PHONE: u32 = 1024
 const SHADOW_LAPTOP: u32 = 2048
@@ -80,6 +90,11 @@ pub struct Scene {
     sea_triangles: u32 = 0
     /// Real dots per CSS pixel.
     pixel_ratio: f32 = 1.0
+    sprites: Sprites
+    /// Seconds to the next ember.
+    ember_wait: f32 = 0.0
+    /// How many sprites are in each of the four groups this frame.
+    sprite_counts: [u32; 4] = [0, 0, 0, 0]
     slow_frames: u32 = 0
     /// How many times the sharpness was lowered.
     softer: u32 = 0
@@ -100,6 +115,7 @@ pub fn Scene.new(flags: u32) -> Scene {
         kept: stage.Scenery.empty()
         home_of: []
         mesh: forms.Mesh.new()
+        sprites: Sprites.new()
         shapes: Vec.filled((MESH_FAR + FORMS).to_u64(), forms.Shape {})
         built: Vec.filled((MESH_FAR + FORMS).to_u64(), false)
         counts: Vec.filled((FORMS * LAYERS).to_u64(), 0u32)
@@ -159,7 +175,7 @@ pub fn Scene.lost(mut s: Scene) {
 /// What a form turned out to be, once it has been drawn.
 pub fn Scene.shape(s: Scene, form: u16) -> forms.Shape { s.shapes[form.to_u64()] }
 
-pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [stage.Thing], _seconds: f32) {
+pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [stage.Thing], seconds: f32) {
     if s.flags & wire.FLAG_NO_GRAPHICS != 0 { return }
     s.drawn = Drawn {}
     s.send_sharpness(mut out)
@@ -173,6 +189,9 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         s.send_still_things(mut out, LAYER_STILL)
     }
     let moving_shadows = s.gather(mut out, things)
+    s.embers(seconds)
+    s.sprites.step(seconds)
+    for group in 0..4u32 { s.send_sprites(mut out, view, things, group) }
     let sun = s.mood.sun.normalize_or_zero()
     if sun.dot(s.shadow_sun) < SUN_MOVED { s.shadow_fresh = false }
     if moving_shadows || !s.shadow_fresh { s.shadow_sun = sun }
@@ -206,6 +225,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         out.state(wire.DRAW_SOLID | wire.DRAW_BLEND)
         s.draw_layer(mut out, LAYER_WORLD_CLEAR, PROGRAM_SOLID)
     }
+    s.draw_sprites(mut out, 0)
     if held {
         // Held things are drawn over the island, whatever stands in front of them.
         out.pass(wire.PASS_SCREEN, 0, wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
@@ -215,6 +235,43 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
             out.state(wire.DRAW_SOLID | wire.DRAW_BLEND)
             s.draw_layer(mut out, LAYER_HAND_CLEAR, PROGRAM_HAND)
         }
+    }
+    s.draw_sprites(mut out, 2)
+}
+
+/// Writes one group of sprites: 0 and 1 on the island, 2 and 3 in the hand; the odd ones add light.
+priv fn Scene.send_sprites(mut s: Scene, mut out: wire.Out, view: stage.View, things: [stage.Thing], group: u32) {
+    out.begin_batch(BATCH_SPRITES + group, MESH_SPRITE)
+    let n = s.sprites.write(mut out, group)
+    for t in things {
+        if group == 0 && !t.in_hand && !t.shadow {
+            if t.form >= forms.FORM_PERSON && t.form < forms.FORM_PERSON + forms.PERSON_OUTFITS {
+                still_sprite(mut out, .Blob, t.place, PERSON_BLOB * t.wide, BLOB_COLOR, 120)
+                n += 1
+            } else if t.form == forms.FORM_CLOUD {
+                still_sprite(mut out, .Blob, math.Vec3 { x: t.place.x, y: CLOUD_SHADE_HEIGHT, z: t.place.z }, CLOUD_BLOB * t.wide, BLOB_COLOR, 70)
+                n += 1
+            }
+        }
+        if group == 3 && t.in_hand && t.alpha == 255 && halo(t.form) is .Some(color) {
+            // Behind the thing itself, so it shines round it and not over it.
+            still_sprite(mut out, .Glow, t.place.sub(view.toward.scale(t.wide * 0.9)), HALO * t.wide, color, 110)
+            n += 1
+        }
+    }
+    out.end()
+    s.sprite_counts[group.to_u64()] = n
+}
+/// Clouds shade the land at about this height, in units.
+const CLOUD_SHADE_HEIGHT: f32 = 1.3
+
+/// Draws a pair of groups: what mixes, then what adds light.
+priv fn Scene.draw_sprites(mut s: Scene, mut out: wire.Out, first: u32) {
+    for group in first..first + 2 {
+        let n = s.sprite_counts[group.to_u64()]
+        if n == 0 { continue }
+        out.state(wire.DRAW_DEPTH_TEST | (if group % 2 == 1 { wire.DRAW_ADD } else { wire.DRAW_BLEND }))
+        s.one(mut out, PROGRAM_SPRITE, BATCH_SPRITES + group, 2 * n)
     }
 }
 
@@ -231,6 +288,11 @@ priv fn Scene.send_programs(mut s: Scene, mut out: wire.Out) {
     out.program(PROGRAM_SHADOW, shadow_vertex(false), shadow_fragment())
     out.program(PROGRAM_SHADOW_HAND, shadow_vertex(true), shadow_fragment())
     out.program(PROGRAM_SEA, sea_vertex(), sea_fragment())
+    out.program(PROGRAM_SPRITE, sprite_vertex(), sprite_fragment())
+    out.begin_mesh(MESH_SPRITE)
+    let corners: [(f32, f32); 6] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+    for c in corners { out.vertex(wire.Vertex { x: c.0, y: c.1, z: 0.0, nx: 0.0, ny: 0.0, nz: 1.0, r: 255, g: 255, b: 255 }) }
+    out.end()
     s.programs_sent = true
 }
 

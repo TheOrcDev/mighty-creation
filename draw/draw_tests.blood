@@ -166,9 +166,9 @@ test "meshes and programs are sent once, and again after a lost graphics context
     let first = count_after(mut s, mut out, wire.OUT_MESH)
     let programs = wire.count_op(out.words, wire.OUT_PROGRAM)
     let size = out.words.len()
-    // Land, near sea, far sea, the boulder near and far, and six forms in the hand.
-    assert first == 3 + 2 + 6
-    assert programs == 5
+    // Land, near sea, far sea, the sprite's square, the boulder near and far, and six forms in the hand.
+    assert first == 4 + 2 + 6
+    assert programs == 6
     assert count_after(mut s, mut out, wire.OUT_MESH) == 0
     assert wire.count_op(out.words, wire.OUT_PROGRAM) == 0
     assert out.words.len() < 1200
@@ -190,7 +190,7 @@ test "everything drawn was sent before, and nothing is sent in the middle of a p
     for r in wire.records(out.words) {
         if r.op == wire.OUT_PROGRAM { programs.insert(out.words[r.at]) }
         if r.op == wire.OUT_BATCH {
-            if drawing || r.size <= 2 { wrong += 1 }
+            if drawing { wrong += 1 }
             sent.insert(out.words[r.at])
         }
         if r.op == wire.OUT_PASS { drawing = true }
@@ -276,4 +276,101 @@ test "lands out of view are skipped" {
     assert view.width == there.width
     // Shadows of both lands; on the screen one land and two pieces of sea.
     assert s.drawn.calls == 2 + 1 + 2
+}
+
+// ---- Sparks and dust --------------------------------------------------------------------------
+
+const HIT: math.Vec3 = math.Vec3 { x: 1.0, y: 2.0, z: 3.0 }
+
+fn clash() -> stage.Happening { stage.Happening.Clash { a: 15, b: 3, speed: 12.0, place: HIT } }
+
+/// Sprites on the screen that add light, in the hand.
+fn lights(s: Scene) -> u32 {
+    let out = wire.Out.new()
+    s.sprites.write(mut out, 3)
+}
+
+test "a clash flashes at once, throws its sparks after the freeze, and gathers them for the reveal" {
+    let s = Scene.new(0)
+    s.told([clash()])
+    // Contact: the flash and the glow, nothing flies yet.
+    assert lights(s) == 2
+    s.sprites.step(0.05)
+    assert lights(s) == 2
+    s.sprites.step(0.04)
+    assert lights(s) > 40
+}
+
+test "a dud never gathers into a point" {
+    let s = Scene.new(0)
+    s.told([clash(), stage.Happening.Dud { a: 15, b: 3, place: HIT }])
+    for _ in 0..10 { s.sprites.step(0.1) }
+    assert s.sprites.count() == 0
+}
+
+test "a first discovery is a bigger moment than a known one" {
+    let first = Scene.new(0)
+    let known = Scene.new(0)
+    first.told([stage.Happening.Made { item: 4, first: true, place: HIT }])
+    known.told([stage.Happening.Made { item: 4, first: false, place: HIT }])
+    assert first.sprites.count() > known.sprites.count() * 3
+}
+
+test "homing sparks end exactly on the point" {
+    let p = Sprites.new()
+    p.add(Sprite { look: .Spark, flight: .Home, place: HIT, speed: at(2.0, 0.0, 0.0), life: 1.0, size: 0.1, grown: 0.1, color: [1, 2, 3] })
+    let out = wire.Out.new()
+    p.step(0.5)
+    p.write(mut out, 3)
+    // Half its life: a quarter of the way in, so 1.5 units away.
+    assert close(std.f32.from_bits(out.words[0]), 2.5)
+    out.clear()
+    p.step(0.4999)
+    p.write(mut out, 3)
+    assert std.f32.abs(std.f32.from_bits(out.words[0]) - 1.0) < 0.01
+}
+
+test "the pool never holds more than its 600, whatever happens" {
+    let s = Scene.new(0)
+    for _ in 0..40 { s.told([clash(), stage.Happening.Landed { item: 4, place: HIT }]) }
+    assert s.sprites.count() == SPRITES_MOST
+    for _ in 0..60 { s.sprites.step(0.1) }
+    assert s.sprites.count() == 0
+}
+
+test "clashing without pause takes no memory" {
+    let s = Scene.new(wire.FLAG_TOUCH)
+    let out = wire.Out.new()
+    let view = look(mut s)
+    let things = hand_full(view)
+    let told = [clash(), stage.Happening.Made { item: 4, first: true, place: HIT }, stage.Happening.Landed { item: 4, place: HIT }]
+    let before: u64 = 0
+    for i in 0..400u32 {
+        // Two rounds fill the pool and the list; after that nothing may grow.
+        if i == 100 { before = std.perf.heap_allocs() }
+        out.clear()
+        let here = look(mut s)
+        if i % 5 == 0 { s.told(told) }
+        s.draw(mut out, here, things, 0.016)
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+test "people get a soft shadow each, in one draw" {
+    let s = Scene.new(wire.FLAG_TOUCH)
+    let out = wire.Out.new()
+    let view = look(mut s)
+    let people: Vec<stage.Thing> = []
+    for i in 0..120u32 { people.push(stage.Thing { form: (210 + i % 5).to_u16(), place: at(i.to_f32() * 0.1 - 6.0, 1.2, 0.0) }) }
+    s.draw(mut out, view, [], 0.016)
+    let empty = s.drawn
+    out.clear()
+    s.draw(mut out, view, people, 0.016)
+    s.draw(mut out, view, [], 0.016)
+    let quiet = s.drawn.calls
+    out.clear()
+    s.draw(mut out, view, people, 0.016)
+    // Five outfits and one batch of shadows. No shadow map is drawn for them.
+    assert s.drawn.calls == quiet + 6
+    assert s.drawn.triangles < empty.triangles + 120 * 152 + 100
 }
