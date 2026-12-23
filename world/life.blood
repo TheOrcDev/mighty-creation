@@ -44,6 +44,14 @@ const WHALE_BLOW_EVERY_S: f32 = 10.5
 const WHALE_BLOW_DURATION_S: f32 = 4.8
 const WHALE_BREACH_EVERY_S: f32 = 20.0
 const WHALE_BREACH_DURATION_S: f32 = 4.2
+/// It dives when a boat comes this near, and only blows and leaps with this much room, in units.
+const WHALE_DIVES_AT: f32 = 8.0
+const WHALE_LEAPS_AT: f32 = 14.0
+/// How deep it goes under a boat, in units, and how long it takes to get there.
+const WHALE_DEEP: f32 = 6.0
+const WHALE_DIVE_S: f32 = 1.4
+/// How flat its round is: across the coast against along it.
+const WHALE_ROUND_FLAT: f32 = 0.26
 const LOUD_CLASH_SPEED: f32 = 8.5
 const ROBOT_WAVE_DELAY_S: f32 = 0.45
 const ROBOT_WAVE_DURATION_S: f32 = 1.6
@@ -211,6 +219,9 @@ pub struct Creature {
 /// All island creatures, their pre-measured foot heights, and plate settle timers.
 pub struct LifeWorld {
     pub creatures: Vec<Creature>
+    /// How far the nearest boat is from the whale, and how deep it is under it, 0 to 1.
+    pub boat_by_whale: f32 = 99.0
+    pub whale_deep: f32 = 0.0
     pub cap: u32
     pub seed: u32
     /// Pre-measured `forms.Shape.foot` per species so feet touch ground accurately.
@@ -486,9 +497,9 @@ pub fn LifeWorld.tap(mut lw: LifeWorld, place: math.Vec3) -> bool {
                     c.react = 1.2
                 }
                 .Whale => {
-                    // Immediate joyful breach!
+                    // A joyful leap, as soon as there is room for it.
                     if c.state == 0u8 {
-                        c.state = 2u8
+                        c.tag |= 1u8
                         c.timer = 0.0
                     }
                     c.react = 1.0
@@ -593,7 +604,11 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
             .Deer => step_deer_dusk(mut c, t, grid, obs, sky.hour, walkers, dt, mut lw.rng)
             .Bee => step_bee(mut c, t, grid, sky.rain, lw.time, dt, mut lw.rng)
             .Dragon => step_dragon(mut c, t, lw.peace, lw.civilization, sky.hour, lw.time, dt)
-            .Whale => step_whale(mut c, t, lw.time, dt)
+            .Whale => {
+                let goal: f32 = if lw.boat_by_whale < WHALE_DIVES_AT { 1.0 } else { 0.0 }
+                lw.whale_deep += std.f32.clamp(goal - lw.whale_deep, -dt / WHALE_DIVE_S, dt / WHALE_DIVE_S)
+                step_whale(mut c, t, lw.time, lw.boat_by_whale > WHALE_LEAPS_AT, dt)
+            }
             .Wolf => {
                 // To the nearest sheep itself: the middle of a flock on two meadows may be inside a house.
                 let sheep_x = sheep_cx
@@ -801,6 +816,7 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
                     pitch = std.f32.cos(c.phase * 1.15) * 0.10
                     roll = std.f32.sin(c.phase * 0.6) * 0.07
                 }
+                y -= std.f32.smoothstep(0.0, 1.0, lw.whale_deep) * WHALE_DEEP
             }
             .Wolf => {
                 let gy = sample_ground_y(t, grid, c.x, c.z)
@@ -1331,8 +1347,8 @@ priv fn spawn_creature(
             // Deep sea beyond the front beaches (further south once Sandy Bay / Fisher Shore rise).
             let has_front_beaches = plate_active(plates, content.PLATE_SANDY_BAY)
                 || plate_active(plates, content.PLATE_FISHER_SHORE)
-            let want_x: f32 = if has_front_beaches { -2.0 } else { -6.0 }
-            let want_z: f32 = if has_front_beaches { 54.0 } else { 29.0 }
+            let want_x: f32 = if has_front_beaches { -16.0 } else { -6.0 }
+            let want_z: f32 = if has_front_beaches { 60.6 } else { 29.0 }
             let pos = find_deep_sea_spot(t, want_x, want_z, 6.0, mut rng)
             Creature {
                 species: .Whale, state: 0u8, plate: NO_PLATE, tag: 0u8
@@ -1341,7 +1357,7 @@ priv fn spawn_creature(
                 home_x: pos.0, home_z: pos.1
                 facing: 1.5, phase
                 timer: 5.5
-                extra: 14.0, react: 0.0
+                extra: if has_front_beaches { 9.0 } else { 14.0 }, react: 0.0
             }
         }
         .Bee => {
@@ -1614,12 +1630,13 @@ priv fn step_dragon(mut c: Creature, t: Terrain, peace: bool, civilization: bool
     }
 }
 
-priv fn step_whale(mut c: Creature, t: Terrain, time: f32, dt: f32) {
+/// `has_room`: no boat is so near that it may not blow or leap; it waits until then.
+priv fn step_whale(mut c: Creature, t: Terrain, time: f32, has_room: bool, dt: f32) {
     c.phase += dt
     // Patrol wide deep-water oval strictly beyond the front reef.
     let ang = time * 0.11
     let nx = c.home_x + std.f32.cos(ang) * c.extra
-    let nz = c.home_z + std.f32.sin(ang) * 5.2
+    let nz = c.home_z + std.f32.sin(ang) * c.extra * WHALE_ROUND_FLAT
     if t.shore(nx, nz) > 4.2 {
         let dx = nx - c.x
         let dz = nz - c.z
@@ -1632,18 +1649,19 @@ priv fn step_whale(mut c: Creature, t: Terrain, time: f32, dt: f32) {
         c.timer += dt
         if c.timer >= WHALE_BREACH_DURATION_S {
             c.state = 0u8
+            c.tag = 0u8
             c.timer = WHALE_BLOW_EVERY_S
         }
     } else if c.state == 1u8 {
         c.timer += dt
         if c.timer >= WHALE_BLOW_DURATION_S {
             c.state = 0u8
-            c.tag = c.tag + 1u8
-            c.timer = if c.tag % 2u8 == 0u8 { WHALE_BLOW_EVERY_S } else { WHALE_BREACH_EVERY_S * 0.55 }
+            c.tag = 1u8
+            c.timer = WHALE_BREACH_EVERY_S * 0.55
         }
     } else {
         c.timer -= dt
-        if c.timer <= 0.0 {
+        if c.timer <= 0.0 && has_room {
             // Alternate calmly between Surface-Blow-Roll (`state 1`) and Full Breach (`state 2`)!
             if c.tag % 2u8 == 0u8 {
                 c.state = 1u8
@@ -2075,6 +2093,14 @@ priv fn find_deep_sea_spot(t: Terrain, base_x: f32, base_z: f32, min_shore: f32,
         if t.shore(x, z) >= min_shore { return (x, z) }
     }
     (-6.0, 38.0)
+}
+
+/// Before `step`: tells the whale how near the boats are.
+pub fn LifeWorld.see_boats(mut lw: LifeWorld, t: Terrain, fleet: FleetWorld, harbour: HarbourWorld, water: OnTheWater) {
+    for c in lw.creatures {
+        if c.species != .Whale { continue }
+        lw.boat_by_whale = std.f32.min(std.f32.min(fleet.nearest_boat(c.x, c.z), harbour.nearest_boat(t, c.x, c.z)), water.nearest_boat(c.x, c.z))
+    }
 }
 
 /// Builds orientation quaternion matching each species' local forward axis (+X vs +Z).
