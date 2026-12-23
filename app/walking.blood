@@ -20,15 +20,18 @@ const CAMERA_TURNS: f32 = 1.5
 const LOOKS_ROUND: f32 = 1.6
 /// The camera: how far behind on a wide and on a tall screen, over the ground, its lens, and how it tips.
 const BEHIND: f32 = 2.7
-const BEHIND_TALL: f32 = 3.5
-const OVER_GROUND: f32 = 1.38
+const BEHIND_TALL: f32 = 3.1
+const OVER_GROUND: f32 = 1.28
 const STREET_LENS: f32 = 1.02
-const PITCH: f32 = -0.15
+const PITCH: f32 = -0.12
 const PITCH_LOWEST: f32 = -1.05
 const PITCH_HIGHEST: f32 = 0.42
-/// It comes nearer at once when a house is in the way, goes back slowly, and never comes nearer than this.
-const BACKS_OFF: f32 = 2.4
-const NEAREST: f32 = 0.85
+/// How quickly it glides to its place, per second, and how near it is behind somebody with their back to a wall.
+const CAMERA_GLIDES: f32 = 8.0
+const NEAREST: f32 = 1.35
+/// With less than this share of the room it wants, it looks for a better way, and swings there so quickly.
+const CROWDED: f32 = 0.7
+const FINDS_ROOM: f32 = 1.6
 /// On a ride it is this many times farther behind.
 const RIDE_BEHIND: f32 = 2.2
 /// From the seat in the coach up to its roof, in units.
@@ -110,7 +113,8 @@ struct Walking {
     /// The camera: which way it looks, how far behind it is, and seconds since the player turned it.
     yaw: f32 = 0.0
     pitch: f32 = PITCH
-    back: f32 = BEHIND
+    /// The camera's place seen from the body; nothing before the first picture.
+    camera: math.Vec3 = math.Vec3.ZERO
     looked: f32 = 10.0
     /// Arrow keys and letters that are down, one bit each, and whether Shift was with them.
     keys: u32 = 0
@@ -189,7 +193,8 @@ fn Game.fall_to(mut g: Game, spot: (f32, f32, f32), from: (f32, f32), tall: f32,
     for k in 0..LOOKS_TRIED {
         let aside = ((k + 1) / 2).to_f32() * 0.4 * (if k % 2 == 0 { 1.0 } else { -1.0 })
         let way = math.Vec3 { x: std.f32.sin(spot.2 + aside), y: 0.0, z: std.f32.cos(spot.2 + aside) }
-        if g.land.camera_room(math.Vec3 { x: spot.0, y: 1.0, z: spot.1 }, way, g.wants_behind()) >= g.wants_behind() {
+        let from = math.Vec3 { x: spot.0, y: 1.0, z: spot.1 }
+        if g.land.camera_spot(from, way, g.wants_behind()) is .Some(at) && at.distance(from) > g.wants_behind() * 0.9 {
             yaw = spot.2 + aside
             break
         }
@@ -198,7 +203,7 @@ fn Game.fall_to(mut g: Game, spot: (f32, f32, f32), from: (f32, f32), tall: f32,
     g.hand.touched(wire.Event { kind: wire.IN_HIDDEN }, g.view)
     g.tap = .None
     g.walking = Walking {
-        phase: .Down, x: spot.0, z: spot.1, y: g.land.walk_height(spot.0, spot.1), facing: yaw, yaw, back: g.wants_behind(), by_button
+        phase: .Down, x: spot.0, z: spot.1, y: g.land.walk_height(spot.0, spot.1), facing: yaw, yaw, by_button
         let_go_x: from.0, let_go_y: from.1, held_tall: tall
     }
     if !g.is_calm() { stage.tell(mut g.told, .Visitor { beat: 1, place: math.Vec3 { x: spot.0, y: g.walking.y, z: spot.1 } }) }
@@ -520,7 +525,8 @@ fn Game.step_walk(mut g: Game, seconds: f32) {
     let ground = g.land.walk_height(g.walking.x, g.walking.z)
     g.walking.y += (ground - g.walking.y) * (1.0 - std.f32.exp(-12.0 * seconds))
     g.scene.player = if g.walking.phase == .There { .Some(g.body().add(math.Vec3 { x: 0.0, y: 0.65, z: 0.0 })) } else { .None }
-    if g.walking.looks { g.scene.player = .None }
+    // In the balloon's basket nothing stands before them but the basket.
+    if g.walking.looks || g.walking.ride == .Some(.Balloon) { g.scene.player = .None }
     g.land.visitor = if g.walking.phase == .There { .Some((g.walking.x, g.walking.z)) } else { .None }
     let street = g.street_camera(seconds)
     let calm = g.is_calm()
@@ -638,7 +644,7 @@ fn Game.step_feet(mut g: Game, seconds: f32) {
     }
 }
 
-/// The camera behind the little person: nearer and higher where a house is in the way.
+/// The camera behind the little person: beside the houses, along the street.
 fn Game.street_camera(mut g: Game, seconds: f32) -> stage.Street {
     let body = g.body()
     if g.walking.looks {
@@ -648,20 +654,42 @@ fn Game.street_camera(mut g: Game, seconds: f32) -> stage.Street {
     // Looking down it aims lower, so the little person stays in the picture.
     let over = OVER_GROUND * (1.0 + 0.35 * std.f32.min(0.0, g.walking.pitch - PITCH))
     let look = stage.Street { eye: body.add(math.Vec3 { x: 0.0, y: over, z: 0.0 }), yaw: g.walking.yaw, pitch: g.walking.pitch, lens: STREET_LENS, far: 6.0 }
-    let ahead = look.ahead()
+    let middle = look.eye
     // From a ride one wants to see where it goes.
     let rides = g.walking.ride.is_some()
     let wanted = g.wants_behind() * (if rides { RIDE_BEHIND } else { 1.0 })
-    let room = if rides { wanted } else { std.f32.max(NEAREST, g.land.camera_room(look.eye, ahead, wanted)) }
-    g.walking.back = if room < g.walking.back { room } else { std.f32.min(room, g.walking.back + BACKS_OFF * seconds) }
-    let eye = look.eye.sub(ahead.scale(g.walking.back))
-    eye.y = std.f32.max(eye.y + (wanted - g.walking.back) * 0.22, g.land.camera_floor(eye.x, eye.z))
-    // It goes on looking at the same spot, so the little person stays in the picture from close by too.
-    let to = look.eye.sub(eye)
-    look.eye = eye
+    let spot: Option<math.Vec3> = if rides { .Some(middle.sub(look.ahead().scale(wanted))) } else { g.land.camera_spot(middle, look.ahead(), wanted) }
+    // With their back to a wall it looks at them from above.
+    let eye = spot ?? middle.sub(look.ahead().scale(NEAREST)).add(math.Vec3 { x: 0.0, y: 0.7, z: 0.0 })
+    if !rides && eye.distance(middle) < wanted * CROWDED { g.finds_room(middle, wanted, seconds) }
+    // It glides there, and jumps only when they came from somewhere else.
+    let off = eye.sub(body)
+    g.walking.camera = if g.walking.camera == math.Vec3.ZERO { off } else { g.walking.camera.lerp(off, 1.0 - std.f32.exp(-CAMERA_GLIDES * seconds)) }
+    look.eye = body.add(g.walking.camera)
+    look.eye.y = std.f32.max(look.eye.y, g.land.camera_floor(look.eye.x, look.eye.z))
+    let to = middle.sub(look.eye)
+    look.yaw = std.f32.atan2(to.x, to.z)
     look.pitch = std.f32.atan2(to.y, std.f32.max(0.01, std.f32.hypot(to.x, to.z)))
     look.far = std.f32.max(0.3, to.length())
     look
+}
+
+/// Houses are close: the view swings round to where there is room behind them, unless the player looks round.
+fn Game.finds_room(mut g: Game, middle: math.Vec3, wanted: f32, seconds: f32) {
+    if g.walking.looked < LOOKS_ROUND || g.walking.look.is_some() || g.walking.seat.is_some() { return }
+    let best: f32 = 0.0
+    let turn: f32 = 0.0
+    for way in [0.5f32, -0.5, 1.0, -1.0, 1.6, -1.6] {
+        let look = stage.Street { eye: middle, yaw: g.walking.yaw + way, pitch: g.walking.pitch, lens: STREET_LENS, far: 1.0 }
+        let .Some(at) = g.land.camera_spot(middle, look.ahead(), wanted) else { continue }
+        // Rather a small turn than a little more room.
+        let good = at.distance(middle) - 0.35 * std.f32.abs(way)
+        if good > best {
+            best = good
+            turn = way
+        }
+    }
+    g.walking.yaw += std.f32.clamp(turn, -1.0, 1.0) * FINDS_ROOM * seconds
 }
 
 // ---- What is seen --------------------------------------------------------------------------------
