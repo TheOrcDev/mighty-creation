@@ -11,6 +11,8 @@ namespace wishes
 /// Nothing is ever built on these.
 pub const FREE_SPOTS: [(f32, f32); 3] = [(-2.9f32, 6.8f32), (2.9, 6.8), (6.9, 4.4)]
 const OWN_SPOT: u32 = 9
+/// A wish keeps this far from the middle of a scene that people play, in units.
+const SCENE_ROOM: f32 = 2.9
 
 /// The first wish shows this long after the game opens, and each next one so much later. Seconds.
 const FIRST_SHOWS: f32 = 2.5
@@ -36,12 +38,10 @@ const TOUCH_REACH: f32 = 34.0
 const TOUCH_SLIP: f32 = 14.0
 const LONGEST_TAP: f32 = 0.7
 
-/// The look: a cool tint, how solid it is at its faintest and strongest, and one breath in seconds.
-const TINT: [u8; 3] = [132, 168, 255]
-const FAINT: f32 = 84.0
-const STRONG: f32 = 150.0
+/// The look: how solid it is at its faintest and strongest, and one breath in seconds.
+const FAINT: f32 = 120.0
+const STRONG: f32 = 190.0
 const BREATH: f32 = 3.4
-const GLOW: f32 = 60.0
 /// How far it floats up and down, in units, and how much bigger one is that leads somewhere big.
 const FLOATS: f32 = 0.09
 const BIG: f32 = 1.12
@@ -70,6 +70,8 @@ priv struct Shape {
     granted: f32 = 0.0
     /// It is not wanted any more and fades.
     leaving: bool = false
+    /// People play a scene here and there is no other place: it shows again when they are done.
+    aside: bool = false
 }
 
 pub struct Wishes {
@@ -83,8 +85,9 @@ pub struct Wishes {
     breath: f32 = 0.0
     /// The Keystone has everyone's attention.
     away: bool = false
-    /// Nothing shows on the land; the plain list still has them.
-    pub hidden: bool = false
+    /// Where people play a scene now: x and z, and how many.
+    scenes: [(f32, f32); 3]
+    scene_count: u64 = 0
     /// A place became free since the last step.
     freed: bool = false
     /// Less movement, for players who asked for it.
@@ -104,7 +107,7 @@ pub struct Wishes {
     tells: Vec<stage.Happening>
 }
 
-pub fn Wishes.new() -> Wishes { Wishes { found: game.Found.empty(), line: "", tells: Vec.with_capacity<stage.Happening>(12) } }
+pub fn Wishes.new() -> Wishes { Wishes { found: game.Found.empty(), scenes: [(0.0f32, 0.0f32), (0.0f32, 0.0f32), (0.0f32, 0.0f32)], line: "", tells: Vec.with_capacity<stage.Happening>(12) } }
 
 /// The three wishes as they are, for the page.
 pub fn Wishes.wishing(w: Wishes) -> stage.Wishing { w.now }
@@ -275,20 +278,49 @@ pub fn Wishes.stand(mut w: Wishes, i: u64, own: Option<stage.Thing>, heights: [f
         w.shapes[i].wide = t.wide
         w.shapes[i].tall = t.tall
         w.shapes[i].on = OWN_SPOT
+        w.shapes[i].aside = w.in_a_scene(t.place.x, t.place.z)
         return
     }
     let free: u32 = 0
+    // Nothing better than a spot in a scene means waiting there, unseen.
+    w.shapes[i].aside = true
     for spot in 0..3u32 {
-        let taken = false
+        let taken = w.in_a_scene(FREE_SPOTS[spot.to_u64()].0, FREE_SPOTS[spot.to_u64()].1)
         for k in 0..stage.MOST_WISHES { if k != i && w.now.wishes[k].item != stage.NO_ITEM && w.shapes[k].on == spot { taken = true } }
         if !taken {
             free = spot
+            w.shapes[i].aside = false
             break
         }
     }
     let at = FREE_SPOTS[free.to_u64()]
     w.shapes[i].on = free
     w.shapes[i].place = math.Vec3 { x: at.0, y: heights[free.to_u64()] + 1.05, z: at.1 }
+}
+
+fn Wishes.in_a_scene(w: Wishes, x: f32, z: f32) -> bool {
+    for i in 0..w.scene_count { if std.f32.hypot(w.scenes[i].0 - x, w.scenes[i].1 - z) < SCENE_ROOM { return true } }
+    false
+}
+
+/// People play these scenes now. A wish among them moves to a clear spot, or steps aside.
+pub fn Wishes.make_room(mut w: Wishes, scenes: [(f32, f32); 3], count: u64) {
+    if count == w.scene_count && scenes == w.scenes { return }
+    w.scenes = scenes
+    w.scene_count = count
+    for i in 0..stage.MOST_WISHES {
+        if !w.is_wish(i) || w.shapes[i].place == math.Vec3.ZERO { continue }
+        let blocked = w.in_a_scene(w.shapes[i].place.x, w.shapes[i].place.z)
+        if w.shapes[i].on == OWN_SPOT {
+            w.shapes[i].aside = blocked
+        } else if blocked || w.shapes[i].aside {
+            // It looks for a place again.
+            w.shapes[i].place = math.Vec3.ZERO
+            w.shapes[i].shown = 0.0
+            w.shapes[i].told = false
+            w.shapes[i].aside = false
+        }
+    }
 }
 
 // ---- Touch -----------------------------------------------------------------------------------
@@ -380,6 +412,8 @@ fn Wishes.clear(mut w: Wishes, i: u64, rest: f32) {
     w.now.wishes[i] = stage.Wish {}
     w.shapes[i] = Shape { wait: rest }
     w.freed = true
+    // Whoever found no clear spot looks again, now that one is free.
+    for k in 0..stage.MOST_WISHES { if w.shapes[k].aside && w.shapes[k].on != OWN_SPOT { w.shapes[k].place = math.Vec3.ZERO } }
 }
 
 /// Moves the wishes on and tells what they did. Answers true when a place became free, so that the
@@ -400,10 +434,10 @@ pub fn Wishes.step(mut w: Wishes, seconds: f32, mut told: Vec<stage.Happening>) 
             }
         }
         if s.hop > 0.0 { w.shapes[i].hop = std.f32.max(0.0, s.hop - seconds) }
-        let there = w.now.wishes[i].item != stage.NO_ITEM && !s.leaving && !w.away && !w.hidden
+        let there = w.now.wishes[i].item != stage.NO_ITEM && !s.leaving && !s.aside && !w.away
         if s.wait > 0.0 {
             // A place that rests does not hurry while the Keystone is up.
-            if !w.away && !w.hidden { w.shapes[i].wait = s.wait - seconds }
+            if !w.away { w.shapes[i].wait = s.wait - seconds }
         } else if there && !s.told && s.place != math.Vec3.ZERO {
             w.shapes[i].told = true
             told.push(.WishShows { item: w.now.wishes[i].item, place: s.place })
@@ -423,7 +457,7 @@ pub fn Wishes.step(mut w: Wishes, seconds: f32, mut told: Vec<stage.Happening>) 
 /// Whoever is stuck is called: by the people, when they act something out, or by the wish that
 /// leads somewhere big.
 fn Wishes.grow_impatient(mut w: Wishes, seconds: f32, mut told: Vec<stage.Happening>) {
-    if w.away || w.hidden { return }
+    if w.away { return }
     w.stuck += seconds
     if w.duds < DUDS_TO_CALL && w.stuck < STUCK_FOR { return }
     if w.acted {
@@ -470,9 +504,8 @@ pub fn Wishes.things(w: Wishes, mut things: Vec<stage.Thing>) {
             place: math.Vec3 { x: s.place.x, y: s.place.y + float + up * HOP_HIGH, z: s.place.z }
             turn: math.Quat.from_rotation_y(if w.calm { 0.0 } else { 0.35 * std.f32.sin(phase) }).mul(s.turn)
             wide: s.wide * size, tall: s.tall * size
-            r: TINT[0], g: TINT[1], b: TINT[2]
             alpha: std.f32.clamp(solid, 1.0, 254.0).to_u8()
-            glow: std.f32.clamp(GLOW + 90.0 * awake + (if wish.big { 40.0 } else { 0.0 }), 0.0, 255.0).to_u8()
+            dream: if wish.big || awake > 0.0 { 255 } else { 215 }
         })
     }
 }
