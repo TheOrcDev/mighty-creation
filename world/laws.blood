@@ -1,0 +1,611 @@
+/// The 23 laws of the island (discoveries without a body) plus snow flurries and ambient signs.
+/// Computes the gliding `stage.Sky` each frame from the found laws and a seeded deterministic
+/// clock (zero real-time date, zero per-frame heap allocations). Every law becomes clearly
+/// visible within 1.5 seconds of discovery with the camera where it is.
+namespace world
+
+// ---- Law bit indices in game.Plan.laws (matching content/items.blood) ----------------------
+pub const LAW_BIT_CLOUD: u8 = 0
+pub const LAW_BIT_STEAM: u8 = 1
+pub const LAW_BIT_WIND: u8 = 2
+pub const LAW_BIT_SPARK: u8 = 3
+pub const LAW_BIT_SUN: u8 = 4
+pub const LAW_BIT_RAIN: u8 = 5
+pub const LAW_BIT_LIGHTNING: u8 = 6
+pub const LAW_BIT_LIFE: u8 = 7
+pub const LAW_BIT_MOON: u8 = 8
+pub const LAW_BIT_STARS: u8 = 9
+pub const LAW_BIT_TIME: u8 = 10
+pub const LAW_BIT_RAINBOW: u8 = 11
+pub const LAW_BIT_STORM: u8 = 12
+pub const LAW_BIT_AURORA: u8 = 13
+pub const LAW_BIT_LOVE: u8 = 14
+pub const LAW_BIT_DREAM: u8 = 15
+pub const LAW_BIT_STORY: u8 = 16
+pub const LAW_BIT_MUSIC: u8 = 17
+pub const LAW_BIT_ENERGY: u8 = 18
+pub const LAW_BIT_FESTIVAL: u8 = 19
+pub const LAW_BIT_FIREWORKS: u8 = 20
+
+// ---- Dress / Scatter / Site bits referenced by ambient law signs ---------------------------
+const DRESS_BIT_SNOW: u8 = 0
+const DRESS_BIT_CRYSTAL: u8 = 1
+const DRESS_BIT_GOLD: u8 = 8
+const DRESS_BIT_CLOCK: u8 = 9
+const DRESS_BIT_LAMP: u8 = 10
+
+// ---- Tunable feel constants (seconds, world units) -----------------------------------------
+const LAWS_MAX_STEP_S: f32 = 0.05
+/// Full day-night cycle length once Time is found (8 minutes, PLAN.md section 15).
+pub const DAY_CYCLE_S: f32 = 480.0
+/// Fixed sunny afternoon hour before Time is found (agreed with draw).
+pub const DEFAULT_HOUR: f32 = 0.42
+/// Duration of the forced dusk reveal when Stars is discovered.
+const STARS_DUSK_REVEAL_S: f32 = 6.0
+/// Duration of a rain shower once triggered.
+const RAIN_SHOWER_S: f32 = 18.0
+/// Interval between automatic rain showers, in seconds.
+const RAIN_INTERVAL_S: f32 = 115.0
+/// Duration puddles/wet ground linger after a shower.
+const WET_LINGER_S: f32 = 24.0
+/// Duration rainbow stands over the Vale after a shower.
+const RAINBOW_DURATION_S: f32 = 22.0
+/// Lightning bolt visible flash decay duration (<= 0.5 s as agreed with draw).
+const BOLT_DECAY_S: f32 = 0.45
+/// Interval between periodic lightning strikes (shorter in a storm).
+const BOLT_INTERVAL_S: f32 = 95.0
+const BOLT_STORM_INTERVAL_S: f32 = 24.0
+/// Duration of a festival street party.
+const FESTIVAL_DURATION_S: f32 = 18.0
+/// Duration of a fireworks burst.
+const FIREWORKS_DURATION_S: f32 = 8.0
+/// Minimum clash speed that sends an Energy ripple across the ground.
+const ENERGY_CLASH_SPEED: f32 = 6.0
+/// Tap reach for Clock and Radio surprises, in world units.
+const LAW_TAP_REACH: f32 = 4.2
+
+/// Complete law, weather, and day-night state for the island.
+pub struct LawsWorld {
+    pub seed: u32
+    /// Current smoothly gliding sky handed to `draw.Scene.sky(...)`.
+    pub current: stage.Sky
+    /// Active bitmasks mirrored from `game.Plan`.
+    pub laws: u32
+    dresses: u32
+    plates: u32
+    terrains: u32
+    has_clock: bool
+    has_radio: bool
+    has_glass: bool
+    has_soap: bool
+    has_greenhouse: bool
+    has_mushroom: bool
+    has_observatory: bool
+    has_park: bool
+    has_theatre: bool
+    has_hearth: bool
+    /// Radio mood toggle (0..3) cycled by tapping the Radio mast.
+    pub radio_mood: u8
+    /// Total discoveries seen (used by Festival for every-10th-discovery party).
+    discovery_count: u32
+
+    // ---- Internal clocks & reveal timers ----
+    pub time: f32
+    /// Continuous warped-day phase [0, 1) advancing once Time is found.
+    day_phase: f32
+    /// Target day_phase offset when Clock is tapped to skip smoothly to dawn/dusk.
+    hour_override: f32
+    hour_override_blend: f32
+    stars_dusk_timer: f32
+    rain_timer: f32
+    rain_cooldown: f32
+    wet_timer: f32
+    rainbow_timer: f32
+    bolt_cooldown: f32
+    storm_timer: f32
+    life_pulse_timer: f32
+    energy_spike_timer: f32
+    aurora_reveal_timer: f32
+    festival_timer: f32
+    fireworks_timer: f32
+    /// Highest dry point on the island (target for Lightning strikes).
+    highest_point: math.Vec3
+    rng: u32
+}
+
+/// Creates a quiet twilight `LawsWorld` matching `stage.Sky {}`.
+pub fn LawsWorld.new(seed: u32) -> LawsWorld {
+    let init_rng: u32 = if seed == 0u32 { 0x91e10da5u32 } else { seed ^ 0x85ebca6bu32 }
+    LawsWorld {
+        seed
+        current: stage.Sky {}
+        laws: 0u32
+        dresses: 0u32
+        plates: 1u32
+        terrains: 0u32
+        has_clock: false, has_radio: false, has_glass: false, has_soap: false
+        has_greenhouse: false, has_mushroom: false, has_observatory: false
+        has_park: false, has_theatre: false, has_hearth: false
+        radio_mood: 0u8
+        discovery_count: 0u32
+        time: 0.0
+        // Phase 0.2088 maps cleanly to DEFAULT_HOUR (0.42) so discovering Time never jumps!
+        day_phase: 0.2088
+        hour_override: DEFAULT_HOUR
+        hour_override_blend: 0.0
+        stars_dusk_timer: 0.0
+        rain_timer: 0.0
+        rain_cooldown: 45.0
+        wet_timer: 0.0
+        rainbow_timer: 0.0
+        bolt_cooldown: 35.0
+        storm_timer: 0.0
+        life_pulse_timer: 0.0
+        energy_spike_timer: 0.0
+        aurora_reveal_timer: 0.0
+        festival_timer: 0.0
+        fireworks_timer: 0.0
+        highest_point: math.Vec3 { x: 0.0, y: 2.8, z: -5.0 }
+        rng: init_rng
+    }
+}
+
+/// Instant settled sync for a loaded save, new island, or `?bench`.
+/// Sets steady-state baselines without firing one-shot discovery surprises.
+pub fn LawsWorld.apply(mut lw: LawsWorld, plan: game.Plan, t: Terrain) {
+    lw.sync_flags(plan, t)
+    lw.current.sun = if lw.has_law(LAW_BIT_SUN) { 1.0 } else { 0.0 }
+    lw.current.moon = if lw.has_law(LAW_BIT_MOON) { 1.0 } else { 0.0 }
+    lw.current.clouds = if lw.has_law(LAW_BIT_CLOUD) { 1.0 } else { 0.0 }
+    lw.current.wind = if lw.has_law(LAW_BIT_WIND) { 0.55 } else { 0.0 }
+    lw.current.sparks = if lw.has_law(LAW_BIT_SPARK) { 1.0 } else { 0.0 }
+    lw.current.snow = if lw.has_dress(DRESS_BIT_SNOW) { 0.85 } else { 0.0 }
+    lw.current.storm = if lw.has_law(LAW_BIT_STORM) { 0.65 } else { 0.0 }
+    lw.current.stars = if lw.has_law(LAW_BIT_STARS) { 0.22 } else { 0.0 }
+    lw.current.aurora = if lw.has_law(LAW_BIT_AURORA) { 0.35 } else { 0.0 }
+    lw.current.energy = if lw.has_law(LAW_BIT_ENERGY) { 0.35 } else { 0.0 }
+    lw.current.music = if lw.has_law(LAW_BIT_MUSIC) { 1.0 } else { 0.0 }
+    lw.current.hour = DEFAULT_HOUR
+    lw.current.bolt_place = lw.highest_point
+}
+
+/// Syncs `plan` on a brand-new discovery `item` and fires its immediate (< 1.5s) showcase!
+pub fn LawsWorld.reveal(mut lw: LawsWorld, plan: game.Plan, t: Terrain, item: u8) {
+    let prev_laws = lw.laws
+    let prev_dresses = lw.dresses
+    lw.sync_flags(plan, t)
+    lw.discovery_count += 1u32
+
+    let new_laws = lw.laws & (prev_laws ^ 0xFFFFFFFFu32)
+    let new_dresses = lw.dresses & (prev_dresses ^ 0xFFFFFFFFu32)
+
+    // ---- Immediate reveal triggers (every law visible within 1.5 s!) ----
+    if bit_set(new_laws, LAW_BIT_RAIN) || item == content.ITEM_RAIN {
+        lw.rain_timer = RAIN_SHOWER_S
+        lw.wet_timer = WET_LINGER_S
+        lw.rain_cooldown = RAIN_INTERVAL_S
+    }
+    if bit_set(new_laws, LAW_BIT_LIGHTNING) || item == content.ITEM_LIGHTNING {
+        lw.trigger_bolt()
+    }
+    if bit_set(new_laws, LAW_BIT_LIFE) || item == content.ITEM_LIFE {
+        lw.life_pulse_timer = 4.2
+    }
+    if bit_set(new_laws, LAW_BIT_STARS) || item == content.ITEM_STARS {
+        // PLAN.md section 3: "Stars forces a six-second dusk"
+        lw.stars_dusk_timer = STARS_DUSK_REVEAL_S
+    }
+    if bit_set(new_laws, LAW_BIT_RAINBOW) || item == content.ITEM_RAINBOW {
+        lw.rainbow_timer = RAINBOW_DURATION_S
+    }
+    if bit_set(new_laws, LAW_BIT_STORM) || item == content.ITEM_STORM {
+        lw.storm_timer = 26.0
+        lw.trigger_bolt()
+    }
+    if bit_set(new_laws, LAW_BIT_AURORA) || item == content.ITEM_AURORA {
+        lw.aurora_reveal_timer = 9.0
+    }
+    if bit_set(new_laws, LAW_BIT_ENERGY) || item == content.ITEM_ENERGY {
+        lw.energy_spike_timer = 3.2
+    }
+    if bit_set(new_laws, LAW_BIT_FESTIVAL) || item == content.ITEM_FESTIVAL {
+        lw.festival_timer = FESTIVAL_DURATION_S
+    }
+    if bit_set(new_laws, LAW_BIT_FIREWORKS) || item == content.ITEM_FIREWORKS {
+        lw.fireworks_timer = FIREWORKS_DURATION_S
+    }
+    if bit_set(new_laws, LAW_BIT_CIVILIZATION) || item == content.ITEM_CIVILIZATION {
+        lw.festival_timer = std.f32.max(lw.festival_timer, FESTIVAL_DURATION_S)
+        if lw.has_law(LAW_BIT_FIREWORKS) { lw.fireworks_timer = std.f32.max(lw.fireworks_timer, FIREWORKS_DURATION_S) }
+    }
+    if bit_set(new_dresses, DRESS_BIT_SNOW) || item == content.ITEM_SNOW {
+        lw.current.snow = std.f32.max(lw.current.snow, 0.25)
+    }
+
+    // Festival ongoing rule: every 10th discovery starts a street party (+ fireworks if found)!
+    if lw.has_law(LAW_BIT_FESTIVAL) && lw.discovery_count > 0u32 && (lw.discovery_count % 10u32) == 0u32 {
+        lw.festival_timer = FESTIVAL_DURATION_S
+        if lw.has_law(LAW_BIT_FIREWORKS) { lw.fireworks_timer = FIREWORKS_DURATION_S }
+    }
+}
+
+/// Convenience helper for full-island tests / `?bench`.
+pub fn LawsWorld.full_island(seed: u32, t: Terrain) -> LawsWorld {
+    let lw = LawsWorld.new(seed)
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, seed)
+    lw.apply(plan, t)
+    lw
+}
+
+/// Strong clash surprise: once Energy is found, strong clashes send a light ripple through rock!
+pub fn LawsWorld.on_clash(mut lw: LawsWorld, speed: f32) {
+    if !std.f32.is_finite(speed) { return }
+    if lw.has_law(LAW_BIT_ENERGY) && speed >= ENERGY_CLASH_SPEED {
+        lw.energy_spike_timer = 2.4
+    }
+}
+
+/// Tap surprise on world spots: Clock skips to dawn/dusk; Radio cycles music mood.
+pub fn LawsWorld.tap(mut lw: LawsWorld, place: math.Vec3) -> bool {
+    if !std.f32.is_finite(place.x) || !std.f32.is_finite(place.z) { return false }
+
+    // Clock beside Uptown Bell tower (site 26): tap to skip smoothly to dawn or dusk!
+    if lw.has_clock {
+        let cx = content.SITE_SPOTS[26].x_centi.to_f32() / 100.0
+        let cz = content.SITE_SPOTS[26].z_centi.to_f32() / 100.0
+        if std.f32.hypot(place.x - cx, place.z - cz) <= LAW_TAP_REACH {
+            let is_day = lw.current.hour >= 0.30 && lw.current.hour <= 0.70
+            if is_day {
+                // Skip to dusk!
+                lw.day_phase = 0.90
+                lw.hour_override = 0.76
+            } else {
+                // Skip to dawn!
+                lw.day_phase = 0.11
+                lw.hour_override = 0.27
+            }
+            lw.hour_override_blend = 1.0
+            return true
+        }
+    }
+
+    // Radio mast on High Crag (site 35): tap to change music mood!
+    if lw.has_radio {
+        let rx = content.SITE_SPOTS[35].x_centi.to_f32() / 100.0
+        let rz = content.SITE_SPOTS[35].z_centi.to_f32() / 100.0
+        if std.f32.hypot(place.x - rx, place.z - rz) <= LAW_TAP_REACH {
+            lw.radio_mood = (lw.radio_mood + 1u8) % 4u8
+            return true
+        }
+    }
+    false
+}
+
+/// Tap surprise on empty sky: launches fireworks when Fireworks is found and it is dusk/night!
+pub fn LawsWorld.tap_sky(mut lw: LawsWorld) -> bool {
+    if !lw.has_law(LAW_BIT_FIREWORKS) { return false }
+    let dark = lw.current.hour < 0.26 || lw.current.hour > 0.72 || lw.current.sun < 0.5
+    if !dark { return false }
+    lw.fireworks_timer = 6.5
+    true
+}
+
+/// Returns a copy of the current frame's `stage.Sky` for `draw.Scene.sky(...)`.
+pub fn LawsWorld.sky(lw: LawsWorld) -> stage.Sky { lw.current.clone() }
+
+/// Advances all law clocks, weather cycles, and smooth gliding targets with zero heap allocations.
+pub fn LawsWorld.step(mut lw: LawsWorld, seconds: f32) {
+    if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
+    let dt = std.f32.clamp(seconds, 0.0, LAWS_MAX_STEP_S)
+    lw.time += dt
+
+    // ---- 1. Sun (4s warm sunrise glide, already clearly bright by 1.2s) ----
+    let sun_goal: f32 = if lw.has_law(LAW_BIT_SUN) { 1.0 } else { 0.0 }
+    lw.current.sun = glide(lw.current.sun, sun_goal, dt, 1.35)
+
+    // ---- 2. Time & Hour (8-min cycle with long bright afternoon, short 1/5 night, + 6s Stars dusk!) ----
+    let has_time = lw.has_law(LAW_BIT_TIME)
+    if has_time {
+        lw.day_phase = std.f32.rem_euclid(lw.day_phase + dt / DAY_CYCLE_S, 1.0)
+    }
+    let base_hour = if has_time { warped_day_hour(lw.day_phase) } else { DEFAULT_HOUR }
+    if lw.hour_override_blend > 0.0 {
+        lw.hour_override_blend = std.f32.max(0.0, lw.hour_override_blend - dt * 0.25)
+    }
+    let target_hour = if lw.stars_dusk_timer > 0.0 {
+        lw.stars_dusk_timer = std.f32.max(0.0, lw.stars_dusk_timer - dt)
+        0.86 // Deep starry dusk!
+    } else if lw.hour_override_blend > 0.0 {
+        std.f32.lerp(base_hour, lw.hour_override, lw.hour_override_blend)
+    } else {
+        base_hour
+    }
+    lw.current.hour = glide(lw.current.hour, target_hour, dt, 2.8)
+
+    // Darkness factor 0 (noon) .. 1 (midnight) used by Stars, Aurora, Fireworks.
+    let night = night_strength(lw.current.hour, lw.current.sun)
+
+    // ---- 3. Moon & Tide ----
+    let has_moon = lw.has_law(LAW_BIT_MOON)
+    lw.current.moon = glide(lw.current.moon, if has_moon { 1.0 } else { 0.0 }, dt, 2.2)
+    let tide_goal: f32 = if has_moon { std.f32.sin(lw.time * 0.16) } else { 0.0 }
+    lw.current.tide = glide(lw.current.tide, tide_goal, dt, 1.5)
+
+    // ---- 4. Stars (faint by day, bright at dusk/night and during 6s Stars dusk reveal) ----
+    let stars_goal: f32 = if lw.has_law(LAW_BIT_STARS) {
+        if lw.stars_dusk_timer > 0.0 { 1.0 } else { 0.18 + 0.82 * night }
+    } else { 0.0 }
+    lw.current.stars = glide(lw.current.stars, stars_goal, dt, 2.6)
+
+    // ---- 5. Clouds ----
+    let clouds_goal: f32 = if lw.has_law(LAW_BIT_CLOUD) || lw.has_law(LAW_BIT_RAIN) || lw.has_law(LAW_BIT_STORM) { 1.0 } else { 0.0 }
+    lw.current.clouds = glide(lw.current.clouds, clouds_goal, dt, 2.2)
+
+    // ---- 6. Rain, Wetness & Rainbow ----
+    if lw.has_law(LAW_BIT_RAIN) {
+        if lw.rain_timer > 0.0 {
+            lw.rain_timer = std.f32.max(0.0, lw.rain_timer - dt)
+            lw.wet_timer = WET_LINGER_S
+            if lw.rain_timer <= 0.0 && lw.has_law(LAW_BIT_RAINBOW) && lw.has_law(LAW_BIT_SUN) {
+                lw.rainbow_timer = RAINBOW_DURATION_S
+            }
+        } else {
+            lw.rain_cooldown -= dt
+            if lw.rain_cooldown <= 0.0 {
+                lw.rain_timer = RAIN_SHOWER_S
+                lw.rain_cooldown = RAIN_INTERVAL_S + next_law_f32(mut lw.rng) * 35.0
+            }
+        }
+    } else {
+        lw.rain_timer = 0.0
+    }
+    if lw.wet_timer > 0.0 { lw.wet_timer = std.f32.max(0.0, lw.wet_timer - dt) }
+    if lw.rainbow_timer > 0.0 { lw.rainbow_timer = std.f32.max(0.0, lw.rainbow_timer - dt) }
+
+    lw.current.rain = glide(lw.current.rain, if lw.rain_timer > 0.0 { 1.0 } else { 0.0 }, dt, 2.8)
+    lw.current.wet = glide(lw.current.wet, if lw.wet_timer > 0.0 { 1.0 } else { 0.0 }, dt, 1.2)
+    let rainbow_goal: f32 = if lw.has_law(LAW_BIT_RAINBOW) && lw.rainbow_timer > 0.0 { 1.0 } else { 0.0 }
+    lw.current.rainbow = glide(lw.current.rainbow, rainbow_goal, dt, 2.4)
+
+    // ---- 7. Storm & Wind ----
+    let has_storm = lw.has_law(LAW_BIT_STORM)
+    if lw.storm_timer > 0.0 { lw.storm_timer = std.f32.max(0.0, lw.storm_timer - dt) }
+    let storm_goal: f32 = if has_storm {
+        if lw.storm_timer > 0.0 { 1.0 } else { 0.55 + 0.30 * std.f32.sin(lw.time * 0.06) }
+    } else { 0.0 }
+    lw.current.storm = glide(lw.current.storm, storm_goal, dt, 2.4)
+
+    let wind_goal: f32 = if lw.has_law(LAW_BIT_WIND) {
+        let base_gust = 0.58 + 0.18 * std.f32.sin(lw.time * 0.35) + 0.08 * std.f32.sin(lw.time * 1.1)
+        std.f32.clamp(base_gust + lw.current.storm * 0.32 + lw.current.rain * 0.15, 0.0, 1.0)
+    } else if has_storm {
+        0.5 * lw.current.storm
+    } else { 0.0 }
+    lw.current.wind = glide(lw.current.wind, wind_goal, dt, 2.6)
+
+    // ---- 8. Lightning Bolt (decays cleanly within 0.45 s) ----
+    if lw.current.bolt > 0.0 {
+        lw.current.bolt = std.f32.max(0.0, lw.current.bolt - dt / BOLT_DECAY_S)
+    }
+    if lw.has_law(LAW_BIT_LIGHTNING) || has_storm {
+        lw.bolt_cooldown -= dt
+        if lw.bolt_cooldown <= 0.0 {
+            lw.trigger_bolt()
+            let base_cd = if has_storm && lw.current.storm > 0.6 { BOLT_STORM_INTERVAL_S } else { BOLT_INTERVAL_S }
+            lw.bolt_cooldown = base_cd + next_law_f32(mut lw.rng) * 20.0
+        }
+    }
+
+    // ---- 9. Snow flurries on High Crag ----
+    let snow_goal: f32 = if lw.has_dress(DRESS_BIT_SNOW) { 0.85 } else { 0.0 }
+    lw.current.snow = glide(lw.current.snow, snow_goal, dt, 2.4)
+
+    // ---- 10. Aurora (faint by day, vivid at night and on reveal) ----
+    if lw.aurora_reveal_timer > 0.0 { lw.aurora_reveal_timer = std.f32.max(0.0, lw.aurora_reveal_timer - dt) }
+    let aurora_goal: f32 = if lw.has_law(LAW_BIT_AURORA) {
+        if lw.aurora_reveal_timer > 0.0 { 1.0 } else { 0.32 + 0.68 * night }
+    } else { 0.0 }
+    lw.current.aurora = glide(lw.current.aurora, aurora_goal, dt, 2.4)
+
+    // ---- 11. Sparks, Life pulse, Energy, Music, Festival, Fireworks ----
+    lw.current.sparks = glide(lw.current.sparks, if lw.has_law(LAW_BIT_SPARK) { 1.0 } else { 0.0 }, dt, 2.8)
+
+    if lw.life_pulse_timer > 0.0 { lw.life_pulse_timer = std.f32.max(0.0, lw.life_pulse_timer - dt) }
+    let life_goal: f32 = if lw.life_pulse_timer > 0.0 {
+        1.0
+    } else if lw.has_law(LAW_BIT_LIFE) {
+        0.18 + 0.10 * std.f32.sin(lw.time * 1.4)
+    } else { 0.0 }
+    lw.current.life_pulse = glide(lw.current.life_pulse, life_goal, dt, 3.2)
+
+    if lw.energy_spike_timer > 0.0 { lw.energy_spike_timer = std.f32.max(0.0, lw.energy_spike_timer - dt) }
+    let energy_goal: f32 = if lw.energy_spike_timer > 0.0 {
+        1.0
+    } else if lw.has_law(LAW_BIT_ENERGY) {
+        0.34 + 0.14 * std.f32.sin(lw.time * 2.2)
+    } else { 0.0 }
+    lw.current.energy = glide(lw.current.energy, energy_goal, dt, 3.8)
+
+    lw.current.music = glide(lw.current.music, if lw.has_law(LAW_BIT_MUSIC) { 1.0 } else { 0.0 }, dt, 2.6)
+
+    if lw.festival_timer > 0.0 { lw.festival_timer = std.f32.max(0.0, lw.festival_timer - dt) }
+    let fest_goal: f32 = if lw.festival_timer > 0.0 {
+        1.0
+    } else if lw.has_law(LAW_BIT_CIVILIZATION) {
+        0.55
+    } else if lw.has_law(LAW_BIT_FESTIVAL) {
+        0.28
+    } else { 0.0 }
+    lw.current.festival = glide(lw.current.festival, fest_goal, dt, 2.6)
+
+    if lw.fireworks_timer > 0.0 { lw.fireworks_timer = std.f32.max(0.0, lw.fireworks_timer - dt) }
+    let fw_goal: f32 = if lw.fireworks_timer > 0.0 {
+        1.0
+    } else if lw.has_law(LAW_BIT_FIREWORKS) && lw.festival_timer > 0.0 {
+        0.85
+    } else { 0.0 }
+    lw.current.fireworks = glide(lw.current.fireworks, fw_goal, dt, 3.5)
+}
+
+/// Appends ambient `stage.Sign`s for laws and luminous/glittering discoveries.
+pub fn LawsWorld.push_signs(lw: LawsWorld, t: Terrain, mut signs: Vec<stage.Sign>) {
+    // Law 1: Steam — four shore vents puffing along the Home shore!
+    if lw.has_law(LAW_BIT_STEAM) {
+        let vents: [(f32, f32); 4] = [(-5.8, 5.2), (-2.0, 6.4), (3.4, 5.8), (6.2, 3.4)]
+        for v in vents {
+            let vy = std.f32.max(0.3, t.height(v.0, v.1))
+            signs.push(stage.Sign { kind: .Steam, place: math.Vec3 { x: v.0, y: vy + 0.15, z: v.1 }, size: 0.9 })
+        }
+    }
+    // Law 14: Love — small hearts rising in Village Green / Home Vale!
+    if lw.has_law(LAW_BIT_LOVE) {
+        let lx: f32 = if plate_active(lw.plates, content.PLATE_VILLAGE_GREEN) { 14.2 } else { 2.5 }
+        let lz: f32 = if plate_active(lw.plates, content.PLATE_VILLAGE_GREEN) { 10.4 } else { 2.4 }
+        signs.push(stage.Sign { kind: .Hearts, place: math.Vec3 { x: lx, y: t.height(lx, lz) + 1.2, z: lz }, size: 1.0 })
+    }
+    // Law 15: Dream — living-hint bubbles rising by the lake!
+    if lw.has_law(LAW_BIT_DREAM) {
+        let dy = t.height(LAKE_CENTER_X + 2.9, LAKE_CENTER_Z + 1.0)
+        signs.push(stage.Sign { kind: .Bubbles, place: math.Vec3 { x: LAKE_CENTER_X + 2.9, y: dy + 1.0, z: LAKE_CENTER_Z + 1.0 }, size: 1.0 })
+    }
+    // Soap bubbles drifting inland from Long Beach!
+    if lw.has_soap {
+        let sp = site_world_pos(t, 43u8, 0.9)
+        signs.push(stage.Sign { kind: .Bubbles, place: sp, size: 1.15 })
+    }
+    // Law 16: Story — firelight smoke tales at the Hearth!
+    if lw.has_law(LAW_BIT_STORY) && lw.has_hearth {
+        let hp = site_world_pos(t, 7u8, 1.0)
+        signs.push(stage.Sign { kind: .Smoke, place: hp, size: 0.95 })
+    }
+    // Law 17: Music — musical notes drifting near Hearth / Theatre / Park!
+    if lw.has_law(LAW_BIT_MUSIC) {
+        let mx: f32 = if lw.has_hearth { content.SITE_SPOTS[7].x_centi.to_f32() / 100.0 } else { 0.0 }
+        let mz: f32 = if lw.has_hearth { content.SITE_SPOTS[7].z_centi.to_f32() / 100.0 } else { 2.8 }
+        signs.push(stage.Sign { kind: .Notes, place: math.Vec3 { x: mx, y: t.height(mx, mz) + 1.35, z: mz }, size: 1.0 })
+        if lw.has_theatre {
+            signs.push(stage.Sign { kind: .Notes, place: site_world_pos(t, 34u8, 1.8), size: 1.0 })
+        }
+        if lw.has_park {
+            signs.push(stage.Sign { kind: .Notes, place: site_world_pos(t, 49u8, 1.6), size: 0.95 })
+        }
+    }
+    // Glitter: Glass beach pebbles, Crystal cave, Gold mine!
+    if lw.has_glass {
+        let gy = t.height(-1.8, 7.2)
+        signs.push(stage.Sign { kind: .Glitter, place: math.Vec3 { x: -1.8, y: std.f32.max(0.4, gy) + 0.3, z: 7.2 }, size: 1.0 })
+    }
+    if lw.has_dress(DRESS_BIT_CRYSTAL) && plate_active(lw.plates, content.PLATE_HIGH_CRAG) {
+        signs.push(stage.Sign { kind: .Glitter, place: site_world_pos(t, 4u8, 1.0), size: 1.2 })
+    }
+    if lw.has_dress(DRESS_BIT_GOLD) && plate_active(lw.plates, content.PLATE_WORKS_SLOPE) {
+        signs.push(stage.Sign { kind: .Glitter, place: site_world_pos(t, 24u8, 1.0), size: 1.1 })
+    }
+    // Soft lasting lights: Lamps, Greenhouse, Mushrooms, Observatory!
+    if lw.has_dress(DRESS_BIT_LAMP) {
+        let ly = t.height(2.8, 3.2)
+        signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x: 2.8, y: ly + 1.1, z: 3.2 }, size: 1.0 })
+    }
+    if lw.has_greenhouse {
+        signs.push(stage.Sign { kind: .Light, place: site_world_pos(t, 33u8, 1.5), size: 1.4 })
+    }
+    if lw.has_mushroom && plate_active(lw.plates, content.PLATE_DEEPWOOD) {
+        let my = t.height(-29.0, -5.0)
+        signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x: -29.0, y: my + 0.6, z: -5.0 }, size: 1.1 })
+    }
+    if lw.has_observatory {
+        signs.push(stage.Sign { kind: .Light, place: site_world_pos(t, 28u8, 2.2), size: 1.2 })
+    }
+}
+
+// ---- Internal helpers ----------------------------------------------------------------------
+
+priv fn LawsWorld.sync_flags(mut lw: LawsWorld, plan: game.Plan, t: Terrain) {
+    lw.laws = plan.laws
+    lw.dresses = plan.dresses
+    lw.plates = plan.plates
+    lw.terrains = plan.terrains
+    lw.has_clock = lw.has_dress(DRESS_BIT_CLOCK)
+    lw.has_radio = plan_has_site(plan, 35u8)
+    lw.has_soap = plan_has_site(plan, 43u8)
+    lw.has_greenhouse = plan_has_site(plan, 33u8)
+    lw.has_observatory = plan_has_site(plan, 28u8)
+    lw.has_park = plan_has_site(plan, 49u8)
+    lw.has_theatre = plan_has_site(plan, 34u8)
+    lw.has_hearth = plan_has_site(plan, 7u8)
+    lw.has_glass = ((plan.scatters >> 1u32) & 1u32) != 0u32
+    lw.has_mushroom = ((plan.scatters >> 7u32) & 1u32) != 0u32
+    lw.highest_point = find_highest_strike_point(plan, t)
+}
+
+priv fn LawsWorld.has_law(lw: LawsWorld, bit: u8) -> bool { bit_set(lw.laws, bit) }
+priv fn LawsWorld.has_dress(lw: LawsWorld, bit: u8) -> bool { bit_set(lw.dresses, bit) }
+
+priv fn LawsWorld.trigger_bolt(mut lw: LawsWorld) {
+    lw.current.bolt = 1.0
+    lw.current.bolt_place = lw.highest_point
+}
+
+priv fn bit_set(mask: u32, bit: u8) -> bool { ((mask >> bit.to_u32()) & 1u32) != 0u32 }
+
+/// Exponentially glides `val` toward `goal` at `rate` per second (never jumps!).
+priv fn glide(val: f32, goal: f32, dt: f32, rate: f32) -> f32 {
+    let k = 1.0 - std.f32.exp(-rate * dt)
+    val + (goal - val) * k
+}
+
+/// Maps uniform phase [0, 1) over the 8-minute day to clock hour [0, 1):
+/// 0.00 midnight, 0.25 dawn, 0.50 noon, 0.75 dusk.
+/// Gives long bright afternoons (64% of cycle) and short nights (exact 1/5 = 20% of cycle).
+pub fn warped_day_hour(phase: f32) -> f32 {
+    let u = std.f32.rem_euclid(phase, 1.0)
+    if u < 0.10 {
+        // Midnight -> Dawn (10% of cycle)
+        (u / 0.10) * 0.25
+    } else if u < 0.26 {
+        // Dawn -> Noon (16% of cycle)
+        0.25 + ((u - 0.10) / 0.16) * 0.25
+    } else if u < 0.90 {
+        // Long warm bright Afternoon: Noon -> Dusk (64% of cycle!)
+        0.50 + ((u - 0.26) / 0.64) * 0.25
+    } else {
+        // Dusk -> Midnight (10% of cycle; total night <0.25 or >=0.75 = 20% = 1/5!)
+        0.75 + ((u - 0.90) / 0.10) * 0.25
+    }
+}
+
+/// Smooth darkness intensity 0 (bright day) .. 1 (midnight).
+priv fn night_strength(hour: f32, sun: f32) -> f32 {
+    if sun < 0.15 { return 0.75 }
+    if hour >= 0.30 && hour <= 0.70 { return 0.0 }
+    if hour > 0.70 && hour < 0.82 { return (hour - 0.70) / 0.12 }
+    if hour > 0.18 && hour < 0.30 { return (0.30 - hour) / 0.12 }
+    1.0
+}
+
+/// Highest dramatic target on the island for Lightning strikes (Mountain > Volcano > Home crest).
+priv fn find_highest_strike_point(plan: game.Plan, t: Terrain) -> math.Vec3 {
+    if plate_active(plan.plates, content.PLATE_HIGH_CRAG) && ((plan.terrains >> 7u32) & 1u32) != 0u32 {
+        return math.Vec3 { x: MOUNTAIN_X, y: t.height(MOUNTAIN_X, MOUNTAIN_Z), z: MOUNTAIN_Z }
+    }
+    if plate_active(plan.plates, content.PLATE_CRAG) && ((plan.terrains >> 6u32) & 1u32) != 0u32 {
+        return math.Vec3 { x: VOLCANO_X, y: t.height(VOLCANO_X, VOLCANO_Z) + 1.2, z: VOLCANO_Z }
+    }
+    let hx: f32 = -2.2
+    let hz: f32 = -4.8
+    math.Vec3 { x: hx, y: std.f32.max(1.5, t.height(hx, hz)), z: hz }
+}
+
+@overflow(wrap)
+priv fn next_law_u32(mut state: u32) -> u32 {
+    let x = state
+    x = x ^ (x << 13u32)
+    x = x ^ (x >> 17u32)
+    x = x ^ (x << 5u32)
+    state = if x == 0u32 { 0x91e10da5u32 } else { x }
+    state
+}
+
+priv fn next_law_f32(mut state: u32) -> f32 {
+    (next_law_u32(mut state) & 0xFFFFFFu32).to_f32() / 16777216.0
+}

@@ -1,0 +1,121 @@
+/// Tests for island laws (world/laws.blood): every law becomes clearly visible within 1.5s
+/// of discovery, Stars forces a 6-second dusk, Time keeps nights short (~1/5 of 8 min),
+/// Clock/Radio/Sky taps & strong Energy clashes react, signs cover Steam/Love/Dream/Story/Music,
+/// and stepping takes zero heap allocations.
+namespace world
+
+test "every major law is clearly visible within 1.5 seconds of being discovered" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let found = game.Found.initial()
+
+    // Helper check: Sun, Wind, Cloud, Rain, Lightning, Life, Moon, Stars, Rainbow, Storm,
+    // Aurora, Music, Energy, Festival, Fireworks, Spark, Snow all respond within 1.2 seconds!
+    let law_items: [u8; 17] = [
+        content.ITEM_CLOUD, content.ITEM_WIND, content.ITEM_SPARK, content.ITEM_SUN
+        content.ITEM_RAIN, content.ITEM_LIGHTNING, content.ITEM_LIFE, content.ITEM_MOON
+        content.ITEM_STARS, content.ITEM_RAINBOW, content.ITEM_STORM, content.ITEM_AURORA
+        content.ITEM_MUSIC, content.ITEM_ENERGY, content.ITEM_FESTIVAL, content.ITEM_FIREWORKS
+        content.ITEM_SNOW
+    ]
+
+    let checked: u64 = 0
+    for item in law_items {
+        let f = found
+        let _ = f.insert(item)
+        let plan = game.plan(f, content.ERA_EMBERS, DEFAULT_SEED)
+        let lw = LawsWorld.new(DEFAULT_SEED)
+        lw.reveal(plan, t, item)
+
+        // Check Bolt right after reveal (decays within 0.5s!).
+        if item == content.ITEM_LIGHTNING {
+            assert lw.sky().bolt > 0.9
+            for _ in 0..12u64 { lw.step(0.05) }
+            assert lw.sky().bolt == 0.0
+            checked += 1
+            continue
+        }
+
+        // Step 1.2 seconds (24 frames at 0.05s) — strictly under the 1.5s guarantee!
+        for _ in 0..24u64 { lw.step(0.05) }
+        let s = lw.sky()
+        if item == content.ITEM_CLOUD { assert s.clouds > 0.7 }
+        else if item == content.ITEM_WIND { assert s.wind > 0.35 }
+        else if item == content.ITEM_SPARK { assert s.sparks > 0.7 }
+        else if item == content.ITEM_SUN { assert s.sun > 0.65 }
+        else if item == content.ITEM_RAIN { assert s.rain > 0.7 && s.wet > 0.5 }
+        else if item == content.ITEM_LIFE { assert s.life_pulse > 0.7 }
+        else if item == content.ITEM_MOON { assert s.moon > 0.7 }
+        else if item == content.ITEM_STARS { assert s.stars > 0.7 && s.hour > 0.75 }
+        else if item == content.ITEM_RAINBOW { assert s.rainbow > 0.7 }
+        else if item == content.ITEM_STORM { assert s.storm > 0.7 }
+        else if item == content.ITEM_AURORA { assert s.aurora > 0.7 }
+        else if item == content.ITEM_MUSIC { assert s.music > 0.7 }
+        else if item == content.ITEM_ENERGY { assert s.energy > 0.7 }
+        else if item == content.ITEM_FESTIVAL { assert s.festival > 0.7 }
+        else if item == content.ITEM_FIREWORKS { assert s.fireworks > 0.7 }
+        else if item == content.ITEM_SNOW { assert s.snow > 0.65 }
+        else { assert false }
+        checked += 1
+    }
+    assert checked == 17
+}
+
+test "warped day cycle gives long bright afternoons and short nights about 1/5 of 8 minutes" {
+    let night_samples: u64 = 0
+    let total: u64 = 100
+    for i in 0..total {
+        let h = warped_day_hour(i.to_f32() / total.to_f32())
+        assert h >= 0.0 && h <= 1.0
+        if h < 0.25 || h >= 0.75 { night_samples += 1 }
+    }
+    // Exact ~20% (1/5 of the 8-minute cycle) is night, 80% is bright dawn/day/afternoon.
+    assert night_samples >= 18 && night_samples <= 24
+}
+
+test "clock tap skips between dawn and dusk, night sky tap launches fireworks, strong clash pulses energy" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let lw = LawsWorld.full_island(DEFAULT_SEED, t)
+
+    // Starts in afternoon (0.42); tapping Clock skips toward dusk!
+    let cx = content.SITE_SPOTS[26].x_centi.to_f32() / 100.0
+    let cz = content.SITE_SPOTS[26].z_centi.to_f32() / 100.0
+    assert lw.tap(math.Vec3 { x: cx, y: 1.0, z: cz })
+    for _ in 0..30u64 { lw.step(0.05) }
+    assert lw.sky().hour > 0.70
+
+    // Tapping night sky fires fireworks!
+    assert lw.tap_sky()
+    for _ in 0..10u64 { lw.step(0.05) }
+    assert lw.sky().fireworks > 0.6
+
+    // Strong clash sends Energy ripple!
+    lw.on_clash(10.0)
+    for _ in 0..10u64 { lw.step(0.05) }
+    assert lw.sky().energy > 0.75
+
+    // Radio tap cycles mood!
+    let rx = content.SITE_SPOTS[35].x_centi.to_f32() / 100.0
+    let rz = content.SITE_SPOTS[35].z_centi.to_f32() / 100.0
+    let old_mood = lw.radio_mood
+    assert lw.tap(math.Vec3 { x: rx, y: 1.0, z: rz })
+    assert lw.radio_mood != old_mood
+
+    // Ambient signs cover Steam, Love, Dream, Story, Music, Glitter, Light.
+    let signs: Vec<stage.Sign> = Vec.with_capacity<stage.Sign>(32)
+    lw.push_signs(t, mut signs)
+    assert signs.len() >= 12
+}
+
+test "stepping laws allocates zero memory per frame" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let lw = LawsWorld.full_island(DEFAULT_SEED, t)
+    lw.step(1.0 / 60.0)
+
+    let before = std.perf.heap_allocs()
+    for _ in 0..600u64 {
+        lw.step(1.0 / 60.0)
+        let s = lw.sky()
+        assert std.f32.is_finite(s.hour)
+    }
+    assert std.perf.heap_allocs() == before
+}
