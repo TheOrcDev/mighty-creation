@@ -232,3 +232,65 @@ test "nobody stands where land is still coming up" {
     assert first == 1
     assert last == 2
 }
+
+/// Plates 2 and 3 share a part of the island, plates 4 and 5 another.
+fn four_lands(version: u32, last: [u8; 3], grown: Option<stage.Grown>) -> stage.Scenery {
+    let lands: Vec<stage.Land> = []
+    for i in 0..4u8 { lands.push(field(2 + i, i.to_f32() * 16.0 - 32.0, 1.0, if i == 3 { last } else { GREY })) }
+    stage.Scenery { version, lands, sea: [], things: [], grown }
+}
+
+/// How many draws of the ground are lands one by one, and how many are joined parts.
+fn ground_draws(out: wire.Out) -> (u32, u32) {
+    let n: (u32, u32) = (0, 0)
+    for r in wire.records(out.words) {
+        if r.op != wire.OUT_DRAW || out.words[r.at] != PROGRAM_SOLID { continue }
+        let batch = out.words[r.at + 1]
+        if batch >= BATCH_LAND && batch < BATCH_LAND + LANDS { n.0 += 1 }
+        if batch >= BATCH_JOINED && batch < BATCH_JOINED + PARTS.to_u32() { n.1 += 1 }
+    }
+    n
+}
+
+test "lands at rest are drawn a part at a time, and only the part that changes comes apart" {
+    let s = Scene.new(0)
+    let out = wire.Out.new()
+    s.scenery(four_lands(1, GREY, .None))
+    s.camera.go_to(math.Vec3.ZERO, 120.0)
+    frame(mut s, mut out, 0.016)
+    assert ground_draws(out) == (4, 0)
+    for _ in 0..3 { frame(mut s, mut out, 0.016) }
+    assert ground_draws(out) == (0, 2)
+    assert sent(out, MESH_JOINED + 3).len() == 0
+
+    s.scenery(four_lands(2, GREEN, sprout(24.0)))
+    frame(mut s, mut out, 0.016)
+    assert ground_draws(out) == (2, 1)
+    let joined: Vec<(u32, u32, u32)> = []
+    for _ in 0..600 {
+        frame(mut s, mut out, 0.016)
+        if s.growth.busy() { assert ground_draws(out) == (2, 1) }
+        for c in sent(out, MESH_JOINED + 3) { joined.push(c) }
+    }
+    assert ground_draws(out) == (0, 2)
+    // Joined once, and exactly as the finished lands are.
+    let there = Scene.new(0)
+    there.scenery(four_lands(2, GREEN, .None))
+    frame(mut there, mut out, 0.016)
+    let apart = sent(out, MESH_LAND + 4)
+    for c in sent(out, MESH_LAND + 5) { apart.push(c) }
+    assert joined == apart
+}
+
+test "after the graphics were lost the joined lands are sent again" {
+    let s = Scene.new(0)
+    let out = wire.Out.new()
+    s.scenery(four_lands(1, GREY, .None))
+    s.camera.go_to(math.Vec3.ZERO, 120.0)
+    for _ in 0..4 { frame(mut s, mut out, 0.016) }
+    s.lost()
+    frame(mut s, mut out, 0.016)
+    assert ground_draws(out) == (4, 0)
+    frame(mut s, mut out, 0.016)
+    assert sent(out, MESH_JOINED + 1).len() == 2 * 8 * 8 * 6
+}
