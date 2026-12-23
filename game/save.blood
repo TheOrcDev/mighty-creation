@@ -356,7 +356,7 @@ pub fn max_stored_generation(slot0: [u8], slot1: [u8]) -> u32 {
 }
 
 /// Highest generation found across both base64url text save slots (0 if neither is valid).
-pub fn max_stored_generation_text(slot0: str, slot1: str) -> u32 {
+pub fn max_stored_generation_text(slot0: [u8], slot1: [u8]) -> u32 {
     let g0: u32 = match decode_save_text(slot0) {
         .Ok(s) => s.generation
         .Err(_) => 0u32
@@ -370,7 +370,7 @@ pub fn max_stored_generation_text(slot0: str, slot1: str) -> u32 {
 
 /// Decodes an island link and sets its generation strictly above `after_generation` so saving
 /// the adopted island supersedes any older island sitting in the other slot.
-pub fn decode_link_replacing(link: str, after_generation: u32) -> Result<SaveData, SaveError> {
+pub fn decode_link_replacing(link: [u8], after_generation: u32) -> Result<SaveData, SaveError> {
     let state = decode_link(link)?
     state.adopt_generation(after_generation)
     .Ok(move state)
@@ -383,20 +383,19 @@ pub fn encode_save_text(state: SaveData) -> str {
 }
 
 /// Decodes a base64url ASCII save string back into SaveData.
-pub fn decode_save_text(text: str) -> Result<SaveData, SaveError> {
-    let bytes = std.bytes.of_str(text)
+pub fn decode_save_text(bytes: [u8]) -> Result<SaveData, SaveError> {
     if bytes.len() == 0 {
         return .Err(.TooShort)
     }
     if bytes.len() > 14000 {
         return .Err(.TooLong)
     }
-    let raw = base64url_decode(bytes.view_of())?
+    let raw = base64url_decode(bytes)?
     decode_save(raw.view_of())
 }
 
 /// Two-slot recovery over base64url text slots (matching OUT_SAVE / localStorage strings).
-pub fn load_best_slot_text(slot0: str, slot1: str) -> Result<SlotLoad, SaveError> {
+pub fn load_best_slot_text(slot0: [u8], slot1: [u8]) -> Result<SlotLoad, SaveError> {
     let r0 = decode_save_text(slot0)
     let r1 = decode_save_text(slot1)
     match (move r0, move r1) {
@@ -408,10 +407,10 @@ pub fn load_best_slot_text(slot0: str, slot1: str) -> Result<SlotLoad, SaveError
             }
         }
         (.Ok(s0), .Err(_)) => {
-            .Ok(SlotLoad { state: move s0, slot_index: 0u8, used_backup: !slot1.is_empty() })
+            .Ok(SlotLoad { state: move s0, slot_index: 0u8, used_backup: slot1.len() > 0 })
         }
         (.Err(_), .Ok(s1)) => {
-            .Ok(SlotLoad { state: move s1, slot_index: 1u8, used_backup: !slot0.is_empty() })
+            .Ok(SlotLoad { state: move s1, slot_index: 1u8, used_backup: slot0.len() > 0 })
         }
         (.Err(_), .Err(_)) => .Err(.BothSlotsDamaged)
     }
@@ -419,12 +418,13 @@ pub fn load_best_slot_text(slot0: str, slot1: str) -> Result<SlotLoad, SaveError
 
 // ── Base64url (RFC 4648 URL-safe, unpadded) for compact island links ──────────
 
-priv const B64_ALPHABET: [u8; 64] = [
-    65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
-    81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 97, 98, 99, 100, 101, 102,
-    103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118,
-    119, 120, 121, 122, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 45, 95
-]
+priv const B64_ALPHABET: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+/// Writes the last six bits as a letter.
+priv fn write_letter(mut out: str, bits: u32) {
+    let at = (bits & 63).to_u64()
+    out.push(B64_ALPHABET[at..at + 1])
+}
 
 priv fn b64_decode_char(c: u8) -> i32 {
     if c >= 65u8 && c <= 90u8 { return (c - 65u8).to_i32() }
@@ -436,8 +436,7 @@ priv fn b64_decode_char(c: u8) -> i32 {
 }
 
 priv fn base64url_encode(raw: [u8]) -> str {
-    let out_len = (raw.len() * 4 + 2) / 3
-    let out: Vec<u8> = Vec.with_capacity(out_len)
+    let out = ""
     let i: u64 = 0
     while i < raw.len() {
         let b0 = raw[i].to_u32()
@@ -446,18 +445,13 @@ priv fn base64url_encode(raw: [u8]) -> str {
         let b1 = if has1 { raw[i + 1].to_u32() } else { 0u32 }
         let b2 = if has2 { raw[i + 2].to_u32() } else { 0u32 }
         let triple = (b0 << 16u32) | (b1 << 8u32) | b2
-        content.add(mut out, B64_ALPHABET[((triple >> 18u32) & 63u32).to_u64()])
-        content.add(mut out, B64_ALPHABET[((triple >> 12u32) & 63u32).to_u64()])
-        if has1 {
-            content.add(mut out, B64_ALPHABET[((triple >> 6u32) & 63u32).to_u64()])
-        }
-        if has2 {
-            content.add(mut out, B64_ALPHABET[(triple & 63u32).to_u64()])
-        }
+        write_letter(mut out, triple >> 18)
+        write_letter(mut out, triple >> 12)
+        if has1 { write_letter(mut out, triple >> 6) }
+        if has2 { write_letter(mut out, triple) }
         i += 3
     }
-    // B64_ALPHABET contains only ASCII bytes, so UTF-8 validation always succeeds.
-    std.text.from_utf8(out) ?? ""
+    out
 }
 
 priv fn base64url_decode(src: [u8]) -> Result<Vec<u8>, SaveError> {
@@ -571,8 +565,7 @@ pub fn encode_link(state: SaveData) -> str {
 }
 
 /// Decodes a shareable island link (with or without a leading '#') into SaveData.
-pub fn decode_link(link: str) -> Result<SaveData, SaveError> {
-    let bytes = std.bytes.of_str(link)
+pub fn decode_link(bytes: [u8]) -> Result<SaveData, SaveError> {
     let start: u64 = if bytes.len() > 0 && bytes[0] == 35u8 { 1 } else { 0 } // optional '#'
     let token_len = bytes.len() - start
     if token_len == 0 {
@@ -581,7 +574,7 @@ pub fn decode_link(link: str) -> Result<SaveData, SaveError> {
     if token_len > 4096 {
         return .Err(.TooLong)
     }
-    let raw = base64url_decode(bytes.view_of()[start..bytes.len()])?
+    let raw = base64url_decode(bytes[start..bytes.len()])?
     // A head, one byte of finds and the CRC-32 are the least there can be.
     if raw.len() < LINK_HEAD_BYTES + 5 {
         return .Err(.TooShort)
