@@ -1,0 +1,338 @@
+/// End-to-end recorded touch-tape tests for `hand.Hand`: two-thumb pick/drag/clash/tumble,
+/// cancel, second finger, minute pause, determinism, frame-rate independence, camera Look,
+/// reduced motion and zero per-frame allocations.
+namespace hand
+
+fn phone_view() -> stage.View {
+    stage.View.looking(math.Vec3 { x: 0.0, y: 8.5, z: 14.0 }, math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, 0.7, 8.0, 390.0, 844.0)
+}
+
+fn finger(kind: u32, id: u32, x: f32, y: f32, time: u32) -> wire.Event {
+    wire.Event { kind, id, x, y, a: 1, time }
+}
+
+/// Screen coordinates of shelf slot `slot` when `shown` items rest along the bottom.
+fn shelf_screen(slot: u64, shown: u64, v: stage.View) -> (f32, f32) {
+    let span = std.f32.min(v.plane_width * 0.78, (shown.to_f32() - 1.0) * 0.85)
+    let x: f32 = if shown <= 1 { 0.0 } else { -span * 0.5 + span * (slot.to_f32() / (shown - 1).to_f32()) }
+    let p = math.Vec3 { x, y: -v.plane_height * SHELF_Y_FRACTION, z: 0.0 }
+    v.on_screen(v.hand_to_world(p)) ?? (195.0, 700.0)
+}
+
+test "two thumbs pick up two resting items, drag them together, clash, burst chips and make the result" {
+    let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(42)
+    h.set_ring(0, [0, 1])
+
+    let left = shelf_screen(0, 2, v)
+    let right = shelf_screen(1, 2, v)
+
+    // Both thumbs touch down on the two resting shelf items.
+    h.touched(finger(wire.IN_DOWN, 1, left.0, left.1, 0), v)
+    h.touched(finger(wire.IN_DOWN, 2, right.0, right.1, 50), v)
+    assert h.active_body_count() == 2
+
+    let told: Vec<stage.Happening> = Vec.with_capacity(64)
+    let saw_taken: u64 = 0
+    let saw_clash = false
+    let saw_made = false
+    let max_shake: f32 = 0.0
+    let max_chips: u64 = 0
+
+    // Drag both thumbs up and toward the middle over 24 frames.
+    for f in 1..=24u32 {
+        let t = f.to_f32() / 24.0
+        let lx = left.0 + (195.0 - left.0) * t
+        let rx = right.0 + (195.0 - right.0) * t
+        let y = left.1 + (420.0 - left.1) * t
+        h.touched(finger(wire.IN_MOVE, 1, lx, y, f * 167), v)
+        h.touched(finger(wire.IN_MOVE, 2, rx, y, f * 167 + 10), v)
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        for ev in told {
+            if ev is .Taken { .. } { saw_taken += 1 }
+            if ev is .Clash { a, b, .. } {
+                assert (a == 0 && b == 1) || (a == 1 && b == 0)
+                saw_clash = true
+                h.answer(.Some(4), true)
+            }
+            if ev is .Made { item: 4, first: true, .. } { saw_made = true }
+        }
+        if h.shake() > max_shake { max_shake = h.shake() }
+        if h.active_chip_count() > max_chips { max_chips = h.active_chip_count() }
+    }
+
+    // Step forward 0.85 s so the 60 ms freeze ends, chips burst and the 0.70 s Made result pops.
+    for _ in 0..52u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        for ev in told {
+            if ev is .Made { item: 4, first: true, .. } { saw_made = true }
+        }
+        if h.shake() > max_shake { max_shake = h.shake() }
+        if h.active_chip_count() > max_chips { max_chips = h.active_chip_count() }
+    }
+
+    assert saw_taken == 2
+    assert saw_clash
+    assert saw_made
+    assert max_chips >= 20
+    assert max_shake > 0.10
+}
+
+test "a dud clash bounces both objects apart with spin and keeps them hovering" {
+    let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(9)
+    h.rest(0, math.Vec3 { x: -0.45, y: 0.2, z: 0.0 })
+    h.rest(1, math.Vec3 { x: 0.45, y: 0.2, z: 0.0 })
+    h.bodies[0].velocity = math.Vec3 { x: 5.0, y: 0.0, z: 0.0 }
+    h.bodies[1].velocity = math.Vec3 { x: -5.0, y: 0.0, z: 0.0 }
+
+    let told: Vec<stage.Happening> = Vec.with_capacity(32)
+    let saw_clash = false
+    for _ in 0..15u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        for ev in told {
+            if ev is .Clash { .. } {
+                saw_clash = true
+                h.answer(.None, false)
+            }
+        }
+        if saw_clash { break }
+    }
+    assert saw_clash
+    // Step one frame post-answer and verify both bodies bounce apart and spin in the air.
+    told.clear()
+    h.step(1.0 / 60.0, v, g, mut told)
+    assert h.active_body_count() == 2
+    assert h.bodies[0].velocity.x < -2.0
+    assert h.bodies[1].velocity.x > 2.0
+    assert h.bodies[0].spin.length() > 1.0
+}
+
+fn release_speed(end_kind: u32) -> f32 {
+    let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(3)
+    h.rest(0, math.Vec3 { x: 0.0, y: 0.2, z: 0.0 })
+    let start = v.on_screen(v.hand_to_world(math.Vec3 { x: 0.0, y: 0.2, z: 0.0 })) ?? (195.0, 400.0)
+    // Touch finger sits 48 px below the lifted object.
+    let fy = start.1 + TOUCH_LIFT_PIXELS
+    h.touched(finger(wire.IN_DOWN, 7, start.0, fy, 0), v)
+    let told: Vec<stage.Happening> = Vec.with_capacity(16)
+    for i in 1..=6u32 {
+        h.touched(finger(wire.IN_MOVE, 7, start.0 + i.to_f32() * 24.0, fy - i.to_f32() * 14.0, i * 150), v)
+        told.clear()
+        h.step(0.015, v, g, mut told)
+    }
+    h.touched(finger(end_kind, 7, start.0 + 144.0, fy - 84.0, 1000), v)
+    h.bodies[0].velocity.length()
+}
+
+test "a flick throws fast, while a cancelled finger lets go gently and never throws" {
+    assert release_speed(wire.IN_UP) > 6.0
+    assert release_speed(wire.IN_CANCEL) <= CANCEL_MAX_SPEED + 0.01
+}
+
+test "a second finger arriving and leaving does not disturb a held body" {
+    let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(5)
+    h.rest(0, math.Vec3 { x: -0.3, y: 0.1, z: 0.0 })
+    let s = v.on_screen(v.hand_to_world(math.Vec3 { x: -0.3, y: 0.1, z: 0.0 })) ?? (150.0, 400.0)
+    h.touched(finger(wire.IN_DOWN, 1, s.0, s.1 + TOUCH_LIFT_PIXELS, 0), v)
+    assert h.bodies[0].mode == BodyMode.Held
+
+    // Second finger touches empty space, moves, and leaves.
+    h.touched(finger(wire.IN_DOWN, 2, 340.0, 200.0, 100), v)
+    h.touched(finger(wire.IN_MOVE, 2, 300.0, 220.0, 260), v)
+    h.touched(finger(wire.IN_UP, 2, 300.0, 220.0, 400), v)
+
+    assert h.bodies[0].mode == BodyMode.Held
+    assert h.bodies[0].finger_slot == 0
+    let told: Vec<stage.Happening> = Vec.with_capacity(16)
+    h.step(1.0 / 60.0, v, g, mut told)
+    assert h.bodies[0].place.is_finite()
+}
+
+test "a minute pause does not make objects jump or explode" {
+    let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(12)
+    h.rest(0, math.Vec3 { x: 0.0, y: 0.2, z: 0.0 })
+    h.bodies[0].velocity = math.Vec3 { x: 2.0, y: 1.0, z: 0.0 }
+    let before = h.bodies[0].place
+    let told: Vec<stage.Happening> = Vec.with_capacity(16)
+    h.step(60.0, v, g, mut told)
+    assert h.bodies[0].place.is_finite()
+    assert h.bodies[0].place.distance(before) < 0.25
+}
+
+fn run_tape(seed: u32) -> (math.Vec3, math.Quat, f32) {
+    let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(seed)
+    h.set_ring(0, [0, 1, 2])
+    let left = shelf_screen(0, 3, v)
+    let right = shelf_screen(2, 3, v)
+    h.touched(finger(wire.IN_DOWN, 1, left.0, left.1, 0), v)
+    h.touched(finger(wire.IN_DOWN, 2, right.0, right.1, 40), v)
+    let told: Vec<stage.Happening> = Vec.with_capacity(32)
+    for i in 1..=20u32 {
+        let t = i.to_f32() / 20.0
+        h.touched(finger(wire.IN_MOVE, 1, left.0 + t * 90.0, left.1 - t * 240.0, i * 167), v)
+        h.touched(finger(wire.IN_MOVE, 2, right.0 - t * 90.0, right.1 - t * 220.0, i * 167 + 20), v)
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        for ev in told {
+            if ev is .Clash { .. } { h.answer(.Some(5), true) }
+        }
+    }
+    h.touched(finger(wire.IN_UP, 1, left.0 + 90.0, left.1 - 240.0, 3500), v)
+    h.touched(finger(wire.IN_CANCEL, 2, right.0 - 90.0, right.1 - 220.0, 3550), v)
+    for _ in 0..30u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+    }
+    let idx: u64 = for i in 0..h.bodies.len() {
+        if h.bodies[i].active && h.bodies[i].mode != BodyMode.Free { break i }
+    } else {
+        0
+    }
+    (h.bodies[idx].place, h.bodies[idx].turn, h.shake())
+}
+
+test "the same recorded touch tape always gives the exact same result" {
+    let a = run_tape(77)
+    let b = run_tape(77)
+    assert a.0 == b.0
+    assert a.1 == b.1
+    assert a.2 == b.2
+}
+
+fn simulate_at_fps(fps: u64) -> math.Vec3 {
+    let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(99)
+    let .Some(slot) = h.spawn_free(0, Shape.Ball { radius: 0.40 }, math.Vec3 { x: -1.0, y: 2.2, z: 0.0 }, math.Vec3 { x: 4.0, y: 2.0, z: 0.0 }) else {
+        return math.Vec3.ZERO
+    }
+    h.world_wall_half = 3.0
+    let told: Vec<stage.Happening> = Vec.with_capacity(32)
+    let dt = 1.0 / fps.to_f32()
+    // Simulate exactly 1.5 seconds at `fps` Hz.
+    let frames = (fps * 3) / 2
+    for _ in 0..frames {
+        told.clear()
+        h.step(dt, v, g, mut told)
+    }
+    h.bodies[slot].place
+}
+
+test "different frame rates give the same physics feel" {
+    let at_30 = simulate_at_fps(30)
+    let at_60 = simulate_at_fps(60)
+    let at_120 = simulate_at_fps(120)
+    let at_144 = simulate_at_fps(144)
+    assert at_30.distance(at_120) < 0.02
+    assert at_60.distance(at_120) < 0.02
+    assert at_144.distance(at_120) < 0.05
+}
+
+test "empty-space drag, pinch, wheel and double-tap drive stage.Look and reset each frame" {
+    let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(1)
+    h.touched(finger(wire.IN_DOWN, 1, 100.0, 200.0, 0), v)
+    h.touched(finger(wire.IN_MOVE, 1, 160.0, 200.0, 160), v)
+    assert h.looked().turn > 0.2
+    let told: Vec<stage.Happening> = Vec.with_capacity(8)
+    h.step(1.0 / 60.0, v, g, mut told)
+    assert h.looked().turn == 0.0
+
+    // Double-tap empty space asks for whole-island view.
+    h.touched(finger(wire.IN_UP, 1, 160.0, 200.0, 320), v)
+    h.touched(finger(wire.IN_DOWN, 2, 200.0, 220.0, 1000), v)
+    h.touched(finger(wire.IN_UP, 2, 200.0, 220.0, 1500), v)
+    h.step(0.10, v, g, mut told)
+    h.touched(finger(wire.IN_DOWN, 3, 202.0, 220.0, 2500), v)
+    h.touched(finger(wire.IN_UP, 3, 202.0, 220.0, 3000), v)
+    assert h.looked().whole
+}
+
+test "reduced motion disables clash shake and freeze" {
+    let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(15)
+    h.touched(wire.Event { kind: wire.IN_FLAGS, id: wire.FLAG_REDUCED_MOTION }, v)
+    h.take(0)
+    h.take(1)
+    let told: Vec<stage.Happening> = Vec.with_capacity(32)
+    let saw_made = false
+    for _ in 0..70u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        for ev in told {
+            if ev is .Clash { .. } { h.answer(.Some(9), true) }
+            if ev is .Made { item: 9, .. } { saw_made = true }
+        }
+        assert h.shake() == 0.0
+    }
+    assert saw_made
+}
+
+test "things and labels follow stage conventions with room and on_ring set" {
+    let v = phone_view()
+    let h = Hand.new(21)
+    h.set_ring(0, [0, 1, 2])
+    h.rest(5, math.Vec3 { x: 0.0, y: 0.4, z: 0.0 })
+    let things: Vec<stage.Thing> = Vec.with_capacity(32)
+    let labels: Vec<stage.Label> = Vec.with_capacity(16)
+    h.things(v, mut things)
+    h.labels(v, mut labels)
+    assert things.len() == 4
+    assert labels.len() == 4
+    assert labels[0].on_ring && labels[0].room >= 48.0
+    assert !labels[3].on_ring && labels[3].item == 5
+}
+
+test "playing takes no heap memory per frame" {
+    let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(55)
+    h.set_ring(0, [0, 1, 2, 3])
+    h.rest(0, math.Vec3 { x: -0.6, y: 0.2, z: 0.0 })
+    h.rest(1, math.Vec3 { x: 0.6, y: 0.2, z: 0.0 })
+
+    let told: Vec<stage.Happening> = Vec.with_capacity(64)
+    let things: Vec<stage.Thing> = Vec.with_capacity(128)
+    let labels: Vec<stage.Label> = Vec.with_capacity(32)
+
+    // Warm up a few frames.
+    for _ in 0..5u64 {
+        told.clear(); things.clear(); labels.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        h.things(v, mut things)
+        h.labels(v, mut labels)
+    }
+
+    let before = std.perf.heap_allocs()
+    for f in 0..600u32 {
+        if f == 20 {
+            h.bodies[0].velocity = math.Vec3 { x: 4.5, y: 0.0, z: 0.0 }
+            h.bodies[1].velocity = math.Vec3 { x: -4.5, y: 0.0, z: 0.0 }
+        }
+        if f == 120 { h.take(2) }
+        told.clear(); things.clear(); labels.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        for ev in told {
+            if ev is .Clash { .. } { h.answer(.Some(4), false) }
+        }
+        h.things(v, mut things)
+        h.labels(v, mut labels)
+    }
+    assert std.perf.heap_allocs() == before
+}

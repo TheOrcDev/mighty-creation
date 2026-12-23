@@ -1,0 +1,142 @@
+/// Unit tests for the 120 Hz fixed-step ball-cluster rigid-body solver.
+namespace hand
+
+fn test_view() -> stage.View {
+    stage.View.looking(math.Vec3 { x: 0.0, y: 8.0, z: 14.0 }, math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, 0.7, 8.0, 390.0, 844.0)
+}
+
+test "a fast 30 u/s throw never passes through a wall, even for a small ball" {
+    let h = Hand.new(7)
+    h.world_wall_half = 4.0
+    let small = Shape.Ball { radius: 0.22 }
+    let .Some(slot) = h.spawn_free(0, small, math.Vec3 { x: 0.0, y: 1.5, z: 0.0 }, math.Vec3 { x: MAX_THROW_SPEED, y: 0.0, z: 0.0 }) else {
+        assert false
+        return
+    }
+    let v = test_view()
+    let g = stage.Ground { height: 0.0 }
+    let told: Vec<stage.Happening> = Vec.with_capacity(64)
+    let max_x: f32 = -100.0
+    let bounced_back = false
+    for _ in 0..90u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        let px = h.bodies[slot].place.x
+        assert std.f32.is_finite(px)
+        if px > max_x { max_x = px }
+        if h.bodies[slot].velocity.x < -1.0 { bounced_back = true }
+    }
+    assert max_x <= 4.0 - 0.22 + 0.02
+    assert bounced_back
+}
+
+test "blocks, capsules and balls settle to rest and sleep without sinking" {
+    let h = Hand.new(11)
+    let block = Shape.Block { radius: 0.30, half_wide: 0.30 }
+    let .Some(b0) = h.spawn_free(0, block, math.Vec3 { x: 0.0, y: 0.30, z: 0.0 }, math.Vec3.ZERO) else { assert false; return }
+    let .Some(b1) = h.spawn_free(1, block, math.Vec3 { x: 0.04, y: 1.25, z: -0.03 }, math.Vec3.ZERO) else { assert false; return }
+    h.bodies[b1].turn = math.Quat.from_xyzw(0.07, 0.08, -0.06, 0.99).normalize_or_identity()
+    let .Some(cap) = h.spawn_free(2, Shape.Capsule { radius: 0.28, half_span: 0.34 }, math.Vec3 { x: 2.5, y: 1.5, z: 0.0 }, math.Vec3.ZERO) else { assert false; return }
+    h.bodies[cap].turn = math.Quat.from_rotation_z(0.45)
+    let .Some(ball) = h.spawn_free(3, Shape.Ball { radius: 0.40 }, math.Vec3 { x: -2.5, y: 1.5, z: 0.0 }, math.Vec3.ZERO) else { assert false; return }
+
+    let v = test_view()
+    let g = stage.Ground { height: 0.0 }
+    let told: Vec<stage.Happening> = Vec.with_capacity(64)
+    for _ in 0..240u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+    }
+
+    // Bottom block rests cleanly on y = 0.30 and sleeps.
+    assert h.bodies[b0].sleeping
+    assert std.f32.abs(h.bodies[b0].place.y - 0.30) < 0.015
+
+    // Upper block rests flat on top of bottom block and sleeps.
+    assert h.bodies[b1].sleeping
+    assert h.bodies[b1].place.y > 0.80
+    let up1 = h.bodies[b1].turn.mul_vec3(math.Vec3.Y)
+    assert up1.y > 0.98
+
+    // Capsule and ball also sleep above the ground.
+    assert h.bodies[cap].sleeping
+    assert h.bodies[ball].sleeping
+    assert h.bodies[ball].place.y >= 0.38
+}
+
+test "an off-centre hit makes a hovering block tumble and spin" {
+    let h = Hand.new(19)
+    let block = Shape.Block { radius: 0.28, half_wide: 0.32 }
+    let .Some(target) = h.spawn_hovering(0, block, math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }) else { assert false; return }
+    // Disable clash detection via cooldown so we test pure physical bounce and tumble.
+    h.bodies[target].clash_cooldown = 5.0
+    let .Some(striker) = h.spawn_hovering(1, Shape.Ball { radius: 0.30 }, math.Vec3 { x: -1.1, y: 0.24, z: 0.28 }) else { assert false; return }
+    h.bodies[striker].clash_cooldown = 5.0
+    h.bodies[striker].velocity = math.Vec3 { x: 10.0, y: 0.0, z: 0.0 }
+
+    let v = test_view()
+    let g = stage.Ground { height: 0.0 }
+    let told: Vec<stage.Happening> = Vec.with_capacity(64)
+    let max_spin: f32 = 0.0
+    let saw_knock = false
+    for _ in 0..30u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        let sp = h.bodies[target].spin.length()
+        if sp > max_spin { max_spin = sp }
+        for ev in told {
+            if ev is .Knock { speed, .. } && speed > 1.0 { saw_knock = true }
+        }
+    }
+    assert max_spin > 1.5
+    assert saw_knock
+    assert std.f32.abs(h.bodies[target].turn.dot(math.Quat.IDENTITY)) < 0.999
+}
+
+test "landing on the ground reports a Knock with stage.GROUND" {
+    let h = Hand.new(23)
+    let _ = h.spawn_free(7, Shape.Ball { radius: 0.40 }, math.Vec3 { x: 0.0, y: 2.0, z: 0.0 }, math.Vec3.ZERO)
+    let v = test_view()
+    let g = stage.Ground { height: 0.0 }
+    let told: Vec<stage.Happening> = Vec.with_capacity(64)
+    let hit_ground = false
+    for _ in 0..60u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        for ev in told {
+            if ev is .Knock { a: 7, b, speed, .. } && b == stage.GROUND && speed > 2.0 {
+                hit_ground = true
+            }
+        }
+    }
+    assert hit_ground
+}
+
+test "40 mixed bodies settle cleanly with no NaNs and no sinking" {
+    let h = Hand.new(31)
+    h.world_wall_half = 12.0
+    for i in 0..MAX_BODIES {
+        let col = (i % 8).to_f32() - 3.5
+        let row = (i / 8).to_f32() - 2.0
+        let y = 0.8 + (i % 3).to_f32() * 0.9
+        let sh = Shape.for_item((i % 3).to_u8())
+        let _ = h.spawn_free((i % 12).to_u8(), sh, math.Vec3 { x: col * 1.6, y, z: row * 1.6 }, math.Vec3.ZERO)
+    }
+    assert h.active_body_count() == MAX_BODIES
+    let v = test_view()
+    let g = stage.Ground { height: 0.0 }
+    let told: Vec<stage.Happening> = Vec.with_capacity(64)
+    for _ in 0..240u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+    }
+    let asleep: u64 = 0
+    for i in 0..h.bodies.len() {
+        assert h.bodies[i].active
+        assert h.bodies[i].place.is_finite()
+        assert h.bodies[i].turn.is_finite()
+        assert h.bodies[i].place.y >= 0.20
+        if h.bodies[i].sleeping { asleep += 1 }
+    }
+    assert asleep >= 35
+}
