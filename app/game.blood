@@ -41,6 +41,8 @@ pub struct Game {
     /// Where the people who are short stand, and the finger that may be tapping them.
     people_at: math.Vec3 = math.Vec3.ZERO
     tap: Option<Tap> = .None
+    /// A name on its way in from the keyboard.
+    typed: Typed = Typed {}
     /// A new era is beginning, and the Charm still shows the old one.
     turning: bool = false
     /// People are coming on a raft of their own, and nobody has seen them yet.
@@ -132,17 +134,18 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     g.step_asking(step, island_step)
     g.step_wishes(step, real_ms / 1000.0)
     g.step_opening(step)
+    g.step_reach(step)
     // `told` grows no more in this loop: answers are told in a later frame.
     for i in 0..g.told.len() {
         match g.told[i] {
-            .Clash { a, b, speed, .. } => {
-                g.clashed(a, b)
+            .Clash { a, b, speed, place } => {
+                g.clashed_at(a, b, place)
                 g.land.on_clash(speed)
             }
             // Only now, so the Ring never gives away what is about to appear.
             .Made { item, first, .. } => {
                 g.remember(item)
-                if first { g.show_new(item) }
+                if first { g.show_new(item) } else { g.recall(item) }
             }
             .Taken { item, .. } => g.remember(item)
             .Landed { item, .. } => {
@@ -184,11 +187,29 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     if g.names.on && g.names.step(real_ms / 1000.0, now_ms, g.told, mut g.out) { g.empty_hands() }
 }
 
+/// Tells the camera what the Ring at its tallest, the Charm and the buttons leave of the screen.
+fn Game.leaves_room(mut g: Game) {
+    let w = g.width
+    let h = g.height
+    let view = g.scene.camera.view(w, h, 0.0, 0.0)
+    let ring = hand.RingLayout.with_rows(view, if hand.has_two_rows(view) { 2 } else { 1 }, true)
+    let charm = hand.RingLayout.shoulder(view)
+    g.scene.camera.leave_room(draw.Room {
+        middle: ring.top_at(view, w * 0.5) / h
+        ends: ring.top_at(view, 0.0) / h
+        corner: (charm.1 - CHARM_REACH) / h
+        corner_wide: (charm.0 + CHARM_REACH) / w
+    }, w / h)
+}
+/// From the middle of the Charm to where the island may begin, in pixels.
+const CHARM_REACH: f32 = 34.0
+
 fn Game.happened(mut g: Game, e: wire.Event) {
     if e.kind == wire.IN_SIZE {
         g.width = std.f32.max(1.0, e.x)
         g.height = std.f32.max(1.0, e.y)
         g.scene.screen(std.f32.max(0.5, wire.finite(e.a)))
+        g.leaves_room()
     } else if e.kind == wire.IN_GRAPHICS_LOST {
         g.scene.lost()
         g.trial.graphics_back = true
@@ -202,8 +223,9 @@ fn Game.happened(mut g: Game, e: wire.Event) {
         assert false
     }
     g.opening_touched(e)
-    // A finger on the Charm or on the stone is nobody else's.
-    if !g.asks.touched(e) && !g.stone_touched(e) && !g.wish_touched(e) {
+    g.typed_key(e)
+    // A finger on the Charm, the stone, a wish, or an Oddity on its islet is nobody else's.
+    if !g.asks.touched(e) && !g.stone_touched(e) && !g.wish_touched(e) && !g.oddity_touched(e) {
         g.island_touched(e)
         if g.names.on { g.names.touched(e) }
         if !(e.kind == wire.IN_KEY && e.id == wire.KEY_ESCAPE) { g.hand.touched(e, g.view) }
@@ -257,9 +279,14 @@ fn Game.empty_hands(mut g: Game) {
 
 /// Two held items met. The rules say what that makes; it is kept before anyone sees it.
 fn Game.clashed(mut g: Game, a: u8, b: u8) {
+    g.clashed_at(a, b, g.view.hand_to_world(math.Vec3 { x: 0.0, y: 0.25, z: 0.0 }))
+}
+
+fn Game.clashed_at(mut g: Game, a: u8, b: u8, place: math.Vec3) {
     let was = g.island.generation
     let next = game.apply_clash(g.island, a, b)
     let outcome = next.outcome
+    let is_oddity = outcome is .Oddity { .. }
     if next.raft_arrived { g.raft = true }
     g.island = move next.state
     match outcome {
@@ -272,12 +299,20 @@ fn Game.clashed(mut g: Game, a: u8, b: u8) {
             g.hand.answer(.Some(item), false)
             g.hand.aim(g.land.spot(item))
         }
+        .Oddity { id, .. } => {
+            g.hand.answer(.None, false)
+            g.show_oddity(id, place)
+        }
         _ => g.hand.answer(.None, false)
     }
     if g.island.generation != was {
         g.save()
-        g.tell_what_is_known()
-        if !g.turning { g.unheard = COUNTS_AFTER }
+        if is_oddity {
+            g.hand.know(g.island.found, g.island.tried)
+        } else {
+            g.tell_what_is_known()
+            if !g.turning { g.unheard = COUNTS_AFTER }
+        }
     }
 }
 

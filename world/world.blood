@@ -56,6 +56,10 @@ pub struct World {
     item_feet: ItemFeet
     /// Section 4 people pantomime, >=40px floating sign, waiting/racing boats, and celebrations.
     pub needs: NeedShow
+    /// Milestone 5 drifting Oddity islet (up to 24 Oddities, short silly reveal, pickup & throw).
+    pub oddities: OddityIslet
+    /// Length of `scenery_data.things` before appended Oddity islet stills (for fast tail refresh).
+    base_still_len: u64 = 0
     /// Legacy milestone 1 dark-island bitmask & measured first-ten feet.
     placed_mask: u32 = 0
     first_ten_feet: [f32; 10]
@@ -94,6 +98,8 @@ pub fn World.living(seed: u32, people_cap: u32) -> World {
         home_dress_mask: HomeNeedMask {}
         item_feet: ItemFeet.new()
         needs: NeedShow.new()
+        oddities: OddityIslet.new()
+        base_still_len: 0
         placed_mask: 0
         first_ten_feet: [0.5; 10]
     }
@@ -196,6 +202,8 @@ pub fn World.dark_island(seed: u32) -> World {
         home_dress_mask: HomeNeedMask {}
         item_feet: ItemFeet.new()
         needs: NeedShow.new()
+        oddities: OddityIslet.new()
+        base_still_len: 0
         placed_mask: 0
         first_ten_feet: feet
     }
@@ -248,6 +256,8 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
         home_dress_mask: HomeNeedMask {}
         item_feet: ItemFeet.new()
         needs: NeedShow.new()
+        oddities: OddityIslet.new()
+        base_still_len: 0
         placed_mask: 0
         first_ten_feet: [0.5; 10]
         home_count
@@ -306,6 +316,8 @@ pub fn World.step(mut w: World, seconds: f32) {
         }
         w.life.step(w.terrain, w.height_grid, w.obstacles, w.crowd.walkers, sky, dt)
         w.motion.step(sky, dt)
+        w.oddities.step(dt, w.terrain)
+        if w.oddities.dirty { w.refresh_oddity_stills() }
     } else if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
         w.crowd.step(w.height_grid, w.obstacles, dt)
     }
@@ -336,10 +348,11 @@ pub fn World.tap_sky(mut w: World) -> bool {
     w.laws.tap_sky()
 }
 
-/// Notifies world laws of a clash impact so Energy can pulse through ground and rock.
+/// Notifies world laws and creatures of a clash impact (Energy pulse + loud clash scatters birds).
 pub fn World.on_clash(mut w: World, speed: f32) {
     if w.kind != .Living { return }
     w.laws.on_clash(speed)
+    w.life.on_loud_clash(speed)
 }
 
 /// Welcomes a returning player to their saved island: people notice, some trot briefly toward
@@ -380,9 +393,10 @@ pub fn World.asking(mut w: World, asking: stage.Asking) {
 }
 
 /// Feeds frame happenings into the world so `NeedAnswered` starts the 3 s door-to-door celebration
-/// and boat race, and `StoneSmashed` starts the Turning crowd and 4 s boat rush.
+/// and boat race, `StoneSmashed` starts the Turning crowd, and animals notice thrown objects and loud clashes.
 pub fn World.told(mut w: World, happenings: [stage.Happening], mut out_told: Vec<stage.Happening>) {
     w.needs.told(happenings, w.terrain, w.home_anchors, w.scenery_data.things, mut out_told)
+    if w.kind == .Living { w.life.told(happenings) }
 }
 
 /// Advances people pantomime, floating sign sizing, waiting/racing boats, celebrations,
@@ -400,6 +414,50 @@ pub fn World.focus_spot(w: World, view: stage.View) -> Option<math.Vec3> {
 /// True when a tap ray `(from, direction)` hits an active shortage group or its floating sign.
 pub fn World.tapped(w: World, from: math.Vec3, direction: math.Vec3) -> bool {
     w.needs.tapped(from, direction)
+}
+
+/// Synchronises the drifting Oddity islet with `ids` (from save load, `#link`, or NewIsland).
+pub fn World.sync_oddities(mut w: World, ids: [u16]) {
+    w.oddities.plates = w.plates()
+    w.oddities.sync(ids)
+    w.refresh_oddity_stills()
+}
+
+/// Starts the short silly reveal for Oddity `id` at world-space `place` and arcs it to the islet.
+pub fn World.oddity_reveal(mut w: World, id: u16, place: math.Vec3) {
+    w.oddities.plates = w.plates()
+    w.oddities.reveal(id, place)
+    w.refresh_oddity_stills()
+}
+
+/// Handles a finger touching, dragging, or throwing an Oddity on the drifting islet.
+pub fn World.oddity_touched(mut w: World, e: wire.Event, view: stage.View) -> bool {
+    w.oddities.plates = w.plates()
+    let took = w.oddities.touched(e, view)
+    if w.oddities.dirty { w.refresh_oddity_stills() }
+    took
+}
+
+/// Takes and clears any pending cheeky `"<name> — <line>"` sentence from the Oddity islet.
+pub fn World.oddity_line(mut w: World) -> str {
+    if w.oddities.line.len() == 0 { return "" }
+    let s = w.oddities.line.clone()
+    w.oddities.line = ""
+    s
+}
+
+/// Refreshes only the Oddity islet tail of `scenery_data.things` without rebuilding terrain/homes.
+priv fn World.refresh_oddity_stills(mut w: World) {
+    w.oddities.dirty = false
+    if w.kind != .Living { return }
+    let base = w.base_still_len
+    while w.scenery_data.things.len() > base {
+        try { let _ = w.scenery_data.things.pop()? } catch { std.NotFound { .. } => break }
+    }
+    w.oddities.plates = w.plan.plates
+    w.oddities.append_stills(w.plan.plates, mut w.scenery_data.things)
+    w.scenery_data.grown = .None
+    w.scenery_data.version += 1
 }
 
 /// Read-only view of the land plates, pools, signs, laws, and stationary objects for `draw.Scene.scenery`.
@@ -424,6 +482,7 @@ pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
             w.life.push_things(w.terrain, w.height_grid, mut things)
             w.motion.push_things(w.terrain, w.height_grid, sky, mut things)
             w.new_world.push_things(w.terrain, mut things)
+            w.oddities.push_things(mut things)
         } else if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
             w.crowd.push_things(w.height_grid, mut things)
         }
@@ -623,6 +682,10 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     }
 
     let LivingLayout { still, signs, obstacles, home_anchors, .. } = move layout
+    let base_still_len = still.len()
+    w.oddities.plates = plan.plates
+    w.oddities.dirty = false
+    w.oddities.append_stills(plan.plates, mut still)
     w.life.push_signs(mut signs)
     w.new_world.push_signs(mut signs)
     let next_ver = w.scenery_data.version + 1
@@ -637,6 +700,7 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
         ocean: has_bit(plan.terrains, TERRAIN_OCEAN)
         grown
     }
+    w.base_still_len = base_still_len
     w.terrain = terrain
     w.roads = move roads
     w.home_dress_mask = next_mask
