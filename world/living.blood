@@ -153,6 +153,8 @@ pub struct LivingLayout {
     pub signs: Vec<stage.Sign>
     pub obstacles: ObstacleGrid
     pub home_anchors: Vec<HomeAnchor>
+    /// The lots that are full.
+    pub town: Vec<TownHouse>
     pub home_spots: Vec<(u8, f32, f32)>
     pub visit_spots: Vec<(u8, f32, f32)>
     pub home_count: u64
@@ -211,8 +213,8 @@ pub fn build_living_layout(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads
         let r = slot.radius_centi.to_f32() / 100.0
         let y = t.height(x, z)
         let h = hash_u32(seed, 1000u32 + slot_id.to_u32())
-        let yaw = living_facing_plate_center(slot.plate, x, z, h)
-        let form = living_home_form(slot.kind)
+        let yaw = front(slot.yaw)
+        let form = home_form_at(slot)
         let tall = living_home_tall_scale(slot.kind, h)
         let tint = living_home_tint(slot.plate, slot.kind, h, has_paint, plan.flower_palette)
         still.push(stage.Still {
@@ -291,8 +293,7 @@ pub fn build_living_layout(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads
         let z = spot.z_centi.to_f32() / 100.0
         let r = spot.radius_centi.to_f32() / 100.0
         let y = t.height(x, z)
-        let h = hash_u32(seed, 2000u32 + idx.to_u32())
-        let yaw = living_facing_plate_center(spot.plate, x, z, h)
+        let yaw = front(spot.yaw)
 
         if spot.item == content.ITEM_FARM {
             still.push(stage.Still {
@@ -472,7 +473,12 @@ pub fn build_living_layout(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads
         site_count += 1
     }
 
-    // 2b. Living Harbour static quay, piers, jetty, warehouses, crates, cranes, containers, and lamps.
+    // 2b. What stands on the lots between the homes.
+    let town = town_houses(t, plan, !roads.rich)
+    for h in town { obstacles.push(Obstacle { x: h.place.x, z: h.place.z, radius: std.f32.max(h.wide, h.deep) * 0.56, plate: h.plate }) }
+    push_town(town, t, plan, mut still, mut signs)
+
+    // 2c. Living Harbour static quay, piers, jetty, warehouses, crates, cranes, containers, and lamps.
     let prop_count: u64 = 0
     push_harbour_stills(t, plan, mut still, mut signs, mut obstacles, mut prop_count)
 
@@ -513,7 +519,7 @@ pub fn build_living_layout(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads
                 wide: size
                 tall: size * (0.86 + hash_f32(h, 3u32) * 0.22)
                 r: boulder_tint.0, g: boulder_tint.1, b: boulder_tint.2
-                shadow: true
+                shadow: false
             }
         })
         prop_count += 1
@@ -547,7 +553,7 @@ pub fn build_living_layout(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads
                         wide: scale
                         tall: scale * (0.72 + hash_f32(h, 3u32) * 0.35)
                         r: stone_tint.0, g: stone_tint.1, b: stone_tint.2
-                        shadow: true
+                        shadow: false
                     }
                 })
                 placed += 1
@@ -713,6 +719,9 @@ pub fn build_living_layout(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads
                 if has_forest && has_tree { 7 } else if has_forest { 5 } else { 5 }
             } else if pi == 7 {
                 if has_forest { 16 } else { 6 }
+            } else if has_plots(p_id) {
+                // Between houses there is room for a few.
+                3
             } else {
                 if has_forest { 7 } else { 4 }
             }
@@ -938,6 +947,7 @@ pub fn build_living_layout(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads
         signs: move signs
         obstacles: move grid
         home_anchors: move home_anchors
+        town: move town
         home_spots: move home_spots
         visit_spots: move visit_spots
         home_count
@@ -1057,11 +1067,10 @@ pub fn living_stand_for(t: Terrain, seed: u32, item: u8, mut feet: ItemFeet) -> 
         let slot = content.HOME_SLOTS[0]
         let x = slot.x_centi.to_f32() / 100.0
         let z = slot.z_centi.to_f32() / 100.0
-        let h = hash_u32(seed, 1000u32)
         return stage.Thing {
             form: living_home_form(slot.kind)
             place: math.Vec3 { x, y: std.f32.max(0.8, t.height(x, z)), z }
-            turn: math.Quat.from_rotation_y(living_facing_plate_center(slot.plate, x, z, h))
+            turn: math.Quat.from_rotation_y(front(slot.yaw))
             wide: 1.0, tall: 1.05
         }
     }
@@ -1069,19 +1078,17 @@ pub fn living_stand_for(t: Terrain, seed: u32, item: u8, mut feet: ItemFeet) -> 
         let slot = content.HOME_SLOTS[37]
         let x = slot.x_centi.to_f32() / 100.0
         let z = slot.z_centi.to_f32() / 100.0
-        let h = hash_u32(seed, 1037u32)
         return stage.Thing {
             form: FORM_CITY_TOWER
             place: math.Vec3 { x, y: std.f32.max(0.8, t.height(x, z)), z }
-            turn: math.Quat.from_rotation_y(living_facing_plate_center(slot.plate, x, z, h))
+            turn: math.Quat.from_rotation_y(front(slot.yaw))
             wide: 1.0, tall: 1.45
         }
     }
     if meta.effect is .Site { site } {
         let spot = content.SITE_SPOTS[site.to_u64()]
         let p = living_site_spot(t, site)
-        let h = hash_u32(seed, 2000u32 + site.to_u32())
-        let yaw: f32 = if spot.plate != content.NO_PLATE { living_facing_plate_center(spot.plate, p.x, p.z, h) } else { 0.0 }
+        let yaw: f32 = if spot.plate != content.NO_PLATE { front(spot.yaw) } else { 0.0 }
         if item == content.ITEM_FARM { return stage.Thing { form: FORM_BARN, place: p, turn: math.Quat.from_rotation_y(yaw) } }
         if item == content.ITEM_MILL { return stage.Thing { form: FORM_WINDMILL, place: p, turn: math.Quat.from_rotation_y(yaw) } }
         if item == content.ITEM_LIGHTHOUSE { return stage.Thing { form: FORM_LIGHTHOUSE, place: p, turn: math.Quat.from_rotation_y(yaw) } }
@@ -1670,7 +1677,7 @@ priv fn push_quarter_details(
                     turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
                     wide: sc, tall: sc * 0.65
                     r: 236, g: 192, b: 128
-                    shadow: true
+                    shadow: false
                 }
             })
             placed += 1
@@ -1719,7 +1726,7 @@ priv fn push_quarter_details(
                     turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
                     wide: sc, tall: sc * 0.72
                     r: 162, g: 158, b: 168
-                    shadow: true
+                    shadow: false
                 }
             })
             placed += 1
@@ -1797,6 +1804,17 @@ priv fn site_glow(item: u8) -> u8 {
     0
 }
 
+/// The form of the home in a slot: neighbours differ.
+priv fn home_form_at(slot: content.HomeSlot) -> u16 {
+    let other = slot.id % 2 == 1
+    match slot.kind {
+        .Homestead | .VillageHome => if other { forms.FORM_COTTAGE } else { FORM_HOMESTEAD }
+        .BrickHome => if other { forms.FORM_BRICK_VILLA } else { FORM_BRICK_TERRACE }
+        .CityTower => if other { forms.FORM_CITY_HALL_TOWER } else { FORM_CITY_TOWER }
+        kind => living_home_form(kind)
+    }
+}
+
 priv fn living_home_form(kind: content.HomeKind) -> u16 {
     match kind {
         .FirstHouse => FORM_HOMESTEAD
@@ -1825,9 +1843,15 @@ priv fn living_home_tall_scale(kind: content.HomeKind, h: u32) -> f32 {
 }
 
 priv fn living_home_tint(plate: u8, kind: content.HomeKind, h: u32, has_paint: bool, flower_palette: u8) -> (u8, u8, u8) {
-    // PLAN.md section 4: Bell quarter keeps blue tile roofs.
+    // PLAN.md section 4: Bell quarter keeps blue tile roofs, each from another kiln.
     if plate == content.PLATE_BELL_QUARTER && kind == .TimberHouse {
-        return (48, 152, 236)
+        return match h % 5u32 {
+            0u32 => (48, 152, 236)
+            1u32 => (38, 104, 186)
+            2u32 => (84, 176, 214)
+            3u32 => (92, 124, 206)
+            _ => (30, 134, 176)
+        }
     }
     // PLAN.md section 14 & concept 03: First house has a bright warm red roof.
     if kind == .FirstHouse {
@@ -2180,7 +2204,7 @@ priv fn push_home_material_dress(
                     turn: math.Quat.from_rotation_y(0.3)
                     wide: 0.92, tall: 2.35
                     r: 214, g: 102, b: 68
-                    shadow: true
+                    shadow: false
                 }
             })
             still.push(stage.Still {
@@ -2192,7 +2216,7 @@ priv fn push_home_material_dress(
                     turn: math.Quat.from_rotation_y(2.1)
                     wide: 0.92, tall: 2.35
                     r: 214, g: 102, b: 68
-                    shadow: true
+                    shadow: false
                 }
             })
             still.push(stage.Still {
@@ -2204,7 +2228,7 @@ priv fn push_home_material_dress(
                     turn: math.Quat.from_rotation_y(0.1)
                     wide: 2.45, tall: 0.72
                     r: 224, g: 112, b: 74
-                    shadow: true
+                    shadow: false
                 }
             })
             prop_count += 3
@@ -2224,13 +2248,6 @@ priv fn flower_palette_tint(palette: u8, slot: u8) -> (u8, u8, u8) {
         4u8 => (244, 230, 255)
         _ => (255, 255, 240)
     }
-}
-
-priv fn living_facing_plate_center(plate: u8, x: f32, z: f32, h: u32) -> f32 {
-    let cx = plate_cx(plate.to_u64())
-    let cz = plate_cz(plate.to_u64())
-    let base = std.f32.atan2(cx - x, cz - z)
-    base + (hash_f32(h, 5u32) - 0.5) * 0.65
 }
 
 priv fn living_nature_tint(h: u32) -> (u8, u8, u8) {
