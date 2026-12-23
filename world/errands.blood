@@ -1,0 +1,178 @@
+/// Errands in town: people queue at shops, work in front of workshops and warehouses, and sit at the
+/// inn and in the gardens. A queue stands along the pavement and moves up when somebody is served.
+namespace world
+
+const NO_STOP: u8 = 255
+const STOPS_MOST: u64 = 120
+/// From one person in a queue to the next, in units, and from the wall to the first.
+const QUEUE_STEP: f32 = 0.48
+/// How likely somebody who goes out by day has an errand.
+const ERRAND_LUCK: f32 = 0.7
+
+@derive(Copy, Eq)
+enum StopKind { Queue, Work, Rest }
+
+/// A place in front of a building.
+@derive(Copy, Eq)
+struct Stop {
+    kind: StopKind
+    plate: u8
+    x: f32
+    z: f32
+    /// Where the queue goes from the door, and the way to the door.
+    along_x: f32
+    along_z: f32
+    door: f32
+    /// How many it has room for, and how many are there or on their way.
+    room: u8
+    taken: u8 = 0
+}
+
+@derive(Copy, Eq)
+struct Errand {
+    stop: u8 = 255
+    /// 0 is at the door.
+    place: u8 = 0
+    /// They have been served, or have done their work.
+    done: bool = false
+}
+
+fn Stop.spot(s: Stop, place: u8) -> (f32, f32) { (s.x + s.along_x * place.to_f32() * QUEUE_STEP, s.z + s.along_z * place.to_f32() * QUEUE_STEP) }
+
+/// Finds room in front of a building: on the pavement or the yard, never on the carriageway.
+fn Crowd.stop_at(c: Crowd, grid: HeightGrid, obs: ObstacleGrid, kind: StopKind, plate: u8, x: f32, z: f32, yaw: f32, far: f32) -> Option<Stop> {
+    let fx = std.f32.sin(yaw)
+    let fz = std.f32.cos(yaw)
+    let most: u8 = if kind == .Queue { 4 } else { 2 }
+    let best: Option<Stop> = .None
+    let long: u8 = 1
+    for out in 0..3u32 {
+        // At the door, or beside it when the step or a barrel is in the way.
+        for n in 0..6u32 {
+            let side: f32 = if n % 2 == 0 { 1.0 } else { -1.0 }
+            let beside = (n / 2).to_f32() * 0.45
+            let away = far + 0.16 + out.to_f32() * 0.14
+            let along_x = fz * side
+            let along_z = -fx * side
+            let s = Stop { kind, plate, x: x + fx * away + along_x * beside, z: z + fz * away + along_z * beside, along_x, along_z, door: yaw + std.f32.PI + side * beside, room: 0 }
+            for k in 0..most {
+                let p = s.spot(k)
+                if !grid.walkable_ground(p.0, p.1) || obs.hits(p.0, p.1, PAVEMENT_ROOM) || c.pavements.on_carriageway(grid, obs, p.0, p.1) { break }
+                s.room = k + 1
+            }
+            if s.room > long {
+                long = s.room
+                best = .Some(s)
+            }
+        }
+    }
+    best
+}
+
+/// Hears which buildings there are. Everybody's errand ends, because the list is a new one.
+fn Crowd.know_shops(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, town: [TownHouse], sites: [u8]) {
+    c.stops.clear()
+    while c.errands.len() < LAPTOP_PEOPLE_CAP.to_u64() { c.errands.push(Errand {}) }
+    for e in mut c.errands { e = Errand {} }
+    for h in town {
+        let kind: StopKind = match h.kind {
+            .Shop => .Queue
+            .Workshop | .Warehouse => .Work
+            .Inn | .Garden => .Rest
+            _ => continue
+        }
+        if c.stops.len() >= STOPS_MOST { break }
+        if c.stop_at(grid, obs, kind, h.plate, h.place.x, h.place.z, h.yaw, h.deep * 0.5) is .Some(s) { c.stops.push(s) }
+    }
+    for site in sites {
+        if site.to_u64() >= content.SITE_SPOTS.len() || c.stops.len() >= STOPS_MOST { continue }
+        let p = content.SITE_SPOTS[site.to_u64()]
+        if p.item != content.ITEM_MARKET && p.item != content.ITEM_BREAD && p.item != content.ITEM_WELL { continue }
+        if c.stop_at(grid, obs, .Queue, p.plate, p.x_centi.to_f32() / 100.0, p.z_centi.to_f32() / 100.0, front(p.yaw), p.radius_centi.to_f32() / 100.0) is .Some(s) { c.stops.push(s) }
+    }
+}
+
+/// Somebody sets out by day: perhaps to a shop or to work.
+fn Crowd.send_on_errand(mut c: Crowd, i: u64) {
+    let w = c.walkers[i]
+    if !w.going_out || w.child || c.evening || c.stops.len() == 0 || next_f32(mut c.rng) > ERRAND_LUCK { return }
+    let parent = content.PLATES[w.home_plate.to_u64()].parent
+    // Where some stand already the bread must be good: the longest queue with room draws them.
+    let best = c.stops.len()
+    let most: u8 = 0
+    for _ in 0..16u32 {
+        let k = next_u32(mut c.rng).to_u64() % c.stops.len()
+        let s = c.stops[k]
+        if s.taken >= s.room || (s.plate != w.home_plate && s.plate != parent && content.PLATES[s.plate.to_u64()].parent != w.home_plate) { continue }
+        if best < c.stops.len() && (s.kind != .Queue || s.taken < most) { continue }
+        best = k
+        most = s.taken
+    }
+    if best >= c.stops.len() { return }
+    let s = c.stops[best]
+    c.errands[i] = Errand { stop: best.to_u8(), place: s.taken }
+    let p = s.spot(s.taken)
+    c.stops[best].taken += 1
+    w.tx = p.0
+    w.tz = p.1
+    c.walkers[i] = w
+}
+
+/// Leaves the queue; those behind move up.
+fn Crowd.end_errand(mut c: Crowd, i: u64) {
+    let e = c.errands[i]
+    if e.stop == NO_STOP { return }
+    c.errands[i] = Errand {}
+    let k = e.stop.to_u64()
+    if k >= c.stops.len() { return }
+    if c.stops[k].taken > 0 { c.stops[k].taken -= 1 }
+    for j in 0..c.walkers.len() {
+        let o = c.errands[j]
+        if o.stop != e.stop || o.place <= e.place { continue }
+        o.place -= 1
+        c.errands[j] = o
+    }
+}
+
+/// Somebody with an errand has come somewhere. Answers false when there is none, or it is over.
+fn Crowd.run_errand(mut c: Crowd, i: u64) -> bool {
+    let e = c.errands[i]
+    if e.stop == NO_STOP { return false }
+    let s = c.stops[e.stop.to_u64()]
+    let w = c.walkers[i]
+    if e.done {
+        // Off with a full basket, or home with the tools.
+        w.tool = s.kind == .Work || (s.kind == .Queue && kind_of(i.to_u32(), false) == 1u8)
+        c.walkers[i] = w
+        c.end_errand(i)
+        return false
+    }
+    let p = s.spot(e.place)
+    if std.f32.hypot(w.x - p.0, w.z - p.1) > 0.2 {
+        w.tx = p.0
+        w.tz = p.1
+        w.going_out = true
+        c.walkers[i] = w
+        return true
+    }
+    let kind = kind_of(i.to_u32(), false)
+    if s.kind == .Queue && e.place > 0 {
+        // Behind somebody: they look at the back in front of them, and some chat.
+        w.facing = std.f32.atan2(-s.along_x, -s.along_z)
+        w.act = stage.pose(if i % 3 == 0 { stage.CHAT } else { stage.HANG }, stage.STAND)
+        w.tool = false
+        w.wait = 0.4
+    } else {
+        w.facing = if s.kind == .Rest { s.door + std.f32.PI } else { s.door }
+        w.tool = s.kind == .Work
+        w.act = match s.kind {
+            .Queue => stage.pose(if kind == 1u8 { stage.HOLD } else { stage.CHAT }, stage.STAND)
+            .Work => stage.pose(if kind == 1u8 { stage.HOLD } else if kind == 3u8 { stage.READ } else if kind == 0u8 && c.era >= 3u8 { stage.PLAY } else { stage.WORK }, stage.STAND)
+            .Rest => stage.pose(if i % 2 == 0 { stage.CHAT } else { stage.HANG }, stage.SIT)
+        }
+        w.wait = (if s.kind == .Queue { 2.0 } else { 7.0 }) + next_f32(mut c.rng) * (if s.kind == .Queue { 2.0 } else { 6.0 })
+        c.errands[i].done = true
+    }
+    c.walkers[i] = w
+    true
+}
