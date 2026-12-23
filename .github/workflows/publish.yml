@@ -1,5 +1,5 @@
-# After every change to `main`, puts the finished game on the branch `site`. Vercel serves that
-# branch as it is.
+# After every change to `main`, runs every check in parallel and puts the finished game on the
+# branch `site` only if every check passed and no newer build is already there. Vercel serves `site`.
 name: publish
 on:
   push:
@@ -8,12 +8,13 @@ permissions:
   contents: write
 concurrency:
   group: publish
+env:
+  BLOOD_CC: clang-22
+
 jobs:
-  publish:
+  check-debug:
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    env:
-      BLOOD_CC: clang-22
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install the linker (Clang 22 is already here)
@@ -25,7 +26,94 @@ jobs:
             ~/.local/share/mighty-creation/toolchain
             ~/.cache/blood/pkgs
           key: tools-${{ runner.os }}-clang22-${{ hashFiles('tools/versions.env', 'package.lock') }}
-      - name: Check, build twice, and try it in Chrome
-        run: ./mc check
-      - name: Put dist/ on the branch `site`
-        run: ./mc publish
+      - name: Keep debug build and test verdicts between runs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .blood
+          key: blood-debug-${{ runner.os }}-clang22-${{ hashFiles('tools/versions.env', 'package.lock') }}-${{ github.sha }}
+          restore-keys: |
+            blood-debug-${{ runner.os }}-clang22-${{ hashFiles('tools/versions.env', 'package.lock') }}-
+      - name: Loader check, blood check, lint, and debug tests
+        run: ./mc check-debug
+
+  check-release:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the linker (Clang 22 is already here)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-22 lld-22
+      - name: Keep the compiler between runs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.local/share/mighty-creation/toolchain
+            ~/.cache/blood/pkgs
+          key: tools-${{ runner.os }}-clang22-${{ hashFiles('tools/versions.env', 'package.lock') }}
+      - name: Keep release build and test verdicts between runs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .blood
+          key: blood-release-${{ runner.os }}-clang22-${{ hashFiles('tools/versions.env', 'package.lock') }}-${{ github.sha }}
+          restore-keys: |
+            blood-release-${{ runner.os }}-clang22-${{ hashFiles('tools/versions.env', 'package.lock') }}-
+      - name: Optimised release tests
+        run: ./mc check-release
+
+  build-and-selftest:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the linker (Clang 22 is already here)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends clang-22 lld-22
+      - name: Keep the compiler between runs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.local/share/mighty-creation/toolchain
+            ~/.cache/blood/pkgs
+          key: tools-${{ runner.os }}-clang22-${{ hashFiles('tools/versions.env', 'package.lock') }}
+      - name: Keep tools build between runs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .blood
+          key: blood-web-${{ runner.os }}-clang22-${{ hashFiles('tools/versions.env', 'package.lock') }}-${{ hashFiles('tools/**') }}
+          restore-keys: |
+            blood-web-${{ runner.os }}-clang22-${{ hashFiles('tools/versions.env', 'package.lock') }}-
+      - name: Clean web build, sizes, repeatable bytes, and Chrome self-test
+        run: |
+          ./mc check-web
+          rm -rf .blood/clean .blood/chrome .blood/again.wasm
+      - name: Hand finished dist/ to publish
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: site-dist
+          path: dist
+          retention-days: 1
+
+  publish:
+    needs: [check-debug, check-release, build-and-selftest]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Fetch finished dist/
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: site-dist
+          path: dist
+      - name: Put dist/ on the branch `site` (never behind an already-published build)
+        run: |
+          if git fetch -q origin site 2>/dev/null; then
+            site_src=$(git log -1 --format=%s FETCH_HEAD | sed -n 's/^Build of \([0-9a-f]\{7,\}\).*/\1/p')
+            if [ -n "$site_src" ] && git cat-file -e "$site_src^{commit}" 2>/dev/null; then
+              if [ "$(git rev-parse HEAD)" != "$(git rev-parse "$site_src")" ] && git merge-base --is-ancestor HEAD "$site_src"; then
+                echo "site already holds a newer build ($site_src); skipping"
+                exit 0
+              fi
+            fi
+          fi
+          ./mc publish
