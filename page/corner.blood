@@ -52,6 +52,12 @@ fn message_text(note: u64) -> str {
 
 fn leaves_by_itself(note: u64) -> bool { note == NOTE_CRASHED || note == NOTE_COPIED }
 
+/// A find counts when it is seen, not when the two things meet. One that is never shown, as the
+/// first people on their raft, counts after so many seconds.
+const COUNTS_BY_ITSELF: f32 = 1.5
+/// Seconds of the counter's happy bump. The same as `bump` in web/page.css.
+const BUMP: f32 = 0.55
+
 @derive(Copy, Eq)
 pub struct Corner {
     muted: bool = false
@@ -71,6 +77,14 @@ pub struct Corner {
     /// There is something left to find, and the Hint button rests after it helped.
     has_help: bool = false
     help_rests: bool = false
+    /// The counter: whether it shows at all, the finds there are, and the number it says now.
+    has_count: bool = true
+    is_counted: bool = false
+    found: u32 = 0
+    count: u32 = 0
+    /// Seconds until a find counts by itself, and seconds left of the bump. 0: neither.
+    late: f32 = 0.0
+    bump: f32 = 0.0
     /// Seconds each message has left. Below zero: until it is closed. 0: not shown.
     notes: [f32; 7] = [0.0; 7]
 }
@@ -109,8 +123,56 @@ const RESET_ICON: str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path c
 
 const BULB: str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path d=\"M12 2a7 7 0 0 0-4.2 12.6c.8.6 1.2 1.3 1.2 2.2h6c0-.9.4-1.6 1.2-2.2A7 7 0 0 0 12 2zM9.2 18.2h5.6v1.6H9.2zM10.2 21h3.6v1.2h-3.6z\"/></svg>"
 
+/// How many finds there are now. True means the counter reads differently at once: a game was
+/// opened or started over. A new find waits for `reveal`.
+pub fn Corner.found_is(mut c: Corner, now: u32) -> bool {
+    let was = c.found
+    let is_first = !c.is_counted
+    c.found = now
+    c.is_counted = true
+    if !is_first && now == was { return false }
+    // The first people may come together with a find.
+    if !is_first && now > was && now <= was + 2 {
+        if c.late == 0.0 { c.late = COUNTS_BY_ITSELF }
+        return false
+    }
+    c.count = now
+    c.late = 0.0
+    c.bump = 0.0
+    true
+}
+
+/// The new thing is there for all to see. True means the counter must be written again.
+pub fn Corner.reveal(mut c: Corner) -> bool {
+    c.late = 0.0
+    if c.count == c.found { return false }
+    c.count = c.found
+    c.bump = BUMP
+    true
+}
+
+/// Moves the counter on. True means it must be written again.
+pub fn Corner.count_on(mut c: Corner, seconds: f32) -> bool {
+    c.bump = std.f32.max(0.0, c.bump - seconds)
+    if c.late == 0.0 { return false }
+    c.late = std.f32.max(0.0, c.late - seconds)
+    if c.late > 0.0 { return false }
+    c.reveal()
+}
+
+priv fn Corner.write_count(c: Corner, mut html: str) {
+    if !c.has_count { return }
+    html.push("<p class=\"count")
+    // Written again in the middle of a bump, it goes on from where it was.
+    if c.bump > 0.0 { html.push(" bump\" style=\"animation-delay:-${((BUMP - c.bump) * 1000.0).to_u32()}ms") }
+    html.push("\"><span aria-hidden=\"true\"><b>${c.count}</b>/${content.item_count()}</span>")
+    unseen(mut html, "${c.count} of ${content.item_count()} found")
+    html.push("</p>")
+}
+
 pub fn Corner.write(c: Corner, mut html: str) {
     html.push("<div class=\"corner\">")
+    c.write_count(mut html)
     if c.has_help {
         begin_button(mut html, BUTTON_HINT, "round hint-button", if c.help_rests { .Idle } else { .Plain })
         html.push(BULB)

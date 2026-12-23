@@ -292,14 +292,16 @@ pub fn World.step(mut w: World, seconds: f32) {
     if w.dark { return }
     if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
     let dt = std.f32.clamp(seconds, 0.0, 0.05)
-    if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
-        w.crowd.step(w.height_grid, w.obstacles, dt)
-    }
     if w.kind == .Living {
         w.laws.step(dt)
         let sky = w.laws.sky()
+        if w.crowd.walkers.len() > 0 {
+            w.crowd.step_living(w.height_grid, w.obstacles, sky, has_bit(w.plan.laws, LAW_TIME), dt)
+        }
         w.life.step(w.terrain, w.height_grid, w.obstacles, w.crowd.walkers, sky, dt)
         w.motion.step(sky, dt)
+    } else if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
+        w.crowd.step(w.height_grid, w.obstacles, dt)
     }
 }
 
@@ -386,7 +388,7 @@ pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
             w.motion.push_things(w.terrain, w.height_grid, sky, mut things)
         }
     }
-    w.needs.push_things(mut things)
+    w.needs.push_things(w.terrain, mut things)
 }
 
 /// Flat `stage.Ground` height snapshot for `hand`.
@@ -533,6 +535,9 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     }
 
     // 4. Update walkers if Folk or Family is present.
+    // On `apply()` (boot/save/NewIsland), build deterministically from scratch so order never matters.
+    // On `reveal()` (live discovery), sync smoothly without teleporting walkers and send a few nearby
+    // folk to visit the newly discovered spot within seconds.
     let want_people: u32 = if plan.people > 0 {
         plan.people
     } else if has_bit(plan.lives, LIFE_FOLK) || has_bit(plan.lives, LIFE_FAMILY) {
@@ -543,15 +548,28 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     }
     let capped_people = std.num.min(want_people, w.people_cap)
     if capped_people > 0 {
-        w.crowd = Crowd.new_living(
-            terrain,
-            layout.obstacles,
-            layout.home_spots,
-            layout.visit_spots,
-            plan.seed,
-            capped_people,
-            has_bit(plan.lives, LIFE_FAMILY),
-        )
+        if grown is .Some(g) && w.crowd.walkers.len() > 0 && plan.seed == w.plan.seed {
+            w.crowd.sync_living(
+                terrain,
+                layout.obstacles,
+                layout.home_spots,
+                layout.visit_spots,
+                plan.seed,
+                capped_people,
+                has_bit(plan.lives, LIFE_FAMILY),
+                .Some(g.place),
+            )
+        } else {
+            w.crowd = Crowd.new_living(
+                terrain,
+                layout.obstacles,
+                layout.home_spots,
+                layout.visit_spots,
+                plan.seed,
+                capped_people,
+                has_bit(plan.lives, LIFE_FAMILY),
+            )
+        }
     } else {
         w.crowd = Crowd.empty()
     }

@@ -1,7 +1,10 @@
 /// Opens the self-test page in a real Chrome and reads its verdict.
 namespace tools
 
-const PORT: str = "8461"
+/// Every folder tests on a port of its own. On one port, two checks at the same time would open each
+/// other's game and write in each other's report.
+const FIRST_PORT: u32 = 8461
+const PORTS: u32 = 1500
 const FINISHED: str = "self-test finished"
 /// How long the page gets, in tenths of a second. It needs three seconds here, and up to half a
 /// minute on GitHub's machines, which draw without a graphics chip.
@@ -10,11 +13,12 @@ const BROWSERS: [str; 4] = ["chromium", "google-chrome", "google-chrome-stable",
 
 pub fn self_test() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Problem } {
     let browser = find_browser()?
+    let port = "${port_of(std.sys.Env.var("PWD") ?? "")}"
     let profile = ".blood/chrome"
     if std.sys.Fs.exists(profile)? { std.sys.Fs.remove_tree(profile)? }
     if std.sys.Fs.exists(REPORT)? { std.sys.Fs.remove(REPORT)? }
     let me = std.sys.command(std.sys.Process.self_path()?)
-    me.args = ["serve-only", PORT]
+    me.args = ["serve-only", port.clone()]
     me.stderr = .Null
     let server = std.sys.spawn_stdin(me)?
     defer std.sys.PipeChild.abort(move server)
@@ -29,7 +33,7 @@ pub fn self_test() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Proce
     } else {
         for a in ["--use-angle=vulkan", "--enable-features=Vulkan", "--enable-gpu", "--ignore-gpu-blocklist"] { c.args.push(a.clone()) }
     }
-    c.args.push("http://localhost:$PORT/?selftest")
+    c.args.push("http://localhost:$port/?selftest")
     c.stdout = .Null
     c.stderr = .Null
     let page = std.sys.spawn_stdin(c)?
@@ -45,6 +49,21 @@ pub fn self_test() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Proce
     if report.contains("FAIL") || !report.contains(FINISHED) {
         fail Problem { why: "the self-test page did not pass in $browser: ${if report.contains("FAIL") { "see FAIL above" } else if report == "" { "it never started" } else { "it stopped after the last line above" }}" }
     }
+}
+
+/// The same port for the same folder every time.
+@overflow(wrap)
+fn port_of(folder: str) -> u32 {
+    let h: u32 = 0x811c9dc5
+    for b in std.bytes.of_str(folder) { h = (h ^ b.to_u32()) * 0x01000193 }
+    FIRST_PORT + (h ^ (h >> 15)) % PORTS
+}
+
+test "folders side by side get ports of their own" {
+    let one = port_of("/home/me/game")
+    assert one == port_of("/home/me/game")
+    assert one != port_of("/home/me/game-2")
+    assert one >= FIRST_PORT && one < FIRST_PORT + PORTS
 }
 
 fn find_browser() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
