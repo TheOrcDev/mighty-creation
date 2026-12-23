@@ -581,53 +581,81 @@ fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, detail: forms.Det
     triangles
 }
 
-/// Homes, shops, offices, barns: what has walls and a roof.
+/// Homes, shops, offices, barns: what has four walls and a roof. Domes and clay huts are round, and few.
 priv fn is_house(form: u16) -> bool {
-    (form >= forms.FORM_LEAN_TO && form <= forms.FORM_CITY_TOWER) || form == forms.FORM_BARN || form == forms.FORM_WAREHOUSE || (form >= forms.FORM_BUILDINGS && form < forms.FORM_DETAILS)
+    (form >= forms.FORM_LEAN_TO && form <= forms.FORM_CITY_TOWER) || form == forms.FORM_BARN || form == forms.FORM_WAREHOUSE || (form >= forms.FORM_BUILDINGS && form < forms.HOUSES_END) || (form >= forms.FORM_SHOPS && form < forms.FORM_DETAILS)
 }
 
-/// Turns a house into what its shadow needs: four walls up to the eaves, and a roof that goes in to
-/// its ridge. That is 18 triangles, and a phone draws the shadows of two hundred houses.
+/// Turns a house into what its shadow needs: four walls where its walls are, and over them a roof as
+/// wide as its roof that goes in to the ridge. That is 18 triangles, and a phone draws the shadows of
+/// two hundred houses. Steps, chimneys and awnings are left out, so a wall in the sun stays in the sun.
 fn simplify(mut m: forms.Mesh) {
     if m.triangles() <= 24 { return }
     let low = math.Vec3.splat(1.0e6)
     let high = math.Vec3.splat(-1.0e6)
+    let ground: f32 = 1.0e6
     let ridge: f32 = -1.0e6
+    // Of the walls that look left, right, back and front: how large, how far out on average, how tall.
+    let area: [f32; 4] = [0.0; 4]
+    let far: [f32; 4] = [0.0; 4]
+    let tall: [f32; 4] = [0.0; 4]
     for t in 0..m.corners.len() / 3 {
         let a = corner_place(m.corners[t * 3])
         let b = corner_place(m.corners[t * 3 + 1])
         let c = corner_place(m.corners[t * 3 + 2])
-        low = low.min(a.min(b.min(c)))
-        high = high.max(a.max(b.max(c)))
+        ground = std.f32.min(ground, std.f32.min(a.y, std.f32.min(b.y, c.y)))
+        let over = b.sub(a).cross(c.sub(a))
+        let size = over.length()
+        let up = std.f32.max(a.y, std.f32.max(b.y, c.y))
         // Chimneys and poles are too thin to count.
-        if b.sub(a).cross(c.sub(a)).length() > 0.2 { ridge = std.f32.max(ridge, std.f32.max(a.y, std.f32.max(b.y, c.y))) }
+        if size <= BIG_SIDE { continue }
+        if over.y > size * 0.3 {
+            // A step or the top of the foundation is no roof.
+            if up < ground + 0.4 { continue }
+            ridge = std.f32.max(ridge, up)
+            low = low.min(a.min(b.min(c)))
+            high = high.max(a.max(b.max(c)))
+        } else if over.y > -size * 0.3 {
+            let across = std.f32.abs(over.x) > std.f32.abs(over.z)
+            let way: u64 = if across { if over.x > 0.0 { 1 } else { 0 } } else { if over.z > 0.0 { 3 } else { 2 } }
+            let at = (if across { a.x + b.x + c.x } else { a.z + b.z + c.z }) / 3.0
+            // The back of a door frame looks into the house.
+            if (at > 0.0) != (way % 2 == 1) { continue }
+            area[way] += size
+            far[way] += size * at
+            tall[way] = std.f32.max(tall[way], up)
+        }
     }
-    if ridge < low.y { return }
-    let middle = low.add(high).scale(0.5)
-    let half = high.sub(low).scale(0.5)
-    let eaves: f32 = low.y
-    let top_low = math.Vec3 { x: 1.0e6, y: ridge, z: 1.0e6 }
-    let top_high = math.Vec3 { x: -1.0e6, y: ridge, z: -1.0e6 }
+    if ridge < ground || high.x < low.x { return }
+    for way in 0..4u64 { if area[way] == 0.0 { return } }
+    // A gable reaches the ridge on one side only; the other side's walls end at the eaves.
+    let eaves = std.f32.min(std.f32.max(tall[0], tall[1]), std.f32.max(tall[2], tall[3]))
+    let wall_low = math.Vec3 { x: far[0] / area[0], y: 0.0, z: far[2] / area[2] }
+    let wall_high = math.Vec3 { x: far[1] / area[1], y: 0.0, z: far[3] / area[3] }
+    let top_low = math.Vec3.splat(1.0e6)
+    let top_high = math.Vec3.splat(-1.0e6)
     for c in m.corners {
-        let out_x = std.f32.abs(c.x - middle.x) / std.f32.max(0.01, half.x)
-        let out_z = std.f32.abs(c.z - middle.z) / std.f32.max(0.01, half.z)
-        if out_x + out_z > 1.3 && out_x > 0.35 && out_z > 0.35 && c.y <= ridge { eaves = std.f32.max(eaves, c.y) }
-        if std.f32.abs(c.y - ridge) < 0.06 {
-            top_low = math.Vec3 { x: std.f32.min(top_low.x, c.x), y: ridge, z: std.f32.min(top_low.z, c.z) }
-            top_high = math.Vec3 { x: std.f32.max(top_high.x, c.x), y: ridge, z: std.f32.max(top_high.z, c.z) }
+        let p = corner_place(c)
+        if std.f32.abs(p.y - ridge) < 0.06 {
+            top_low = top_low.min(p)
+            top_high = top_high.max(p)
         }
     }
     m.corners.clear()
-    let foot = around(low, high, low.y)
-    let wall = around(low, high, eaves)
+    let foot = around(wall_low, wall_high, ground)
+    let wall = around(wall_low, wall_high, eaves)
+    let edge = around(low, high, eaves)
     let top = around(top_low, top_high, ridge)
     for k in 0..4u64 {
         let n = (k + 1) % 4
         four(mut m, foot[k], foot[n], wall[n], wall[k])
-        four(mut m, wall[k], wall[n], top[n], top[k])
+        four(mut m, edge[k], edge[n], top[n], top[k])
     }
     four(mut m, top[0], top[1], top[2], top[3])
 }
+
+/// Twice the area, in square units, from which a triangle counts for a house's shadow.
+const BIG_SIDE: f32 = 0.2
 
 /// The four corners of a box seen from above, at one height.
 fn around(low: math.Vec3, high: math.Vec3, y: f32) -> [math.Vec3; 4] {
