@@ -35,7 +35,7 @@ const PLATE_SETTLE_S: f32 = 4.2
 const CREATURE_MIN_SLOPE: f32 = 0.64
 const CREATURE_RADIUS: f32 = 0.40
 const CREATURE_TAP_REACH: f32 = 3.8
-const DRAGON_LAP_EVERY_S: f32 = 34.0
+const DRAGON_LAP_EVERY_S: f32 = 160.0
 const DRAGON_LAP_DURATION_S: f32 = 18.0
 const WHALE_BLOW_EVERY_S: f32 = 10.5
 const WHALE_BLOW_DURATION_S: f32 = 4.8
@@ -526,8 +526,8 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
             .Turtle => step_turtle(mut c, t, grid, obs, dt, mut lw.rng)
             .Frog => step_frog(mut c, t, grid, obs, sky.music, lw.time, dt, mut lw.rng)
             .Deer => step_deer(mut c, t, grid, obs, dt, mut lw.rng)
-            .Bee => step_bee(mut c, t, grid, sky.rain, lw.time, dt)
-            .Dragon => step_dragon(mut c, t, lw.peace, lw.civilization, lw.time, dt)
+            .Bee => step_bee(mut c, t, grid, sky.rain, lw.time, dt, mut lw.rng)
+            .Dragon => step_dragon(mut c, t, lw.peace, lw.civilization, sky.hour, lw.time, dt)
             .Whale => step_whale(mut c, t, lw.time, dt)
             .Wolf => step_wolf(mut c, t, grid, obs, lw.peace, is_moonrise, sheep_cx, sheep_cz, sheep_n > 0.0, dt, mut lw.rng)
             .Sheep => {
@@ -877,19 +877,9 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
     }
 }
 
-/// Optional atmospheric signs emitted by creatures (e.g. Whale blow spout spray when breaching!).
-pub fn LifeWorld.push_signs(lw: LifeWorld, mut signs: Vec<stage.Sign>) {
-    for i in 0..lw.creatures.len() {
-        let c = lw.creatures[i]
-        if c.species == .Whale && c.state == 2u8 {
-            signs.push(stage.Sign {
-                kind: .Spray
-                place: math.Vec3 { x: c.x, y: SEA_LEVEL + 1.8, z: c.z }
-                size: 1.4
-            })
-        }
-    }
-}
+/// Atmospheric signs emitted by creatures (currently unused: Whale emits live dynamic mist
+/// puffs in `push_things` so spray never sticks between scenery rebuilds).
+pub fn LifeWorld.push_signs(_lw: LifeWorld, mut _signs: Vec<stage.Sign>) {}
 
 // ---- Plan reconciliation & deterministic spawning ------------------------------------------
 
@@ -942,7 +932,7 @@ priv fn LifeWorld.rebuild_from_plan(mut lw: LifeWorld, plan: game.Plan, t: Terra
         if n == 0 { continue }
         let sp = species_from_index(si)
         for k in 0..n {
-            lw.creatures.push(spawn_creature(sp, k, n, plan.plates, t, obs, lw.has_lake, lw.cat_roof, lw.bird_perch, mut rng))
+            lw.creatures.push(spawn_creature(sp, k, n, plan.plates, lw.peace, t, obs, lw.has_lake, lw.cat_roof, lw.bird_perch, mut rng))
         }
     }
     lw.rng = rng
@@ -976,18 +966,44 @@ priv fn LifeWorld.update_landmarks(mut lw: LifeWorld, plan: game.Plan, t: Terrai
     let hearth_z = content.SITE_SPOTS[7].z_centi.to_f32() / 100.0 + 0.65
     lw.cat_hearth = math.Vec3 { x: hearth_x, y: t.height(hearth_x, hearth_z) + 0.04, z: hearth_z }
 
-    // Highest bird perch: Statue head if built, else first house roof, else Home hill crest.
-    if lw.has_statue {
-        let sx = content.SITE_SPOTS[48].x_centi.to_f32() / 100.0
-        let sz = content.SITE_SPOTS[48].z_centi.to_f32() / 100.0
-        lw.bird_perch = math.Vec3 { x: sx, y: t.height(sx, sz) + 2.2, z: sz }
-    } else if plan.homes.len() > 0 {
-        lw.bird_perch = math.Vec3 { x: lw.cat_roof.x + 0.55, y: lw.cat_roof.y + 0.35, z: lw.cat_roof.z }
-    } else {
-        let bx: f32 = -3.8
-        let bz: f32 = -4.2
-        lw.bird_perch = math.Vec3 { x: bx, y: t.height(bx, bz) + 0.35, z: bz }
+    // Highest bird perch: pick the tallest active landmark or home roof on the island.
+    let best = math.Vec3 { x: -3.8, y: t.height(-3.8, -4.2) + 0.35, z: -4.2 }
+    for hid_u8 in plan.homes {
+        let hid = hid_u8.to_u64()
+        if hid < content.HOME_SLOT_COUNT {
+            let slot = content.HOME_SLOTS[hid]
+            let hx = slot.x_centi.to_f32() / 100.0
+            let hz = slot.z_centi.to_f32() / 100.0
+            let roof_h: f32 = match slot.kind {
+                .CityTower | .Skyscraper | .StarTower => 6.4
+                .TimberHouse | .TownHome => 2.55
+                .BrickHome => 2.45
+                _ => 1.7
+            }
+            let top_y = t.height(hx, hz) + roof_h + 0.22
+            if top_y > best.y { best = math.Vec3 { x: hx, y: top_y, z: hz } }
+        }
     }
+    for sid in plan.sites {
+        let idx = sid.to_u64()
+        if idx < content.SITE_SPOTS.len() {
+            let sp = content.SITE_SPOTS[idx]
+            let sx = sp.x_centi.to_f32() / 100.0
+            let sz = sp.z_centi.to_f32() / 100.0
+            let extra_h: f32 = match sid {
+                48u8 => 2.2   // Statue head
+                18u8 => 4.2   // Lighthouse lantern
+                11u8 => 3.2   // Observatory dome
+                34u8 => 3.6   // Bell tower
+                _ => 0.0
+            }
+            if extra_h > 0.0 {
+                let top_y = t.height(sx, sz) + extra_h
+                if top_y > best.y { best = math.Vec3 { x: sx, y: top_y, z: sz } }
+            }
+        }
+    }
+    lw.bird_perch = best
 
     // Dunes cactus nest perch (PLAN.md section 15: "one wears a bird's nest once birds exist").
     let cx = plate_cx(content.PLATE_DUNES.to_u64()) + 1.6
@@ -1039,14 +1055,14 @@ priv fn plate_active(plates: u32, plate: u8) -> bool {
     plate < PLATE_COUNT.to_u8() && ((plates >> plate.to_u32()) & 1u32) != 0u32
 }
 
-priv fn habitat_plate(sp: Species, plates: u32) -> u8 {
+priv fn habitat_plate(sp: Species, plates: u32, peace: bool) -> u8 {
     let want: u8 = match sp {
         .Turtle => if plate_active(plates, content.PLATE_LONG_BEACH) { content.PLATE_LONG_BEACH } else { content.PLATE_HOME }
         .Frog => if plate_active(plates, content.PLATE_GROVE) { content.PLATE_GROVE } else { content.PLATE_HOME }
         .Deer => if plate_active(plates, content.PLATE_DEEPWOOD) { content.PLATE_DEEPWOOD } else if plate_active(plates, content.PLATE_GROVE) { content.PLATE_GROVE } else { content.PLATE_HOME }
         .Bee => if plate_active(plates, content.PLATE_VILLAGE_GREEN) { content.PLATE_VILLAGE_GREEN } else { content.PLATE_HOME }
         .Dragon => if plate_active(plates, content.PLATE_CRAG) { content.PLATE_CRAG } else { content.PLATE_HOME }
-        .Wolf => if plate_active(plates, content.PLATE_DEEPWOOD) { content.PLATE_DEEPWOOD } else if plate_active(plates, content.PLATE_GROVE) { content.PLATE_GROVE } else { content.PLATE_HOME }
+        .Wolf => if peace && plate_active(plates, content.PLATE_MEADOW) { content.PLATE_MEADOW } else if plate_active(plates, content.PLATE_DEEPWOOD) { content.PLATE_DEEPWOOD } else if plate_active(plates, content.PLATE_GROVE) { content.PLATE_GROVE } else { content.PLATE_HOME }
         .Sheep | .Horse => if plate_active(plates, content.PLATE_MEADOW) { content.PLATE_MEADOW } else { content.PLATE_HOME }
         .Dog | .Cat => if plate_active(plates, content.PLATE_VILLAGE_GREEN) { content.PLATE_VILLAGE_GREEN } else { content.PLATE_HOME }
         .Robot => if plate_active(plates, content.PLATE_WORKS_SLOPE) { content.PLATE_WORKS_SLOPE } else { content.PLATE_HOME }
@@ -1060,6 +1076,7 @@ priv fn spawn_creature(
     slot: u64,
     total: u64,
     plates: u32,
+    peace: bool,
     t: Terrain,
     obs: ObstacleGrid,
     has_lake: bool,
@@ -1067,7 +1084,7 @@ priv fn spawn_creature(
     bird_perch: math.Vec3,
     mut rng: u32,
 ) -> Creature {
-    let plate = habitat_plate(sp, plates)
+    let plate = habitat_plate(sp, plates, peace)
     let phase = next_life_f32(mut rng) * std.f32.TAU
     let frac = (slot.to_f32() + 0.5) / std.f32.max(1.0, total.to_f32())
 
@@ -1395,26 +1412,53 @@ priv fn step_deer(mut c: Creature, t: Terrain, grid: HeightGrid, obs: ObstacleGr
     }
 }
 
-priv fn step_bee(mut c: Creature, t: Terrain, grid: HeightGrid, rain: f32, time: f32, dt: f32) {
+priv fn step_bee(mut c: Creature, t: Terrain, grid: HeightGrid, rain: f32, time: f32, dt: f32, mut rng: u32) {
     c.phase += dt
-    // Joyful figure-8 Lissajous loop over flower patch; hovers lower and calmer in rain.
+    c.timer -= dt
     let damp = if rain > 0.35 { 0.45 } else { 1.0 }
-    let w = (0.9 + (c.tag % 3).to_f32() * 0.22) * damp
-    let a = time * w + c.tag.to_f32() * 1.1
-    let rx = c.extra * damp
-    let rz = c.extra * 0.72 * damp
-    let nx = c.home_x + std.f32.sin(a) * rx
-    let nz = c.home_z + std.f32.sin(a * 2.0) * rz
-    let dx = nx - c.x
-    let dz = nz - c.z
-    if dx * dx + dz * dz > 0.0001 { c.facing = std.f32.atan2(dx, dz) }
-    c.x = nx
-    c.z = nz
+    if c.state == 0u8 {
+        // Hovering and sipping nectar at a flower before darting to the next bloom!
+        let jx = std.f32.sin(time * 4.2 + c.tag.to_f32()) * 0.16 * damp
+        let jz = std.f32.cos(time * 3.7 + c.tag.to_f32()) * 0.16 * damp
+        c.x = c.tx + jx
+        c.z = c.tz + jz
+        let gy = std.f32.max(0.5, sample_ground_y(t, grid, c.x, c.z))
+        c.y = gy + 0.48 + std.f32.sin(time * 6.0) * 0.12 * damp
+        if c.timer <= 0.0 {
+            let ang = next_life_f32(mut rng) * std.f32.TAU
+            let rad = 1.4 + next_life_f32(mut rng) * (2.6 + c.extra)
+            let nx = c.home_x + std.f32.cos(ang) * rad
+            let nz = c.home_z + std.f32.sin(ang) * rad
+            if t.is_dry_land(nx, nz) {
+                c.tx = nx
+                c.tz = nz
+            } else {
+                c.tx = c.home_x
+                c.tz = c.home_z
+            }
+            c.state = 1u8
+            c.timer = 2.4
+        }
+        return
+    }
+    // Zipping smoothly from flower to flower!
+    let dx = c.tx - c.x
+    let dz = c.tz - c.z
+    let dist = std.f32.hypot(dx, dz)
+    if dist < 0.25 || c.timer <= 0.0 {
+        c.state = 0u8
+        c.timer = 1.2 + next_life_f32(mut rng) * 1.6
+        return
+    }
+    let speed = 2.2 * damp
+    c.facing = std.f32.atan2(dx, dz)
+    c.x += (dx / dist) * std.f32.min(dist, speed * dt)
+    c.z += (dz / dist) * std.f32.min(dist, speed * dt)
     let gy = std.f32.max(0.5, sample_ground_y(t, grid, c.x, c.z))
-    c.y = gy + (if rain > 0.35 { 0.42 } else { 0.66 }) + std.f32.sin(a * 3.0) * 0.24 * damp
+    c.y = gy + 0.72 + std.f32.sin(c.phase * 7.0) * 0.18 * damp
 }
 
-priv fn step_dragon(mut c: Creature, t: Terrain, peace: bool, civilization: bool, time: f32, dt: f32) {
+priv fn step_dragon(mut c: Creature, t: Terrain, peace: bool, civilization: bool, hour: f32, time: f32, dt: f32) {
     c.phase += dt
     if c.state == 0u8 {
         // Napping on volcano rim, OR landing peacefully in Village square on Peace!
@@ -1430,8 +1474,9 @@ priv fn step_dragon(mut c: Creature, t: Terrain, peace: bool, civilization: bool
         c.z = rest_z
         c.y = t.height(rest_x, rest_z)
         c.timer -= dt
-        // Civilization parade or daily lap wakes the dragon to soar!
-        if c.timer <= 0.0 || civilization {
+        // One majestic lap a day (or dawn wake-up, or Civilization parade when not resting on Peace).
+        let dawn_lap = hour >= 0.26 && hour <= 0.30 && c.timer <= DRAGON_LAP_EVERY_S * 0.5
+        if c.timer <= 0.0 || dawn_lap || (civilization && !peace) {
             c.state = 1u8
             c.timer = 0.0
         }
@@ -1462,7 +1507,7 @@ priv fn step_dragon(mut c: Creature, t: Terrain, peace: bool, civilization: bool
     c.y = std.f32.lerp(rest_y, fly_y, blend)
 
     if c.timer >= DRAGON_LAP_DURATION_S {
-        if civilization {
+        if civilization && !peace {
             c.timer = 0.0
         } else {
             c.state = 0u8
@@ -1527,15 +1572,33 @@ priv fn step_wolf(
 ) {
     c.phase += dt
     if peace && has_sheep {
-        // Under Peace, wolves trot over and lie peacefully beside the sheep!
+        // Under Peace, wolves trot around the lake and lie peacefully beside the sheep on Meadow!
         let goal_x = sheep_cx + (if c.tag == 0u8 { -1.6 } else { 1.6 })
         let goal_z = sheep_cz + 1.2
-        if std.f32.hypot(c.x - goal_x, c.z - goal_z) < 2.2 {
+        if std.f32.hypot(c.x - goal_x, c.z - goal_z) < 2.6 {
             c.state = 2u8
             return
         }
         c.state = 1u8
-        let _ = move_ground_step(mut c, t, grid, obs, goal_x, goal_z, c.extra * dt)
+        // Waypoint smoothly south of the Home lake if still on the western half of the island.
+        let aim_x = goal_x
+        let aim_z = goal_z
+        if c.x < 4.0 && c.z < 4.5 {
+            aim_x = 5.5
+            aim_z = 6.5
+        }
+        let step_dist = c.extra * 1.45 * dt
+        if !move_ground_step(mut c, t, grid, obs, aim_x, aim_z, step_dist) {
+            // Try steering smoothly around lakes/buildings at widening deflection angles.
+            let base_ang = std.f32.atan2(aim_x - c.x, aim_z - c.z)
+            let offsets: [f32; 6] = [0.55, -0.55, 1.1, -1.1, 1.65, -1.65]
+            for off in offsets {
+                let a = base_ang + off
+                if move_ground_step(mut c, t, grid, obs, c.x + std.f32.sin(a) * 2.0, c.z + std.f32.cos(a) * 2.0, step_dist) {
+                    break
+                }
+            }
+        }
         return
     }
 

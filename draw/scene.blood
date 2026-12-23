@@ -124,6 +124,8 @@ pub struct Scene {
     /// How many times the sharpness was lowered.
     softer: u32 = 0
     sharpness_sent: bool = false
+    /// People are large enough on the screen for their finer mesh.
+    sees_faces: bool = false
     pub drawn: Drawn = Drawn {}
     /// 0 to 1: how dark the world goes, for example while the Keystone is held.
     pub dim: f32 = 0.0
@@ -247,6 +249,8 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     }
     s.growth.leavers(mut s.all)
     s.breathe(view, seconds)
+    let pixels = view.width / view.plane_width * view.eye.sub(view.middle).length() / std.f32.max(1.0, view.eye.sub(s.camera.aim()).length())
+    s.sees_faces = pixels > FACES_FROM * (if s.sees_faces { 0.93 } else { 1.0 })
     s.gather(mut out)
     let cast = casting(s.all)
     if cast != s.cast { s.shadow_fresh = false }
@@ -487,6 +491,7 @@ priv fn tint_of(t: stage.Thing) -> [u8; 3] {
 }
 
 priv fn write(mut out: wire.Out, t: stage.Thing) {
+    if is_person(t.form) { return write_person(mut out, t) }
     let tint = tint_of(t)
     out.instance(wire.Instance {
         x: t.place.x, y: t.place.y, z: t.place.z
@@ -498,6 +503,30 @@ priv fn write(mut out: wire.Out, t: stage.Thing) {
         lift: t.dream / 2
     })
 }
+
+/// People carry their looks and what they do where other things have a colour and a glow.
+priv fn write_person(mut out: wire.Out, t: stage.Thing) {
+    out.instance(wire.Instance {
+        x: t.place.x, y: t.place.y, z: t.place.z
+        qx: t.turn.x, qy: t.turn.y, qz: t.turn.z, qw: t.turn.w
+        wide: t.wide, tall: t.tall
+        r: t.r, g: t.g, b: t.b, alpha: t.alpha
+        phase: t.step, glow: t.pose, frost: PERSON_MARK
+    })
+}
+
+/// Dresses the people for an era. Their meshes are made anew, once.
+pub fn Scene.dress(mut s: Scene, era: u8) {
+    if s.mesh.era == era { return }
+    s.mesh.era = era
+    for form in forms.FORM_PERSON..forms.FORM_PERSON + forms.PERSON_OUTFITS {
+        s.built[mesh_of(form, .Near).to_u64()] = false
+        s.built[mesh_of(form, .Far).to_u64()] = false
+    }
+}
+
+/// From this many pixels for one unit on, people get their finer mesh, with a nose and a mouth.
+const FACES_FROM: f32 = 15.0
 
 const LIGHT_TINT: u8 = 170
 
@@ -530,14 +559,14 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out) {
     for i in 0..s.all.len() {
         let form = known(s.all[i].form)
         let layer = layer_of(s.all[i])
-        s.need(mut out, form, .Near)
+        s.need(mut out, form, s.detail_of(layer, form))
         s.counts[slot(layer, form)] += 1
     }
     for layer in LAYER_WORLD..=LAYER_HAND_CLEAR {
         for f in 0..FORMS {
             let form = f.to_u16()
             if s.counts[slot(layer, form)] == 0 { continue }
-            out.begin_batch(slot(layer, form).to_u32(), f)
+            out.begin_batch(slot(layer, form).to_u32(), mesh_of(form, s.detail_of(layer, form)))
             for t in s.all { if known(t.form) == form && layer_of(t) == layer { write(mut out, t) } }
             out.end()
         }
@@ -580,16 +609,20 @@ fn Scene.layer_calls(s: Scene, layer: u32) -> u32 {
 }
 
 /// The draw calls of everything on the screen that comes in copies.
-fn Scene.batches(s: Scene) -> u32 {
+pub fn Scene.batches(s: Scene) -> u32 {
     s.layer_calls(LAYER_WORLD) + s.layer_calls(LAYER_WORLD_CLEAR) + s.layer_calls(LAYER_STILL) + s.layer_calls(LAYER_HAND) + s.layer_calls(LAYER_HAND_CLEAR)
 }
 
+/// How fine a form is drawn in a layer. People are fine only when they are large enough to see it.
+fn Scene.detail_of(s: Scene, layer: u32, form: u16) -> forms.Detail {
+    if is_person(form) && !s.sees_faces { .Far } else { s.detail(layer) }
+}
+
 fn Scene.draw_layer(mut s: Scene, mut out: wire.Out, layer: u32, program: u32) {
-    let detail = s.detail(layer)
     for f in 0..FORMS {
         let at = slot(layer, f.to_u16())
         let n = s.counts[at]
-        if n > 0 { s.one(mut out, program, at.to_u32(), s.shapes[mesh_of(f.to_u16(), detail).to_u64()].triangles * n) }
+        if n > 0 { s.one(mut out, program, at.to_u32(), s.shapes[mesh_of(f.to_u16(), s.detail_of(layer, f.to_u16())).to_u64()].triangles * n) }
     }
 }
 

@@ -180,7 +180,7 @@ Low things go in front and tall things at the back, so nothing hides behind anyt
 
 | Concern | Answer |
 | --- | --- |
-| Places already there | A plate or spot never moves or shrinks once released. New content gets new plates or free spots |
+| Places already there | A plate or spot never moves or shrinks. The one exception was 2026-12-23, when homes and buildings moved to real streets. New content gets new plates or free lots |
 | Old saves | A save stores what was found and the era, not where things are. A test opens every saved example from every earlier version and fails if anything moved, disappeared, or if fewer people live there |
 | The hand | Crafting floats in front of the camera, not over a fixed spot, so its size and feel never change |
 | The camera | Two views. The **working view** follows what you last changed: 45 units across on a phone, 70 on a laptop. While the whole island is smaller than that, it shows the whole island instead; after that it stays the same size all game. Pinch out, or double-tap the sea, for the **whole-island view**, which fits the island at any size |
@@ -198,11 +198,64 @@ Low things go in front and tall things at the back, so nothing hides behind anyt
 - **So a growing island always outgrows something.** More homes mean more mouths; a farm that fed the village cannot feed the town.
 - **The number only rises.** Supplies never shrink, and an era can only turn when the island is full. In 2,800 simulated games the number never fell once. The finished island holds 300 people in 74 homes and towers.
 
-**How many are drawn.** Up to 240 on a laptop and 120 on a phone. Until the fourth era that is everyone who lives there. After that a phone draws the people nearest the camera first, and lit windows stand for the rest. Every person is the same simple figure of about 150 triangles, drawn in at most five batches, so 120 people cost about 18,000 triangles and no shadows.
+**How many are drawn.** Up to 240 on a laptop and 120 on a phone. Until the fourth era that is everyone who lives there. After that a phone draws the people nearest the camera first, and lit windows stand for the rest. A person is a small toy figure with a face, hair or a hat, arms, legs and the clothes of the era (OrcDev, 2026-12-23): up to 600 triangles close up and about 330 far away, drawn in four batches, so 120 people cost about 40,000 triangles on a phone. The vertex shader swings the limbs and dyes skin, hair and clothes, so no two look alike. They throw a soft blob, not a real shadow.
 
 **What they do.** Each person has a home and a place they go: the farm, the well, the school, the forge, the bench by the lake. They hop there, stay a while, meet someone, and go home. Farmers wear a basket, children trail behind, somebody always jumps when you look at them. After Time is found they wake at dawn, gather at dusk, and most go indoors at night while windows light up. New places are visited within seconds of appearing.
 
 **How you see growth:** boats unload newcomers with bundles; dark windows light one by one; grass wears into paths between homes; queues, crowds and washing lines get longer; footsteps and chatter grow in the sound mix; each quarter keeps the look of its era, so the island reads like tree rings, from thatch by the lake to white towers at the edge.
+
+### The town
+
+Decided by OrcDev on 2026-12-23: more detail in everything, and towns as in a city builder. Houses stand **along streets**, not alone on a lawn. The look stays the toy diorama; what becomes real is the layout, the proportions and the detail. For this, homes and buildings moved **once**, on 2026-12-23. Since then a place never moves again.
+
+**The map is authored**, in `content/town.blood`: corners, streets between them, and lots along the streets. All 74 homes and every landmark on land stand beside a street and look at it (`yaw` in `HOME_SLOTS` and `SITE_SPOTS`). A script drew the map; tests check that all streets hang together and that nothing stands on a street or on something else.
+
+| Quarter | Streets | Feels like | Fills up between |
+| --- | --- | --- | --- |
+| Home | Lanes round the lake, one to every neighbour | The old village: crooked, open, lots of green | 12 and 110 people |
+| Village green | A main street and lanes round the green and the market | A market village | 18 and 120 |
+| Low cottages | Bent lanes, deep gardens | Cosy cottages | 24 and 100 |
+| Uptown | An avenue and four streets: two rows of blocks | The market town, with inns and shops | 62 and 220 |
+| Bell quarter | Four crossing streets, houses wall to wall | An old town in timber | 66 and 190 |
+| Brass terraces | An avenue and three streets | Brick terraces | 126 and 270 |
+| City shelf | A grid of seven streets, the park in one block | Downtown: the tallest in the middle, lower toward the camera | 90 and 300 |
+| Star gardens | An avenue in a ring round a green | White towers in gardens | 205 and 300 |
+| Works slope, Harbour point | A works road, a quay road | Warehouses and yards | 34 and 210 |
+| All others | One lane through, a few lots with much room | Hamlets, farms, woods | 18 and 300 |
+
+**Streets.** A street is there as soon as both its plates have risen and people live on the island. Its place never changes, only its surface:
+
+| Surface | From | Looks like |
+| --- | --- | --- |
+| Path | Embers | A trodden strip with ragged edges |
+| Dirt | Clay | A lane with two wheel ruts |
+| Cobbles | Bells, or as soon as Road is found | Round stones, a gutter |
+| Paved | Brass, with Road | Kerbs, and pavements on both sides |
+| Marked | Stars, with Road | Smooth and wide, with lines and zebra crossings |
+
+Each quarter keeps the character of its time: Low cottages and the country lanes stop at cobbles, Village green and Bell quarter at paved.
+
+| Kind | Whole width | Carriageway | Traffic |
+| --- | --- | --- | --- |
+| Lane | 1.0 | 0.66 | One cart; the other waits |
+| Street | 1.6 | 1.06 | Two ways |
+| Avenue | 2.0 | 1.32 | Two ways, and trams |
+
+**Lots.** A lot has a kind, a front (`yaw`), a size, the most storeys it may have, and `from_people`: the building goes up when so many people live here. People never leave, so a building never disappears either. Lots fill from the middle of each quarter outward, so every town has a dense heart and thins out into fields. Cottage, row house, shop, inn, workshop, warehouse, office and garden are nobody's home: they change no supply. A new building rises on its lot in a small scaffold, with dust.
+
+**What nothing may stand on:** a street over its whole width plus 0.1, the wish spots, the Keystone and the place in front of it, and the three free places in front of the lake. Lots are kept low where something behind them must stay in view.
+
+**Who builds what**
+
+| Files | What | Who |
+| --- | --- | --- |
+| `content/town.blood`, `world/roads.blood`, `world/town.blood` | The map, the street surface, what stands on which lot, a building going up | Town plan (Opus) |
+| `forms/buildings.blood` | Homes, row houses, offices, towers | Models (Opus) |
+| `forms/shops.blood`, `forms/traffic.blood`, and the vehicles on the streets | Shops, inn, workshops, warehouses; carts, trams, trains, ships, quays | Traffic (Neon) |
+| `world/details.blood`, `world/terrain.blood` | Lamps, poles, pipes, canals, fences, hedges, benches, stalls, street trees, fields, yards | Ground and details (Neon) |
+| `world/crowd.blood`, `world/people.blood` | People on pavements, at crossings, in queues and squares | People (Opus) |
+
+**What the others ask the map.** `World.roads` answers: `on_road(plate, x, z, room)`; `open[i]`, whether street `i` of `content.STREETS` is there; `surface(i)`; and `road(i)`, its two ends with the half widths of carriageway and pavement. Streets meet only at corners, so `STREETS` and `CORNERS` are also the graph for finding a way. Drive on the right, a quarter of the carriageway from its middle. Street furniture goes on the outer 0.1 of the pavement, never on a corner.
 
 ### Growing without breaking what is there
 
@@ -265,7 +318,7 @@ Each number is how many more people that discovery serves. "Alone" is how many m
 **In the world:**
 
 1. **Boats wait offshore**, one to three of them, flying the missing thing as a flag. They are the people who would live here if they could.
-2. **People act it out.** Two or three small groups play the scene in the table, one of them always in view. People are pegs with no arms, legs or mouths, so every scene uses only what they can do: hop, tilt, lie down, tremble, spin, crowd together, and carry things on their heads.
+2. **People act it out.** Two or three small groups play the scene in the table, one of them always in view. They have arms and legs, so a scene shows what is missing with the whole body: holding out an empty bowl, shivering with arms round themselves, carrying a load on the head; and they hop, tilt, lie down, tremble, spin and crowd together.
 3. **One big floating object** hangs over the nearest group, at least 40 px high, because a person is only about 11 px tall in a phone's working view. It is the same object as the Charm.
 4. **Every home shows it.** Each need gives every home one small thing: a basket, a chimney, a water jar, a washing line. When that need is short, the basket stands empty.
 
@@ -387,7 +440,7 @@ type Oddity = {
 Rejected: voxels (they read as another famous game, and small outlines blur together at phone size); smooth clay (pleasant, but needs denser meshes and softer shading, and small things lose their edges).
 
 - **Every model is built in code from one parts kit** of about 40 pieces: bevelled box, cylinder, cone, blob, roof, ball and so on. A model is a list of parts, positions and palette colours.
-- **Nothing has a skeleton.** People are pegs: a cone body, a ball head, two dots for eyes, a hat. They hop, tilt, lie down, tremble and carry things on their heads. Animals bob. This is a style, and it also removes rigging, animation files and their cost.
+- **Nothing has a skeleton.** People are toy figures of a dozen parts: a big head with a face, hair or a hat, a body, two arms, two legs. Every corner knows its limb, and the vertex shader turns the limb about its joint: walking, waving, sitting, working, holding, dancing. Animals bob. This is a style, and it also removes rigging, animation files and their cost.
 - One 32-colour palette, stored as vertex colours with a slight darkening toward the base. One shared material, no textures.
 - Eyes and other tiny balls use 8 triangles, small balls 20, large ones 80; bevels have one step.
 - Limits for things on the Ring and in the hand: 3 to 12 parts and up to 600 triangles; up to 1,500 for ten hero models (volcano rim, dragon, whale, rocket, city tower and so on).
