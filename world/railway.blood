@@ -34,6 +34,13 @@ const RAIL_HOLD_REACH: f32 = 3.8
 const RAIL_GRAND_STATION_IDX: u64 = 5
 const RAIL_STATION_COUNT: u64 = 6
 const RAIL_PASSENGER_ID_BASE: u32 = 7000
+/// On a platform, in units: how far the bench is from the middle of the house, and where the house has its door.
+const BENCH_ON_PLATFORM: f32 = 0.70
+const HOUSE_DOOR: f32 = -0.3
+/// Seconds from the platform into the coach, across the platform, and until the next ones come out of the house.
+const GETS_ON_IN: f32 = 0.9
+const CROSSES_PLATFORM: f32 = 1.3
+const COMES_AGAIN: f32 = 9.0
 const RAIL_CARGO_CANDIDATES: [u8; 8] = [
     content.ITEM_GRAIN, content.ITEM_TIMBER, content.ITEM_COAL, content.ITEM_METAL
     content.ITEM_BRICK, content.ITEM_BREAD, content.ITEM_POTTERY, content.ITEM_ORE
@@ -140,6 +147,8 @@ pub struct RailwayWorld {
     engine_z: f32
     /// True while a walking visitor is riding in the passenger coach.
     pub rider_on: bool = false
+    /// Seconds since the train last came in at each station: people get on and off by this clock.
+    came_in: [f32; 6] = [900.0; 6]
     /// Extra hold time already used at the current station stop (capped at `RAIL_HOLD_MAX_S`).
     hold_used: f32 = 0.0
 }
@@ -329,6 +338,7 @@ pub fn RailwayWorld.step_with_visitor(mut rw: RailwayWorld, seconds: f32, visito
     if !rw.unlocks.train || !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
     let dt = std.f32.clamp(seconds, 0.0, RAIL_MAX_STEP_S)
     rw.time += dt
+    for i in 0..RAIL_STATION_COUNT { rw.came_in[i] = std.f32.min(rw.came_in[i] + dt, 900.0) }
     if rw.train_boost_timer > 0.0 { rw.train_boost_timer = std.f32.max(0.0, rw.train_boost_timer - dt) }
 
     // Standing at a station: count down wait timer until departure, holding up to 3 s for a visitor.
@@ -384,6 +394,7 @@ pub fn RailwayWorld.step_with_visitor(mut rw: RailwayWorld, seconds: f32, visito
             rw.train_brakes = false
             rw.train_wait = if best_idx == RAIL_GRAND_STATION_IDX.to_i8() { RAIL_GRAND_STOP_WAIT_S } else { RAIL_STOP_WAIT_S }
             rw.active_station = best_idx
+            rw.came_in[best_idx.to_u64()] = 0.0
         } else {
             rw.train_dist = std.f32.rem_euclid(rw.train_dist + step_d, rw.loop_len)
         }
@@ -709,14 +720,51 @@ pub fn RailwayWorld.push_things(
         let near_train = rw.active_station == si.to_i8() ||
             std.f32.rem_euclid(rw.station_dists[si] - rw.train_dist, rw.loop_len) < 14.0
 
+        // Where the coach stands when the train is in, along the platform and as near as that reaches.
+        let coach = sample_loop_at(rw.pts, rw.cum, rw.loop_len, rw.station_dists[si] - 1.65)
+        let coach_along = std.f32.clamp((coach.0 - sx) * rx + (coach.1 - sz) * rz, -1.3, 1.3)
+        let coach_out = (coach.0 - sx) * fx + (coach.1 - sz) * fz - 0.3
+
         for slot in 0..per_station {
             if emitted >= peg_budget { break }
-            let along: f32 = if slot == 0 { 0.65 } else { -0.55 }
-            let px = sx + fx * 0.62 + rx * along
-            let pz = sz + fz * 0.62 + rz * along
+            // One on the bench, one beside the timetable.
+            let along: f32 = if slot == 0 { 0.86 } else { -0.55 }
+            let out: f32 = if slot == 0 { BENCH_ON_PLATFORM } else { 0.74 }
             let id = RAIL_PASSENGER_ID_BASE + (si * 2 + slot).to_u32()
+            let clock = rw.came_in[si] - 0.3 - slot.to_f32() * 0.55
+            let walks: Option<(f32, f32, f32, f32, f32, u32)> = if clock < 0.0 || clock > COMES_AGAIN + slot.to_f32() * 4.0 + CROSSES_PLATFORM {
+                .None
+            } else if clock < GETS_ON_IN {
+                .Some((along, out, coach_along, coach_out, clock / GETS_ON_IN, 0))
+            } else if clock < GETS_ON_IN + 0.3 {
+                // On board. Whoever gets off comes through the same door next.
+                emitted += 1
+                continue
+            } else if clock < GETS_ON_IN + 0.3 + CROSSES_PLATFORM {
+                // Somebody else gets off and goes into the house.
+                .Some((coach_along, coach_out, HOUSE_DOOR, 0.6, (clock - GETS_ON_IN - 0.3) / CROSSES_PLATFORM, 40))
+            } else if clock < COMES_AGAIN + slot.to_f32() * 4.0 {
+                emitted += 1
+                continue
+            } else {
+                .Some((HOUSE_DOOR, 0.6, along, out, (clock - COMES_AGAIN - slot.to_f32() * 4.0) / CROSSES_PLATFORM, 80))
+            }
+            if walks is .Some(w) {
+                let across = std.f32.lerp(w.0, w.2, w.4)
+                let ahead = std.f32.lerp(w.1, w.3, w.4)
+                let to_x = fx * (w.3 - w.1) + rx * (w.2 - w.0)
+                let to_z = fz * (w.3 - w.1) + rz * (w.2 - w.0)
+                let place = math.Vec3 { x: sx + fx * ahead + rx * across, y: RAIL_Y + 0.02, z: sz + fz * ahead + rz * across }
+                stage.show(mut things, person(id + w.5, era, false, place, math.Quat.from_rotation_y(std.f32.atan2(to_x, to_z)), stage.pose(stage.HANG, stage.WALK), rw.time * STRIDE))
+                emitted += 1
+                continue
+            }
+            let px = sx + fx * out + rx * along
+            let pz = sz + fz * out + rz * along
             let act: u8 = if near_train {
                 stage.pose(stage.WAVE, stage.STAND)
+            } else if slot == 0 {
+                stage.pose(if si % 2 == 0 { stage.READ } else { stage.HANG }, stage.SIT)
             } else {
                 match (si + slot) % 3 {
                     0 => stage.pose(stage.HANG, stage.STAND)
