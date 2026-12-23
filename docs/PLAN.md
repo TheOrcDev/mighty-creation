@@ -451,7 +451,7 @@ Exit:
 
 127 discoveries, 216 pairs. ◆ marks the slice. Checked by script on 2026-12-23: every item is reachable from the four elements, no pair has two results, no family exceeds 16, and the slice is complete by itself. Milestone 1 turns these tables into `content/items.ts` and moves the check into the repo; after that the code is the source of truth.
 
-Item wording here describes the usual case. An effect that refers to something not yet found leaves that part out until it is.
+Item wording here describes the usual case. An effect that refers to something not yet found leaves that part out until it is. "The Vale" means Home and the Village green together; "the Works" is the Works slope.
 
 **Water** (9, with the element Water)
 
