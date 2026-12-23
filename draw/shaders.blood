@@ -25,7 +25,7 @@ const FRAME: str = """
       vec4 ebb;       // where the sea draws back: x, z, how far around, how much
       vec4 disc;      // toward the sun or moon whose light lies on the water; w: how lively the sea is
       vec4 glint;     // the colour of that light on the water; w: how far the lamps are lit
-      vec4 weather;   // how wet the ground is; how hard drops fall into its puddles; how rough the sea is
+      vec4 weather;   // how wet the ground is; how hard drops fall into its puddles; how rough the sea is, 0 to 1
     };
     float ring_at(vec2 p) { float d = (distance(p, ring.xy) - ring.z) / 2.4; return ring.w * exp(-d * d); }
     """
@@ -270,10 +270,12 @@ fn sea_fragment() -> str {
     in float v_lake;
     uniform sampler2DShadow u_shadow;
     out vec4 color;
+    float rough;
     // The surface is a net of triangles that heave slowly, like everything else in this world.
     // Every number before `t` is a whole number of hundredths, so the clock can start over unseen.
+    // A storm adds short steep waves; their share grows, never their speed, so nothing jumps.
     float heave(vec2 q, float t) {
-      return sin(q.x * 0.31 + q.y * 0.52 + t * 0.55) + 0.8 * sin(q.y * 0.83 - q.x * 0.27 - t * 0.42) + 0.22 * sin(q.x * 2.3 - q.y * 1.7 + t * 0.6);
+      return 1.5 * rough * sin(q.x * 1.31 + q.y * 1.83 + t * 1.7) + 1.1 * rough * sin(q.y * 2.07 - q.x * 1.12 - t * 1.4) + sin(q.x * 0.31 + q.y * 0.52 + t * 0.55) + 0.8 * sin(q.y * 0.83 - q.x * 0.27 - t * 0.42) + 0.22 * sin(q.x * 2.3 - q.y * 1.7 + t * 0.6);
     }
     vec3 facet(vec2 p, float t) {
       vec2 s = vec2(p.x + p.y * 0.57735, p.y * 1.1547) / ${WATER_CELL};
@@ -281,7 +283,7 @@ fn sea_fragment() -> str {
       vec2 f = s - c;
       float over = step(1.0, f.x + f.y);
       float a = heave(c + over, t), b = heave(c + vec2(1.0, 0.0), t), d = heave(c + vec2(0.0, 1.0), t);
-      vec2 g = mix(vec2(b - a, d - a), vec2(a - d, a - b), over) * ${WATER_STEEP};
+      vec2 g = mix(vec2(b - a, d - a), vec2(a - d, a - b), over) * ${WATER_STEEP} * (1.0 + 0.7 * rough);
       return normalize(vec3(-g.x, 1.0, -g.x * 0.57735 - g.y * 1.1547));
     }
     void main() {
@@ -289,6 +291,10 @@ fn sea_fragment() -> str {
       // Before Ocean the sea is white fog. A lake is water all the same.
       float clear = v_lake * smoothstep(0.1, 0.3, sea.r);
       vec3 deep = mix(sea.rgb, vec3(0.02, 0.36, 0.72) * sea.g * 1.7, clear), low = mix(shallow.rgb, vec3(0.10, 0.60, 0.80) * sea.g * 1.7, clear);
+      // The storm is out on the open sea and never on a lake.
+      rough = weather.z * (1.0 - v_lake) * disc.w;
+      deep *= 1.0 - rough * vec3(0.30, 0.52, 0.46);
+      low *= 1.0 - rough * vec3(0.24, 0.40, 0.34);
       vec2 p = v_place.xy;
       float lively = disc.w;
       float lap = 0.22 * sin(t * 0.9 + p.x * 0.5 + p.y * 0.4) + 0.12 * sin(p.x * 1.3 - p.y * 1.1);
@@ -311,12 +317,23 @@ fn sea_fragment() -> str {
       float own = fract(sin(dot(mod(c, 97.0), vec2(12.99, 78.23))) * 437.58);
       float lit = pow(0.5 + 0.5 * sin(t * (1.0 + floor(own * 9.0) * 0.1) + own * 40.0), 9.0);
       float sliver = smoothstep(0.5, 0.36, f.x + f.y * 1.4) * lit * (1.0 - smoothstep(0.12, 0.5, fwidth(s.x)));
-      l += glint.rgb * road * (0.15 + 0.85 * sliver);
+      l += glint.rgb * road * (0.15 + 0.85 * sliver) * (1.0 - 0.7 * rough);
+      // White crests break here and there, each slowly: thin bows that swell, drift and sink.
+      if (rough > 0.01) {
+        vec2 w = vec2(p.x * 0.42 + 0.3 * sin(p.y * 0.4), p.y * 0.95 - t * 0.25), k = floor(w);
+        float luck = fract(sin(dot(mod(k, 97.0), vec2(39.35, 11.14))) * 437.58);
+        vec2 at = w - k - vec2(0.36 + 0.28 * luck, 0.5 + 0.2 * sin(luck * 40.0));
+        float swell = smoothstep(0.1, 0.95, sin(t * (0.5 + floor(luck * 5.0) * 0.1) + luck * 40.0));
+        float body = 0.13 * swell * (1.0 - at.x * at.x * 9.5);
+        float soft = fwidth(w.y) + 0.01;
+        float crest = smoothstep(0.0, soft, body - abs(at.y - at.x * at.x * 1.6)) * step(0.35, luck) * step(abs(at.x), 0.325);
+        l = mix(l, foam.rgb, crest * rough * 0.9 * smoothstep(0.8, 2.6, v_shore) * (1.0 - smoothstep(0.35, 0.9, soft)));
+      }
       // Small waves come in one after the other, and the foam at the beach breathes with them.
       float beat = fract(t * 0.119366 + 0.5 * sin(p.x * 0.13) + 0.5 * sin(p.y * 0.17));
       float wave = 1.0 - smoothstep(0.045, 0.045 + edge * 1.5, abs(v_shore + lap * 0.6 - mix(2.2, 0.2, beat)));
       l = mix(l, foam.rgb, wave * lively * 0.6 * sin(3.14159 * beat));
-      float wide = sun_color.w * (1.0 + lively * (0.25 + 0.6 * cos(6.28318 * beat)));
+      float wide = sun_color.w * (1.0 + 0.9 * rough + lively * (0.25 + 0.6 * cos(6.28318 * beat)));
       l = mix(l, foam.rgb, (1.0 - smoothstep(wide - edge, wide + edge, v_shore + lap * 2.0 * sun_color.w)) * smoothstep(-1.5, -0.7, v_shore));
       // Where the bed is about to break the surface the water boils.
       float boil = (1.0 - smoothstep(-2.2, -1.2, v_shore)) * (0.5 + 0.5 * sin(p.x * 2.1 + sin(p.y * 1.7 + t * 5.0) * 1.8 + t * 3.0));
