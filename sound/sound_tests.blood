@@ -145,10 +145,10 @@ test "the three strikes of a material differ" {
 
 /// Opens an island on a screen where every frame takes `frame` seconds, and says in which frame each
 /// sample was sent. Fails when something is played before its sample is there.
-fn opened(state: game.SaveData, frame: f32, frames: u64, told_at: u64, told: [stage.Happening]) -> [u64; 95] {
+fn opened(state: game.SaveData, frame: f32, frames: u64, told_at: u64, told: [stage.Happening]) -> [u64; 98] {
     let s = Sound.new(1)
     let out = wire.Out.new()
-    let sent = [9999u64; 95]
+    let sent = [9999u64; 98]
     s.know(state)
     s.ready()
     for f in 0..frames {
@@ -177,7 +177,7 @@ fn all_found() -> game.SaveData {
     island(everything, content.ERA_STARS)
 }
 
-fn last_of(sent: [u64; 95]) -> u64 {
+fn last_of(sent: [u64; 98]) -> u64 {
     let last: u64 = 0
     for f in sent { last = std.num.max(last, f) }
     last
@@ -449,7 +449,7 @@ fn listen(mut s: Sound, mut out: wire.Out, seconds: f32) -> Vec<Played> {
 }
 
 fn plays_score(list: [Played]) -> bool {
-    for p in list { if p.sample >= SAMPLE_PAD || p.sample == SAMPLE_BAR || p.sample == SAMPLE_NOTE { return true } }
+    for p in list { if p.sample >= SAMPLE_PAD && p.sample < SAMPLE_CRICKET || p.sample == SAMPLE_BAR || p.sample == SAMPLE_NOTE { return true } }
     false
 }
 
@@ -658,4 +658,129 @@ test "an island opened in the middle of a Turning has its music" {
     assert s.score.aim == 0.0
     s.know(island([], 0))
     assert s.score.aim == 1.0
+}
+
+/// What is heard in so many seconds of one hour of the day.
+fn heard_at(hour: f32, seconds: f32) -> Vec<Played> {
+    let (s, out) = playing()
+    s.know(all_found())
+    s.score.playing = 0
+    s.score.voices = 0
+    s.sky(stage.Sky { sun: 1.0, hour, wind: 0.0 })
+    listen(mut s, mut out, seconds)
+}
+
+fn how_many(list: [Played], sample: u32) -> u64 {
+    let n: u64 = 0
+    for p in list { if p.sample == sample { n += 1 } }
+    n
+}
+
+test "birds sing by day and most of all at dawn, crickets only at night" {
+    let noon = heard_at(0.5, 60.0)
+    let dawn = heard_at(0.28, 60.0)
+    let night = heard_at(0.0, 60.0)
+    let birds: [u64; 3] = [0, 0, 0]
+    for b in 0..3u32 {
+        birds[0] += how_many(noon, SAMPLE_BIRD + b)
+        birds[1] += how_many(dawn, SAMPLE_BIRD + b)
+        birds[2] += how_many(night, SAMPLE_BIRD + b)
+    }
+    assert birds[0] > 3 && birds[1] > birds[0] * 3 / 2 && birds[2] == 0
+    assert !has(noon, SAMPLE_CRICKET) && how_many(night, SAMPLE_CRICKET) > 30
+    assert !has(night, SAMPLE_BEE) && !has(night, SAMPLE_GULL)
+    assert how_many(night, SAMPLE_STEP) < how_many(noon, SAMPLE_STEP)
+}
+
+test "nothing that belongs to an hour is loud" {
+    for hour in [0.0f32, 0.28, 0.5, 0.75] {
+        for p in heard_at(hour, 30.0) { assert p.loudness < 0.25 }
+    }
+}
+
+test "the sea is softer when it is calm, and an island without a sun has no crickets" {
+    let calm = Daylight { rough: 0.0 }
+    let wild = Daylight { rough: 1.0 }
+    assert calm.surf() < Daylight {}.surf() && Daylight {}.surf() < wild.surf()
+    let (s, out) = playing()
+    s.know(all_found())
+    s.sky(stage.Sky { sun: 0.0, hour: 0.0 })
+    assert !has(listen(mut s, mut out, 20.0), SAMPLE_CRICKET)
+}
+
+test "thunder comes once for every bolt, after it was seen" {
+    let (s, out) = playing()
+    s.know(all_found())
+    s.sky(stage.Sky { sun: 1.0, bolt: 1.0 })
+    let at_once = listen(mut s, mut out, 0.5)
+    assert !has(at_once, SAMPLE_RUMBLE)
+    s.sky(stage.Sky { sun: 1.0, bolt: 0.4 })
+    assert how_many(listen(mut s, mut out, 3.0), SAMPLE_RUMBLE) == 1
+}
+
+test "an Oddity is heard as no find and no dud, each family its own way, and none distorts" {
+    let (s, out) = playing()
+    let ways: Vec<u64> = []
+    for id in 0..content.ODDITY_COUNT {
+        hear(mut s, mut out, [.Clash { a: WATER, b: EARTH, speed: 9.0, place: HERE }])
+        for _ in 0..27 { hear(mut s, mut out, []) }
+        let now = hear(mut s, mut out, [.Odd { id: id.to_u16(), a: WATER, b: EARTH, first: true, place: HERE }])
+        assert wire.count_op(out.words, wire.OUT_STOP) == 1
+        assert has(now, SAMPLE_BOING) && !has(now, SAMPLE_NOTE) && !has(now, SAMPLE_DUD) && !has(now, SAMPLE_POP)
+        assert mixed_peak(now) < 0.95
+        for p in now { assert p.delay < 1.1 }
+        let again = hear(mut s, mut out, [.Odd { id: id.to_u16(), a: WATER, b: EARTH, first: false, place: HERE }])
+        assert !again.is_empty() && again.len() < now.len() && total_loudness(again) < total_loudness(now) * 0.75
+        let shape: u64 = 0
+        for p in now { shape = shape * 7 + p.sample.to_u64() % 101 }
+        if !ways.contains(shape % 1000003) { ways.push(shape % 1000003) }
+    }
+    assert ways.len() >= 8
+    let _ = hear(mut s, mut out, [.Odd { id: 9999, a: WATER, b: EARTH, first: true, place: HERE }])
+}
+
+test "the radio's moods keep to the scale, and the quick one plays more than the slow one" {
+    let counts: [u64; 4] = [0; 4]
+    for mood in 0..4u8 {
+        let (s, out) = playing()
+        s.know(all_found())
+        s.mood(mood)
+        for p in listen(mut s, mut out, 90.0) { if p.sample >= SAMPLE_DROP && p.sample < SAMPLE_CRICKET { counts[mood.to_u64()] += 1 } }
+    }
+    assert counts[2] > counts[0] && counts[0] > counts[1] && counts[3] > 10
+    for c in DARK_CHORDS { assert c < CHORDS.len() }
+}
+
+test "two wolves howl once when the moon rises, and only when there are wolves" {
+    for has_wolf in [true, false] {
+        let (s, out) = playing()
+        s.know(if has_wolf { all_found() } else { island([content.ITEM_DEER], 1) })
+        let howls: u64 = 0
+        for i in 0..200u32 {
+            s.sky(stage.Sky { sun: 1.0, moon: 1.0, hour: 0.7 + i.to_f32() * 0.001 })
+            howls += how_many(hear(mut s, mut out, []), SAMPLE_HOWL)
+        }
+        assert howls == (if has_wolf { 2 } else { 0 })
+    }
+}
+
+test "frogs croak on the beat" {
+    let (s, out) = playing()
+    s.know(all_found())
+    let seen: u64 = 0
+    let spot = spot_of(content.ITEM_FROG)
+    let ear = Ear { x: spot.0, z: spot.1, across: 40.0, close: 1.0 }
+    for _ in 0..40 {
+        for _ in 0..17 { hear(mut s, mut out, []) }
+        out.clear()
+        for c in CALLS { if c.item == content.ITEM_FROG { s.call(c, ear, view(), mut out) } }
+        for p in played(out) {
+            if p.sample != SAMPLE_FROG { continue }
+            seen += 1
+            // From now on every step of the music is `eighth` after the one that is `left` away.
+            let off = (p.delay - s.score.left) / s.score.eighth()
+            assert std.f32.abs(off - std.f32.round(off)) < 0.08
+        }
+    }
+    assert seen > 4
 }
