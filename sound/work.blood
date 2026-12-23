@@ -1,0 +1,337 @@
+/// Makes a sample from its recipe, a little at a time: it can stop after any number and go on in the
+/// next frame. However it is cut up, the sample is the same to the last bit.
+namespace sound
+
+/// What a number of each kind of layer costs to make. 1 is about 1.5 billionths of a second on a
+/// laptop, and four to six times that on a phone.
+const COST_SWELL: u64 = 1
+const COST_SLIDE: u64 = 8
+const COST_BREATH: u64 = 5
+const COST_BEND: u64 = 2
+const COST_CLOSING: u64 = 4
+/// For writing down one layer, and for the noise that has to be skipped then.
+const COST_LAYER: u64 = 60
+const NO_SAMPLE: u32 = 0xFFFF
+/// The most layers a sample has.
+const MOST_LAYERS: u64 = 200
+
+@derive(Copy, Eq)
+priv struct Swell { at: u64, last: u64, step_sin: f32, step_cos: f32, x: f32, y: f32, rising: f32, opening: f32 }
+
+@derive(Copy, Eq)
+priv struct Slide { at: u64, last: u64, shrink: f32, per_sample: f32, rising: f32, turn: f32, speed: f32, level: f32, opening: f32 }
+
+@derive(Copy, Eq)
+priv struct Breath {
+    at: u64
+    last: u64
+    first: u64
+    dice: Dice
+    shrink: f32
+    rising: f32
+    per_block: f32
+    damp: f32
+    hz: f32
+    g: f32
+    scale: f32
+    low: f32
+    band: f32
+    opening: f32
+    level: f32
+}
+
+@derive(Copy, Eq)
+priv struct Bend { at: u64, last: u64, over: f32 }
+
+/// One thing to do to the numbers from `at` to `last`. Everything it must remember is in it.
+@derive(Copy, Eq)
+priv enum Layer {
+    Swell(Swell)
+    Slide(Slide)
+    Breath(Breath)
+    /// Fades the first numbers in, or the last ones out.
+    Open(Bend)
+    Close(Bend)
+}
+
+/// How one sample is made.
+pub struct Recipe {
+    layers: Vec<Layer>
+    /// How many numbers there is room for.
+    length: u64 = 0
+}
+
+fn Recipe.add(mut r: Recipe, layer: Layer) { r.layers.push(layer) }
+
+/// How far a sample has come after its layers.
+@derive(Copy, Eq)
+priv struct Closing {
+    /// For what goes round: how much of its beginning is blended with what comes after its end.
+    blended: u64 = 0
+    /// How many numbers are evened and measured.
+    at: u64 = 0
+    before: f32 = 0.0
+    kept: f32 = 0.0
+    /// The loudest 30 ms so far, or for what goes round the sum of all.
+    best: f32 = 0.0
+    sum: f32 = 0.0
+    seen: u64 = 0
+    peak: f32 = 0.0
+}
+
+/// The bench where one sample at a time is made.
+pub struct Work {
+    sample: u32 = NO_SAMPLE
+    recipe: Recipe
+    /// Which layer it is at.
+    layer: u64 = 0
+    closing: Closing = Closing {}
+    level: f32 = 1.0
+    length: u64 = 0
+    loops: bool = false
+    /// As long as the longest sample.
+    to: Vec<f32>
+}
+
+pub fn Work.new() -> Work {
+    let longest: u64 = 0
+    for id in 0..SAMPLES { longest = std.num.max(longest, room_for(id)) }
+    Work { recipe: Recipe { layers: Vec.with_capacity<Layer>(MOST_LAYERS) }, to: Vec.filled(longest, 0.0f32) }
+}
+
+/// Starts a sample. Whatever was on the bench is lost. Returns what that cost.
+pub fn Work.begin(mut w: Work, sample: u32) -> u64 {
+    w.sample = sample
+    w.layer = 0
+    w.closing = Closing {}
+    w.length = length_of(sample)
+    w.loops = goes_round(sample)
+    w.recipe.layers.clear()
+    w.recipe.length = room_for(sample)
+    for i in 0..w.recipe.length { w.to[i] = 0.0 }
+    w.level = write_recipe(sample, mut w.recipe)
+    let cost = w.recipe.length / 4 + w.recipe.layers.len() * COST_LAYER
+    for layer in w.recipe.layers { if layer is .Breath(b) { if b.last > b.first { cost += b.last - b.first } } }
+    cost
+}
+
+pub fn Work.is_done(w: Work) -> bool { w.layer == w.recipe.layers.len() && w.closing.at == w.length }
+
+/// Goes on until about `most` is spent or the sample is done. Returns what was spent.
+pub fn Work.go_on(mut w: Work, most: u64) -> u64 {
+    let spent: u64 = 0
+    let to = w.to.items.slice_mut(0, w.recipe.length)
+    while spent < most && w.layer < w.recipe.layers.len() {
+        let left = most - spent
+        match w.recipe.layers[w.layer] {
+            .Swell(kept) => {
+                let l = kept
+                let end = until(l.at, l.last, left / COST_SWELL)
+                if end > l.at { spent += (end - l.at) * COST_SWELL }
+                l.run(end, mut to)
+                w.recipe.layers[w.layer] = .Swell(l)
+                if end >= l.last { w.layer += 1 }
+            }
+            .Slide(kept) => {
+                let l = kept
+                let end = until(l.at, l.last, left / COST_SLIDE)
+                if end > l.at { spent += (end - l.at) * COST_SLIDE }
+                l.run(end, mut to)
+                w.recipe.layers[w.layer] = .Slide(l)
+                if end >= l.last { w.layer += 1 }
+            }
+            .Breath(kept) => {
+                let l = kept
+                let end = until(l.at, l.last, left / COST_BREATH)
+                if end > l.at { spent += (end - l.at) * COST_BREATH }
+                l.run(end, mut to)
+                w.recipe.layers[w.layer] = .Breath(l)
+                if end >= l.last { w.layer += 1 }
+            }
+            .Open(kept) => {
+                let l = kept
+                let end = until(l.at, l.last, left / COST_BEND)
+                for i in l.at..end { to[i] *= smooth(i.to_f32() / l.over) }
+                spent += (end - l.at) * COST_BEND
+                l.at = end
+                w.recipe.layers[w.layer] = .Open(l)
+                if end >= l.last { w.layer += 1 }
+            }
+            .Close(kept) => {
+                let l = kept
+                let end = until(l.at, l.last, left / COST_BEND)
+                for i in l.at..end { to[to.len() - 1 - i] *= smooth(i.to_f32() / l.over) }
+                spent += (end - l.at) * COST_BEND
+                l.at = end
+                w.recipe.layers[w.layer] = .Close(l)
+                if end >= l.last { w.layer += 1 }
+            }
+        }
+    }
+    if w.layer < w.recipe.layers.len() || spent >= most { return spent }
+    let left = most - spent
+    if w.loops { return spent + w.closing.go_round(mut to, w.length, left) }
+    spent + w.closing.even(mut to, left)
+}
+
+/// Where to stop: after `most` more, at least one, and never past `last`.
+fn until(at: u64, last: u64, most: u64) -> u64 { std.num.min(last, at + std.num.max(most, 1)) }
+
+fn smooth(x: f32) -> f32 { x * x * (3.0 - 2.0 * x) }
+
+/// What every number is multiplied by at the end, so that all samples are equally loud and none
+/// distorts.
+pub fn Work.gain(w: Work) -> f32 {
+    let c = w.closing
+    let loudness = if w.loops { std.f32.sqrt(c.sum / w.length.to_f32()) } else { std.f32.sqrt(c.best) }
+    if c.peak <= 0.0 || loudness <= 0.0 { return 1.0 }
+    std.f32.min(EVEN_LOUDNESS * w.level / loudness, HIGHEST_PEAK / c.peak)
+}
+
+fn Swell.run(mut l: Swell, end: u64, mut to: [f32]) {
+    if end <= l.at { return }
+    let x = l.x
+    let y = l.y
+    let opening = l.opening
+    let rising = l.rising
+    let step_sin = l.step_sin
+    let step_cos = l.step_cos
+    for i in l.at..end {
+        to[i] += x * opening
+        opening = std.f32.min(1.0, opening + rising)
+        let next = x * step_cos + y * step_sin
+        y = y * step_cos - x * step_sin
+        x = next
+    }
+    l.x = x
+    l.y = y
+    l.opening = opening
+    l.at = end
+}
+
+fn Slide.run(mut l: Slide, end: u64, mut to: [f32]) {
+    if end <= l.at { return }
+    let turn = l.turn
+    let speed = l.speed
+    let level = l.level
+    let opening = l.opening
+    let rising = l.rising
+    let shrink = l.shrink
+    let per_sample = l.per_sample
+    for i in l.at..end {
+        to[i] += std.f32.sin(turn * std.f32.TAU) * level * opening
+        turn += speed
+        if turn >= 1.0 { turn -= 1.0 }
+        speed *= per_sample
+        level *= shrink
+        opening = std.f32.min(1.0, opening + rising)
+    }
+    l.turn = turn
+    l.speed = speed
+    l.level = level
+    l.opening = opening
+    l.at = end
+}
+
+fn Breath.run(mut l: Breath, end: u64, mut to: [f32]) {
+    if end <= l.at { return }
+    let dice = l.dice
+    let hz = l.hz
+    let g = l.g
+    let scale = l.scale
+    let low = l.low
+    let band = l.band
+    let opening = l.opening
+    let level = l.level
+    let first = l.first
+    let damp = l.damp
+    let rising = l.rising
+    let shrink = l.shrink
+    let per_block = l.per_block
+    for i in l.at..end {
+        if (i - first) % 32 == 0 {
+            g = std.f32.tan(std.f32.PI * std.f32.min(hz, RATE_F * 0.45) / RATE_F)
+            scale = 1.0 / (1.0 + g * (g + damp))
+            hz *= per_block
+        }
+        let high = (dice.between(-1.0, 1.0) - low - (g + damp) * band) * scale
+        let middle = band + g * high
+        low += g * (band + middle)
+        band = middle + g * high
+        to[i] += middle * damp * level * opening
+        if opening < 1.0 { opening = std.f32.min(1.0, opening + rising) } else { level *= shrink }
+    }
+    l.dice = dice
+    l.hz = hz
+    l.g = g
+    l.scale = scale
+    l.low = low
+    l.band = band
+    l.opening = opening
+    l.level = level
+    l.at = end
+}
+
+/// Takes out any standing offset, closes both ends, and measures how loud it is.
+fn Closing.even(mut c: Closing, mut to: [f32], most: u64) -> u64 {
+    let count = to.len()
+    let start = c.at
+    let end = until(start, count, most / COST_CLOSING)
+    let before = c.before
+    let kept = c.kept
+    let best = c.best
+    let sum = c.sum
+    let seen = c.seen
+    let peak = c.peak
+    for i in start..end {
+        // A gentle high-pass at about 25 Hz: phones cannot play less, and it wastes room.
+        let now = to[i]
+        kept = 0.9965 * (kept + now - before)
+        before = now
+        let v = kept
+        if i < FADE_IN { v *= i.to_f32() / FADE_IN.to_f32() }
+        if count - 1 - i < FADE_OUT { v *= (count - 1 - i).to_f32() / FADE_OUT.to_f32() }
+        to[i] = v
+        peak = std.f32.max(peak, std.f32.abs(v))
+        sum += v * v
+        seen += 1
+        if seen == LOUDNESS_WINDOW || i + 1 == count {
+            best = std.f32.max(best, sum / LOUDNESS_WINDOW.to_f32())
+            sum = 0.0
+            seen = 0
+        }
+    }
+    c.before = before
+    c.kept = kept
+    c.best = best
+    c.sum = sum
+    c.seen = seen
+    c.peak = peak
+    c.at = end
+    (end - start) * COST_CLOSING
+}
+
+/// Makes the first `length` numbers go round without a seam: what comes after them is faded into
+/// their beginning, where the ear expects it. Then measures them.
+fn Closing.go_round(mut c: Closing, mut to: [f32], length: u64, most: u64) -> u64 {
+    let spent: u64 = 0
+    let extra = to.len() - length
+    if c.blended < extra {
+        let end = until(c.blended, extra, most / COST_CLOSING)
+        for i in c.blended..end {
+            let x = i.to_f32() / extra.to_f32()
+            to[i] = to[i] * std.f32.sqrt(x) + to[length + i] * std.f32.sqrt(1.0 - x)
+        }
+        spent += (end - c.blended) * COST_CLOSING
+        c.blended = end
+        if end < extra || spent >= most { return spent }
+    }
+    let start = c.at
+    let end = until(start, length, (most - spent) / COST_CLOSING)
+    for i in start..end {
+        c.peak = std.f32.max(c.peak, std.f32.abs(to[i]))
+        c.sum += to[i] * to[i]
+    }
+    c.at = end
+    spent + (end - start) * COST_CLOSING
+}
