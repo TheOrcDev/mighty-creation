@@ -1,0 +1,92 @@
+/// Lamps, trees and flower boxes along the streets of the land that rises late, so that its streets
+/// are a part of the town before every house beside them is found.
+///
+/// They stand at the outer edge of the pavement, never at a corner, and leave free every place where
+/// a find stands or will stand. Nothing else makes way for them: they come last.
+namespace world
+
+/// From one to the next along a street, in units.
+const APART: f32 = 1.9
+/// So far from both ends of a street nothing stands, for the corners and the round places.
+const ENDS_FREE: f32 = 1.5
+/// Around the edge of a find's place, in units.
+const BESIDE_FINDS: f32 = 0.15
+/// So many of the lamps throw light on the ground: each is a small cost for a phone.
+const SHINING_MOST: u64 = 5
+
+/// Station side is a new quarter with trees; the others get lamps only.
+fn has_avenues(plate: u8) -> bool {
+    plate == content.PLATE_STATION_SIDE || plate == content.PLATE_POWER_HILL || plate == content.PLATE_PROMENADE
+}
+
+/// Whether a find has its place here, found or not.
+fn is_kept_for_find(x: f32, z: f32) -> bool {
+    for s in content.SITE_SPOTS {
+        let room = s.radius_centi.to_f32() / 100.0 + BESIDE_FINDS
+        if std.f32.hypot(x - s.x_centi.to_f32() / 100.0, z - s.z_centi.to_f32() / 100.0) < room { return true }
+    }
+    false
+}
+
+/// Puts them along every open street of these plates.
+pub fn push_avenues(hgrid: HeightGrid, plan: game.Plan, grid: ObstacleGrid, roads: RoadNet, mut still: Vec<stage.Still>, mut signs: Vec<stage.Sign>) {
+    let has_lamp = has_bit(plan.dresses, DRESS_LAMP)
+    let has_tree = has_bit(plan.scatters, SCATTER_TREE) || has_bit(plan.scatters, SCATTER_FOREST)
+    let has_flower = has_bit(plan.scatters, SCATTER_FLOWER)
+    let shining: u64 = 0
+    for road in roads.roads {
+        let plate = content.STREETS[road.street.to_u64()].plate
+        if road.kind == .Lane || !has_avenues(plate) { continue }
+        let dx = road.bx - road.ax
+        let dz = road.bz - road.az
+        let long = std.f32.hypot(dx, dz)
+        let count = std.f32.floor((long - 2.0 * ENDS_FREE) / APART).to_i32() + 1
+        if count < 1 { continue }
+        let from = (long - (count - 1).to_f32() * APART) * 0.5
+        let across = std.f32.max(road.wheels + 0.14, road.half - 0.06)
+        for k in 0..count.to_u32() {
+            let along = from + k.to_f32() * APART
+            for side in 0..2u32 {
+                let way: f32 = if side == 0 { across } else { -across }
+                let x = road.ax + (dx * along - dz * way) / long
+                let z = road.az + (dz * along + dx * way) / long
+                if !hgrid.walkable_ground(x, z) || grid.hits(x, z, 0.3) || is_kept_for_find(x, z) || content.from_rails(x, z) < HALF_RAILS + 0.35 { continue }
+                if is_beside_street(roads, road.street, x, z) || !has_room(still, 0, x, z, 0.45) { continue }
+                // On our side of a street that runs left and right, a tree would hide the street.
+                let hides = std.f32.abs(dx) > std.f32.abs(dz) && dx * way > 0.0
+                let is_lamp = (k + side) % 2 == 0
+                let form = if is_lamp {
+                    if !has_lamp { continue }
+                    FORM_LAMP
+                } else if plate != content.PLATE_STATION_SIDE {
+                    continue
+                } else if hides {
+                    if !has_flower { continue }
+                    TOWN_FORM_PLANTER
+                } else {
+                    if !has_tree { continue }
+                    TOWN_FORM_STREET_TREE
+                }
+                let size: f32 = if form == TOWN_FORM_STREET_TREE { 0.94 + 0.12 * hash_f32(road.street.to_u32() * 64u32 + k, side + 1u32) } else { 0.9 }
+                let y = hgrid.height(x, z)
+                still.push(stage.Still {
+                    plate, fine: form != TOWN_FORM_STREET_TREE
+                    thing: stage.Thing { form, place: math.Vec3 { x, y, z }, turn: math.Quat.from_rotation_y(std.f32.atan2(dx, dz)), wide: size, tall: size, shadow: false }
+                })
+                if is_lamp && shining < SHINING_MOST {
+                    signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x, y: y + 1.05, z }, size: 0.8 })
+                    shining += 1
+                }
+            }
+        }
+    }
+}
+
+/// Whether this is on or right beside another street than its own.
+fn is_beside_street(roads: RoadNet, own: u8, x: f32, z: f32) -> bool {
+    for r in roads.roads {
+        let room = r.half + 0.15
+        if r.street != own && point_seg_dist2(x, z, r.ax, r.az, r.bx, r.bz) < room * room { return true }
+    }
+    false
+}
