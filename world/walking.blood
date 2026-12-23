@@ -1,0 +1,124 @@
+/// The player as a little person in their own town: where they come down, where they can go, and how near
+/// the camera has to stay. Nothing here takes memory, and nothing of it is saved.
+namespace world
+
+/// Room the little person needs beside a wall, in units.
+const WALKER_ROOM: f32 = 0.12
+/// Longer steps than this are taken in parts, so nobody walks through a corner.
+const WALK_STEP: f32 = 0.09
+/// A wall never pushes farther than this at once.
+const PUSHED_MOST: f32 = 0.22
+/// The camera stays this far out of a house, and tries places this far apart.
+const CAMERA_ROOM: f32 = 0.16
+const CAMERA_TRIES: f32 = 0.12
+/// The camera never goes lower over the ground than this.
+const CAMERA_OVER_GROUND: f32 = 0.35
+/// How the little person looks, as `dressed` writes it: brown hair and no hat, a cream coat over blue
+/// trousers, and a red scarf, so nobody loses sight of them.
+const LOOKS: (u8, u8, u8) = (10, 112, 10)
+
+/// Whether the little person can stand here.
+pub fn World.walk_free(w: World, x: f32, z: f32) -> bool {
+    w.height_grid.walkable_ground(x, z) && !w.obstacles.hits(x, z, WALKER_ROOM)
+}
+
+/// A free spot on a street with houses, as near to `x`, `z` as there is one, and the way along it:
+/// `(x, z, yaw)`. Without any street it is free ground close by. `.None` while nobody lives here.
+pub fn World.walk_spot(w: World, x: f32, z: f32) -> Option<(f32, f32, f32)> {
+    if w.kind != .Living || w.plan.people == 0 { return .None }
+    let best: Option<(f32, f32, f32)> = .None
+    let nearest: f32 = 1.0e9
+    for r in w.roads.roads {
+        for i in 1..STREET_SPOTS {
+            let t = i.to_f32() / STREET_SPOTS.to_f32()
+            let at_x = std.f32.lerp(r.ax, r.bx, t)
+            let at_z = std.f32.lerp(r.az, r.bz, t)
+            // A trodden path where nobody lives yet is a poor place to arrive.
+            let far = std.f32.hypot(at_x - x, at_z - z) + (if r.surface == .Path { 3.0 } else { 0.0 })
+            if far >= nearest || !w.walk_free(at_x, at_z) { continue }
+            nearest = far
+            best = .Some((at_x, at_z, w.open_way(at_x, at_z, std.f32.atan2(r.bx - r.ax, r.bz - r.az))))
+        }
+    }
+    if best.is_some() { return best }
+    for i in 0..RING_SPOTS {
+        let around = i.to_f32() * 2.4
+        let far = 0.35 * std.f32.sqrt(i.to_f32())
+        let at_x = x + std.f32.sin(around) * far
+        let at_z = z + std.f32.cos(around) * far
+        if w.walk_free(at_x, at_z) { return .Some((at_x, at_z, std.f32.PI)) }
+    }
+    .None
+}
+const STREET_SPOTS: u32 = 8
+const RING_SPOTS: u32 = 900
+
+/// Along a street or back: whichever way one can see and walk farther.
+fn World.open_way(w: World, x: f32, z: f32, yaw: f32) -> f32 {
+    let far: [u32; 2] = [0, 0]
+    for way in 0..2u64 {
+        let turn = if way == 0 { yaw } else { yaw + std.f32.PI }
+        for i in 1..25u32 {
+            if !w.walk_free(x + std.f32.sin(turn) * i.to_f32() * 0.5, z + std.f32.cos(turn) * i.to_f32() * 0.5) { break }
+            far[way] = i
+        }
+    }
+    if far[1] > far[0] { yaw + std.f32.PI } else { yaw }
+}
+
+/// Where a step leads: round corners, along walls, and never into the sea or up a cliff.
+pub fn World.walk_step(w: World, x: f32, z: f32, dx: f32, dz: f32) -> (f32, f32) {
+    let parts = std.num.max(1u32, std.f32.ceil(std.f32.hypot(dx, dz) / WALK_STEP).to_u32())
+    let at = (x, z)
+    for _ in 0..parts { at = w.walk_part(at.0, at.1, dx / parts.to_f32(), dz / parts.to_f32()) }
+    at
+}
+
+fn World.walk_part(w: World, x: f32, z: f32, dx: f32, dz: f32) -> (f32, f32) {
+    // Straight on, and else as much of it as goes one way or the other.
+    let tries: [(f32, f32); 3] = [(dx, dz), (dx, 0.0), (0.0, dz)]
+    for t in tries {
+        let out = w.obstacles.push_out(x + t.0, z + t.1, WALKER_ROOM)
+        if std.f32.hypot(out.0 - x, out.1 - z) <= PUSHED_MOST && w.walk_free(out.0, out.1) { return (out.0, out.1) }
+    }
+    (x, z)
+}
+
+/// Whether there is no way out of here at all.
+pub fn World.walk_trapped(w: World, x: f32, z: f32) -> bool {
+    for i in 0..8u32 {
+        let way = i.to_f32() * std.f32.TAU / 8.0
+        let at = w.walk_step(x, z, std.f32.sin(way) * 0.3, std.f32.cos(way) * 0.3)
+        if std.f32.hypot(at.0 - x, at.1 - z) > 0.1 { return false }
+    }
+    true
+}
+
+/// How far behind somebody the camera can be before a house is in between. `ahead` is the way it looks.
+pub fn World.camera_room(w: World, from: math.Vec3, ahead: math.Vec3, wanted: f32) -> f32 {
+    let far: f32 = 0.0
+    while far < wanted {
+        let next = std.f32.min(wanted, far + CAMERA_TRIES)
+        let at = from.sub(ahead.scale(next))
+        // Over the roofs there is always room.
+        if at.y < from.y + ROOFS_OVER && w.obstacles.hits(at.x, at.z, CAMERA_ROOM) { break }
+        far = next
+    }
+    far
+}
+const ROOFS_OVER: f32 = 3.0
+
+/// The lowest the camera may be here.
+pub fn World.camera_floor(w: World, x: f32, z: f32) -> f32 { std.f32.max(0.0, w.height(x, z)) + CAMERA_OVER_GROUND }
+
+/// The little person the player is.
+pub fn World.little_person(w: World, place: math.Vec3, yaw: f32, act: u8, step: f32) -> stage.Thing {
+    let t = person(0, w.crowd.era, false, place, math.Quat.from_rotation_y(yaw), act, step)
+    t.form = FORM_PERSON_0
+    t.r = LOOKS.0
+    t.g = LOOKS.1
+    t.b = LOOKS.2
+    t.wide = PERSON_TALL
+    t.tall = PERSON_TALL
+    t
+}

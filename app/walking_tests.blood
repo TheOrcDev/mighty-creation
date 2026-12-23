@@ -1,0 +1,175 @@
+/// The walk through the town, played as the loader would play it.
+namespace app
+
+fn town(people: u32, touch: bool, more: u32) -> Game {
+    let g = Game.new(std.bytes.of_str("${game.encode_save_text(if people == 0 { everything_in(5) } else { island_of(people) })}\n\n"), more | (if touch { wire.FLAG_TOUCH } else { 0 }))
+    let _ = g.load_pack(extra.build_pack())
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: if touch { 390.0 } else { 1440.0 }, y: if touch { 844.0 } else { 900.0 }, a: (2.0f32).to_bits(), b: (16.0f32).to_bits() }]), 1000.25)
+    // The camera of a loaded island eases back first.
+    rest(mut g, 120)
+    g
+}
+
+fn rest(mut g: Game, frames: u32) { for _ in 0..frames { g.frame([], g.now_ms + 16.6667) } }
+fn tell(mut g: Game, e: wire.Event) { g.frame(wire.encode_events([e]), g.now_ms + 16.6667) }
+
+/// Taps the little person and waits until they stand in the street.
+fn goes_down(mut g: Game) {
+    let at = g.waits_at()
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 1, x: at.0, y: at.1, a: 1 })
+    tell(mut g, wire.Event { kind: wire.IN_UP, id: 1, x: at.0, y: at.1, a: 1 })
+    rest(mut g, 120)
+}
+
+fn far_from(g: Game, x: f32, z: f32) -> f32 { std.f32.hypot(g.walking.x - x, g.walking.z - z) }
+
+test "a tap on the little person leads down, keys walk, and Escape leads back to the same view" {
+    let g = town(120, false, 0)
+    let eye = g.view.eye
+    assert g.may_walk()
+    goes_down(mut g)
+    assert g.walking.phase == .There
+    assert g.view.eye.distance(math.Vec3 { x: g.walking.x, y: g.walking.y + 1.0, z: g.walking.z }) < 4.0
+    let x = g.walking.x
+    let z = g.walking.z
+    tell(mut g, wire.Event { kind: wire.IN_KEY, id: 119 })
+    rest(mut g, 60)
+    assert far_from(g, x, z) > 1.0
+    // The key goes up, and so they stand still.
+    tell(mut g, wire.Event { kind: wire.IN_KEY_OFF, id: 119 })
+    rest(mut g, 40)
+    let x2 = g.walking.x
+    let z2 = g.walking.z
+    rest(mut g, 30)
+    assert far_from(g, x2, z2) < 0.01
+    tell(mut g, wire.Event { kind: wire.IN_KEY, id: wire.KEY_ESCAPE })
+    rest(mut g, 100)
+    assert g.walking.phase == .Above
+    assert g.view.eye.distance(eye) < 0.6
+    // What was typed down there picked nothing up.
+    assert g.hand.active_body_count() == 0
+    assert g.may_walk()
+}
+
+test "a lost finger, a lost window and a hidden page stop whoever walks" {
+    let g = town(60, true, 0)
+    goes_down(mut g)
+    for lost in [wire.IN_CANCEL, wire.IN_HIDDEN] {
+        tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 4, x: 90.0, y: 600.0, a: 1 })
+        tell(mut g, wire.Event { kind: wire.IN_MOVE, id: 4, x: 90.0, y: 520.0, a: 1 })
+        rest(mut g, 10)
+        assert g.wants_to_go().2 > 0.0
+        tell(mut g, wire.Event { kind: lost, id: 4 })
+        assert g.wants_to_go().2 == 0.0
+    }
+    tell(mut g, wire.Event { kind: wire.IN_KEY, id: wire.KEY_UP })
+    assert g.wants_to_go().2 > 0.0
+    tell(mut g, wire.Event { kind: wire.IN_KEY_OFF })
+    assert g.wants_to_go().2 == 0.0
+}
+
+test "a finger on the right looks round and moves nobody, and a tap on the ground is a way to go" {
+    let g = town(120, true, 0)
+    goes_down(mut g)
+    let x = g.walking.x
+    let z = g.walking.z
+    let yaw = g.walking.yaw
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 7, x: 300.0, y: 400.0, a: 1 })
+    tell(mut g, wire.Event { kind: wire.IN_MOVE, id: 7, x: 240.0, y: 400.0, a: 1 })
+    tell(mut g, wire.Event { kind: wire.IN_UP, id: 7, x: 240.0, y: 400.0, a: 1 })
+    assert std.f32.abs(g.walking.yaw - yaw) > 0.2
+    assert far_from(g, x, z) < 0.01
+    // Just before the feet, so there is ground whatever stands around.
+    let feet = g.view.on_screen(math.Vec3 { x: x + std.f32.sin(g.walking.yaw), y: g.walking.y, z: z + std.f32.cos(g.walking.yaw) }) ?? (195.0, 700.0)
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 8, x: feet.0, y: feet.1, a: 1 })
+    tell(mut g, wire.Event { kind: wire.IN_UP, id: 8, x: feet.0, y: feet.1, a: 1 })
+    assert g.walking.goal.is_some()
+    rest(mut g, 120)
+    assert g.walking.goal.is_none()
+    assert far_from(g, x, z) > 0.4
+}
+
+test "nobody walks before there are people, with something in hand, or while the settings are open" {
+    let g = started("")
+    assert !g.may_walk()
+    let full = town(60, false, 0)
+    assert full.may_walk()
+    full.hand.take(content.ITEM_WATER)
+    rest(mut full, 5)
+    assert !full.may_walk()
+    full.empty_hands()
+    rest(mut full, 120)
+    assert full.may_walk()
+    tell(mut full, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_GEAR })
+    assert !full.may_walk()
+}
+
+test "with less motion nothing flies: the picture melts" {
+    let g = town(60, false, wire.FLAG_REDUCED_MOTION)
+    let eye = g.view.eye
+    tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_WALK })
+    let melted: f32 = 0.0
+    for _ in 0..60 {
+        g.frame([], g.now_ms + 16.6667)
+        melted = std.f32.max(melted, g.scene.cover)
+        let low = g.view.eye.y < 6.0
+        assert low || g.view.eye.distance(eye) < 0.5
+    }
+    assert melted > 0.8
+    assert g.walking.phase == .There && g.scene.cover == 0.0
+}
+
+test "a walk takes no memory and saves nothing" {
+    let g = town(120, false, 0)
+    goes_down(mut g)
+    tell(mut g, wire.Event { kind: wire.IN_KEY, id: wire.KEY_UP })
+    rest(mut g, 240)
+    let before = std.perf.heap_allocs()
+    for _ in 0..200u32 {
+        g.walking.yaw += 0.03
+        g.frame([], g.now_ms + 16.6667)
+    }
+    assert std.perf.heap_allocs() == before
+    for _ in 0..30 {
+        g.frame([], g.now_ms + 16.6667)
+        assert wire.count_op(g.out.words, wire.OUT_SAVE) == 0
+    }
+}
+
+/// Stands in every `every`th street, walks and turns there, and holds each frame against the limits.
+fn streets_fit(people: u32, touch: bool, every: u64, from: u64) needs { std.test.Asserts } {
+    let g = town(people, touch, 0)
+    goes_down(mut g)
+    let calls: u32 = 0
+    let triangles: u32 = 0
+    let i = from
+    while i < g.land.roads.roads.len() {
+        let r = g.land.roads.roads[i]
+        i += every
+        let x = (r.ax + r.bx) * 0.5
+        let z = (r.az + r.bz) * 0.5
+        if !g.land.walk_free(x, z) { continue }
+        g.walking.x = x
+        g.walking.z = z
+        g.walking.keys = UP
+        g.walking.yaw = std.f32.atan2(r.bx - r.ax, r.bz - r.az)
+        for k in 0..24u32 {
+            g.walking.yaw += 0.26
+            g.frame([], g.now_ms + 16.6667)
+            // The first frames send what comes into view.
+            if k < 3 { continue }
+            calls = std.num.max(calls, g.scene.drawn.calls)
+            triangles = std.num.max(triangles, g.scene.drawn.triangles)
+        }
+        assert g.land.walk_free(g.walking.x, g.walking.z)
+    }
+    let most: (u32, u32) = if touch { (120, 350000) } else { (200, 900000) }
+    if calls > most.0 || triangles > most.1 { dbg("$people people from the street: $calls calls, $triangles triangles") }
+    assert calls <= most.0 && triangles <= most.1
+}
+
+test "streets of 60 people fit a phone" { streets_fit(60, true, 9, 1) }
+test "streets of 120 people fit a phone" { streets_fit(120, true, 13, 2) }
+test "streets of 300 people fit a phone" { streets_fit(300, true, 24, 3) }
+test "streets with everything found fit a phone" { streets_fit(0, true, 24, 5) }
+test "streets with everything found fit a laptop" { streets_fit(0, false, 40, 7) }
