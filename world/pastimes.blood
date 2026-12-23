@@ -85,6 +85,8 @@ enum Doing {
     /// At a lake: ducks come to the bank, and a boat goes round.
     Feed
     Row
+    /// Two at the end of the jetty below Quiet lake.
+    Jetty
 }
 
 @derive(Copy, Eq)
@@ -108,7 +110,7 @@ struct Pastime {
 }
 
 /// Where what is done. A row that has no land yet, or no water before it, waits.
-const PASTIMES: [Pastime; 48] = [
+const PASTIMES: [Pastime; 49] = [
     // The bathing beach: the cove of Sandy bay, which Fisher shore shelters later.
     Pastime { doing: .Swim, plate: content.PLATE_SANDY_BAY, x: -3.2, z: 33.3, yaw: 35, people: 4, any: [content.ITEM_LAKE, content.ITEM_OCEAN] }
     Pastime { doing: .Towels, plate: content.PLATE_SANDY_BAY, x: -3.0, z: 33.2, yaw: 35, people: 4, room: 1.7, any: [content.ITEM_CLOTH, content.ITEM_SUN] }
@@ -172,8 +174,9 @@ const PASTIMES: [Pastime; 48] = [
     Pastime { doing: .Ball, plate: content.PLATE_HOME, x: 3.5, z: 6.5, people: 2, room: 0.9, any: [content.ITEM_FARM, content.ITEM_CLOTH], era: 1, last: 2 }
     Pastime { doing: .Castle, plate: content.PLATE_HOME, x: -7.2, z: 6.3, people: 2, room: 0.8, any: [content.ITEM_MUD, content.ITEM_SAND], era: 1, last: 2 }
     Pastime { doing: .Splash, plate: content.PLATE_HOME, x: -1.3, z: 3.35, yaw: 152, people: 2, any: [content.ITEM_LAKE, content.ITEM_LAKE], era: 1 }
+    Pastime { doing: .Jetty, plate: content.PLATE_QUIET_LAKE, x: -46.3, z: 2.2, people: 2, any: [content.ITEM_BOAT, content.ITEM_BOAT] }
 ]
-const ROWS: u64 = 48
+const ROWS: u64 = 49
 /// Where the few people of a young island go first.
 const YOUNG: [u64; 5] = [44, 47, 34, 45, 46]
 /// The bathing beach, and ball and kite on the sand behind it. These are taken before the others, the
@@ -243,11 +246,13 @@ struct Party {
 }
 
 pub struct Pastimes {
-    parties: [Party; 48] = [Party {}; 48]
+    parties: [Party; 49] = [Party {}; 49]
     clock: f32 = 0.0
     next: u64 = 0
     /// The land there is.
     plates: u32 = 0
+    /// The jetty's middle and where it leads.
+    jetty: [f32; 3] = [0.0; 3]
     /// Where the player looks, if anybody said so. Something always goes on there.
     look: Option<(f32, f32)> = .None
 }
@@ -401,6 +406,8 @@ const CLOTH_HALF: f32 = 0.75
 /// Hears what the island has now. `fresh`: it was just opened, and the day is on its way already.
 fn Crowd.know_pastimes(mut c: Crowd, plan: game.Plan, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, fresh: bool) {
     c.fun.plates = plan.plates
+    let jetty = coastal_jetty_pose(t, plan.plates, content.PLATE_QUIET_LAKE, 1.40, 0.0, 0.0)
+    c.fun.jetty = [jetty.0, jetty.1, jetty.2]
     let ponds = t.ponds()
     for i in 0..ROWS {
         let p = c.fun.row(i)
@@ -726,6 +733,9 @@ fn Pastime.boat(p: Pastime, sail: f32) -> (f32, f32, f32) {
     let q = p.at(std.f32.sin(a) * ROUND_WIDE, LANDING - std.f32.cos(a) * ROUND_WIDE)
     (q.0, q.1, front(p.yaw) + std.f32.HALF_PI - a)
 }
+/// How high the jetty's deck lies over the sea, and its end from its middle, in units.
+const JETTY_DECK: f32 = 0.55
+const JETTY_END: f32 = 1.28
 /// One stroke of the oars, in seconds.
 const STROKE_TAKES: f32 = 1.9
 
@@ -868,6 +878,17 @@ fn Pastimes.spot(f: Pastimes, fun: u16, time: f32) -> Spot {
             let q = p.at((k - 1.0) * 0.85, s.edge(0.0) - 0.4)
             Spot { x: q.0, z: q.1, facing: yaw, act: stage.pose(if k == 1.0 && std.f32.fract(time * 0.1) < 0.3 { stage.POINT } else { stage.SCATTER }, if k == 1.0 { stage.STAND } else { stage.KNEEL }) }
         }
+        .Jetty => {
+            // Side by side, their feet over the edge.
+            let j = f.jetty
+            let side = k * 0.64 - 0.32
+            let x = j[0] + std.f32.sin(j[2]) * JETTY_END + std.f32.cos(j[2]) * side
+            let z = j[1] + std.f32.cos(j[2]) * JETTY_END - std.f32.sin(j[2]) * side
+            let cast = cast_now(fun, time)
+            if cast < CASTS { return Spot { x, z, facing: j[2], act: stage.pose(stage.CAST, stage.SIT), beat: cast / CASTS, afloat: true, lift: JETTY_DECK } }
+            if cast > PULLS && bites(fun, time) { return Spot { x, z, facing: j[2], act: stage.pose(stage.PULL, stage.SIT), beat: (cast - PULLS) / (1.0 - PULLS), afloat: true, lift: JETTY_DECK } }
+            Spot { x, z, facing: j[2], act: stage.pose(stage.FISH, stage.SIT), afloat: true, lift: JETTY_DECK }
+        }
         .Row => {
             let b = p.boat(s.sail)
             // The rower looks back at the passenger, as rowers do.
@@ -914,7 +935,7 @@ fn Pastimes.person_at(f: Pastimes, i: u64, w: Walker, era: u8, time: f32, grid: 
         act = stage.pose(stage.HANG, stage.WALK)
         beat = w.phase / std.f32.TAU
         // Into the water step by step, never deeper than the shoulders.
-        y = std.f32.max(ground, s.water - (if doing == .Row { 0.0 } else { 0.62 }))
+        y = std.f32.max(ground, s.water + (if doing == .Row { 0.0 } else if doing == .Jetty { JETTY_DECK } else { -0.62 }))
     } else if q.afloat { y = (if doing == .Splash { s.water } else { SEA_LEVEL }) + q.lift } else { y += q.lift }
     // After a tap, and when somebody comes home to the island.
     let glad = std.f32.max(joy, if s.glad > 0.0 || (w.welcome_hops != 0u8 && w.welcome_time > 0.0) { 1.0 } else { 0.0 })
@@ -927,7 +948,7 @@ fn Pastimes.person_at(f: Pastimes, i: u64, w: Walker, era: u8, time: f32, grid: 
     let t = person(i.to_u32(), era, w.child, math.Vec3 { x, y, z }, math.Quat.from_rotation_y(facing), act, beat * std.f32.TAU)
     match doing {
         .Swim | .Splash | .WaterBall | .Towels | .Castle => wearing(t, stage.WEAR_BEACH)
-        .Angle => wearing(t, stage.WEAR_FISHER)
+        .Angle | .Jetty => wearing(t, stage.WEAR_FISHER)
         .Hike | .Birds => wearing(t, stage.WEAR_HIKER)
         _ => t
     }
