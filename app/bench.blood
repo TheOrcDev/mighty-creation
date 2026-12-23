@@ -1,0 +1,98 @@
+/// The page `?bench`: the full-size island, a fixed 60-second flight, ten clashes, and one verdict
+/// that fits in a screenshot. Section 10 of the plan has the limits.
+namespace app
+
+pub struct Bench {
+    on: bool
+    touch: bool
+    /// None or one. A list, because a value inside an Option cannot be changed in place.
+    island: Vec<world.World>
+    shown: bool = false
+    clock: f32 = 0.0
+    done: bool = false
+    /// Real milliseconds between frames.
+    frames: Vec<f32>
+    game_ms: f32 = 0.0
+    loader_ms: f32 = 0.0
+    worst_game_ms: f32 = 0.0
+    timed: u32 = 0
+    draws: u32 = 0
+    clashes: u32 = 0
+}
+
+/// Seconds before the clock counts: everything is built and sent in the first moments.
+const WARM_UP: f32 = 3.0
+const CLASH_EVERY: f32 = 6.0
+const PEOPLE_TOUCH: u32 = 120
+const PEOPLE: u32 = 240
+
+pub fn Bench.new(flags: u32) -> Bench {
+    let on = flags & wire.FLAG_BENCH != 0
+    let touch = flags & wire.FLAG_TOUCH != 0
+    Bench {
+        on, touch
+        island: if on { [world.World.test_island(if touch { PEOPLE_TOUCH } else { PEOPLE })] } else { [] }
+        frames: Vec.with_capacity<f32>(if on { 16000 } else { 0 })
+    }
+}
+
+/// Moves the flight on by the real time since the last frame.
+fn Bench.step(mut b: Bench, real_ms: f32, mut h: hand.Hand, mut scene: draw.Scene) {
+    let seconds = std.f32.clamp(real_ms / 1000.0, 0.0, 0.25)
+    b.clock += seconds
+    b.island[0].step(std.f32.min(seconds, LONGEST_STEP))
+    if !b.shown {
+        b.shown = true
+        scene.scenery(b.island[0].scenery())
+    }
+    let flown = std.f32.max(0.0, b.clock - WARM_UP)
+    scene.gaze(.Some(world.World.bench_gaze(flown)))
+    if b.clock < WARM_UP || b.done { return }
+    if b.frames.len() < 16000 { b.frames.push(real_ms) }
+    if flown > CLASH_EVERY * b.clashes.to_f32() + 1.0 && b.clashes < 10 {
+        b.clashes += 1
+        h.take(0)
+        h.take(3)
+    }
+}
+
+fn Bench.timing(mut b: Bench, game_ms: f32, loader_ms: f32) {
+    if b.clock < WARM_UP { return }
+    b.timed += 1
+    b.game_ms += game_ms
+    b.loader_ms += loader_ms
+    b.worst_game_ms = std.f32.max(b.worst_game_ms, game_ms)
+}
+
+/// Writes the verdict once the flight is over.
+fn Bench.report(mut b: Bench, mut out: wire.Out) {
+    b.draws = std.num.max(b.draws, out.draws)
+    if b.done || b.clock < WARM_UP + world.BENCH_DURATION_S { return }
+    b.done = true
+    let v = verdict(b.frames, b.touch)
+    let n = std.num.max(b.timed, 1).to_f32()
+    let kind = if b.touch { "touch screen" } else { "laptop" }
+    let people = if b.touch { PEOPLE_TOUCH } else { PEOPLE }
+    out.text(wire.OUT_REPORT, [], if v.passed { "PASS  full island, $people people, $kind limits" } else { "FAIL  full island, $people people, $kind limits" })
+    out.text(wire.OUT_REPORT, [], "median ${v.median_fps} fps, slowest 1% ${v.low_fps} fps (limit ${v.low_limit})")
+    out.text(wire.OUT_REPORT, [], "game ${micros(b.game_ms / n)} us a frame, worst ${micros(b.worst_game_ms)}; loader ${micros(b.loader_ms / n)}")
+    out.text(wire.OUT_REPORT, [], "${b.draws} draw calls at most, ${b.frames.len()} frames, ${b.clashes} clashes")
+    out.text(wire.OUT_REPORT, [], "bench finished")
+}
+
+@derive(Copy, Eq)
+pub struct Verdict { pub passed: bool, pub median_fps: u32, pub low_fps: u32, pub low_limit: u32 }
+
+/// 60 frames a second in the middle, and at least 40 (touch) or 55 for the slowest hundredth.
+pub fn verdict(frames: Vec<f32>, touch: bool) -> Verdict {
+    let sorted = frames.clone()
+    // Times are never negative, so their bits sort like the numbers.
+    sorted.sort_by_key { ms => ms.to_bits() }
+    if sorted.is_empty() { return Verdict { passed: false, median_fps: 0, low_fps: 0, low_limit: 0 } }
+    let median = sorted[sorted.len() / 2]
+    let slow = sorted[(sorted.len() * 99) / 100]
+    let low_limit: u32 = if touch { 40 } else { 55 }
+    let median_fps = std.f32.round(1000.0 / std.f32.max(1.0, median)).to_u32()
+    let low_fps = std.f32.round(1000.0 / std.f32.max(1.0, slow)).to_u32()
+    Verdict { passed: median_fps >= 59 && low_fps >= low_limit, median_fps, low_fps, low_limit }
+}
