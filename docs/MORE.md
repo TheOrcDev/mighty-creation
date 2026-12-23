@@ -608,14 +608,14 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 3 | Stadium | Airfield | -35.3, 16.1 | 2.4 | 0 | |
 | 3 | Fishing | Harbour point | -28.9, 22.3 | 1.0 | 0 | |
 | 3 | Pier | Promenade | 1.6, 49.6 | 1.8 | 0 | |
-| 3 | Sandcastle | Long beach | -9.3, 16.9 | 0.8 | 0 | |
+| 3 | Sandcastle | Long beach | -9.3, 16.9 | 0.8 | 0 | From Clay on by the water on Sandy bay: -14.5, 24.5 |
 | 3 | Treehouse | Grove | -18.2, 3.1 | 1.1 | 183 | Lot 12 |
 | 3 | Pie | Village green | 21.3, 17.2 | 0.8 | 0 | |
 | 3 | Ice cream | Promenade | 3.6, 46.0 | 0.8 | 0 | |
 | 3 | Chicken | Meadow | 12.5, -1.6 | 1.0 | 20 | |
 | 4 | Seal | Harbour point | -31.5, 22.4 | 1.1 | 0 | |
 | 4 | Snowman | High crag | -24.5, -18.3 | 0.8 | 0 | |
-| 4 | Treasure | Crag | -7.3, -17.9 | 0.9 | 0 | |
+| 4 | Treasure | Crag | 4.0, -18.0 | 0.9 | 0 | |
 | 5 | Volleyball | Green shore | 21.3, 46.5 | 1.2 | 0 | |
 | 5 | Marina | Promenade | 6.4, 47.0 | 1.8 | 0 | |
 | 5 | Shipyard | Harbour point | -17.8, 11.9 | 1.8 | 0 | |
