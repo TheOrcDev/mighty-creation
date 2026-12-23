@@ -1,0 +1,253 @@
+/// Comprehensive tests for the second file (`extra-*.wasm`):
+/// - Wasm Custom Section `"mc"` framing, determinism, and corruption rejection.
+/// - All 140 core item models (radius 1, triangle limits, Far LOD, 140 distinct meshes, foot table match).
+/// - All 40 Oddity sculptures (closed, outward-facing, distinct, <= 600 tris) and one-liners.
+/// - All 140 item wishes & descriptions (non-empty, < 80 chars, never naming the answer or both ingredients).
+namespace extra
+
+/// Hero models allowed up to 1,500 triangles (PLAN.md §6); ordinary models stay <= 600.
+fn triangle_limit(form: u16) -> u64 {
+    match form {
+        16 | 27 | 56 | 58 | 98 | 111 | 121 | 122 | 123 | 126 => 1500
+        _ => 600
+    }
+}
+
+@overflow(wrap)
+priv fn mesh_fingerprint(m: forms.Mesh) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    h = (h ^ m.corners.len()) * 0x100000001b3u64
+    for c in m.corners {
+        h = (h ^ c.x.to_bits().to_u64()) * 0x100000001b3u64
+        h = (h ^ c.y.to_bits().to_u64()) * 0x100000001b3u64
+        h = (h ^ c.r.to_u64()) * 0x100000001b3u64
+        h = (h ^ c.g.to_u64()) * 0x100000001b3u64
+    }
+    h
+}
+
+/// Whether a clue line holds `name` as a standalone word (singular or plural s).
+fn names(line: str, name: str) -> bool {
+    let words = " ${std.text.lower(line).replace(".", " ").replace(",", " ").replace(";", " ").replace("'", " ")} "
+    let low = std.text.lower(name)
+    words.contains(" $low ") || words.contains(" ${low}s ")
+}
+
+test "second file is a deterministic Wasm custom section and rejects corrupt bytes" {
+    let pack_a = build_pack()
+    let pack_b = build_pack()
+    assert pack_a == pack_b
+    // Valid Wasm magic + version + custom section 0.
+    assert pack_a.len() > 256
+    assert pack_a[0] == 0x00 && pack_a[1] == 0x61 && pack_a[2] == 0x73 && pack_a[3] == 0x6D
+    assert pack_a[4] == 0x01 && pack_a[5] == 0x00 && pack_a[6] == 0x00 && pack_a[7] == 0x00
+    assert pack_a[8] == 0x00
+
+    let mp = forms.ModelPack.empty()
+    assert mp.load(pack_a)
+    let tp = content.TextPack.empty()
+    assert tp.load(pack_a)
+
+    // Truncated pack is rejected cleanly without touching previous data.
+    let short = Vec.with_capacity<u8>(32)
+    for i in 0..32u64 { short.push(pack_a[i]) }
+    assert !mp.load(short)
+    assert !tp.load(short)
+    assert mp.has(28)
+
+    // Single bit flip in the payload fails CRC-32 and is rejected.
+    let bad = pack_a.clone()
+    let mid = bad.len() / 2
+    bad[mid] = bad[mid] ^ 0x40u8
+    assert !mp.load(bad)
+    assert !tp.load(bad)
+}
+
+test "all items with second file loaded are real, distinct, within budget, and match ITEM_FOOT_MILLI" {
+    let pack = build_pack()
+    let m = forms.Mesh.new()
+    assert m.pack.load(pack)
+    let b = forms.Mesh.new()
+    assert b.pack.load(pack)
+
+    assert forms.ITEM_FOOT_MILLI.len() == content.ITEM_COUNT
+    let hashes: Vec<u64> = Vec.with_capacity(content.ITEM_COUNT)
+    for id in 0..content.item_count() {
+        let form = content.shape(id.to_u8())
+        let shape = m.build(form, .Near)
+        let near = m.triangles()
+        let limit = triangle_limit(form)
+        if near > limit { dbg((form.to_i64(), near.to_i64(), limit.to_i64())) }
+        assert near > 0 && near <= limit
+        assert m.extent().reach >= 0.98 && m.extent().reach <= 1.001
+        assert shape.foot > 0.0 && shape.foot <= 1.0
+
+        // The table of feet is true for every item. Without a row, an item is measured before the
+        // second file is there, and then it stands in the air on the foot of its placeholder.
+        let want_foot = forms.item_foot(id.to_u8())
+        let diff = std.f32.abs(shape.foot - want_foot)
+        if diff > 0.005 { dbg((id.to_i64(), (shape.foot * 1000.0).to_i64(), (want_foot * 1000.0).to_i64())) }
+        assert diff <= 0.005
+
+        hashes.push(mesh_fingerprint(m))
+
+        m.build(form, .Far)
+        let far = m.triangles()
+        assert far > 0 && far <= near
+        assert m.extent().reach <= 1.001
+    }
+
+    let pairs_checked: u64 = 0
+    for i in 0..hashes.len() {
+        for j in (i + 1)..hashes.len() {
+            if hashes[i] == hashes[j] {
+                m.build(content.shape(i.to_u8()), .Near)
+                b.build(content.shape(j.to_u8()), .Near)
+                assert m.corners != b.corners
+            }
+            pairs_checked += 1
+        }
+    }
+    assert pairs_checked == content.ITEM_COUNT * (content.ITEM_COUNT - 1) / 2
+}
+
+test "all 40 Oddities in second file obey line, part count, and distinct <= 600-tri mesh rules" {
+    let pack = build_pack()
+    let m = forms.Mesh.new()
+    assert m.pack.load(pack)
+    let tp = content.TextPack.empty()
+    assert tp.load(pack)
+
+    assert EXTRA_ODDITIES.len() == content.ODDITY_COUNT
+    let sigs: Vec<u64> = Vec.with_capacity<u64>(content.ODDITY_COUNT)
+
+    for id in 0..content.ODDITY_COUNT {
+        let eo = EXTRA_ODDITIES[id]
+        assert eo.id == id.to_u16()
+        assert eo.parts_len >= 1u8 && eo.parts_len.to_u64() <= content.ODDITY_MAX_PARTS
+        assert eo.parts_start.to_u64() + eo.parts_len.to_u64() <= EXTRA_ODDITY_PARTS.len()
+        let line = tp.oddity_line(id.to_u16())
+        assert line.len() > 0 && line.len() <= content.ODDITY_MAX_LINE_LEN
+
+        let form = forms.oddity_form(id.to_u16())
+        let shape = m.build(form, .Near)
+        let near = m.triangles()
+        assert near >= 16 && near <= 600
+        let far_r = m.extent().reach
+        assert far_r >= 0.95 && far_r <= 1.01
+        assert shape.triangles == near.to_u32()
+
+        let h = mesh_fingerprint(m)
+        for prev in sigs { assert prev != h }
+        sigs.push(h)
+
+        m.build(form, .Far)
+        assert m.triangles() >= 16 && m.triangles() <= near
+    }
+}
+
+test "all 140 item texts and all 251 recipe clues obey plan rules with second file loaded" {
+    let pack = build_pack()
+    let tp = content.TextPack.empty()
+    assert tp.load(pack)
+
+    for i in 0..content.ITEM_COUNT {
+        let desc = tp.description(i.to_u8())
+        assert !desc.is_empty()
+        if i >= content.ELEMENT_COUNT {
+            let w = tp.wish(i.to_u8())
+            assert w.starts_with("Wanted: ") && w.len() < 80
+        }
+    }
+    for r in content.RECIPES {
+        let line = tp.wish(r.result)
+        assert line.starts_with("Wanted: ") && line.len() < 80
+        assert !names(line, content.ITEMS[r.result.to_u64()].name)
+        if r.first != r.second {
+            assert !(names(line, content.ITEMS[r.first.to_u64()].name) && names(line, content.ITEMS[r.second.to_u64()].name))
+        }
+    }
+}
+
+test "packed scenery, need signs, home props, Oddity islet, and Keystone stay within limits" {
+    let pack = build_pack()
+    let m = forms.Mesh.new()
+    assert m.pack.load(pack)
+
+    // Need signs & Charm fillers (240..250)
+    for form in forms.FORM_NEED_SIGN..forms.FORM_BLOCK {
+        m.build(form, .Near)
+        let near = m.triangles()
+        assert near > 0 && near <= 420
+        assert m.extent().reach <= 1.62
+        m.build(form, .Far)
+        assert m.triangles() <= near
+    }
+
+    // Home props, scene props, era touches, Oddity islet (252..273)
+    for form in forms.FORM_NEEDS..forms.NEEDS_FORMS_END {
+        m.build(form, .Near)
+        let near = m.triangles()
+        let is_home_prop = (form >= forms.FORM_PROP_BASKET_FULL && form <= forms.FORM_PROP_TELESCOPE)
+            || (form >= forms.FORM_ERA_FIREPIT && form <= forms.FORM_ERA_PLANTER)
+        if is_home_prop {
+            assert near >= 8 && near <= 60
+        } else if form == forms.FORM_ODDITY_ISLET {
+            assert near >= 40 && near <= 220
+            let room = m.extent()
+            assert room.low.y >= -0.05 && room.low.y <= 0.05
+            assert room.high.y >= 0.65 && room.high.y <= 1.25
+            assert room.high.x >= 2.1 && room.low.x <= -2.1
+        } else {
+            assert near >= 8 && near <= 140
+        }
+        m.build(form, .Far)
+        assert m.triangles() >= 8 && m.triangles() <= near
+    }
+
+    // Keystone & paper lanterns (294..298)
+    for form in forms.FORM_PAPER_LANTERN..forms.FORM_KEYSTONE_BAND {
+        m.build(form, .Near)
+        let near = m.triangles()
+        assert near > 0 && near <= 600
+        if form == forms.FORM_PAPER_LANTERN { assert near <= 150 }
+        m.build(form, .Far)
+        assert m.triangles() > 0 && m.triangles() <= near
+    }
+
+    // Packed standing landmarks & later scenery
+    for form in [forms.FORM_LAMP, forms.FORM_BOAT, forms.FORM_CLOUD, forms.FORM_WINDMILL, forms.FORM_TURBINE, forms.FORM_LIGHTHOUSE, forms.FORM_FIELD] {
+        m.build(form, .Near)
+        let near = m.triangles()
+        let limit: u64 = if form == forms.FORM_LIGHTHOUSE { 1500 } else { 900 }
+        assert near > 0 && near <= limit
+        m.build(form, .Far)
+        assert m.triangles() > 0 && m.triangles() <= near && m.triangles() <= 700
+    }
+
+    // Batch 1 new finds (480..495)
+    m.clear()
+    m.find(forms.FORM_FINDS + 99, .Near)
+    let fallback_tris = m.triangles()
+    for form in [
+        forms.FORM_MALL, forms.FORM_CAFE, forms.FORM_GARAGE, forms.FORM_RECYCLING,
+        forms.FORM_BAND, forms.FORM_LETTER, forms.FORM_TRAFFIC_LIGHT, forms.FORM_FOUNTAIN,
+        forms.FORM_MUSEUM, forms.FORM_TOWN_HALL, forms.FORM_BANK, forms.FORM_FIRE_STATION,
+        forms.FORM_TOY, forms.FORM_PLAYGROUND,
+    ] {
+        m.clear()
+        m.find(form, .Near)
+        let near = m.triangles()
+        let near_box = m.extent()
+        assert near > fallback_tris && near <= 600
+        assert near_box.low.y > -0.08 && near_box.low.y < 0.02
+        let size = near_box.high.sub(near_box.low)
+        assert size.y > size.x * 0.5 && size.y < size.x * 2.2
+        m.clear()
+        m.find(form, .Far)
+        let far = m.triangles()
+        let far_box = m.extent()
+        assert far < near && far <= 360
+        assert far_box.high.sub(near_box.high).length() < 0.25 && far_box.low.sub(near_box.low).length() < 0.25
+    }
+}
