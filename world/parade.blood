@@ -1,0 +1,405 @@
+/// Civilization's parade: a band marches off near where the player looks, and everybody it passes
+/// falls in behind, people two by two and then the animals. It goes along the streets, which are
+/// closed to traffic for it, and ends in a street party.
+namespace world
+
+/// How fast it goes, in units a second.
+const MARCHES: f32 = 0.95
+/// Left foot, right foot: the beat of the music, in seconds.
+const TWO_STEPS: f32 = 0.84
+/// Its longest and its shortest way, in units, and how many streets that can be.
+const PARADE_LONG: f32 = 50.0
+const PARADE_SHORT: f32 = 14.0
+const PARADE_CORNERS: u64 = 26
+/// It begins no farther than this from where the player looks, and likes to stay that near.
+const PARADE_STARTS: f32 = 14.0
+const PARADE_STAYS: f32 = 11.0
+/// The band marches off once it is complete, but not before so many seconds and not after so many, and it
+/// comes together so far along the first street.
+const BAND_READY: f32 = 5.0
+const BAND_GATHERS: f32 = 14.0
+const BAND_STANDS: f32 = 2.4
+/// So many of them play, and so many people and animals walk along at most.
+const BAND: u64 = 6
+const MARCHERS: u64 = 26
+const ANIMALS: u64 = 8
+/// Room for each row and for each animal, along the way, and from the middle to either side.
+const ROW_ROOM: f32 = 0.74
+const ANIMAL_ROOM: f32 = 1.15
+const FILE_ROOM: f32 = 0.21
+/// Whoever is this near falls in, and runs so fast until they are in their place.
+const FALLS_IN: f32 = 9.0
+const HURRIES: f32 = 3.0
+/// From so far away people come to see the band while it gathers.
+const COMES_TO_SEE: f32 = 15.0
+/// Whoever is this near and does not walk along stops and waves.
+const WAVES_FROM: f32 = 5.0
+/// It waits so long for something that stands in its way, and then the party begins there.
+const PARADE_WAITS: f32 = 9.0
+
+pub struct Parade {
+    /// Seconds since the band was called, while there is a parade.
+    age: f32 = -1.0
+    /// How far the first row has come, in units, and how long it has been standing.
+    gone: f32 = 0.0
+    stands: f32 = 0.0
+    /// The corners it passes, the street that leads to each, and how far along the way they are.
+    corners: [u8; 26] = [0; 26]
+    streets: [u16; 26] = [0; 26]
+    along: [f32; 26] = [0.0; 26]
+    count: u64 = 0
+    /// Who walks in which place.
+    people: [u8; 26] = [0; 26]
+    people_count: u64 = 0
+    animals: [u8; 8] = [0; 8]
+    animal_x: [f32; 8] = [0.0; 8]
+    animal_z: [f32; 8] = [0.0; 8]
+    animal_count: u64 = 0
+    walks: [bool; 256] = [false; 256]
+    next_look: f32 = 0.0
+}
+
+pub fn Parade.is_on(p: Parade) -> bool { p.age >= 0.0 }
+
+/// How long its way is, in units.
+fn Parade.long(p: Parade) -> f32 { if p.count == 0 { 0.0 } else { p.along[p.count - 1] } }
+
+/// The spot so far along its way, and which way it goes there. `side`: to the right of the middle.
+fn Parade.spot(p: Parade, along: f32, side: f32) -> (f32, f32, f32) {
+    let i: u64 = 1
+    while i + 1 < p.count && p.along[i] < along { i += 1 }
+    let a = corner_at(p.corners[i - 1])
+    let b = corner_at(p.corners[i])
+    let long = std.f32.max(0.01, p.along[i] - p.along[i - 1])
+    let t = std.f32.clamp((along - p.along[i - 1]) / long, 0.0, 1.0)
+    let ux = (b.0 - a.0) / long
+    let uz = (b.1 - a.1) / long
+    (a.0 + (b.0 - a.0) * t - uz * side, a.1 + (b.1 - a.1) * t + ux * side, std.f32.atan2(ux, uz))
+}
+
+/// How far behind the first row somebody walks, and on which side.
+fn person_place(k: u64) -> (f32, f32) { ((k / 2).to_f32() * ROW_ROOM, if k % 2 == 0 { -FILE_ROOM } else { FILE_ROOM }) }
+fn Parade.animal_place(p: Parade, k: u64) -> f32 { ((p.people_count + 1) / 2).to_f32() * ROW_ROOM + 0.3 + k.to_f32() * ANIMAL_ROOM }
+
+/// Where the band plays now, for whoever listens.
+pub fn Parade.band_place(p: Parade) -> Option<math.Vec3> {
+    if p.age < 0.0 || p.people_count == 0 { return .None }
+    let at = p.spot(std.f32.max(0.0, p.gone - ROW_ROOM), 0.0)
+    .Some(math.Vec3 { x: at.0, y: 0.5, z: at.1 })
+}
+
+/// Whether a street belongs to its way.
+pub fn Parade.takes(p: Parade, street: u64) -> bool {
+    if p.age < 0.0 { return false }
+    for i in 1..p.count { if p.streets[i].to_u64() == street { return true } }
+    false
+}
+
+/// Looks for a way and calls the band. `stood_on`: streets where a vehicle is parked. Answers false when there is no
+/// street long enough here.
+fn Crowd.begin_parade(mut c: Crowd, stood_on: [bool; 256]) -> bool {
+    let look = c.fun.look.unwrap_or((0.0, 0.0))
+    let best: f32 = 0.0
+    for first in 0..content.CORNERS.len() {
+        let at = corner_at(first.to_u8())
+        let off = std.f32.hypot(at.0 - look.0, at.1 - look.1)
+        if off > PARADE_STARTS { continue }
+        let way = c.way_from(first.to_u8(), look, stood_on)
+        let worth = way.long() * 0.6 - off * 0.7 + 2.0 * c.crowd_at(at.0, at.1)
+        if way.long() >= PARADE_SHORT && worth > best {
+            best = worth
+            c.parade = move way
+        }
+    }
+    if best <= 0.0 { return false }
+    c.parade.age = 0.0
+    c.parade.gone = BAND_STANDS
+    true
+}
+
+/// How many are out near a corner and could come along, at most twelve.
+fn Crowd.crowd_at(c: Crowd, x: f32, z: f32) -> f32 {
+    let n: f32 = 0.0
+    for i in 0..c.walkers.len() {
+        let w = c.walkers[i]
+        if w.indoors || w.seat != NO_SEAT || c.errands[i].busy { continue }
+        if w.fun != NO_FUN && !c.fun.row((w.fun / PLACES_EACH).to_u64()).on_land() { continue }
+        if std.f32.hypot(w.x - x, w.z - z) < FALLS_IN { n += 1.0 }
+    }
+    std.f32.min(n, 12.0)
+}
+
+/// A way from one corner on: wide streets first, straight on where it can, and never the same corner twice.
+fn Crowd.way_from(c: Crowd, first: u8, look: (f32, f32), stood_on: [bool; 256]) -> Parade {
+    let p = Parade {}
+    p.corners[0] = first
+    p.count = 1
+    let ux: f32 = 0.0
+    let uz: f32 = 0.0
+    while p.count < PARADE_CORNERS && p.long() < PARADE_LONG {
+        let from = p.corners[p.count - 1]
+        let a = corner_at(from)
+        let best: f32 = -1.0e9
+        let street: u64 = 0
+        let to: u8 = 0
+        for i in 0..content.STREETS.len() {
+            let s = content.STREETS[i]
+            if s.from != from && s.to != from { continue }
+            if !c.pavements.clear[i] || stood_on[i] { continue }
+            let other = if s.from == from { s.to } else { s.from }
+            let been = for k in 0..p.count { if p.corners[k] == other { break true } } else { false }
+            if been { continue }
+            let b = corner_at(other)
+            let long = std.f32.max(0.01, std.f32.hypot(b.0 - a.0, b.1 - a.1))
+            let wide: f32 = match s.kind { .Avenue => 3.0, .Street => 2.0, .Lane => 0.0 }
+            let off = std.f32.max(0.0, std.f32.hypot(b.0 - look.0, b.1 - look.1) - PARADE_STAYS)
+            let worth = wide + std.f32.min(long, 6.0) * 0.5 - off * 0.6 + 1.5 * ((b.0 - a.0) * ux + (b.1 - a.1) * uz) / long
+            if worth > best { best = worth; street = i; to = other }
+        }
+        if best < -1.0e8 { break }
+        let b = corner_at(to)
+        let long = std.f32.max(0.01, std.f32.hypot(b.0 - a.0, b.1 - a.1))
+        ux = (b.0 - a.0) / long
+        uz = (b.1 - a.1) / long
+        p.corners[p.count] = to
+        p.streets[p.count] = street.to_u16()
+        p.along[p.count] = p.long() + long
+        p.count += 1
+    }
+    p
+}
+
+/// Moves the parade on. Answers true in the moment it is over.
+fn Crowd.step_parade(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, mut animals: Vec<Creature>, seconds: f32) -> bool {
+    if c.parade.age < 0.0 { return false }
+    c.parade.age += seconds
+    let marches = c.parade.gone > BAND_STANDS || c.parade.age > BAND_GATHERS || (c.parade.age > BAND_READY && c.parade.people_count >= BAND + 2)
+    if marches {
+        let ahead = c.parade.spot(c.parade.gone + 0.9, 0.0)
+        if c.crossings.car_at(ahead.0, ahead.1).is_some() {
+            c.parade.stands += seconds
+        } else {
+            c.parade.stands = 0.0
+            c.parade.gone += MARCHES * seconds
+        }
+    }
+    if c.parade.gone >= c.parade.long() || c.parade.stands > PARADE_WAITS || (c.parade.age > BAND_GATHERS && c.parade.people_count < 2) {
+        c.end_parade()
+        return true
+    }
+    // Nothing drives over a corner while they pass it.
+    let tail = c.parade.gone - c.parade.animal_place(c.parade.animal_count)
+    for i in 0..c.parade.count {
+        if c.parade.along[i] > tail - 0.6 && c.parade.along[i] < c.parade.gone + 2.0 { c.crossings.on_foot(c.parade.corners[i]) }
+    }
+    c.parade.next_look -= seconds
+    if c.parade.next_look <= 0.0 {
+        c.parade.next_look = 0.2
+        c.fall_in(grid, obs)
+        c.animal_falls_in(grid, obs, animals)
+        if !marches { c.come_to_band() }
+    }
+    for k in 0..c.parade.people_count { c.march(obs, k, seconds) }
+    c.lead_animals(obs, mut animals, seconds)
+    if marches { c.wave_at_parade() }
+    c.play_after_parade()
+    false
+}
+
+/// Whether the straight way from here to there is free of walls.
+fn is_free_way(grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32, to_x: f32, to_z: f32) -> bool {
+    let steps = (std.f32.hypot(to_x - x, to_z - z) / 0.4).to_u32() + 1
+    for i in 1..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        let at_x = x + (to_x - x) * t
+        let at_z = z + (to_z - z) * t
+        if obs.hits(at_x, at_z, 0.0) || !grid.walkable_ground(at_x, at_z) { return false }
+    }
+    true
+}
+
+/// The next place goes to whoever is nearest and free.
+fn Crowd.fall_in(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid) {
+    let k = c.parade.people_count
+    if k >= MARCHERS { return }
+    let place = person_place(k)
+    let along = c.parade.gone - place.0
+    // The end of the line is not on its way yet.
+    if along < 0.0 { return }
+    let at = c.parade.spot(along, place.1)
+    let nearest = if c.parade.age < BAND_GATHERS { FALLS_IN * 2.0 } else { FALLS_IN }
+    let who: u64 = 256
+    for i in 0..c.walkers.len() {
+        if i >= 255 { break }
+        let w = c.walkers[i]
+        if c.parade.walks[i] || w.seat != NO_SEAT || w.fun != NO_FUN || w.indoors || c.errands[i].busy || w.welcome_hops != 0u8 { continue }
+        let far = std.f32.hypot(w.x - at.0, w.z - at.1)
+        if far < nearest && is_free_way(grid, obs, w.x, w.z, at.0, at.1) { nearest = far; who = i }
+    }
+    if who >= 255 { return }
+    c.end_errand(who)
+    c.parade.people[k] = who.to_u8()
+    c.parade.walks[who] = true
+    c.parade.people_count += 1
+    c.at_kerb[who] = false
+    c.ways[who] = Way {}
+}
+
+/// While the band gathers, everybody free round about comes to see it, by the streets as ever.
+fn Crowd.come_to_band(mut c: Crowd) {
+    let at = c.parade.spot(c.parade.gone, 0.0)
+    for i in 0..c.walkers.len() {
+        if i >= 255 { break }
+        let w = c.walkers[i]
+        if c.parade.walks[i] || w.seat != NO_SEAT || w.fun != NO_FUN || w.indoors || c.errands[i].busy || w.welcome_hops != 0u8 { continue }
+        if std.f32.hypot(w.x - at.0, w.z - at.1) > COMES_TO_SEE { continue }
+        if w.tx == at.0 && w.tz == at.1 && w.wait <= 0.0 { continue }
+        c.end_errand(i)
+        c.walkers[i].tx = at.0
+        c.walkers[i].tz = at.1
+        c.walkers[i].wait = 0.0
+    }
+}
+
+/// A step from (x, z) toward (to_x, to_z), round any vehicle that is in the way. Who already touches one gets out
+/// from under it first.
+fn Crowd.past_cars(c: Crowd, obs: ObstacleGrid, x: f32, z: f32, to_x: f32, to_z: f32, step: f32) -> (f32, f32) {
+    let far = std.f32.hypot(to_x - x, to_z - z)
+    if far < 0.001 { return (x, z) }
+    if c.crossings.car_at(x, z) is .Some(car) {
+        let out = c.crossings.sideways(car, x, z)
+        return (x + out.0 * step, z + out.1 * step)
+    }
+    let next = (x + (to_x - x) / far * step, z + (to_z - z) / far * step)
+    let .Some(car) = c.crossings.car_at(next.0, next.1) else { return next }
+    let round = c.crossings.round(obs, car, x, z, to_x, to_z)
+    let beside = (x + round.0 * step, z + round.1 * step)
+    if c.crossings.car_at(beside.0, beside.1).is_some() || obs.hits(beside.0, beside.1, 0.0) { (x, z) } else { beside }
+}
+
+/// One of them, in step with the others or running to catch up.
+fn Crowd.march(mut c: Crowd, obs: ObstacleGrid, k: u64, seconds: f32) {
+    let i = c.parade.people[k].to_u64()
+    let w = c.walkers[i]
+    let place = person_place(k)
+    let at = c.parade.spot(std.f32.max(0.0, c.parade.gone - place.0), place.1)
+    let far = std.f32.hypot(at.0 - w.x, at.1 - w.z)
+    let late = far > 0.5
+    let step = std.f32.min(far, (if late { HURRIES } else { MARCHES * 1.5 }) * seconds)
+    let next = c.past_cars(obs, w.x, w.z, at.0, at.1, step)
+    w.x = next.0
+    w.z = next.1
+    let goal = if late { std.f32.atan2(at.0 - w.x, at.1 - w.z) } else { at.2 }
+    w.facing += (std.f32.rem_euclid(goal - w.facing + std.f32.PI, std.f32.TAU) - std.f32.PI) * (1.0 - std.f32.exp(-9.0 * seconds))
+    let plays = k >= 2 && k < 2 + BAND
+    w.tool = plays && kind_of(i.to_u32(), w.child) == 0u8 && c.era >= 3u8
+    let upper = if plays { stage.PLAY } else if k < 2 || w.child || k % 5 == 0 { stage.CHEER } else if k % 3 == 1 { stage.WAVE } else { stage.HANG }
+    if late {
+        w.act = stage.pose(stage.HANG, stage.RUN)
+        w.phase = std.f32.rem_euclid(w.phase + seconds * HURRIES * STRIDE, std.f32.TAU)
+    } else {
+        w.act = stage.pose(upper, stage.WALK)
+        w.phase = std.f32.rem_euclid(c.parade.age / TWO_STEPS, 1.0) * std.f32.TAU
+    }
+    w.indoors = false
+    w.wait = 0.2
+    c.walkers[i] = w
+}
+
+/// Which animals like to come along.
+fn walks_along(s: Species) -> bool { match s { .Deer | .Sheep | .Horse | .Dog | .Robot => true, _ => false } }
+
+fn Crowd.animal_falls_in(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, animals: Vec<Creature>) {
+    let k = c.parade.animal_count
+    // Behind the band and a few others, or the parade would begin with sheep.
+    if k >= ANIMALS || c.parade.people_count < BAND + 4 { return }
+    let along = c.parade.gone - c.parade.animal_place(k)
+    if along < 0.0 { return }
+    let at = c.parade.spot(along, 0.0)
+    let nearest = FALLS_IN
+    let who: u64 = 256
+    for i in 0..animals.len() {
+        if i >= 255 { break }
+        let a = animals[i]
+        if !walks_along(a.species) { continue }
+        let far = std.f32.hypot(a.x - at.0, a.z - at.1)
+        if far >= nearest { continue }
+        let has = for j in 0..k { if c.parade.animals[j].to_u64() == i { break true } } else { false }
+        if has || !is_free_way(grid, obs, a.x, a.z, at.0, at.1) { continue }
+        nearest = far
+        who = i
+    }
+    if who >= 255 { return }
+    c.parade.animals[k] = who.to_u8()
+    c.parade.animal_x[k] = animals[who].x
+    c.parade.animal_z[k] = animals[who].z
+    c.parade.animal_count += 1
+}
+
+fn Crowd.lead_animals(mut c: Crowd, obs: ObstacleGrid, mut animals: Vec<Creature>, seconds: f32) {
+    for k in 0..c.parade.animal_count {
+        let i = c.parade.animals[k].to_u64()
+        if i >= animals.len() { continue }
+        let at = c.parade.spot(std.f32.max(0.0, c.parade.gone - c.parade.animal_place(k)), 0.0)
+        let x = c.parade.animal_x[k]
+        let z = c.parade.animal_z[k]
+        let far = std.f32.hypot(at.0 - x, at.1 - z)
+        let step = std.f32.min(far, (if far > 0.6 { HURRIES } else { MARCHES * 1.5 }) * seconds)
+        let goal = if far > 0.6 { std.f32.atan2(at.0 - x, at.1 - z) } else { at.2 }
+        let next = c.past_cars(obs, x, z, at.0, at.1, step)
+        x = next.0
+        z = next.1
+        c.parade.animal_x[k] = x
+        c.parade.animal_z[k] = z
+        animals[i].x = x
+        animals[i].z = z
+        animals[i].state = 1u8
+        animals[i].facing += (std.f32.rem_euclid(goal - animals[i].facing + std.f32.PI, std.f32.TAU) - std.f32.PI) * (1.0 - std.f32.exp(-9.0 * seconds))
+    }
+}
+
+/// Whoever stands near the street stops and waves at them.
+fn Crowd.wave_at_parade(mut c: Crowd) {
+    let turn = (c.parade.age * 20.0).to_u64() % 4
+    let head = c.parade.spot(c.parade.gone, 0.0)
+    let middle = c.parade.spot(std.f32.max(0.0, c.parade.gone - 4.5), 0.0)
+    let tail = c.parade.spot(std.f32.max(0.0, c.parade.gone - 9.0), 0.0)
+    for i in 0..c.walkers.len() {
+        if i % 4 != turn || i >= 256 || c.parade.walks[i] { continue }
+        let w = c.walkers[i]
+        let near = head
+        let far = std.f32.hypot(head.0 - w.x, head.1 - w.z)
+        for at in [middle, tail] {
+            let d = std.f32.hypot(at.0 - w.x, at.1 - w.z)
+            if d < far { far = d; near = at }
+        }
+        if far > WAVES_FROM || w.indoors || !c.may_dance(i) { continue }
+        w.facing = std.f32.atan2(near.0 - w.x, near.1 - w.z)
+        w.act = stage.pose(if i % 3 == 0 { stage.CHEER } else { stage.WAVE }, stage.STAND)
+        w.tool = false
+        w.wait = 0.4
+        c.walkers[i] = w
+    }
+}
+
+/// Whoever plays on land near its way stops for it.
+fn Crowd.play_after_parade(mut c: Crowd) {
+    for i in 0..ROWS {
+        let p = c.fun.row(i)
+        if !p.on_land() { continue }
+        for k in 0..c.parade.count {
+            // Not what lies far ahead yet.
+            if c.parade.along[k] > c.parade.gone + 16.0 { break }
+            let at = corner_at(c.parade.corners[k])
+            if std.f32.hypot(p.x - at.0, p.z - at.1) < FALLS_IN { c.fun.parties[i].blocked = true; break }
+        }
+    }
+}
+
+fn Crowd.end_parade(mut c: Crowd) {
+    for k in 0..c.parade.people_count { c.walkers[c.parade.people[k].to_u64()].wait = 0.0 }
+    c.parade.age = -1.0
+    c.parade.people_count = 0
+    c.parade.animal_count = 0
+    for i in 0..256u64 { c.parade.walks[i] = false }
+}
