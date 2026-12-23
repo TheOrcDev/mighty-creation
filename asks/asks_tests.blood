@@ -174,3 +174,79 @@ test "people call out to a player who is stuck, but only while they ask" {
     assert a.line == content.NEEDS[content.NEED_FOOD.to_u64()].line
     assert count_asked(wait(mut a, 1.0)) == 1
 }
+
+test "through all five eras: a breath after every answer, silence after eight finds, and an answer always in reach" {
+    let seen: [bool; 9] = [false; 9]
+    let last_era: u8 = 0
+    let silences: u32 = 0
+    for seed in [3u32, 11u32, 42u32, 77u32] {
+        let state = game.SaveData.new_replacing(seed, 1)
+        let a = Asks.new(0)
+        hear(mut a, state)
+        let luck = seed * 7 + 3
+        let since_answer: u32 = 99
+        let without_help: u32 = 0
+        for _ in 0..240u32 {
+            if game.can_turn(state.found, state.era, state.era_started_at) {
+                let turned = game.apply_turning(state)
+                state = move turned.state
+                hear(mut a, state)
+                since_answer = 0
+                without_help = 0
+            }
+            let open = game.open_discoveries(state.found)
+            if open.is_empty() { break }
+            luck = (luck * 73 + 41) % 10007
+            let steps = game.plan(state.found, state.era, state.seed).steps
+            let next = if steps.is_empty() || luck % 7 != 0 { open[(luck % open.len().to_u32()).to_u64()] } else { steps[0] }
+            let .Some(r) = game.first_open_recipe_for(state.found, next) else { break }
+            let made = game.apply_clash(state, r.first, r.second)
+            state = move made.state
+            let was = a.asking()
+            hear(mut a, state)
+            let now = a.asking()
+            without_help = if was.acted && now.need == was.need && now.people == was.people { without_help + 1 } else { 0 }
+            since_answer += 1
+            let told: Vec<stage.Happening> = []
+            // Twelve seconds until the next find: less than a breath.
+            for _ in 0..120u32 { a.step(0.1, SPOT, math.Vec3.ZERO, mut told) }
+            for t in told { if t is .NeedAnswered { .. } { since_answer = 0 } }
+            let asking = a.asking()
+            if since_answer < BREATH_FINDS { assert !asking.acted }
+            if asking.acted {
+                let steps_left = game.plan(state.found, state.era, state.seed).steps.len()
+                assert steps_left >= 1 && steps_left <= 3
+                assert without_help < IGNORED_MOST
+                assert asking.need != stage.NO_NEED
+                seen[asking.need.to_u64()] = true
+                last_era = std.num.max(last_era, state.era)
+            } else if without_help >= IGNORED_MOST {
+                silences += 1
+            }
+        }
+    }
+    assert last_era == content.ERA_STARS
+    assert silences >= 1
+    let many: u32 = 0
+    for s in seen { if s { many += 1 } }
+    assert many >= 7
+}
+
+test "the camera looks on at an answer, but never under a finger and never with little motion" {
+    for flags in [0u32, wire.FLAG_REDUCED_MOTION] {
+        let a = Asks.new(flags)
+        hear(mut a, game.SaveData.new_replacing(7, 1))
+        hear(mut a, island([]))
+        a.look_on()
+        assert !a.looking()
+        hear(mut a, island([content.ITEM_FARM]))
+        let _ = a.touched(finger(wire.IN_DOWN, 200.0, 300.0))
+        a.look_on()
+        assert !a.looking()
+        let _ = a.touched(finger(wire.IN_UP, 200.0, 300.0))
+        a.look_on()
+        assert a.looking() == (flags == 0)
+        let _ = wait(mut a, LOOKS_GLAD + 0.1)
+        assert !a.looking()
+    }
+}
