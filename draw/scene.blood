@@ -274,6 +274,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
             if (is_person(t.form) || walks(t.form)) && s.growth.under_way(t.place.x, t.place.z) { continue }
         }
         s.all.push(t)
+        if !t.in_hand && is_person(t.form) && uses_gear(t) { s.all.push(stage.Thing { form: forms.FORM_GEAR, glow: (t.form - forms.FORM_PERSON).to_u8() % 2, shadow: false, ..t }) }
     }
     s.growth.leavers(mut s.all)
     s.push_scaffolds(view)
@@ -434,6 +435,15 @@ const RING_SHADE_COLOR: [u8; 3] = [30, 26, 56]
 
 fn is_person(form: u16) -> bool { form >= forms.FORM_PERSON && form < forms.FORM_PERSON + forms.PERSON_OUTFITS }
 
+/// People and what they have on them: the shader moves their limbs.
+priv fn has_limbs(form: u16) -> bool { is_person(form) || form == forms.FORM_GEAR }
+
+/// Whether any of FORM_GEAR shows on this person. The shader hides the rest of it.
+fn uses_gear(t: stage.Thing) -> bool {
+    let upper = (t.pose & 15) + (t.pose >> 7) * 16
+    t.wears != stage.WEAR_OWN || (t.pose >> 4) & 7 == stage.SWIM || upper == stage.DIG || (upper >= stage.FISH && upper <= stage.PULL)
+}
+
 /// Animals and machines that go about on the ground.
 fn walks(form: u16) -> bool {
     for w in WALKERS { if w.to_u16() == form { return true } }
@@ -520,7 +530,7 @@ priv fn tint_of(t: stage.Thing) -> [u8; 3] {
 }
 
 priv fn write(mut out: wire.Out, t: stage.Thing) {
-    if is_person(t.form) { return write_person(mut out, t) }
+    if has_limbs(t.form) { return write_person(mut out, t) }
     let tint = tint_of(t)
     out.instance(wire.Instance {
         x: t.place.x, y: t.place.y, z: t.place.z
@@ -535,12 +545,14 @@ priv fn write(mut out: wire.Out, t: stage.Thing) {
 
 /// People carry their looks and what they do where other things have a colour and a glow.
 priv fn write_person(mut out: wire.Out, t: stage.Thing) {
+    // Gear says in `glow` whose it is.
+    let woman = if t.form == forms.FORM_GEAR { t.glow } else { (t.form - forms.FORM_PERSON).to_u8() % 2 }
     out.instance(wire.Instance {
         x: t.place.x, y: t.place.y, z: t.place.z
         qx: t.turn.x, qy: t.turn.y, qz: t.turn.z, qw: t.turn.w
         wide: t.wide, tall: t.tall
         r: t.r, g: t.g, b: t.b, alpha: t.alpha
-        phase: t.step, glow: t.pose, frost: PERSON_MARK + (t.wears & 3) * 2 + (t.form - forms.FORM_PERSON).to_u8() % 2
+        phase: t.step, glow: t.pose, frost: PERSON_MARK + (t.wears & 3) * 2 + woman
     })
 }
 
@@ -608,9 +620,8 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out) {
 const OWN_KINDS: u32 = 36
 /// The same on a larger screen, which may draw 200 times in a frame.
 const OWN_KINDS_LAPTOP: u32 = 52
-/// The most triangles that mesh may have: it is sent again each frame. With 5000 a Turning to Bells with the
-/// finds of batch 3 took 124 calls on a phone, and with 7000 it takes 118.
-const LIGHT_MOST: u32 = 7000
+/// The most triangles that mesh may have: it is sent again each frame.
+const LIGHT_MOST: u32 = 6000
 
 fn Scene.send_light(mut s: Scene, mut out: wire.Out) {
     s.light_triangles = 0
@@ -618,12 +629,13 @@ fn Scene.send_light(mut s: Scene, mut out: wire.Out) {
     let kinds: u32 = 0
     for f in 0..FORMS.to_u64() {
         s.light[f] = false
+        // What people hold counts too: its draw call is won back from the light things.
         if s.counts[slot(LAYER_WORLD, f.to_u16())] > 0 && !is_person(f.to_u16()) { kinds += 1 }
     }
     if kinds <= own { return }
     // What throws a shadow is drawn into the shadow map from its own batch.
     for t in s.all {
-        if layer_of(t) == LAYER_WORLD && !is_person(t.form) { s.light[known(t.form).to_u64()] = true }
+        if layer_of(t) == LAYER_WORLD && !has_limbs(t.form) { s.light[known(t.form).to_u64()] = true }
     }
     for t in s.all {
         if layer_of(t) == LAYER_WORLD && t.shadow { s.light[known(t.form).to_u64()] = false }
@@ -698,7 +710,7 @@ pub fn Scene.batches(s: Scene) -> u32 {
 
 /// How fine a form is drawn in a layer. People are fine only when they are large enough to see it.
 fn Scene.detail_of(s: Scene, layer: u32, form: u16) -> forms.Detail {
-    if is_person(form) && !s.sees_faces { .Far } else { s.detail(layer) }
+    if has_limbs(form) && !s.sees_faces { .Far } else { s.detail(layer) }
 }
 
 fn Scene.draw_layer(mut s: Scene, mut out: wire.Out, layer: u32, program: u32) {
