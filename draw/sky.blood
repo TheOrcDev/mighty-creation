@@ -200,9 +200,12 @@ fn Scene.light_on_water(s: Scene, view: stage.View) -> (math.Vec3, math.Vec3) {
     let way = spot.sub(view.eye)
     let flat = math.Vec3 { x: way.x, y: 0.0, z: way.z }.normalize_or_zero().scale(std.f32.cos(LIGHT_LOW))
     let strong = if by_day { std.f32.clamp(s.air.sun_up * 1.4 - 0.4, 0.0, 1.0) } else { s.air.moon_up * std.f32.clamp(1.0 - s.air.sun_up * 3.3, 0.0, 1.0) }
-    let color = if by_day { s.mood.sun_color.lerp(math.Vec3.ONE, 0.35) } else { MOON_ON_WATER }
+    // The lower the sun, the redder its light.
+    let color = if by_day { s.mood.sun_color.lerp(math.Vec3.ONE, 0.35 * s.high_sun()) } else { MOON_ON_WATER }
     (math.Vec3 { x: flat.x, y: std.f32.sin(LIGHT_LOW), z: flat.z }, color.scale(strong * clear))
 }
+/// 0 when the sun is low, 1 when it stands high.
+fn Scene.high_sun(s: Scene) -> f32 { std.f32.clamp((s.mood.sun.y - DUSK.sun.y) / (DAY.sun.y - DUSK.sun.y), 0.0, 1.0) }
 const LIGHT_LOW: f32 = 0.50
 const MOON_ON_WATER: math.Vec3 = math.Vec3 { x: 0.42, y: 0.55, z: 0.86 }
 
@@ -224,6 +227,13 @@ fn Scene.hang_up(mut s: Scene, view: stage.View, seconds: f32) {
     if s.air.sun_up > 0.0 {
         let far = s.sun_spot(view)
         s.hang(content.ITEM_SUN, far.0, far.1 * SUN_SIZE * s.over_sea(view, far.0), s.air.sun_up, s.air.clock * 0.12, 255, 90)
+        // A low sun is redder.
+        let high = s.high_sun()
+        let last = s.all.len()
+        if last > 0 && s.all[last - 1].form == content.ITEM_SUN.to_u16() {
+            s.all[last - 1].g = (190.0 + 65.0 * high).to_u8()
+            s.all[last - 1].b = (120.0 + 135.0 * high).to_u8()
+        }
     }
     if s.air.moon_up > 0.0 {
         let far = s.moon_spot(view)
@@ -415,24 +425,26 @@ fn Scene.lights(s: Scene, mut out: wire.Out, view: stage.View) -> u32 {
         if !s.growth.stands(g.place.x, g.place.z) { continue }
         let flicker = 0.86 + 0.14 * std.f32.sin(clock * 9.0 + i.to_f32() * 2.4) * std.f32.sin(clock * 5.3 + i.to_f32())
         if g.kind == .Light {
-            still_sprite(mut out, .Glow, g.place, 1.1 * g.size, [255, 214, 130], (45.0 + 150.0 * dark).to_u8())
-            n += 1
+            still_sprite(mut out, .Glow, g.place, (1.1 + 0.5 * dark) * g.size, [255, 206, 118], (45.0 + 165.0 * dark).to_u8())
+            n += 1 + pool(mut out, g.place.sub(math.Vec3 { x: 0.0, y: g.size, z: 0.0 }), 2.1 * g.size, 95.0 * dark)
         } else if g.kind == .Fire || g.kind == .Crater {
-            still_sprite(mut out, .Glow, g.place, (if g.kind == .Fire { 1.5 } else { 2.0 }) * g.size * flicker, [255, 128, 44], ((90.0 + 110.0 * dark) * flicker).to_u8())
+            still_sprite(mut out, .Glow, g.place, (if g.kind == .Fire { 1.5 + dark } else { 2.0 + 2.2 * dark }) * g.size * flicker, [255, 122, 40], ((90.0 + 130.0 * dark) * flicker).to_u8())
             n += 1
+            if g.kind == .Fire { n += pool(mut out, g.place.sub(math.Vec3 { x: 0.0, y: 0.3 * g.size, z: 0.0 }), 2.8 * g.size, 120.0 * dark * flicker) }
         }
     }
-    let evening = rises(dark, 0.25, 0.8)
+    let evening = s.evening()
     if evening > 0.02 {
         for i in 0..s.kept.things.len() {
             let t = s.kept.things[i].thing
-            if !lights_up(t.form) || s.growth.unsettled(i) || (s.seen >> s.stills.home_of[i].to_u32()) & 1 == 0 { continue }
-            // Each lamp is lit in its own moment, and now and then somebody walks past a window.
+            let window = window_height(t.form)
+            if window == 0.0 || s.growth.unsettled(i) || (s.seen >> s.stills.home_of[i].to_u32()) & 1 == 0 { continue }
+            // Each home is lit in its own moment, and now and then somebody walks past a window.
             let own = chance((t.place.x * 4.0).to_i32(), (t.place.z * 4.0).to_i32(), 91)
             let lit = std.f32.clamp(evening * 2.0 - own, 0.0, 1.0) * (0.9 + 0.1 * std.f32.sin(clock * (0.6 + own) + own * 40.0))
-            let place = t.place.add(view.toward.scale(t.wide * 0.9)).add(math.Vec3 { x: 0.0, y: t.tall * 0.75, z: 0.0 })
-            still_sprite(mut out, .Glow, place, 1.5 * t.wide, [255, 186, 84], (150.0 * lit).to_u8())
-            n += 1
+            let front = t.turn.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: t.wide })
+            still_sprite(mut out, .Glow, t.place.add(front.scale(0.8)).add(math.Vec3 { x: 0.0, y: t.tall * window, z: 0.0 }), 1.25 * t.wide, WINDOW, (105.0 * lit).to_u8())
+            n += 1 + pool(mut out, t.place.add(front.scale(1.5)), 1.5 * t.wide, 75.0 * lit)
         }
     }
     if s.air.sun_up > 0.0 {
@@ -455,8 +467,33 @@ fn Scene.lights(s: Scene, mut out: wire.Out, view: stage.View) -> u32 {
     n
 }
 
-/// Homes have light behind their windows after dark.
-fn lights_up(form: u16) -> bool { form >= forms.FORM_LEAN_TO && form <= forms.FORM_CITY_TOWER }
+/// How far the lamps and windows are lit, 0 by day and 1 at night. People light them while the sun
+/// is still going down.
+fn Scene.evening(s: Scene) -> f32 {
+    if s.air.held { return 0.0 }
+    let hour = s.air.sky.hour
+    std.f32.max(rises(hour, 0.69, 0.78), 1.0 - rises(hour, 0.22, 0.30)) * s.air.sky.sun
+}
+
+const WINDOW: [u8; 3] = [255, 172, 72]
+
+/// Light that lies on the ground. Answers how many sprites that took.
+priv fn pool(mut out: wire.Out, place: math.Vec3, size: f32, strength: f32) -> u32 {
+    if strength < 4.0 { return 0 }
+    still_sprite(mut out, .Blob, place.add(math.Vec3 { x: 0.0, y: 0.14, z: 0.0 }), size, [255, 118, 26], std.f32.min(255.0, strength).to_u8())
+    1
+}
+
+/// How high the windows of a home are, in units, or 0 for what has none. They light up after dark.
+fn window_height(form: u16) -> f32 {
+    match form {
+        forms.FORM_LEAN_TO => 0.4
+        forms.FORM_HOMESTEAD | forms.FORM_CLAY_HUT => 0.5
+        forms.FORM_TIMBER_HOUSE | forms.FORM_BRICK_TERRACE => 1.4
+        forms.FORM_STAR_TOWER | forms.FORM_CITY_TOWER => 2.4
+        _ => 0.0
+    }
+}
 
 fn Scene.fireflies(s: Scene, mut out: wire.Out, dark: f32) -> u32 {
     let count = (FIREFLIES.to_f32() * s.air.sky.sparks).to_u32()
@@ -481,7 +518,7 @@ fn Scene.star(s: Scene, mut out: wire.Out, view: stage.View, i: u32, clock: f32,
     if strength_here <= 0.01 { return 0 }
     let blink = 0.65 + 0.35 * std.f32.sin(clock * (0.8 + 1.4 * chance(k, 8, 43)) + k.to_f32())
     let size = 0.0055 + 0.007 * chance(k, 9, 44)
-    still_sprite(mut out, .Flash, far.0, far.1 * size * 1.6, [226, 234, 255], std.f32.clamp(strength_here * blink * rises(y, 0.3, 0.75) * 255.0, 0.0, 255.0).to_u8())
+    still_sprite(mut out, .Flash, far.0, far.1 * size * 1.05, [226, 234, 255], std.f32.clamp(strength_here * blink * rises(y, 0.3, 0.75) * 255.0, 0.0, 255.0).to_u8())
     1
 }
 
