@@ -1,0 +1,86 @@
+/// Where the player looks from. `draw` makes one View each frame; `hand` and `page` read it.
+///
+/// There are two spaces, both in world units (a house is 1.7 wide), right-handed, y up:
+/// - **World**: the island. The lake is near (0, 0, 0) and +z comes toward the camera.
+/// - **Hand**: fixed to the camera. (0, 0, 0) is the middle of the crafting plane, x is right,
+///   y is up on the screen, +z comes toward the player. Held things live here, so turning or
+///   moving the camera never disturbs them. World gravity points along `View.down` here.
+namespace stage
+
+@derive(Copy, Eq)
+pub struct View {
+    /// The window, in CSS pixels.
+    pub width: f32
+    pub height: f32
+    /// World to clip space, for the graphics chip.
+    pub camera: math.Mat4
+    pub eye: math.Vec3
+    /// Hand space to world: the three axes and the middle of the crafting plane.
+    pub right: math.Vec3
+    pub up: math.Vec3
+    pub toward: math.Vec3
+    pub middle: math.Vec3
+    /// How much of the crafting plane is visible, in units.
+    pub plane_width: f32
+    pub plane_height: f32
+}
+
+pub fn View.hand_to_world(v: View, p: math.Vec3) -> math.Vec3 {
+    v.middle.add(v.right.scale(p.x)).add(v.up.scale(p.y)).add(v.toward.scale(p.z))
+}
+
+pub fn View.world_to_hand(v: View, p: math.Vec3) -> math.Vec3 {
+    let d = p.sub(v.middle)
+    math.Vec3 { x: d.dot(v.right), y: d.dot(v.up), z: d.dot(v.toward) }
+}
+
+/// The turn that carries hand space onto the world. The camera never rolls, so it is a turn
+/// about the upright axis and then a tilt.
+pub fn View.hand_turn(v: View) -> math.Quat {
+    let around = std.f32.atan2(v.toward.x, v.toward.z)
+    let tilt = std.f32.asin(std.f32.clamp(v.toward.y, -1.0, 1.0))
+    math.Quat.from_rotation_y(around).mul(math.Quat.from_rotation_x(-tilt))
+}
+
+/// Which way things fall, seen from the hand. Length 1.
+pub fn View.down(v: View) -> math.Vec3 {
+    math.Vec3 { x: -v.right.y, y: -v.up.y, z: -v.toward.y }
+}
+
+/// The spot on the crafting plane under a finger, in hand space. `z` is 0.
+pub fn View.on_plane(v: View, x: f32, y: f32) -> math.Vec3 {
+    math.Vec3 { x: (x / v.width - 0.5) * v.plane_width, y: (0.5 - y / v.height) * v.plane_height, z: 0.0 }
+}
+
+/// CSS pixels to units on the crafting plane.
+pub fn View.units(v: View, pixels: f32) -> f32 { pixels * v.plane_width / v.width }
+
+/// The ray under a finger, in the world: from the eye, length-1 direction.
+pub fn View.ray(v: View, x: f32, y: f32) -> (math.Vec3, math.Vec3) {
+    let through = v.hand_to_world(v.on_plane(x, y))
+    (v.eye, through.sub(v.eye).normalize_or_zero())
+}
+
+/// Where a world point appears, in CSS pixels. `.None` when it is behind the camera.
+pub fn View.on_screen(v: View, p: math.Vec3) -> Option<(f32, f32)> {
+    let c = v.camera.mul_vec4(math.Vec4 { x: p.x, y: p.y, z: p.z, w: 1.0 })
+    if c.w <= 0.0 { return .None }
+    .Some(((c.x / c.w * 0.5 + 0.5) * v.width, (0.5 - c.y / c.w * 0.5) * v.height))
+}
+
+/// A view from `eye` to `target`. `reach` is how far in front of the eye the crafting plane sits;
+/// `lens` is the full vertical angle in radians.
+pub fn View.looking(eye: math.Vec3, target: math.Vec3, lens: f32, reach: f32, width: f32, height: f32) -> View {
+    let toward = eye.sub(target).normalize_or_zero()
+    let right = math.Vec3.Y.cross(toward).normalize_or_zero()
+    let up = toward.cross(right)
+    let plane_height = 2.0 * reach * std.f32.tan(lens * 0.5)
+    let camera = math.Mat4.perspective_rh_no(lens, width / height, 0.5, 400.0)
+        .mul(math.Mat4.look_at_rh(eye, target, math.Vec3.Y))
+    View {
+        width, height, camera, eye, right, up, toward
+        middle: eye.sub(toward.scale(reach))
+        plane_width: plane_height * width / height
+        plane_height
+    }
+}
