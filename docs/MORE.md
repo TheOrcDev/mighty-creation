@@ -616,7 +616,7 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 4 | Seal | Harbour point | -31.3, 19.1 | 1.1 | 0 | |
 | 4 | Snowman | High crag | -24.5, -18.3 | 0.8 | 0 | |
 | 4 | Treasure | Crag | -7.3, -19.9 | 0.9 | 0 | |
-| 5 | Volleyball | Green shore | 18.7, 45.9 | 1.2 | 0 | |
+| 5 | Volleyball | Green shore | 21.3, 46.5 | 1.2 | 0 | |
 | 5 | Marina | Promenade | 6.4, 47.0 | 1.8 | 0 | |
 | 5 | Shipyard | Harbour point | -20.5, 10.5 | 1.8 | 0 | |
 | 5 | Barbecue | Green shore | 15.7, 43.3 | 0.9 | 0 | |
@@ -626,7 +626,7 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 6 | Cable car | High meadow | -18.6, -37.5 | 0.8 | 86 | |
 | 6 | Tent | Quiet lake | -45.8, -3.0 | 1.2 | 47 | |
 | 6 | Popcorn | Promenade | -4.0, 38.0 | 0.7 | 0 | |
-| 6 | Circus | Green shore | 21.3, 38.7 | 1.8 | 0 | |
+| 6 | Circus | Green shore | 26.7, 39.5 | 1.8 | 0 | |
 | 6 | Maze | East fields | 47.0, 6.0 | 1.6 | 21 | |
 | 6 | Rice | Quiet lake | -45.2, -6.2 | 1.8 | 92 | |
 | 6 | Vineyard | East fields | 49.0, 10.2 | 1.7 | 152 | |
