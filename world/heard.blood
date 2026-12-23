@@ -31,15 +31,59 @@ pub fn World.heard(w: World, mut heard: Vec<stage.Heard>) {
     }
     if w.motion.cart_place() is .Some(place) { heard.push(stage.Heard { noise: .Wheels, place }) }
     if w.motion.train_place() is .Some(place) { heard.push(stage.Heard { noise: .Train, place, called: w.motion.train_boost_timer > WHISTLE_BEGINS }) }
-    if w.harbour.unlocks.cargo_ship {
-        let at = w.harbour.ship_pose(w.terrain)
-        heard.push(stage.Heard { noise: .Ship, place: math.Vec3 { x: at.0, y: 0.5, z: at.1 }, called: w.harbour.horn_timer > 1.8 })
-    } else if w.harbour.unlocks.ferry {
-        let at = w.harbour.ferry_pose()
-        heard.push(stage.Heard { noise: .Ship, place: math.Vec3 { x: at.0, y: 0.5, z: at.1 }, called: w.harbour.horn_timer > 1.8 })
-    }
+    w.harbour.heard(w.terrain, mut heard)
     if w.motion.has_bell && w.motion.bell_ring_timer > 0.0 {
         let spot = content.SITE_SPOTS[26]
         heard.push(stage.Heard { noise: .Bell, place: math.Vec3 { x: spot.x_centi.to_f32() / 100.0, y: 1.0, z: spot.z_centi.to_f32() / 100.0 }, called: w.motion.bell_ring_timer > BELL_BEGINS })
     }
+}
+
+/// All vessels are tied up from this part of their round on. See `fishing_boat_pose`.
+const TIED_UP: f32 = 0.28
+const SHIP_LEAVES: f32 = 0.62
+const FERRY_LEAVES: f32 = 0.58
+/// Before there is a quay the ship sails round the island. Here it is in front of it.
+const SHIP_PASSES: f32 = 0.25
+/// How long such a moment lasts, as a part of a round. No frame is as long.
+const A_MOMENT: f32 = 0.02
+/// A crane or a horn was tapped just now while so many seconds are left.
+const CRANE_BEGINS: f32 = 3.0
+const HORN_BEGINS: f32 = 1.8
+
+fn is_moment(u: f32, from: f32) -> bool { u >= from && u < from + A_MOMENT }
+
+/// The harbour: cranes while they turn, the ferry while it moves, and who comes and goes.
+fn HarbourWorld.heard(hw: HarbourWorld, t: Terrain, mut heard: Vec<stage.Heard>) {
+    let u = hw.unlocks
+    let is_tapped = hw.horn_timer > HORN_BEGINS
+    if u.cranes {
+        let called = hw.crane_boost > CRANE_BEGINS
+        // At either end of its swing a crane stands still for a moment.
+        if called || std.f32.abs(std.f32.cos(hw.crane_phase)) > 0.4 { heard.push(stage.Heard { noise: .Crane, place: pier_place(0), called }) }
+        if std.f32.abs(std.f32.cos(hw.crane_phase + 2.1)) > 0.4 { heard.push(stage.Heard { noise: .Crane, place: pier_place(1) }) }
+    }
+    for k in 0..u.fishing_boats.to_u64() {
+        if is_moment(hw.fish_u[k], TIED_UP) { heard.push(moment(.Moors, hw.fishing_boat_pose(t, k))) }
+    }
+    if u.ferry {
+        let at = hw.ferry_pose()
+        let called = is_tapped && hw.horn_ferry
+        if called || hw.ferry_u < TIED_UP || hw.ferry_u > FERRY_LEAVES { heard.push(stage.Heard { called, ..moment(.Ferry, at) }) }
+        if is_moment(hw.ferry_u, TIED_UP) { heard.push(moment(.Moors, at)) }
+        if is_moment(hw.ferry_u, FERRY_LEAVES) { heard.push(moment(.FerryLeaves, at)) }
+    }
+    if u.cargo_ship {
+        let at = hw.ship_pose(t)
+        heard.push(stage.Heard { called: is_tapped && !hw.horn_ferry, ..moment(.Ship, at) })
+        if u.harbour && is_moment(hw.ship_u, TIED_UP) { heard.push(moment(.Moors, at)) }
+        if is_moment(hw.ship_u, if u.harbour { SHIP_LEAVES } else { SHIP_PASSES }) { heard.push(moment(.ShipLeaves, at)) }
+    }
+}
+
+fn pier_place(pier: u64) -> math.Vec3 {
+    math.Vec3 { x: content.PIERS[pier].x_centi.to_f32() / 100.0, y: 2.0, z: content.PIERS[pier].z_centi.to_f32() / 100.0 }
+}
+
+fn moment(noise: stage.Noise, at: (f32, f32, f32)) -> stage.Heard {
+    stage.Heard { noise, place: math.Vec3 { x: at.0, y: 0.5, z: at.1 }, called: true }
 }
