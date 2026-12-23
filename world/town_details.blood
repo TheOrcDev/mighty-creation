@@ -438,7 +438,7 @@ pub fn push_town_details(
 
     // 10. Street-edge furniture snapped to `content.STREETS` outer pavements (never on corners!)
     //     plus blooming pocket gardens on active `content.LOTS` with `LotKind.Garden`.
-    push_street_furniture_and_gardens(t, hgrid, plan, grid, mut still, mut signs, mut prop_count)
+    push_street_furniture_and_gardens(t, hgrid, plan, grid, roads, mut still, mut signs, mut prop_count)
 
     // 11. Greenbelt pastures, hedged paddocks, allotments, fruit orchard, and country footpaths
     //     filling the open saddle between Village Green, Uptown, Bell Quarter, and Brass Terraces.
@@ -453,6 +453,7 @@ priv fn push_street_furniture_and_gardens(
     hgrid: HeightGrid,
     plan: game.Plan,
     grid: ObstacleGrid,
+    roads: RoadNet,
     mut still: Vec<stage.Still>,
     mut signs: Vec<stage.Sign>,
     mut prop_count: u64,
@@ -462,31 +463,39 @@ priv fn push_street_furniture_and_gardens(
     let has_flower = has_bit(plan.scatters, SCATTER_FLOWER)
     let has_sprout = has_bit(plan.scatters, SCATTER_SPROUT)
 
-    // 1. Street-aligned lamps, benches & planters on the outer edge of Street/Avenue pavements.
+    // 1. Street-aligned lamps, benches & planters on the outer 0.1 of open Street/Avenue pavements,
+    //    never within 0.9 of any corner and never on another street's carriageway or junction.
     let lamp_lights: u64 = 0
     for si in 0..content.STREETS.len() {
         let st = content.STREETS[si]
         if st.kind == .Lane { continue }
-        if t.plates[st.plate.to_u64()] <= 0.001 || t.plates[st.also.to_u64()] <= 0.001 { continue }
-        let ca = content.CORNERS[st.from.to_u64()]
-        let cb = content.CORNERS[st.to.to_u64()]
-        let ax = ca.x_centi.to_f32() / 100.0
-        let az = ca.z_centi.to_f32() / 100.0
-        let bx = cb.x_centi.to_f32() / 100.0
-        let bz = cb.z_centi.to_f32() / 100.0
-        let dx = bx - ax
-        let dz = bz - az
+        if si >= roads.open.len() || !roads.open[si] { continue }
+        let .Some(road) = roads.road(si) else { continue }
+        let dx = road.bx - road.ax
+        let dz = road.bz - road.az
         let len = std.f32.sqrt(dx * dx + dz * dz)
         if len < 3.0 { continue }
 
-        // Outer 0.1 of pavement: Street half-width = 0.80 -> offset 0.74; Avenue = 1.00 -> offset 0.94.
-        let offset: f32 = if st.kind == .Avenue { 0.94 } else { 0.74 }
+        // Outer 0.1 of pavement (road.half - 0.06), strictly outside road.wheels.
+        let offset: f32 = std.f32.max(road.wheels + 0.14, road.half - 0.06)
         let nx = -dz / len
         let nz = dx / len
         let side: f32 = if (si % 2) == 0 { 1.0 } else { -1.0 }
-        let mx = (ax + bx) * 0.5 + nx * offset * side
-        let mz = (az + bz) * 0.5 + nz * offset * side
+        let mx = (road.ax + road.bx) * 0.5 + nx * offset * side
+        let mz = (road.az + road.bz) * 0.5 + nz * offset * side
         if !hgrid.walkable_ground(mx, mz) || grid.hits(mx, mz, 0.42) || hits_wish_circle(mx, mz, 0.35) || content.from_rails(mx, mz) < HALF_RAILS + 0.35 { continue }
+        // Guard against intersecting streets, carriageways, and corners within 0.9 units.
+        let blocked = false
+        for r2 in roads.roads {
+            let da2 = (mx - r2.ax) * (mx - r2.ax) + (mz - r2.az) * (mz - r2.az)
+            let db2 = (mx - r2.bx) * (mx - r2.bx) + (mz - r2.bz) * (mz - r2.bz)
+            if da2 < 0.81 || db2 < 0.81 { blocked = true; break }
+            if r2.street.to_u64() != si {
+                let w = r2.half + 0.15
+                if point_seg_dist2(mx, mz, r2.ax, r2.az, r2.bx, r2.bz) <= w * w { blocked = true; break }
+            }
+        }
+        if blocked { continue }
         let my = hgrid.height(mx, mz)
         let street_yaw = std.f32.atan2(dx, dz)
 
