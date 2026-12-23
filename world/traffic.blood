@@ -22,6 +22,10 @@ const TRAM_STOPS_AT: f32 = 2.4
 /// After so many seconds a vehicle asks whoever is in front to move on, or no longer waits for other
 /// vehicles on the crossing.
 const HONKS_AFTER: f32 = 2.0
+/// How long such a right lasts once it moves, in seconds: with less they would only creep.
+const EAGER_FOR: f32 = 2.5
+/// Room to the vehicle ahead, in units.
+const KEEPS_BEHIND: f32 = 0.45
 const PUSHES_AFTER: f32 = 7.0
 /// Somebody who cannot get out of the way for so long, wedged in between houses, is driven round: or
 /// a whole street would stand still for ever.
@@ -106,6 +110,10 @@ pub struct Vehicle {
     pub react: f32
     /// Seconds it has been standing for somebody or something.
     pub held: f32 = 0.0
+    /// Seconds of driving in which it need not wait for other vehicles, or for whoever is in front,
+    /// because it has waited long enough.
+    pub eager: f32 = 0.0
+    pub passes: f32 = 0.0
     /// A tram that has not made its stop on this street yet.
     pub stop_due: bool = false
     /// Tint index (0..5) for varied cheerful vehicle paint without extra meshes/draw calls.
@@ -353,6 +361,8 @@ pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32, wal
             continue
         }
 
+        if v.held > PUSHES_AFTER { v.eager = EAGER_FOR }
+        if v.held > PASSES_AFTER { v.passes = EAGER_FOR * 0.6 }
         // Yield smoothly if another moving vehicle is directly ahead in the same lane (or opposite on a narrow Lane!).
         let blocked = false
         let st_kind = content.STREETS[v.street.to_u64()].kind
@@ -361,12 +371,13 @@ pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32, wal
             let o = tw.vehicles[j]
             if o.parked || o.street != v.street { continue }
             if o.forward == v.forward {
-                let gap = o.t - v.t
-                if gap > 0.0 && gap < 0.28 {
+                // In units, not as a share of the street: on a long one they would wait for nothing.
+                let gap = (o.t - v.t) * street_length(v.street)
+                if gap > 0.0 && gap < length_of(v.kind) + length_of(o.kind) + KEEPS_BEHIND {
                     blocked = true
                     break
                 }
-            } else if st_kind == .Lane && i > j && v.held < PUSHES_AFTER {
+            } else if st_kind == .Lane && i > j && v.eager <= 0.0 {
                 // On a narrow 1.0-wide Lane, one cart politely pauses if another approaches head-on!
                 // Not for ever: the other may be waiting for somebody behind this one.
                 let opp_pos = 1.0 - o.t
@@ -394,16 +405,18 @@ pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32, wal
             crossings.occupy(ahead_corner)
         } else {
             if left < COMES_WITHIN { crossings.approach(ahead_corner) }
-            if left - dist_step < line && !crossings.may_enter(ahead_corner, v.held > PUSHES_AFTER) { blocked = true }
+            if left - dist_step < line && !crossings.may_enter(ahead_corner, v.eager > 0.0) { blocked = true }
         }
         if done < std.f32.min(INSIDE + length_of(v.kind) * 0.5, len * 0.45) { crossings.occupy(last_corner) }
-        if blocked || (person && v.held < PASSES_AFTER) {
+        if blocked || (person && v.passes <= 0.0) {
             v.held += dt
             if person && v.held > HONKS_AFTER { crossings.honk(v.x + std.f32.sin(v.facing) * length_of(v.kind), v.z + std.f32.cos(v.facing) * length_of(v.kind)) }
             tw.vehicles[i] = v.swung(dt)
             continue
         }
-        if !person { v.held = 0.0 }
+        v.held = 0.0
+        v.eager = std.f32.max(0.0, v.eager - dt)
+        v.passes = std.f32.max(0.0, v.passes - dt)
         v.phase += dt * (4.0 + v.speed * 2.2)
         v.t += dist_step / std.f32.max(0.8, len)
 
