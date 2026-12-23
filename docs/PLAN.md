@@ -345,7 +345,8 @@ Shortages belong to people. Wishes belong to the land, and carry the game before
 
 - Up to three spots on the island show something missing, as its own faint shape in pale light, breathing where the real thing will stand one day. What has no place near the middle of the home ground yet waits on one of three spots that are kept free for this. A wish stays until it comes true, and makes room for scenes of the people and for the Keystone. When a shortage is being acted out it takes one of the three places. Each wish is for something you can make right now.
 - **One wish always leads somewhere big:** towards the first people, then towards whatever is scarcest, then towards New World. The others are picked from anything open.
-- **Tap a wish** for one line of text. Tap again and one ingredient hops on the Ring. **That is the most help there is, anywhere in the game:** wishes, the Hint button, the Charm, the people and the plain list give a clue and at most one ingredient, never the second. Finding the partner is the game. No clue names what it is about, or both things that make it, and a test checks every line.
+- **A shortage says what is wrong.** Tap the Charm or the people: "Not enough water. The walk is long. Something that brings it closer would help." Once something was found for it, the words own up to that: "Well and Pottery are not enough now: water for 77. What else brings water?" An answer first says that it helped: "The River brings water for 23 more." Nothing that is still to find is ever named.
+- **Tap a wish** for one line of text. It begins with "Wanted:" and says plainly what is missing, so nobody takes it for a riddle or for a shortage. Tap again and one ingredient hops on the Ring. **That is the most help there is, anywhere in the game:** wishes, the Hint button, the Charm, the people and the plain list give a clue and at most one ingredient, never the second. Finding the partner is the game. No clue names what it is about, or both things that make it, and a test checks every line.
 - **The Hint button** sits beside sound and settings while anything is left to find. The first press gives a clue: what the island needs most, or else what opens up the most. A second press gives one ingredient, but only after the player has tried a pair or thought for 20 seconds; until then it repeats the clue. Then it rests for a minute, or until the next discovery, so that pressing it again and again leads nowhere.
 - **A gentle nudge.** After five duds in a row, or 90 seconds without a discovery, the nearest shortage or wish calls out by itself. Once you hold something, tokens in a family that still has a partner for it glimmer.
 - **Common sense counts.** 86 results have more than one recipe, and everything that gates a large part of the tree has several or is a pair of basic things. Playtests from milestone 2 log every dud pair and every hint used. A pair three testers try should become a recipe; an item most testers needed a hint for gets another one.
@@ -895,7 +896,7 @@ Exit:
 Exit:
 - [ ] Eight of ten new players make a discovery within 30 seconds, unaided.
 - [ ] The game can be finished in plain list mode with a keyboard only.
-- [ ] Current Chrome, Safari, Firefox and Edge all pass, plus iPhone Safari and Android Chrome.
+- [ ] Current Chrome, Safari, Firefox and Edge all pass, plus iPhone Safari and Android Chrome. (`./mc engines` tries Firefox and Safari's engine on Linux; `docs/ENGINES.md` has the five minutes that need a real iPhone.)
 - [ ] The release is built with a Blood version whose upgrade was tested as section 9 says, and the last good build can be put back with one push.
 - [ ] OrcDev approves the release.
 
@@ -931,33 +932,33 @@ After Grain nothing in this build can answer the next shortage, so nobody asks. 
 
 | # | Discovery | Pairs | Exactly what changes on the island | Its wish |
 | --- | --- | --- | --- | --- |
-| 1 | Mud | Water + Earth | Bare rock within 6 units of the centre turns to glossy brown ground. Bubbles pop in it now and then | "The rock is too hard to dig." |
-| 2 | Magma | Earth + Fire; Stone + Fire | Five glowing cracks open along the back ridge and light the rock around them. Embers rise | "Something under the ridge wants out." |
-| 3 | Cloud | Air + Water; Steam + Air | Three fat clouds form over the ridge. After Sun they cast shadows; after Wind they drift | "The sky has nothing in it." |
-| 4 | Steam | Fire + Water; Lake + Fire | Four shore vents puff in turn, about every 5 s | "The shore is holding its breath." |
-| 5 | Wind | Air + Air | Stillness ends: fog streams, clouds move, and all plants sway from now on | "Nothing here ever moves." |
-| 6 | Spark | Fire + Air; Stone + Stone | Twenty small lights wander the island and gather round whatever you hold | "It is very dark over here." |
-| 7 | Sand | Earth + Air; Stone + Wind | A pale beach 2 units wide forms along the front edge, with two dunes | "The edge is all sharp corners." |
-| 8 | Hill | Earth + Earth | Two round hills, about 1.5 units high, push up behind the centre and lift whatever is on them | "Everything here is so flat." |
-| 9 | Lake | Water + Water | The hollow in the centre fills from below, 5 units across, and reflects the sky | "This hollow looks thirsty." |
-| 10 | Sun | Fire + Fire | Twilight ends. A chunky sun rises over 4 s, colours warm, real shadows begin | "It has been almost morning for a long time." |
-| 11 | Ocean | Lake + Water; Lake + Rain | The fog drains away over the horizon and blue water rolls in, with foam at the shore | "What is under all this fog?" |
-| 12 | Stone | Magma + Water; Magma + Wind | Twelve boulders and slabs drop in around the lake, ridge and beach, each with a thud | "There is nothing to sit on." |
-| 13 | Volcano | Hill + Magma | **Crag rises.** The ridge heaves into a cone 5 units high with a lava lake. It smokes, and burps sparks every minute | "The ridge is rumbling." |
-| 14 | Glass | Sand + Fire | Thirty bright pebbles glitter round a glass arch, 1 unit high, on the beach. Every later house has shining windows | "The beach would like to sparkle." |
-| 15 | Rain | Cloud + Water; Cloud + Cloud | A shower crosses at once, then every few minutes. Ground darkens, the lake shows rings, puddles stay for a while | "The clouds look heavy." |
-| 16 | Lightning | Cloud + Spark | A bolt strikes the highest point now, then about every two minutes, with a flash and a late rumble | "That cloud is grumbling." |
-| 17 | Sprout | Rain + Mud; Rain + Earth | A wave of green runs outward from the lake: about 260 grass tufts on all soft ground | "The mud is waiting for something." |
-| 18 | Flower | Sprout + Water; Sprout + Rain; Sprout + Wind | Drifts of about 130 flowers open in the grass, in three colours chosen by this island's seed | "The grass could use some colour." |
-| 19 | Tree | Sprout + Sun; Sprout + Earth | **Grove rises.** Twelve round trees pop up one by one on the left, each with a bounce and a note | "No shade anywhere." |
-| 20 | Life | Lake + Sun; Lightning + Lake; Lightning + Water; Lightning + Ocean; Lightning + Mud | A soft pulse crosses the island. The lake ripples from below, bushes rustle, eyes blink in dark places | "The lake feels lonely." |
-| 21 | Brick | Mud + Fire; Mud + Sun | A slab of mud beside the lake bakes hard and cracks into neat blocks | "Mud is no good for walls." |
-| 22 | Folk | Life + Mud; Life + Earth; Life + Fire | Three peg-people climb out of the mud, shake themselves clean and jump when tapped. **The Keystone rises by the lake.** Soon they hop round an empty bowl beside rows scratched in the ground. Arrives by raft if not made by discovery 15 | "Footprints, but no feet." |
-| 23 | House | Brick + Folk | People carry the bricks over, and a red-roofed house builds itself by the lake, with a smoking chimney. A homestead pops up on every other piece of land. Adds **rooms for 5**, and 4 for each homestead | "They have nowhere to sleep." |
-| 24 | Farm | Folk + Earth; Folk + Sprout | **Meadow rises.** A red barn and four striped plots; people carry baskets home. The plots show bare rows until Sprout is found, then crops. **Feeds 20** | "Berries again. If only something grew where we wanted it." |
-| 25 | Hearth | Fire + Folk | A fire ring with log seats by the lake. People gather, lean on each other and stop trembling. **Warms 16** | "It gets cold when nobody is moving." |
-| 26 | Well | Folk + Lake; House + Water | **Village green rises.** A round stone well with a bucket on a crank; people queue, chat and splash each other. **Water for 21** | "It is a long way to the lake with a bucket on your head." |
-| 27 | Grain | Farm + Sun | The plots turn gold and ripple once Wind is found. **Feeds 22** | "One farm was plenty when there were fewer of us." |
+| 1 | Mud | Water + Earth | Bare rock within 6 units of the centre turns to glossy brown ground. Bubbles pop in it now and then | "Wanted: soft, wet ground. The rock is too hard to dig." |
+| 2 | Magma | Earth + Fire; Stone + Fire | Five glowing cracks open along the back ridge and light the rock around them. Embers rise | "Wanted: rock so hot that it flows. Something under the ridge wants out." |
+| 3 | Cloud | Air + Water; Steam + Air | Three fat clouds form over the ridge. After Sun they cast shadows; after Wind they drift | "Wanted: something white and fluffy up there. The sky is empty." |
+| 4 | Steam | Fire + Water; Lake + Fire | Four shore vents puff in turn, about every 5 s | "Wanted: hot white puffs. The shore is holding its breath." |
+| 5 | Wind | Air + Air | Stillness ends: fog streams, clouds move, and all plants sway from now on | "Wanted: a good breeze. Nothing here ever moves." |
+| 6 | Spark | Fire + Air; Stone + Stone | Twenty small lights wander the island and gather round whatever you hold | "Wanted: a first tiny flash of light. It is very dark over here." |
+| 7 | Sand | Earth + Air; Stone + Wind | A pale beach 2 units wide forms along the front edge, with two dunes | "Wanted: a soft beach. The edge is all sharp corners." |
+| 8 | Hill | Earth + Earth | Two round hills, about 1.5 units high, push up behind the centre and lift whatever is on them | "Wanted: a gentle rise in the ground. Everything here is so flat." |
+| 9 | Lake | Water + Water | The hollow in the centre fills from below, 5 units across, and reflects the sky | "Wanted: a big pool to sit beside. This hollow is dry." |
+| 10 | Sun | Fire + Fire | Twilight ends. A chunky sun rises over 4 s, colours warm, real shadows begin | "Wanted: daylight. It has been almost morning for a long time." |
+| 11 | Ocean | Lake + Water; Lake + Rain | The fog drains away over the horizon and blue water rolls in, with foam at the shore | "Wanted: deep blue all around the island. What is under this fog?" |
+| 12 | Stone | Magma + Water; Magma + Wind | Twelve boulders and slabs drop in around the lake, ridge and beach, each with a thud | "Wanted: something hard to sit on or build with. There is none here." |
+| 13 | Volcano | Hill + Magma | **Crag rises.** The ridge heaves into a cone 5 units high with a lava lake. It smokes, and burps sparks every minute | "Wanted: a peak that smokes and glows. The ridge is rumbling." |
+| 14 | Glass | Sand + Fire | Thirty bright pebbles glitter round a glass arch, 1 unit high, on the beach. Every later house has shining windows | "Wanted: something clear to look through. The beach would like to sparkle." |
+| 15 | Rain | Cloud + Water; Cloud + Cloud | A shower crosses at once, then every few minutes. Ground darkens, the lake shows rings, puddles stay for a while | "Wanted: drops from the sky. Everything down here is thirsty." |
+| 16 | Lightning | Cloud + Spark | A bolt strikes the highest point now, then about every two minutes, with a flash and a late rumble | "Wanted: a bright flash in the sky. Something up there is grumbling." |
+| 17 | Sprout | Rain + Mud; Rain + Earth | A wave of green runs outward from the lake: about 260 grass tufts on all soft ground | "Wanted: the first green shoot. The bare ground is waiting." |
+| 18 | Flower | Sprout + Water; Sprout + Rain; Sprout + Wind | Drifts of about 130 flowers open in the grass, in three colours chosen by this island's seed | "Wanted: petals and colour. The grass is only green." |
+| 19 | Tree | Sprout + Sun; Sprout + Earth | **Grove rises.** Twelve round trees pop up one by one on the left, each with a bounce and a note | "Wanted: shade to sit in. Nothing here grows tall." |
+| 20 | Life | Lake + Sun; Lightning + Lake; Lightning + Water; Lightning + Ocean; Lightning + Mud | A soft pulse crosses the island. The lake ripples from below, bushes rustle, eyes blink in dark places | "Wanted: the first living thing. The island feels lonely." |
+| 21 | Brick | Mud + Fire; Mud + Sun | A slab of mud beside the lake bakes hard and cracks into neat blocks | "Wanted: hard red blocks for walls. Soft ones fall apart." |
+| 22 | Folk | Life + Mud; Life + Earth; Life + Fire | Three peg-people climb out of the mud, shake themselves clean and jump when tapped. **The Keystone rises by the lake.** Soon they hop round an empty bowl beside rows scratched in the ground. Arrives by raft if not made by discovery 15 | "Wanted: somebody to live here. Footprints, but no feet." |
+| 23 | House | Brick + Folk | People carry the bricks over, and a red-roofed house builds itself by the lake, with a smoking chimney. A homestead pops up on every other piece of land. Adds **rooms for 5**, and 4 for each homestead | "Wanted: a home with a roof and a door. They sleep outside." |
+| 24 | Farm | Folk + Earth; Folk + Sprout | **Meadow rises.** A red barn and four striped plots; people carry baskets home. The plots show bare rows until Sprout is found, then crops. **Feeds 20** | "Wanted: fields where food grows. Berries again today!" |
+| 25 | Hearth | Fire + Folk | A fire ring with log seats by the lake. People gather, lean on each other and stop trembling. **Warms 16** | "Wanted: a warm place to gather. It is cold when nobody moves." |
+| 26 | Well | Folk + Lake; House + Water | **Village green rises.** A round stone well with a bucket on a crank; people queue, chat and splash each other. **Water for 21** | "Wanted: a drink right by the door. We are tired of heavy buckets." |
+| 27 | Grain | Farm + Sun | The plots turn gold and ripple once Wind is found. **Feeds 22** | "Wanted: golden ears that fill the fields. One crop is not enough." |
 
 ## 15. The core tree
 
