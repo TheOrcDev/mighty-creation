@@ -390,7 +390,9 @@ Rejected: voxels (they read as another famous game, and small outlines blur toge
 - **Nothing has a skeleton.** People are pegs: a cone body, a ball head, two dots for eyes, a hat. They hop, tilt, lie down, tremble and carry things on their heads. Animals bob. This is a style, and it also removes rigging, animation files and their cost.
 - One 32-colour palette, stored as vertex colours with a slight darkening toward the base. One shared material, no textures.
 - Eyes and other tiny balls use 8 triangles, small balls 20, large ones 80; bevels have one step.
-- Limits: 3 to 12 parts and up to 600 triangles per ordinary model; up to 1,500 for ten hero models (volcano rim, dragon, whale, rocket, city tower and so on).
+- Limits for things on the Ring and in the hand: 3 to 12 parts and up to 600 triangles; up to 1,500 for ten hero models (volcano rim, dragon, whale, rocket, city tower and so on).
+- What stands on the island at real size may be richer: up to 900 triangles and 25 parts for a house, a shop or a tree, up to 1,500 for a landmark. Each also has a simple version of at most 700, usually a third of the full one. On a phone only the part of the island the player looks at is drawn in full.
+- A building looks built: stones at its foot, a wall in two or three shades, darker under the roof, tiles or thatch in rows that reach over the wall, windows with frames and panes, a door as tall as people need, with a step.
 - Same colour, same meaning everywhere: orange is hot, cream is lived in, brass is a machine, violet is strange.
 - **Five home styles**, one per era, plus the first house and the city towers. Each need adds one shared prop to every home, in a full and an empty version, so nine small props make hundreds of looks.
 - Four lighting states: first twilight (violet, lit only by embers), day, dusk, night with lit windows.

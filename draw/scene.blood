@@ -24,14 +24,14 @@ const LAYER_STILL: u32 = 4
 const LAYER_STILL_SHADOW: u32 = 5
 const LAYERS: u32 = 6
 const LANDS: u32 = 32
-const MESH_LAND: u32 = 400
+const MESH_LAND: u32 = 600
 /// The simpler mesh of a form, for the whole-island view, is this much further on.
-const MESH_FAR: u32 = 512
-const MESH_SEA: u32 = 440
-const MESH_RIM: u32 = 441
+const MESH_FAR: u32 = 1024
+const MESH_SEA: u32 = 640
+const MESH_RIM: u32 = 641
 /// A square from -1 to 1, for every sprite.
-const MESH_SPRITE: u32 = 442
-const MESH_POOLS: u32 = 443
+const MESH_SPRITE: u32 = 642
+const MESH_POOLS: u32 = 643
 const BATCH_LAND: u32 = 3000
 const BATCH_SEA: u32 = 3040
 const BATCH_RIM: u32 = 3041
@@ -142,9 +142,8 @@ pub struct Scene {
     /// The hand's shadow map has been drawn, and it is the hand's turn.
     hand_shadow: bool = false
     hand_cast: u32 = 0
-    /// What the last picture cost without shadows, and what the hand's shadow cost, in draw calls.
-    screen_calls: u32 = 0
-    hand_calls: u32 = 0
+    /// What the last picture cost in draw calls, without shadows and without what comes in copies.
+    other_calls: u32 = 0
     hand_first: bool = false
 }
 
@@ -264,7 +263,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     let hand_due = held && (!s.hand_shadow || hand_cast != s.hand_cast)
     let hand_waits = hand_due && s.hand_shadow && !s.shadow_fresh && !s.hand_first
     // On a phone the hand's shadow also waits while the picture alone needs almost every draw call.
-    let crowded = s.flags & wire.FLAG_TOUCH != 0 && s.hand_shadow && s.screen_calls + s.hand_calls > PHONE_CALLS
+    let crowded = s.flags & wire.FLAG_TOUCH != 0 && s.hand_shadow && s.other_calls + s.batches() + s.layer_calls(LAYER_HAND) > PHONE_CALLS
     let island_waits = hand_due && s.hand_shadow && !s.shadow_fresh && s.hand_first
     s.hand_first = hand_waits
     if !s.shadow_fresh && !island_waits { s.shadow_sun = sun }
@@ -280,7 +279,6 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         s.shadow_fresh = true
     }
     if hand_due && !hand_waits && !crowded {
-        let before = s.drawn.calls
         s.hand_shadow = true
         s.hand_cast = hand_cast
         out.pass(wire.PASS_SHADOW_HAND, SHADOW_HAND, wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
@@ -291,7 +289,6 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
             let n = s.counts[slot(LAYER_HAND, form)]
             if n > 0 && form != forms.FORM_RING && form != forms.FORM_FAMILY_STONE { s.one(mut out, PROGRAM_SHADOW_HAND, slot(LAYER_HAND, form).to_u32(), s.shapes[f.to_u64()].triangles * n) }
         }
-        s.hand_calls = s.drawn.calls - before
     }
     let shadows = s.drawn.calls
 
@@ -323,7 +320,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         }
     }
     s.draw_sprites(mut out, 2)
-    s.screen_calls = s.drawn.calls - shadows
+    s.other_calls = s.drawn.calls - shadows - s.batches()
 }
 
 /// Hands on what the growing island did since the last time: things that came up, land that rises.
@@ -573,9 +570,18 @@ fn Scene.in_view(s: Scene, view: stage.View) -> u32 {
     seen
 }
 
-fn Scene.has_layer(s: Scene, layer: u32) -> bool {
-    for i in 0..FORMS { if s.counts[(layer * FORMS + i).to_u64()] > 0 { return true } }
-    false
+fn Scene.has_layer(s: Scene, layer: u32) -> bool { s.layer_calls(layer) > 0 }
+
+/// How many draw calls a layer takes: one for each form in it.
+fn Scene.layer_calls(s: Scene, layer: u32) -> u32 {
+    let calls: u32 = 0
+    for i in 0..FORMS { if s.counts[(layer * FORMS + i).to_u64()] > 0 { calls += 1 } }
+    calls
+}
+
+/// The draw calls of everything on the screen that comes in copies.
+fn Scene.batches(s: Scene) -> u32 {
+    s.layer_calls(LAYER_WORLD) + s.layer_calls(LAYER_WORLD_CLEAR) + s.layer_calls(LAYER_STILL) + s.layer_calls(LAYER_HAND) + s.layer_calls(LAYER_HAND_CLEAR)
 }
 
 fn Scene.draw_layer(mut s: Scene, mut out: wire.Out, layer: u32, program: u32) {
