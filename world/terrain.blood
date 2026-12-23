@@ -525,8 +525,8 @@ pub fn Terrain.build_plate_mesh(t: Terrain, plate_id: u8) -> stage.Land {
     t.build_plate_mesh_with_roads(plate_id, RoadNet.empty())
 }
 
-/// Builds the terrain `stage.Land` mesh for plate `plate_id`, painting cobblestone roadways
-/// from `roads` directly onto the terrain facets with zero extra draw calls.
+/// Builds the terrain `stage.Land` mesh for plate `plate_id`, with the streets
+/// from `roads` laid on it, so they cost no draw call.
 pub fn Terrain.build_plate_mesh_with_roads(t: Terrain, plate_id: u8, roads: RoadNet) -> stage.Land {
     let pi = plate_id.to_u64()
     let px = plate_cx(pi)
@@ -584,43 +584,7 @@ pub fn Terrain.build_plate_mesh_with_roads(t: Terrain, plate_id: u8, roads: Road
                 let tri = [p0, p1, p2]
 
                 let luck = chance(gi, gk, 7 + half + t.seed)
-                let on_paved = !t.bare && roads.active && middle.y >= DRY_LAND_Y + 0.15
-                    && face.y >= 0.72 && roads.on_road(plate_id, middle.x, middle.z, 0.0)
-                let on_kerb = !on_paved && !t.bare && roads.active && middle.y >= DRY_LAND_Y + 0.15
-                    && face.y >= 0.72 && roads.on_road(plate_id, middle.x, middle.z, 0.44)
-                let look = if on_paved {
-                    let is_stars = plate_id == content.PLATE_STAR_GARDENS || plate_id == content.PLATE_CITY_SHELF
-                    let is_brass = plate_id == content.PLATE_BRASS_TERRACES || plate_id == content.PLATE_WORKS_SLOPE || plate_id == content.PLATE_UPTOWN
-                    let is_clay = plate_id == content.PLATE_LOW_COTTAGES
-                    let pc: (u8, u8, u8) = if is_stars {
-                        // Wide dark avenue with subtle centre markings & crosswalk accents near plate hubs.
-                        let dash = ((gi + gk) & 1) == 0 && luck > 0.78
-                        if dash { (236u8, 232u8, 218u8) } else { blend_rgb((108, 116, 132), (126, 132, 146), luck * 0.45) }
-                    } else if is_brass {
-                        blend_rgb((148, 152, 164), (168, 170, 178), luck * 0.45)
-                    } else if is_clay {
-                        blend_rgb((196, 168, 132), (180, 152, 118), luck * 0.45)
-                    } else {
-                        blend_rgb((214, 202, 182), (196, 184, 164), luck * 0.50)
-                    }
-                    let wet_pc = if t.rain > 0.5 { blend_rgb(pc, (59, 51, 80), 0.07) } else { pc }
-                    (wet_pc.0, wet_pc.1, wet_pc.2, 0u8)
-                } else if on_kerb {
-                    // Kerbs and pale pavements bordering town streets (Brass/Stars) or stone verges (Bells/Clay).
-                    let is_urban = plate_id == content.PLATE_BRASS_TERRACES || plate_id == content.PLATE_STAR_GARDENS
-                        || plate_id == content.PLATE_CITY_SHELF || plate_id == content.PLATE_UPTOWN
-                        || plate_id == content.PLATE_BELL_QUARTER
-                    if is_urban {
-                        let kerb = blend_rgb((228, 222, 210), (212, 206, 194), luck * 0.35)
-                        (kerb.0, kerb.1, kerb.2, 0u8)
-                    } else {
-                        let base_t = t.paint(plate_id, middle, face.y, luck)
-                        let edge = blend_rgb((base_t.0, base_t.1, base_t.2), (196, 178, 146), 0.38)
-                        (edge.0, edge.1, edge.2, base_t.3)
-                    }
-                } else {
-                    t.paint(plate_id, middle, face.y, luck)
-                }
+                let look = t.paint(plate_id, middle, face.y, luck)
                 for pt in tri {
                     if pt.y < min_y { min_y = pt.y }
                     if pt.y > max_y { max_y = pt.y }
@@ -636,6 +600,10 @@ pub fn Terrain.build_plate_mesh_with_roads(t: Terrain, plate_id: u8, roads: Road
                 }
             }
         }
+    }
+
+    if !t.bare && roads.active {
+        roads.pave(t, plate_id, LandGrid { corners: grid.clone(), first_i, first_k, count }, mut out)
     }
 
     // Emit small glowing ember cracks on Home's back crest (bare rock or Magma found) in a clean
@@ -1105,6 +1073,18 @@ priv fn blend_rgb(a: (u8, u8, u8), b: (u8, u8, u8), u: f32) -> (u8, u8, u8) {
 }
 
 /// sRGB colour + glow byte for one triangle of ground, from the 32-colour palette.
+/// How much of a beach low ground here is: 1 with the sea near, 0 well inland.
+priv fn Terrain.beach(t: Terrain, x: f32, z: f32) -> f32 {
+    let wettest: f32 = -100.0
+    for k in 0..8u32 {
+        let a = k.to_f32() * std.f32.TAU / 8.0
+        wettest = std.f32.max(wettest, t.shore(x + std.f32.cos(a) * BEACH_WIDE, z + std.f32.sin(a) * BEACH_WIDE))
+    }
+    std.f32.clamp(1.0 + wettest / 0.9, 0.0, 1.0)
+}
+/// The sea is near when it is no farther than this, in units.
+const BEACH_WIDE: f32 = 2.4
+
 /// Progresses smoothly from bare dark volcanic dome -> soft brown mud -> vibrant green grass,
 /// golden beaches, marsh, clay, dunes, volcano, snowy mountain, and paved roads.
 priv fn Terrain.paint(t: Terrain, plate_id: u8, middle: math.Vec3, slope: f32, luck: f32) -> (u8, u8, u8, u8) {
@@ -1151,7 +1131,9 @@ priv fn Terrain.paint(t: Terrain, plate_id: u8, middle: math.Vec3, slope: f32, l
         let c = blend_rgb(sand, rock, 0.35 * luck)
         return (c.0, c.1, c.2, 0)
     }
-    if t.sand > 0.5 && middle.y < 0.86 && lk > 3.1 {
+    // Beaches lie at the sea. A hollow between two quarters is as low as they are, but green.
+    let beach: f32 = if t.sand > 0.5 && middle.y < 1.12 && lk > 3.1 { if t.grass > 0.5 { t.beach(x, z) } else { 1.0 } } else { 0.0 }
+    if beach >= 1.0 && middle.y < 0.86 {
         let c = blend_rgb(sand, cream, 0.25 * luck)
         return (c.0, c.1, c.2, 0)
     }
@@ -1213,9 +1195,9 @@ priv fn Terrain.paint(t: Terrain, plate_id: u8, middle: math.Vec3, slope: f32, l
         let grain_target = if luck < 0.5 { leaf } else { lime }
         let g_raw = blend_rgb(lush, grain_target, std.f32.abs(luck - 0.5) * 0.18)
         // Soft natural sand-to-turf transition along shore verges (eliminates sawtooth tan/green line).
-        let g = if t.sand > 0.5 && middle.y >= 0.86 && middle.y < 1.12 && lk > 3.1 {
+        let g = if beach > 0.0 {
             let u = std.f32.clamp((middle.y - 0.86) / 0.26, 0.0, 1.0)
-            blend_rgb(blend_rgb(sand, cream, 0.15), g_raw, u * u * (3.0 - 2.0 * u))
+            blend_rgb(blend_rgb(sand, cream, 0.15), g_raw, 1.0 - beach * (1.0 - u * u * (3.0 - 2.0 * u)))
         } else {
             g_raw
         }
