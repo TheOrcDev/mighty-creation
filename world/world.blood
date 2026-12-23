@@ -46,6 +46,8 @@ pub struct World {
     pub motion: MotionWorld
     /// Sky, weather, day/night clock, and world laws from `world/laws.blood`.
     pub laws: LawsWorld
+    /// Quiet New World ending sequence and permanent horizon rock (`world/new_world.blood`).
+    pub new_world: NewWorld
     /// Active home placements for sibling modules (need props, windows, roofs).
     pub home_anchors: Vec<HomeAnchor>
     /// Latest section 4 asking state & home need dress mask.
@@ -92,6 +94,7 @@ pub fn World.living(seed: u32, people_cap: u32) -> World {
         life: LifeWorld.new(seed, creature_cap)
         motion: MotionWorld.new(seed)
         laws: LawsWorld.new(seed)
+        new_world: NewWorld.new()
         home_anchors: []
         asking_state: stage.Asking {}
         home_dress_mask: HomeNeedMask {}
@@ -194,6 +197,7 @@ pub fn World.dark_island(seed: u32) -> World {
         life: LifeWorld.new(seed, 0)
         motion: MotionWorld.new(seed)
         laws: LawsWorld.new(seed)
+        new_world: NewWorld.new()
         home_anchors: []
         asking_state: stage.Asking {}
         home_dress_mask: HomeNeedMask {}
@@ -246,6 +250,7 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
         life: LifeWorld.new(seed, 0)
         motion: MotionWorld.new(seed)
         laws: LawsWorld.new(seed)
+        new_world: NewWorld.new()
         home_anchors: []
         asking_state: stage.Asking {}
         home_dress_mask: HomeNeedMask {}
@@ -297,6 +302,9 @@ pub fn World.step(mut w: World, seconds: f32) {
         let sky = w.laws.sky()
         if w.crowd.walkers.len() > 0 {
             w.crowd.step_living(w.height_grid, w.obstacles, sky, has_bit(w.plan.laws, LAW_TIME), dt)
+            if w.new_world.is_watching() {
+                w.crowd.watch_spot(NEW_WORLD_X, NEW_WORLD_Z)
+            }
         }
         w.life.step(w.terrain, w.height_grid, w.obstacles, w.crowd.walkers, sky, dt)
         w.motion.step(sky, dt)
@@ -336,14 +344,29 @@ pub fn World.on_clash(mut w: World, speed: f32) {
     w.laws.on_clash(speed)
 }
 
-/// Active camera ride gaze while riding the hot-air Balloon, or `.None`.
+/// Welcomes a returning player to their saved island: people notice, some trot briefly toward
+/// the camera-facing shore, then everyone turns toward `toward` and hops 2-3 times in a staggered
+/// wave (some waving their hats with a jaunty tilt) before resuming normal life.
+/// Adds zero new forms, zero extra draw calls, and zero per-frame allocations.
+pub fn World.welcome(mut w: World, toward: math.Vec3) {
+    if w.dark { return }
+    w.crowd.welcome(w.terrain, w.obstacles, toward)
+}
+
+/// Active camera flight gaze from the world: New World ending -> Lens folk zoom -> Balloon ride.
 pub fn World.balloon_gaze(w: World) -> Option<stage.Gaze> {
     if w.kind != .Living { return .None }
+    if w.new_world.gaze() is .Some(g) { return .Some(g) }
+    if w.motion.lens_gaze(w.crowd.walkers, w.terrain, w.height_grid) is .Some(g) { return .Some(g) }
     w.motion.balloon_gaze()
 }
 
-/// Ends a ride in the balloon, if there is one.
-pub fn World.leave_balloon(mut w: World) { w.motion.riding_balloon = false }
+/// Releases any active world camera gaze (New World ending, Lens zoom, or Balloon ride).
+pub fn World.leave_balloon(mut w: World) {
+    w.new_world.leave_camera()
+    w.motion.leave_lens()
+    w.motion.riding_balloon = false
+}
 
 /// Updates what the island is asking for right now (shortage pantomime, waiting boats, Keystone crowd,
 /// and per-home need dress props on active homes).
@@ -364,10 +387,11 @@ pub fn World.told(mut w: World, happenings: [stage.Happening], mut out_told: Vec
     w.needs.told(happenings, w.terrain, mut out_told)
 }
 
-/// Advances people pantomime, floating sign sizing, waiting/racing boats, celebrations, and
-/// Turning cheers by `seconds`, emitting `BoatComes` and `BoatLands` into `told`. Zero allocs.
+/// Advances people pantomime, floating sign sizing, waiting/racing boats, celebrations,
+/// Turning cheers, and the New World ending by `seconds`, emitting happenings into `told`. Zero allocs.
 pub fn World.step_asking(mut w: World, seconds: f32, view: stage.View, mut told: Vec<stage.Happening>) {
     w.needs.step(seconds, view, mut told)
+    if w.kind == .Living { w.new_world.step(seconds, mut told) }
 }
 
 /// World-space focus spot of the nearest active shortage group (or the Keystone when ready).
@@ -384,19 +408,44 @@ pub fn World.tapped(w: World, from: math.Vec3, direction: math.Vec3) -> bool {
 pub fn World.scenery(w: World) -> view stage.Scenery { w.scenery_data }
 
 /// Appends moving people, boats, clouds, living creatures, and active shortage/celebration actors
-/// into `things`. Takes zero heap memory.
+/// into `things`. Total drawn peg-people (acting scenes + walkers) never exceeds `min(plan.people,
+/// people_cap)` so what walks on the grass always matches the number on the Charm. Zero allocs.
 pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
+    let before_needs = things.len()
+    w.needs.push_things(w.terrain, mut things)
+
     if !w.dark {
-        if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
-            w.crowd.push_things(w.height_grid, mut things)
-        }
+        let need_pegs: u64 = 0
         if w.kind == .Living {
+            let max_pegs = std.num.min(w.plan.people, w.people_cap).to_u64()
+            // Never let active scene pegs alone exceed the island's real population on the Charm.
+            let write_idx = before_needs
+            for i in before_needs..things.len() {
+                let th = things[i]
+                let is_peg = th.form >= FORM_PERSON_0 && th.form < FORM_PERSON_0 + PERSON_OUTFIT_COUNT.to_u16()
+                if is_peg {
+                    if need_pegs >= max_pegs { continue }
+                    need_pegs += 1
+                }
+                if write_idx != i { things[write_idx] = th }
+                write_idx += 1
+            }
+            while things.len() > write_idx {
+                let _ = things.pop() ?? stage.Thing { form: 0, place: math.Vec3.ZERO }
+            }
+
+            let walkers_left = if max_pegs > need_pegs { max_pegs - need_pegs } else { 0u64 }
+            if walkers_left > 0 && w.crowd.walkers.len() > 0 {
+                w.crowd.push_things_limited(w.height_grid, walkers_left, mut things)
+            }
             let sky = w.laws.sky()
             w.life.push_things(w.terrain, w.height_grid, mut things)
             w.motion.push_things(w.terrain, w.height_grid, sky, mut things)
+            w.new_world.push_things(w.terrain, mut things)
+        } else if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
+            w.crowd.push_things(w.height_grid, mut things)
         }
     }
-    w.needs.push_things(w.terrain, mut things)
 }
 
 /// Flat `stage.Ground` height snapshot for `hand`.
@@ -542,19 +591,10 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
         }
     }
 
-    // 4. Update walkers if Folk or Family is present.
-    // On `apply()` (boot/save/NewIsland), build deterministically from scratch so order never matters.
-    // On `reveal()` (live discovery), sync smoothly without teleporting walkers and send a few nearby
-    // folk to visit the newly discovered spot within seconds.
-    let want_people: u32 = if plan.people > 0 {
-        plan.people
-    } else if has_bit(plan.lives, LIFE_FOLK) || has_bit(plan.lives, LIFE_FAMILY) {
-        let base = if has_bit(plan.lives, LIFE_FAMILY) { 6u32 } else { 3u32 }
-        std.num.max(base, plan.homes.len().to_u32() * 3u32)
-    } else {
-        0u32
-    }
-    let capped_people = std.num.min(want_people, w.people_cap)
+    // 4. Update walkers strictly from `plan.people` so what walks on the grass never contradicts
+    // the population shown on the Charm. On `apply()` build deterministically from scratch; on
+    // `reveal()` sync smoothly without teleporting and send nearby folk to visit the new spot.
+    let capped_people = std.num.min(plan.people, w.people_cap)
     if capped_people > 0 {
         if grown is .Some(g) && w.crowd.walkers.len() > 0 && plan.seed == w.plan.seed {
             w.crowd.sync_living(
@@ -582,22 +622,25 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
         w.crowd = Crowd.empty()
     }
 
-    // 5. Update sky/laws (`LawsWorld`), rich creatures (`LifeWorld`), and vehicles (`MotionWorld`).
+    // 5. Update sky/laws (`LawsWorld`), rich creatures (`LifeWorld`), vehicles (`MotionWorld`), and New World ending.
     match grown {
         .Some(g) => {
             w.laws.reveal(plan, terrain, g.item)
             w.life.reveal(plan, terrain, layout.obstacles, g.item, g.place)
             w.motion.reveal(plan, terrain, g.item)
+            w.new_world.reveal(plan, g.item)
         }
         .None => {
             w.laws.apply(plan, terrain)
             w.life.apply(plan, terrain, layout.obstacles)
             w.motion.apply(plan, terrain)
+            w.new_world.apply(plan)
         }
     }
 
     let LivingLayout { still, signs, obstacles, home_anchors, .. } = move layout
     w.life.push_signs(mut signs)
+    w.new_world.push_signs(mut signs)
     let next_ver = w.scenery_data.version + 1
     w.scenery_data = stage.Scenery {
         version: next_ver
