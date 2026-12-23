@@ -428,9 +428,15 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
                 h.shake_amount = std.f32.max(h.shake_amount, std.f32.lerp(CLASH_SHAKE_AMOUNT, CLASH_SHAKE_HARD, force))
             }
         }
-        let made_delay: f32 = if h.clash.first { CLASH_MADE_FIRST_SECONDS } else { CLASH_MADE_KNOWN_SECONDS }
+        let made_delay: f32 = if h.clash.oddity.is_some() {
+            CLASH_ODD_SECONDS
+        } else if h.clash.first {
+            CLASH_MADE_FIRST_SECONDS
+        } else {
+            CLASH_MADE_KNOWN_SECONDS
+        }
         // Between 250 ms and pop, spiral both ingredients inward with accelerating tension into a bright point.
-        if h.clash.made.is_some() && h.clash.elapsed >= CLASH_SUCK_SECONDS && h.clash.elapsed < made_delay {
+        if (h.clash.made.is_some() || h.clash.oddity.is_some()) && h.clash.elapsed >= CLASH_SUCK_SECONDS && h.clash.elapsed < made_delay {
             let span = std.f32.max(0.05, made_delay - CLASH_SUCK_SECONDS)
             let progress = std.f32.clamp((h.clash.elapsed - CLASH_SUCK_SECONDS) / span, 0.0, 1.0)
             let ease_in = progress * progress
@@ -484,6 +490,41 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
             }
             told.push(stage.Happening.Made { item: made_item, first: h.clash.first, place: world_mid })
             h.clash.active = false
+        }
+        if h.clash.oddity.is_some() && !h.clash.made_emitted && h.clash.elapsed >= made_delay {
+            let .Some(oid) = h.clash.oddity else { return }
+            h.clash.made_emitted = true
+            let world_mid = view.hand_to_world(h.clash.place)
+            let ia = h.clash.index_a
+            let ib = h.clash.index_b
+            let item_a = h.clash.item_a
+            let item_b = h.clash.item_b
+            let sep = h.bodies[ib].place.sub(h.bodies[ia].place)
+            let dir = if sep.length_sq() > 1e-6 { sep.normalize_or_zero() } else { math.Vec3.X }
+            if ia < h.bodies.len() && h.bodies[ia].active {
+                h.bodies[ia].mode = BodyMode.Hovering
+                h.bodies[ia].scale = 1.0
+                h.bodies[ia].velocity = dir.scale(-3.8)
+                h.bodies[ia].squash = 0.70
+                h.bodies[ia].squash_speed = -3.8
+                h.bodies[ia].spin = math.Vec3 { x: 1.4, y: -4.2, z: 1.8 }
+                h.bodies[ia].clash_cooldown = DUD_COOLDOWN_SECONDS
+            }
+            if ib < h.bodies.len() && h.bodies[ib].active {
+                h.bodies[ib].mode = BodyMode.Hovering
+                h.bodies[ib].scale = 1.0
+                h.bodies[ib].velocity = dir.scale(3.8)
+                h.bodies[ib].squash = 0.70
+                h.bodies[ib].squash_speed = -3.8
+                h.bodies[ib].spin = math.Vec3 { x: -1.4, y: 4.2, z: -1.8 }
+                h.bodies[ib].clash_cooldown = DUD_COOLDOWN_SECONDS
+            }
+            if !h.reduced_motion {
+                h.shake_amount = std.f32.max(h.shake_amount, DUD_SHAKE_AMOUNT)
+            }
+            told.push(stage.Happening.Odd { id: oid, a: item_a, b: item_b, first: h.clash.first, place: world_mid })
+            h.clash.active = false
+            h.sync_ring_know()
         }
     }
 
@@ -628,37 +669,15 @@ pub fn Hand.answer(mut h: Hand, made: Option<u8>, first: bool) {
     }
 }
 
-/// Called by `app` right after `stage.Happening.Clash` when a pair makes an Oddity: bounces the
-/// two ingredients apart playfully without emitting `Dud`, and queues `stage.Happening.Odd` so
-/// `sound` plays the Oddity sound and `page` records it.
+/// Called by `app` right after `stage.Happening.Clash` when a pair makes an Oddity: plays the
+/// brief 0.45 s clash freeze & gathering beat without emitting `Dud`, then pops `stage.Happening.Odd`
+/// and bounces the two ingredients apart playfully.
 pub fn Hand.answer_oddity(mut h: Hand, id: u16, first: bool) {
     if !h.clash.active { return }
-    let ia = h.clash.index_a
-    let ib = h.clash.index_b
-    let item_a = h.clash.item_a
-    let item_b = h.clash.item_b
-    let _ = h.known_tried.mark(item_a, item_b)
-    let sep = h.bodies[ib].place.sub(h.bodies[ia].place)
-    let dir = if sep.length_sq() > 1e-6 { sep.normalize_or_zero() } else { math.Vec3.X }
-    h.bodies[ia].mode = BodyMode.Hovering
-    h.bodies[ib].mode = BodyMode.Hovering
-    h.bodies[ia].velocity = dir.scale(-3.8)
-    h.bodies[ib].velocity = dir.scale(3.8)
-    h.bodies[ia].squash = 0.70
-    h.bodies[ib].squash = 0.70
-    h.bodies[ia].squash_speed = -3.8
-    h.bodies[ib].squash_speed = -3.8
-    h.bodies[ia].spin = math.Vec3 { x: 1.4, y: -4.2, z: 1.8 }
-    h.bodies[ib].spin = math.Vec3 { x: -1.4, y: 4.2, z: -1.8 }
-    h.bodies[ia].clash_cooldown = DUD_COOLDOWN_SECONDS
-    h.bodies[ib].clash_cooldown = DUD_COOLDOWN_SECONDS
-    h.freeze_left = 0.0
-    if !h.reduced_motion {
-        h.shake_amount = std.f32.max(h.shake_amount, DUD_SHAKE_AMOUNT)
-    }
-    h.clash.active = false
-    h.queue_happening(stage.Happening.Odd { id, a: item_a, b: item_b, first, place: h.clash_world_place })
-    h.sync_ring_know()
+    h.clash.answered = true
+    h.clash.made = .None
+    h.clash.oddity = .Some(id)
+    h.clash.first = first
 }
 
 /// Sets the world-space spot where the result of the active clash must land upright in an arc.
