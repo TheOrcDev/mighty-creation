@@ -618,18 +618,18 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 4 | Treasure | Crag | -7.3, -17.9 | 0.9 | 0 | |
 | 5 | Volleyball | Green shore | 21.3, 46.5 | 1.2 | 0 | |
 | 5 | Marina | Promenade | 6.4, 47.0 | 1.8 | 0 | |
-| 5 | Shipyard | Harbour point | -20.5, 10.5 | 1.8 | 0 | |
+| 5 | Shipyard | Harbour point | -17.8, 11.9 | 1.8 | 0 | |
 | 5 | Barbecue | Green shore | 15.7, 43.3 | 0.9 | 0 | |
-| 5 | Sushi | Harbour point | -26.7, 22.3 | 0.8 | 0 | |
-| 6 | Skiing | High meadow | -9.3, -33.9 | 2.2 | 67 | |
+| 5 | Sushi | Harbour point | -27.5, 22.5 | 0.8 | 0 | |
+| 6 | Skiing | High meadow | -9.3, -33.9 | 2.2 | 12 | |
 | 6 | Climbing | High meadow | -17.4, -39.1 | 1.0 | 7 | |
 | 6 | Cable car | High meadow | -18.6, -37.5 | 0.8 | 86 | |
 | 6 | Tent | Quiet lake | -52.4, -4.2 | 1.2 | 45 | |
-| 6 | Popcorn | Promenade | -4.0, 38.0 | 0.7 | 0 | |
+| 6 | Popcorn | Promenade | -6.0, 41.9 | 0.7 | 0 | |
 | 6 | Circus | Green shore | 26.7, 39.5 | 1.8 | 0 | |
 | 6 | Maze | East fields | 47.0, 6.0 | 1.6 | 21 | |
 | 6 | Rice | Quiet lake | -47.6, -14.0 | 1.8 | 0 | |
-| 6 | Vineyard | East fields | 49.0, 10.2 | 1.7 | 152 | |
+| 6 | Vineyard | East fields | 49.0, 10.2 | 1.7 | 332 | |
 | 6 | Aquarium | Promenade | -1.6, 38.2 | 1.4 | 144 | |
 
 - Oasis and Canyon are not in the table, because they change the land itself: Oasis at 34.0, -13.4 with radius 1.7, Canyon at 39.5, -10.1, 4 wide and 2.1 deep. Nothing stands there. At 32.5, -2.7 houses hid the Canyon.
