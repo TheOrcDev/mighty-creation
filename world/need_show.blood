@@ -34,23 +34,35 @@ const KEYSTONE_Z: f32 = 4.22
 const GROUP_HIT_RADIUS: f32 = 2.4
 
 /// Form ID for the shared 3D need sign (Charm, floating sign, boat flag) for `need` (0..8).
-/// Uses `stage.FORM_CHARM` until Ground's `forms/asks.blood` (240..248) lands, then swaps here.
+/// Uses Ground's shared `forms.FORM_NEED_SIGN + need` (240..248) so Charm, floating sign, and boat
+/// flags always show the exact same 3D object (PLAN.md section 4).
 pub fn need_sign_form(need: u8) -> u16 {
-    let _ = need
-    stage.FORM_CHARM
+    if need < content.NEED_COUNT.to_u8() {
+        forms.FORM_NEED_SIGN + need.to_u16()
+    } else {
+        stage.FORM_CHARM
+    }
 }
 
-/// Form ID for tiny particle/puff/fly/drop meshes (swaps to `forms/needs_forms.blood` in slice 2).
-pub fn need_puff_form() -> u16 { stage.FORM_CHIP }
+/// Colour tint for the shared 3D need sign when shown as a shortage (cold grey ember for Warmth).
+pub fn need_sign_tint(need: u8) -> (u8, u8, u8) {
+    if need == content.NEED_WARMTH { (152u8, 162u8, 180u8) } else { (255u8, 255u8, 255u8) }
+}
 
-/// Form ID for boat wake foam (swaps to `forms/needs_forms.blood` in slice 2).
-pub fn need_wake_form() -> u16 { stage.FORM_CHIP }
+/// Form ID for tiny particle/puff/fly/drop meshes (`forms/needs_forms.blood`).
+pub fn need_puff_form() -> u16 { forms.FORM_SCENE_PUFF }
 
-/// Form ID for the flat stage disc in Culture pantomime (swaps to `forms/needs_forms.blood` in slice 2).
-pub fn need_stage_form() -> u16 { stage.FORM_FAMILY_STONE }
+/// Form ID for boat wake foam (`forms/needs_forms.blood`).
+pub fn need_wake_form() -> u16 { forms.FORM_SCENE_WAKE }
 
-/// Form ID for the giant crate / toppling blocks (swaps to `forms/needs_forms.blood` in slice 2).
-pub fn need_block_form() -> u16 { content.ITEM_BRICK.to_u16() }
+/// Form ID for the flat stage disc in Culture pantomime (`forms/needs_forms.blood`).
+pub fn need_stage_form() -> u16 { forms.FORM_SCENE_STAGE }
+
+/// Form ID for the oversized crate in Carrying pantomime (`forms/needs_forms.blood`).
+pub fn need_crate_form() -> u16 { forms.FORM_SCENE_CRATE }
+
+/// Form ID for the chunky toppling blocks in Learning pantomime (`forms/needs_forms.blood`).
+pub fn need_block_form() -> u16 { forms.FORM_SCENE_BLOCK }
 
 /// One active shortage pantomime group anchored on dry land.
 @derive(Copy, Eq)
@@ -114,6 +126,8 @@ pub struct NeedShow {
     pub turning_t: f32 = 0.0
     pub turning_era: u8 = 0
     pub turning_boats_sent: bool = false
+    /// True when anchored on the milestone 1 dark rock dome (`dark_height` instead of `Terrain.height`).
+    pub on_dark: bool = false
     pub anchored: bool = false
 }
 
@@ -131,21 +145,23 @@ pub fn NeedShow.new() -> NeedShow {
 }
 
 /// Anchors pantomime group spots, Keystone height, and offshore boat moorings onto `t` and `obs`.
-pub fn NeedShow.anchor(mut s: NeedShow, t: Terrain, obs: ObstacleGrid) {
+pub fn NeedShow.anchor(mut s: NeedShow, t: Terrain, obs: ObstacleGrid, dark: bool) {
+    s.on_dark = dark
     s.fleet.anchor(t)
-    s.keystone_y = std.f32.max(DRY_LAND_Y, t.height(KEYSTONE_X, KEYSTONE_Z))
-    s.place_groups(t, obs)
+    s.keystone_y = std.f32.max(DRY_LAND_Y, need_ground_y(t, dark, KEYSTONE_X, KEYSTONE_Z))
+    s.place_groups(t, obs, dark)
     s.anchored = true
 }
 
 /// Updates what the island is asking for right now. Re-anchors groups if the need or era changed.
-pub fn NeedShow.set_asking(mut s: NeedShow, asking: stage.Asking, t: Terrain, obs: ObstacleGrid) {
-    let need_changed = asking.need != s.asking.need || asking.era != s.asking.era || asking.acted != s.asking.acted
+pub fn NeedShow.set_asking(mut s: NeedShow, asking: stage.Asking, t: Terrain, obs: ObstacleGrid, dark: bool) {
+    let need_changed = asking.need != s.asking.need || asking.era != s.asking.era || asking.acted != s.asking.acted || dark != s.on_dark
     s.asking = asking
     if !s.anchored {
-        s.anchor(t, obs)
+        s.anchor(t, obs, dark)
     } else if need_changed {
-        s.place_groups(t, obs)
+        s.on_dark = dark
+        s.place_groups(t, obs, dark)
     }
     s.fleet.sync(asking)
     if !asking.acted || asking.quiet || asking.need >= content.NEED_COUNT.to_u8() {
@@ -162,7 +178,7 @@ pub fn NeedShow.told(mut s: NeedShow, happenings: [stage.Happening], t: Terrain,
                 s.last_landed_item = item
             }
             .NeedAnswered { need, place } => {
-                s.start_celebration(need, place, t)
+                s.start_celebration(need, place, t, s.on_dark)
                 let rush = std.num.max(3u32, s.asking.waiting)
                 s.fleet.launch(rush, BOAT_RACE_DEFAULT_S, mut out_told)
             }
@@ -303,12 +319,14 @@ pub fn NeedShow.push_things(s: NeedShow, mut things: Vec<stage.Thing>) {
             let bob = std.f32.sin(s.time * 2.2) * 0.16
             let turn = math.Quat.from_rotation_y(s.time * 0.55)
                 .mul(math.Quat.from_rotation_x(-0.18))
+            let st = need_sign_tint(s.asking.need)
             things.push(stage.Thing {
                 form: need_sign_form(s.asking.need)
                 place: math.Vec3 { x: s.sign_place.x, y: s.sign_place.y + bob, z: s.sign_place.z }
                 turn
                 wide: s.sign_scale
                 tall: s.sign_scale
+                r: st.0, g: st.1, b: st.2
                 glow: 28
                 shadow: false
             })
@@ -328,7 +346,11 @@ pub fn NeedShow.push_things(s: NeedShow, mut things: Vec<stage.Thing>) {
 
 // ---- Group placement & floating sign projection ------------------------------------------------
 
-priv fn NeedShow.place_groups(mut s: NeedShow, t: Terrain, obs: ObstacleGrid) {
+priv fn need_ground_y(t: Terrain, dark: bool, x: f32, z: f32) -> f32 {
+    if dark { dark_height(x, z) } else { t.height(x, z) }
+}
+
+priv fn NeedShow.place_groups(mut s: NeedShow, t: Terrain, obs: ObstacleGrid, dark: bool) {
     let want: u64 = if s.asking.era == 0u8 {
         0
     } else if s.asking.era == 1u8 && s.asking.people < 15u32 {
@@ -358,7 +380,7 @@ priv fn NeedShow.place_groups(mut s: NeedShow, t: Terrain, obs: ObstacleGrid) {
         let spot = find_clear_group_spot(t, obs, cand.1, cand.2)
             ?? find_clear_group_spot(t, obs, fallbacks[i].1, fallbacks[i].2)
             ?? (cand.1, cand.2)
-        let y = std.f32.max(DRY_LAND_Y, t.height(spot.0, spot.1))
+        let y = std.f32.max(DRY_LAND_Y, need_ground_y(t, dark, spot.0, spot.1))
         s.groups[count] = NeedGroup {
             active: true
             plate: cand.0
@@ -757,12 +779,11 @@ priv fn push_scene_carrying(g: NeedGroup, t: f32, turning: bool, turning_t: f32,
     })
     // Giant wooden crate (3x the peg's width!).
     things.push(stage.Thing {
-        form: need_block_form()
+        form: need_crate_form()
         place: math.Vec3 { x: crate_x, y: crate_y, z: g.z }
         turn: math.Quat.from_rotation_z(crate_roll)
-        wide: 1.38
-        tall: 1.22
-        r: 224, g: 176, b: 112
+        wide: 1.28
+        tall: 1.15
         shadow: false
     })
     // Four onlookers facing the carrier and hopping in alarm when the crate tips.
@@ -919,7 +940,7 @@ priv fn push_keystone_crowd(keystone_y: f32, time: f32, era: u8, turning: bool, 
 
 // ---- 3-second door-to-door celebration ---------------------------------------------------------
 
-priv fn NeedShow.start_celebration(mut s: NeedShow, need: u8, origin: math.Vec3, t: Terrain) {
+priv fn NeedShow.start_celebration(mut s: NeedShow, need: u8, origin: math.Vec3, t: Terrain, dark: bool) {
     s.celebrating = true
     s.celebrate_t = 0.0
     s.celebrate_need = need
@@ -965,7 +986,7 @@ priv fn NeedShow.start_celebration(mut s: NeedShow, need: u8, origin: math.Vec3,
         for k in 0..3u64 {
             let rx = ring[k].0
             let rz = ring[k].1
-            let ry = std.f32.max(DRY_LAND_Y, t.height(rx, rz))
+            let ry = std.f32.max(DRY_LAND_Y, need_ground_y(t, dark, rx, rz))
             s.stops[k] = CelebrateStop {
                 active: true
                 x: rx, y: ry, z: rz
@@ -984,14 +1005,14 @@ priv fn NeedShow.start_celebration(mut s: NeedShow, need: u8, origin: math.Vec3,
         let slot = content.HOME_SLOTS[picked[k]]
         let hx = slot.x_centi.to_f32() / 100.0
         let hz = slot.z_centi.to_f32() / 100.0
-        let hy = std.f32.max(DRY_LAND_Y, t.height(hx, hz))
+        let hy = std.f32.max(DRY_LAND_Y, need_ground_y(t, dark, hx, hz))
         // Doorstep sits 1.45 units in front of the home toward the lake/plate centre.
         let vx = -hx
         let vz = -hz
         let vlen = std.f32.max(0.01, std.f32.hypot(vx, vz))
         let dx = hx + (vx / vlen) * 1.45
         let dz = hz + (vz / vlen) * 1.45
-        let dy = std.f32.max(DRY_LAND_Y, t.height(dx, dz))
+        let dy = std.f32.max(DRY_LAND_Y, need_ground_y(t, dark, dx, dz))
         let yaw = std.f32.atan2(vx, vz)
         s.stops[k] = CelebrateStop {
             active: true
