@@ -6,23 +6,31 @@ namespace tools
 const FIRST_PORT: u32 = 8461
 const PORTS: u32 = 1500
 const FINISHED: str = "self-test finished"
-/// How long the page gets, in tenths of a second. It needs three seconds here, and up to half a
-/// minute on GitHub's machines, which draw without a graphics chip.
-const PATIENCE_TENTHS: u64 = 900
+/// How long the page gets on each try, in nanoseconds. It needs three seconds here, and ~15-21
+/// seconds on GitHub's machines, which draw without a graphics chip.
+const PATIENCE_NS: u64 = 90_000_000_000
+/// How long to wait for the local static server to print its listening address before launching
+/// the browser, so Chrome never races server bind with `ERR_CONNECTION_REFUSED`.
+const SERVER_READY_NS: u64 = 5_000_000_000
+/// At most one initial try plus two fresh restarts when the self-test page never reported anything.
+pub const MAX_START_TRIES: u64 = 3
+/// Cap captured browser log bytes so noisy stderr never grows unbounded.
+const BROWSER_LOG_CAP: u64 = 16_384
+/// Maximum number of trailing browser log lines printed when the self-test fails.
+const BROWSER_LOG_LINES: u64 = 40
 const BROWSERS: [str; 4] = ["chromium", "google-chrome", "google-chrome-stable", "chromium-browser"]
+
+@derive(Copy)
+enum BrowserKind {
+    Chrome { software: bool }
+    Engine
+}
 
 pub fn self_test() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Problem } {
     let browser = find_browser()?
-    let profile = fresh_profile("chrome")?
     // A machine without a graphics chip (GitHub's) draws in software; everything else is the same.
     let software = std.sys.Env.var("CI").is_some()
-    let args: Vec<str> = ["--headless=new", "--user-data-dir=$profile", "--no-first-run", "--window-size=500,900"]
-    if software {
-        for a in ["--no-sandbox", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] { args.push(a.clone()) }
-    } else {
-        for a in ["--use-angle=vulkan", "--enable-features=Vulkan", "--enable-gpu", "--ignore-gpu-blocklist"] { args.push(a.clone()) }
-    }
-    open_self_test(browser, args)?
+    open_self_test(browser, "chrome", .Chrome { software })?
 }
 
 /// The same page in Firefox and in WebKit, the engine of Safari, on a machine that has them. They
@@ -40,7 +48,7 @@ pub fn other_engines() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.N
             continue
         }
         say("$name")
-        open_self_test(program, [fresh_profile(name)?])?
+        open_self_test(program, name, .Engine)?
         tried += 1
     }
     if tried == 0 { fail Problem { why: "neither Firefox nor WebKit is here; docs/ENGINES.md says how to get them" } }
@@ -55,33 +63,122 @@ fn fresh_profile(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std
     profile
 }
 
-/// Serves dist/, opens the self-test page in it with `browser args.. address`, and reads the verdict.
-fn open_self_test(browser: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Problem } {
+fn browser_args(kind: BrowserKind, profile: str) -> Vec<str> {
+    match kind {
+        .Chrome { software } => {
+            let args: Vec<str> = ["--headless=new", "--user-data-dir=$profile", "--no-first-run", "--window-size=500,900"]
+            if software {
+                for a in ["--no-sandbox", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] { args.push(a.clone()) }
+            } else {
+                for a in ["--use-angle=vulkan", "--enable-features=Vulkan", "--enable-gpu", "--ignore-gpu-blocklist"] { args.push(a.clone()) }
+            }
+            args
+        }
+        .Engine => [profile.clone()]
+    }
+}
+
+/// Retry with a fresh browser launch only when the page never reported anything (`report == ""`),
+/// up to `max_tries` attempts total. A page that reported `FAIL` or stopped halfway fails at once.
+pub fn should_retry_self_test(report: str, attempt: u64, max_tries: u64) -> bool {
+    report == "" && attempt < max_tries
+}
+
+/// Waits until `serve-only` prints its listening address, or exits / times out.
+fn wait_for_server(mut server: std.sys.PipeChild) -> (bool, str) needs { std.sys.Process, std.sys.Clock } {
+    let out = std.bytes.Bytes.new()
+    let deadline = std.sys.Clock.now() + SERVER_READY_NS
+    while std.sys.Clock.now() < deadline {
+        let got = server.read_within(mut out, 100_000_000u64) catch { std.sys.IoError { .. } => 1u64 }
+        let text = out.to_str() ?? ""
+        if text.contains("http://localhost:") { return (true, text) }
+        if got == 0u64 { return (false, text) }
+    }
+    (false, out.to_str() ?? "")
+}
+
+/// Runs one fresh server + fresh browser self-test attempt and returns `(report, browser_output)`.
+fn run_self_test_once(browser: str, profile_name: str, kind: BrowserKind) -> (str, str) needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Problem } {
+    let profile = fresh_profile(profile_name)?
     let port = "${free_port(port_of(std.sys.Env.var("PWD") ?? ""))?}"
     if std.sys.Fs.exists(REPORT)? { std.sys.Fs.remove(REPORT)? }
+
     let me = std.sys.command(std.sys.Process.self_path()?)
     me.args = ["serve-only", port.clone()]
-    me.stderr = .Null
+    me.stdout = .Capture
+    me.stderr = .MergeStdout
     let server = std.sys.spawn_stdin(me)?
     defer std.sys.PipeChild.abort(move server)
-    std.sys.Clock.sleep(std.time.millis(200))
+    let ready = wait_for_server(mut server)
+    if !ready.0 {
+        return ("", "local server failed to start on port $port:\n${ready.1}")
+    }
 
     let c = std.sys.command(browser)
-    c.args = args.clone()
+    c.args = browser_args(kind, profile)
     c.args.push("http://localhost:$port/?selftest")
-    c.stdout = .Null
-    c.stderr = .Null
+    c.stdout = .Capture
+    c.stderr = .MergeStdout
     let page = std.sys.spawn_stdin(c)?
     defer std.sys.PipeChild.abort(move page)
 
+    let log_buf = std.bytes.Bytes.new()
     let report = ""
-    for _ in 0..PATIENCE_TENTHS {
-        std.sys.Clock.sleep(std.time.millis(100))
+    let deadline = std.sys.Clock.now() + PATIENCE_NS
+    while std.sys.Clock.now() < deadline {
+        let chunk = std.bytes.Bytes.new()
+        let got = page.read_within(mut chunk, 100_000_000u64) catch { std.sys.IoError { .. } => 1u64 }
+        if chunk.len() > 0 && log_buf.len() < BROWSER_LOG_CAP {
+            let room = BROWSER_LOG_CAP - log_buf.len()
+            let take = if chunk.len() < room { chunk.len() } else { room }
+            log_buf.push_bytes(chunk.view_of()[0..take])
+        }
         report = std.sys.Fs.read_text(REPORT) ?? ""
         if report.contains(FINISHED) { break }
+        if got == 0u64 { break }
+    }
+    (report, log_buf.to_str() ?? "")
+}
+
+/// Returns the last `limit` non-empty trimmed lines of captured browser output.
+pub fn trailing_log_lines(log: str, limit: u64) -> Vec<str> {
+    let kept: Vec<str> = []
+    for line in log.lines() {
+        let trimmed = line.trim()
+        if !trimmed.is_empty() { kept.push(trimmed.clone()) }
+    }
+    if kept.len() <= limit { return kept }
+    let out: Vec<str> = []
+    for i in kept.len() - limit..kept.len() { out.push(kept[i].clone()) }
+    out
+}
+
+/// Prints the last `BROWSER_LOG_LINES` non-empty lines of captured browser output.
+fn print_browser_log(browser: str, log: str) needs { std.sys.Stdio } {
+    let lines = trailing_log_lines(log, BROWSER_LOG_LINES)
+    if lines.is_empty() {
+        say("  ($browser produced no output)")
+        return
+    }
+    say("  --- $browser output ---")
+    for line in lines { say("  $line") }
+}
+
+/// Serves dist/, opens the self-test page in `browser`, and reads the verdict.
+/// If the page never reported anything, starts `browser` fresh and tries again (at most twice).
+fn open_self_test(browser: str, profile_name: str, kind: BrowserKind) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Problem } {
+    let report = ""
+    let log = ""
+    for attempt in 1..=MAX_START_TRIES {
+        let result = run_self_test_once(browser, profile_name, kind)?
+        report = result.0
+        log = result.1
+        if !should_retry_self_test(report, attempt, MAX_START_TRIES) { break }
+        say("  self-test never started in $browser (try $attempt of $MAX_START_TRIES); starting fresh...")
     }
     for line in report.lines() { say("  $line") }
     if report.contains("FAIL") || !report.contains(FINISHED) {
+        print_browser_log(browser, log)
         fail Problem { why: "the self-test page did not pass in $browser: ${if report.contains("FAIL") { "see FAIL above" } else if report == "" { "it never started" } else { "it stopped after the last line above" }}" }
     }
 }

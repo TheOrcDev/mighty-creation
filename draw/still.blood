@@ -139,7 +139,7 @@ pub fn Scene.scenery(mut s: Scene, scenery: stage.Scenery) {
     assert scenery.lands.len() <= LANDS.to_u64()
     s.stills.apart.clear()
     for i in 0..s.stills.loose.len() {
-        if s.stills.few[known(s.kept.things[i].thing.form).to_u64()] && (s.stills.loose[i] || s.growth.unsettled(i)) { s.stills.apart.push(thing_key(s.kept.things[i].thing)) }
+        if s.stills.few[known(s.kept.things[i].thing.form).to_u64()] && (s.stills.loose[i] || s.growth.unsettled(i)) { stage.add(mut s.stills.apart, thing_key(s.kept.things[i].thing)) }
     }
     let grown = if s.kept.lands.len() > 0 { scenery.grown } else { Option<stage.Grown>.None }
     if grown is .Some(what) {
@@ -154,7 +154,7 @@ pub fn Scene.scenery(mut s: Scene, scenery: stage.Scenery) {
         s.kept = scenery.clone()
         s.growth.begin(s.kept, old, g, s.calm(), s.plain_rise())
         if g.item == content.ITEM_SPROUT {
-            s.growth.news.push(.GreenWave { place: g.place, reach: s.growth.ends * s.growth.speed, seconds: s.growth.ends })
+            stage.add(mut s.growth.news, .GreenWave { place: g.place, reach: s.growth.ends * s.growth.speed, seconds: s.growth.ends })
         }
         // What was not changed is on the chip already. New plates are, as long as they are changed.
         for i in 0..s.kept.lands.len() {
@@ -236,7 +236,7 @@ fn Scene.measure_island(mut s: Scene) {
 fn Scene.find_coast(mut s: Scene) {
     let middle = s.middle
     s.camera.coast.clear()
-    for _ in 0..COAST { s.camera.coast.push(middle) }
+    for _ in 0..COAST { stage.add(mut s.camera.coast, middle) }
     for land in s.kept.lands {
         for c in land.corners {
             if c.y <= 0.0 { continue }
@@ -262,8 +262,8 @@ fn Scene.sort_things(mut s: Scene) {
         let still = s.kept.things[i]
         let home: u8 = 0
         for l in 0..s.kept.lands.len() { if s.kept.lands[l].plate == still.plate { home = l.to_u8() } }
-        s.stills.home_of.push(home)
-        s.stills.order.push(0)
+        stage.add(mut s.stills.home_of, home)
+        stage.add(mut s.stills.order, 0)
         let form = known(still.thing.form).to_u64()
         s.stills.first[form + 1] += 1
         if s.growth.unsettled(i) { s.stills.stirs[form] = true }
@@ -281,7 +281,7 @@ fn Scene.sort_things(mut s: Scene) {
         s.stills.first[f + 1] += s.stills.first[f]
     }
     for still in s.kept.things {
-        s.stills.loose.push(s.stills.newly_few[known(still.thing.form).to_u64()] || (s.stills.apart.len() > 0 && has_key(s.stills.apart, thing_key(still.thing))))
+        stage.add(mut s.stills.loose, s.stills.newly_few[known(still.thing.form).to_u64()] || (s.stills.apart.len() > 0 && has_key(s.stills.apart, thing_key(still.thing))))
     }
     // Things take their places from the last to the first, so equal forms keep their order.
     for back in 1..=s.kept.things.len() {
@@ -685,8 +685,12 @@ fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, detail: forms.Det
             if shade && s.flags & wire.FLAG_TOUCH != 0 && forms.is_tree(t.form) { simplify_tree(mut s.mesh) }
             built = t.form
         }
-        bake_thing(mut out, s.mesh, t)
-        triangles += s.mesh.triangles().to_u32()
+        if shade {
+            triangles += bake_shade(mut out, s.mesh, t)
+        } else {
+            bake_thing(mut out, s.mesh, t)
+            triangles += s.mesh.triangles().to_u32()
+        }
     }
     triangles
 }
@@ -770,7 +774,43 @@ fn around(low: math.Vec3, high: math.Vec3, y: f32) -> [math.Vec3; 4] {
 
 fn four(mut m: forms.Mesh, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) {
     let n = b.sub(a).cross(d.sub(a)).normalize_or_zero()
-    for p in [a, b, c, a, c, d] { m.corners.push(wire.Vertex { x: p.x, y: p.y, z: p.z, nx: n.x, ny: n.y, nz: n.z, r: 255, g: 255, b: 255 }) }
+    for p in [a, b, c, a, c, d] { stage.add(mut m.corners, wire.Vertex { x: p.x, y: p.y, z: p.z, nx: n.x, ny: n.y, nz: n.z, r: 255, g: 255, b: 255 }) }
+}
+
+/// The same for the shadow map, without what looks away from the sun at every hour: the chip would throw
+/// that away, but it counts. The sun goes from one mood's place to the next in a straight line, so what
+/// looks away from all of them looks away from everywhere in between. Answers how many triangles are left.
+fn bake_shade(mut out: wire.Out, m: forms.Mesh, t: stage.Thing) -> u32 {
+    let suns = sun_places()
+    let left: u32 = 0
+    for k in 0..m.corners.len() / 3 {
+        let at = [math.Vec3.ZERO; 3]
+        for i in 0..3u64 {
+            let p = t.turn.mul_vec3(corner_place(m.corners[k * 3 + i]))
+            at[i] = math.Vec3 { x: t.place.x + p.x * t.wide, y: t.place.y + p.y * t.tall, z: t.place.z + p.z * t.wide }
+        }
+        let n = at[1].sub(at[0]).cross(at[2].sub(at[0])).normalize_or_zero()
+        if !sees_sun(n, suns) { continue }
+        for i in 0..3u64 {
+            let sway = std.f32.min(255.0, m.corners[k * 3 + i].sway.to_f32() * t.wide).to_u8()
+            out.vertex(wire.Vertex { x: at[i].x, y: at[i].y, z: at[i].z, nx: n.x, ny: n.y, nz: n.z, r: 255, g: 255, b: 255, sway })
+        }
+        left += 1
+    }
+    left
+}
+
+/// What is seen from the sun this nearly edge on is kept: the wind tips it a little.
+const EDGE_ON: f32 = -0.05
+
+fn sees_sun(n: math.Vec3, suns: [math.Vec3; 6]) -> bool {
+    for sun in suns { if n.dot(sun) > EDGE_ON { return true } }
+    false
+}
+
+/// Where the sun or the moon stands in each light. All others are mixed from these.
+fn sun_places() -> [math.Vec3; 6] {
+    [DAWN.sun.normalize_or_zero(), DAY.sun.normalize_or_zero(), AFTERNOON.sun.normalize_or_zero(), DUSK.sun.normalize_or_zero(), NIGHT.sun.normalize_or_zero(), TWILIGHT.sun.normalize_or_zero()]
 }
 
 /// Does to a form's corners what the vertex shader does to those of an instance.
