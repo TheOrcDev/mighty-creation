@@ -1,0 +1,100 @@
+/// The shadow of a tree on a phone. Three hundred of them stand on a finished island, and their whole
+/// shape in the shadow map was a third of all that throws one.
+namespace draw
+
+/// How much of its measured size a crown has here: a little less, so its leaves stay in the sun.
+const CROWN_SHARE: f32 = 0.94
+/// A crown lower than this share of its width is flat, like that of a pine by the sea.
+const FLAT_CROWN: f32 = 0.55
+/// A crown whose upper half is narrower than this share of its lower half goes up to a point.
+const POINTED_CROWN: f32 = 0.68
+/// A trunk is at most this far from its middle to its bark, in units.
+const TRUNK_MOST: f32 = 0.13
+
+/// Turns a tree into a trunk with three sides and a crown of six: a cone, a flat one or a round one,
+/// as wide and as tall as its leaves. That is 12 to 24 triangles in place of 56 to 96. What looks
+/// down is left out, because the light comes from above.
+fn simplify_tree(mut m: forms.Mesh) {
+    if m.triangles() <= 24 { return }
+    let low = math.Vec3.splat(1.0e6)
+    let high = math.Vec3.splat(-1.0e6)
+    let ground: f32 = 1.0e6
+    for c in m.corners { ground = std.f32.min(ground, c.y) }
+    let foot = math.Vec3.ZERO
+    let feet: f32 = 0.0
+    // Leaves sway and wood does not.
+    for t in 0..m.corners.len() / 3 {
+        let leaf = m.corners[t * 3].sway > 0 || m.corners[t * 3 + 1].sway > 0 || m.corners[t * 3 + 2].sway > 0
+        for k in 0..3u64 {
+            let p = corner_place(m.corners[t * 3 + k])
+            if leaf {
+                low = low.min(p)
+                high = high.max(p)
+            } else if p.y < ground + 0.12 {
+                foot = foot.add(p)
+                feet += 1.0
+            }
+        }
+    }
+    if high.x < low.x || feet == 0.0 { return }
+    foot = foot.scale(1.0 / feet)
+    foot.y = ground
+    let middle = low.add(high).scale(0.5)
+    let half = high.sub(low).scale(0.5 * CROWN_SHARE)
+    // How far its lower and its upper half reach, and how thick the trunk is.
+    let lower: f32 = 0.0
+    let upper: f32 = 0.0
+    let trunk: f32 = 0.0
+    for c in m.corners {
+        let p = corner_place(c)
+        if c.sway > 0 {
+            let away = std.f32.hypot(p.x - middle.x, p.z - middle.z)
+            if p.y > middle.y { upper = std.f32.max(upper, away) } else { lower = std.f32.max(lower, away) }
+        } else if p.y < ground + 0.12 { trunk = std.f32.max(trunk, std.f32.hypot(p.x - foot.x, p.z - foot.z)) }
+    }
+    trunk = std.f32.min(trunk, TRUNK_MOST)
+    m.corners.clear()
+    let tip = math.Vec3 { x: middle.x, y: high.y - (high.y - low.y) * (1.0 - CROWN_SHARE), z: middle.z }
+    if half.y < FLAT_CROWN * std.f32.max(half.x, half.z) {
+        crown_point(mut m, middle, half, 1.0, middle.y, tip)
+        crown_point(mut m, middle, half, 1.0, middle.y, math.Vec3 { x: middle.x, y: low.y, z: middle.z })
+    } else if upper < lower * POINTED_CROWN {
+        crown_point(mut m, middle, half, 1.0, low.y, tip)
+    } else {
+        let bottom = middle.y - half.y * 0.6
+        let top = middle.y + half.y * 0.5
+        for k in 0..6u64 { four(mut m, rim(middle, half, 0.88, bottom, k), rim(middle, half, 0.88, bottom, k + 1), rim(middle, half, 0.88, top, k + 1), rim(middle, half, 0.88, top, k)) }
+        crown_point(mut m, middle, half, 0.88, top, tip)
+    }
+    for k in 0..3u64 {
+        let a = trunk_at(foot, trunk, k)
+        let b = trunk_at(foot, trunk, k + 1)
+        let up = middle.sub(foot)
+        four(mut m, a, b, b.add(up), a.add(up))
+    }
+}
+
+/// One of the six corners of a crown at this height, counted from the right towards the back.
+fn rim(middle: math.Vec3, half: math.Vec3, share: f32, y: f32, k: u64) -> math.Vec3 {
+    let turn = -(k % 6).to_f32() * std.f32.PI / 3.0
+    math.Vec3 { x: middle.x + half.x * share * std.f32.cos(turn), y, z: middle.z + half.z * share * std.f32.sin(turn) }
+}
+
+fn trunk_at(foot: math.Vec3, half: f32, k: u64) -> math.Vec3 {
+    let turn = -(k % 3).to_f32() * std.f32.PI * 2.0 / 3.0
+    math.Vec3 { x: foot.x + half * std.f32.cos(turn), y: foot.y, z: foot.z + half * std.f32.sin(turn) }
+}
+
+/// Six sides from a rim to one point above or below it, all looking outwards.
+fn crown_point(mut m: forms.Mesh, middle: math.Vec3, half: math.Vec3, share: f32, y: f32, to: math.Vec3) {
+    for k in 0..6u64 {
+        let a = rim(middle, half, share, y, k)
+        let b = rim(middle, half, share, y, k + 1)
+        if to.y > y { three(mut m, a, b, to) } else { three(mut m, b, a, to) }
+    }
+}
+
+fn three(mut m: forms.Mesh, a: math.Vec3, b: math.Vec3, c: math.Vec3) {
+    let n = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+    for p in [a, b, c] { m.corners.push(wire.Vertex { x: p.x, y: p.y, z: p.z, nx: n.x, ny: n.y, nz: n.z, r: 255, g: 255, b: 255 }) }
+}
