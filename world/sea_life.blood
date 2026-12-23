@@ -1,0 +1,269 @@
+/// Living sea creatures of Batch 5 ("On the water", items 207, 218, 219 of docs/MORE.md):
+/// - **Dolphin** (`FORM_DOLPHIN_ONE`): five dolphins leaping in a lively row beside boats, with
+///   one performing a full 360° somersault at the peak of its arc.
+/// - **Shark** (`FORM_SHARK_ONE`): a grey dorsal fin circling offshore while cruising low, then
+///   pausing to pop up and beam a wide, friendly toothy smile toward the shore.
+/// - **Diver** (`content.shape(ITEM_DIVER)`): brass-helmeted diver walking slowly over the
+///   coastal coral under a rising stream of foam bubbles, bringing up a pink shell.
+///
+/// Flat `Copy` struct, zero heap allocations per frame, zero new draw calls on a phone.
+namespace world
+
+// ---- Tunable timings & bearings (seconds, world units, degrees) ----------------------------
+const DOLPHIN_COUNT: u64 = 5
+const DOLPHIN_LEAP_S: f32 = 2.9
+const DOLPHIN_LAP_S: f32 = 96.0
+const DOLPHIN_OFF_COAST: f32 = 5.4
+const SHARK_TURN_DEG: f32 = 336.0
+const SHARK_OFF_COAST: f32 = 6.2
+const SHARK_RADIUS: f32 = 3.2
+const SHARK_CYCLE_S: f32 = 18.0
+const SHARK_SMILE_FROM_S: f32 = 13.0
+const DIVER_TURN_DEG: f32 = 32.0
+const DIVER_OFF_COAST: f32 = 2.3
+const DIVER_PATROL_U: f32 = 1.4
+const DIVER_CYCLE_S: f32 = 14.0
+const SEA_LIFE_TAP_REACH: f32 = 3.0
+
+/// State for Batch 5's living sea finds (`Dolphin`, `Shark`, `Diver`). Zero allocs per frame.
+@derive(Copy, Eq)
+pub struct SeaLife {
+    pub time: f32 = 0.0
+    pub has_dolphin: bool = false
+    pub has_shark: bool = false
+    pub has_diver: bool = false
+    pub on_phone: bool = false
+    pub diver_foot: f32 = 0.5
+    pub shark_cx: f32 = -12.0
+    pub shark_cz: f32 = 46.0
+    pub diver_cx: f32 = 14.0
+    pub diver_cz: f32 = 44.0
+    /// Cached live positions updated every `step` for zero-alloc `tap`.
+    pub dolphin_x: f32 = 0.0
+    pub dolphin_z: f32 = 44.0
+    pub shark_x: f32 = -12.0
+    pub shark_z: f32 = 46.0
+    pub diver_x: f32 = 14.0
+    pub diver_z: f32 = 44.0
+    /// Tap excitement timers (>0 triggers immediate somersault / smile / bubble burst).
+    pub dolphin_react: f32 = 0.0
+    pub shark_smile: f32 = 0.0
+    pub diver_react: f32 = 0.0
+}
+
+/// Reconciles active sea life from `plan` and `t`, keeping positions cleanly offshore.
+pub fn SeaLife.apply(mut s: SeaLife, plan: game.Plan, t: Terrain, on_phone: bool, mut feet: ItemFeet) {
+    s.on_phone = on_phone
+    s.has_dolphin = is_found(plan, content.ITEM_DOLPHIN)
+    s.has_shark = is_found(plan, content.ITEM_SHARK)
+    s.has_diver = is_found(plan, content.ITEM_DIVER)
+    if s.has_diver { s.diver_foot = feet.foot(content.ITEM_DIVER) }
+    let sh = off_coast(t, SHARK_TURN_DEG, SHARK_OFF_COAST)
+    s.shark_cx = sh.x
+    s.shark_cz = sh.z
+    let dv = off_coast(t, DIVER_TURN_DEG, DIVER_OFF_COAST)
+    s.diver_cx = dv.x
+    s.diver_cz = dv.z
+    s.shark_x = sh.x + SHARK_RADIUS
+    s.shark_z = sh.z
+    s.diver_x = dv.x
+    s.diver_z = dv.z
+}
+
+/// Appends the coral reef bubble sign for Diver into static `signs`.
+pub fn SeaLife.push_signs(s: SeaLife, mut signs: Vec<stage.Sign>) {
+    if !s.has_diver { return }
+    signs.push(stage.Sign { kind: .Bubbles, place: math.Vec3 { x: s.diver_cx, y: SEA_LEVEL + 0.05, z: s.diver_cz }, size: 1.0 })
+}
+
+/// Advances dolphins, shark, and diver by `dt` seconds. Zero allocs.
+pub fn SeaLife.step(mut s: SeaLife, water: OnTheWater, fleet: FleetWorld, dt: f32) {
+    if !std.f32.is_finite(dt) || dt <= 0.0 { return }
+    let step_s = std.f32.min(dt, 0.05)
+    s.time = std.f32.rem_euclid(s.time + step_s, DOLPHIN_LAP_S * 12.0)
+    if s.dolphin_react > 0.0 { s.dolphin_react = std.f32.max(0.0, s.dolphin_react - step_s) }
+    if s.shark_smile > 0.0 { s.shark_smile = std.f32.max(0.0, s.shark_smile - step_s) }
+    if s.diver_react > 0.0 { s.diver_react = std.f32.max(0.0, s.diver_react - step_s) }
+
+    if s.has_dolphin {
+        let lead = s.dolphin_anchor(water, fleet)
+        s.dolphin_x = lead.0.x
+        s.dolphin_z = lead.0.z
+    }
+    if s.has_shark {
+        let sh = s.shark_pose()
+        s.shark_x = sh.0
+        s.shark_z = sh.1
+    }
+    if s.has_diver {
+        let u = std.f32.sin(s.time * std.f32.TAU / DIVER_CYCLE_S)
+        s.diver_x = s.diver_cx + u * DIVER_PATROL_U
+        s.diver_z = s.diver_cz + std.f32.cos(s.time * std.f32.TAU / DIVER_CYCLE_S) * 0.45
+    }
+}
+
+/// Handles a player tap on the dolphins, shark, or diver.
+pub fn SeaLife.tap(mut s: SeaLife, place: math.Vec3) -> bool {
+    if !std.f32.is_finite(place.x) || !std.f32.is_finite(place.z) { return false }
+    if s.has_dolphin && std.f32.hypot(place.x - s.dolphin_x, place.z - s.dolphin_z) <= SEA_LIFE_TAP_REACH + 1.0 {
+        s.dolphin_react = 3.2
+        return true
+    }
+    if s.has_shark && std.f32.hypot(place.x - s.shark_x, place.z - s.shark_z) <= SEA_LIFE_TAP_REACH {
+        s.shark_smile = 4.6
+        return true
+    }
+    if s.has_diver && std.f32.hypot(place.x - s.diver_x, place.z - s.diver_z) <= SEA_LIFE_TAP_REACH {
+        s.diver_react = 3.0
+        return true
+    }
+    false
+}
+
+/// Finds the boat the dolphin pod escorts (prefers an active coastal boat, else cruises offshore).
+priv fn SeaLife.dolphin_anchor(s: SeaLife, water: OnTheWater, fleet: FleetWorld) -> (math.Vec3, f32) {
+    // Prefer an active moving sailboat, trawler, or ferry in the coastal fleet so dolphins leap right beside it!
+    for i in 0..fleet.count {
+        let v = fleet.vessels[i]
+        if v.active && v.kind == .Sailboat {
+            return (math.Vec3 { x: v.x, y: SEA_LEVEL, z: v.z }, v.facing)
+        }
+    }
+    for i in 0..fleet.count {
+        let v = fleet.vessels[i]
+        if v.active && (v.kind == .Trawler || v.kind == .Rowboat || v.kind == .Steamer) {
+            return (math.Vec3 { x: v.x, y: SEA_LEVEL, z: v.z }, v.facing)
+        }
+    }
+    water.way(s.time / DOLPHIN_LAP_S * std.f32.TAU + 0.4, DOLPHIN_OFF_COAST, true)
+}
+
+/// Returns `(x, z, yaw, smiling_amount 0..1)` for the circling friendly shark.
+priv fn SeaLife.shark_pose(s: SeaLife) -> (f32, f32, f32, f32) {
+    let cyc = std.f32.rem_euclid(s.time, SHARK_CYCLE_S)
+    let smile_t: f32 = if s.shark_smile > 0.0 {
+        std.f32.clamp(std.f32.min(s.shark_smile, 4.6 - s.shark_smile) * 1.4, 0.0, 1.0)
+    } else if cyc >= SHARK_SMILE_FROM_S {
+        let u = (cyc - SHARK_SMILE_FROM_S) / (SHARK_CYCLE_S - SHARK_SMILE_FROM_S)
+        std.f32.sin(u * std.f32.PI)
+    } else {
+        0.0
+    }
+    // Freeze circular progress cleanly during his smile so he pauses to beam at everyone!
+    let lap_idx = std.f32.floor(s.time / SHARK_CYCLE_S)
+    let swim_t = lap_idx * SHARK_SMILE_FROM_S + std.f32.min(cyc, SHARK_SMILE_FROM_S)
+    let a = swim_t * 0.42
+    let x = s.shark_cx + std.f32.cos(a) * SHARK_RADIUS
+    let z = s.shark_cz + std.f32.sin(a) * SHARK_RADIUS
+    let swim_yaw = std.f32.atan2(-std.f32.sin(a), std.f32.cos(a))
+    // While smiling, turn slightly toward the viewer (+z) so his wide teeth grin clearly!
+    let yaw = std.f32.lerp(swim_yaw, 0.15, smile_t * 0.75)
+    (x, z, yaw, smile_t)
+}
+
+/// Appends the leaping dolphin pod, circling/smiling shark, and bubble-streaming diver. Zero allocs.
+pub fn SeaLife.push_things(
+    s: SeaLife,
+    water: OnTheWater,
+    fleet: FleetWorld,
+    in_turning: bool,
+    mut things: Vec<stage.Thing>,
+) {
+    if s.on_phone && in_turning { return }
+
+    // 1. Five dolphins leaping in a row beside boats — and dolphin #2 always does a somersault!
+    if s.has_dolphin {
+        let anchor = s.dolphin_anchor(water, fleet)
+        let fx = std.f32.sin(anchor.1)
+        let fz = std.f32.cos(anchor.1)
+        let rx = fz
+        let rz = -fx
+        let boost: f32 = if s.dolphin_react > 0.0 { 1.38 } else { 1.0 }
+        let pace: f32 = if s.dolphin_react > 0.0 { 1.45 } else { 1.0 }
+        for k in 0..DOLPHIN_COUNT {
+            let fk = k.to_f32()
+            let along = (2.0 - fk) * 1.15
+            let side = 2.65 + (if k % 2 == 0 { 0.0 } else { 0.48 })
+            let ph = std.f32.fract((s.time * pace) / DOLPHIN_LEAP_S - fk * 0.14)
+            // First 62% of each cycle is a clean parabolic arc out of the waves; rest is swimming just below.
+            let airborne = ph < 0.62
+            let u = if airborne { ph / 0.62 } else { (ph - 0.62) / 0.38 }
+            let is_flipper = k == 2u64
+            let arc = if airborne { std.f32.sin(u * std.f32.PI) } else { -std.f32.sin(u * std.f32.PI) * 0.28 }
+            let height = (if is_flipper { 1.32 } else { 0.96 }) * boost
+            let y = SEA_LEVEL + arc * height - 0.04
+            // Nose pitches up on launch, levels at apex, dives nose-first — flipper does a full 360° somersault!
+            let pitch: f32 = if airborne {
+                if is_flipper { u * std.f32.TAU } else { std.f32.cos(u * std.f32.PI) * 0.72 }
+            } else {
+                0.08
+            }
+            let roll = std.f32.sin(s.time * 4.0 + fk) * 0.12
+            let px = anchor.0.x + fx * along + rx * side
+            let pz = anchor.0.z + fz * along + rz * side
+            things.push(stage.Thing {
+                form: forms.FORM_DOLPHIN_ONE
+                place: math.Vec3 { x: px, y, z: pz }
+                turn: creature_turn(anchor.1, pitch, roll, true)
+                wide: 1.08, tall: 1.08
+                shadow: false
+            })
+            // Crisp white water splash puff right at entry & exit!
+            if !s.on_phone && airborne && (u < 0.14 || u > 0.86) {
+                let sp = if u < 0.14 { 1.0 - u / 0.14 } else { (u - 0.86) / 0.14 }
+                let sc = 0.28 * sp
+                things.push(puff(math.Vec3 { x: px, y: SEA_LEVEL + 0.06, z: pz }, sc, sc * 0.7, (232, 248, 255)))
+            }
+        }
+    }
+
+    // 2. Shark: grey dorsal fin circles low offshore, then pops up beaming a wide friendly smile!
+    if s.has_shark {
+        let sh = s.shark_pose()
+        let smile = sh.3
+        let swish = std.f32.sin(s.time * 5.2) * (0.14 * (1.0 - smile) + 0.06 * smile)
+        let y = SEA_LEVEL + std.f32.lerp(-0.32, 0.16, smile) + std.f32.sin(s.time * 2.4) * 0.03
+        let pitch = smile * 0.26
+        let roll = std.f32.sin(s.time * 3.8) * (0.08 + smile * 0.12)
+        things.push(stage.Thing {
+            form: forms.FORM_SHARK_ONE
+            place: math.Vec3 { x: sh.0, y, z: sh.1 }
+            turn: creature_turn(sh.2 + swish, pitch, roll, true)
+            wide: 1.18, tall: 1.18
+            shadow: false
+        })
+        if !s.on_phone && smile > 0.25 {
+            let sc = 0.26 * smile
+            things.push(puff(math.Vec3 { x: sh.0, y: SEA_LEVEL + 0.04, z: sh.1 }, sc, sc * 0.5, (230, 248, 255)))
+        }
+    }
+
+    // 3. Brass-helmeted diver walking over coastal coral in a stream of bubbles, bringing up a shell!
+    if s.has_diver {
+        let ang = s.time * std.f32.TAU / DIVER_CYCLE_S
+        let dx = std.f32.cos(ang) * DIVER_PATROL_U
+        let dz = -std.f32.sin(ang) * 0.45
+        let yaw = std.f32.atan2(dx, dz)
+        let rise = if s.diver_react > 0.0 { 0.36 } else { std.f32.max(0.0, std.f32.sin(ang * 2.0)) * 0.26 }
+        let sc: f32 = 0.96
+        let y = SEA_LEVEL + (s.diver_foot - 0.52) * sc + rise
+        let waddle = std.f32.sin(s.time * 3.4) * 0.08
+        things.push(stage.Thing {
+            form: content.shape(content.ITEM_DIVER)
+            place: math.Vec3 { x: s.diver_x, y, z: s.diver_z }
+            turn: creature_turn(yaw, 0.0, waddle, true)
+            wide: sc, tall: sc
+            shadow: false
+        })
+        // Steady rising stream of foam bubbles from the round brass helmet!
+        let bubbles: u64 = if s.on_phone { 2u64 } else if s.diver_react > 0.0 { 5u64 } else { 3u64 }
+        for b in 0..bubbles {
+            let age = std.f32.fract(s.time * 0.72 + b.to_f32() / bubbles.to_f32())
+            let bx = s.diver_x + std.f32.sin(age * std.f32.TAU + b.to_f32()) * 0.16
+            let bz = s.diver_z + std.f32.cos(age * std.f32.TAU + b.to_f32()) * 0.16
+            let by = SEA_LEVEL + 0.12 + age * 1.15
+            let bsc = 0.12 + age * 0.10
+            things.push(puff(math.Vec3 { x: bx, y: by, z: bz }, bsc, bsc, (236, 250, 255)))
+        }
+    }
+}
