@@ -22,7 +22,7 @@ Contents: [1 In short](#1-in-short) · [2 The new finds](#2-the-new-finds) · [3
 - **Goes with** is the need whose scene and thinking it belongs to. **It adds no supply** (section 6 shows what happens if it did).
 - **Possible / made**: the middle of 500 simulated games by a player who follows about half the shortages. "Possible" is the find after which both ingredients are there, with its era. "Made" is when half of the simulated players had it. Simulated players pick blindly among everything possible; a person tries what looks sensible, so expect real numbers between the two, and earlier for obvious pairs such as Flower + Sun.
 - Effects that mention something not found yet leave that part out, as in section 15.
-- "(new)" is one of the spare plates already reserved in `content/plates.blood`: Promenade is spare 3, Station side spare 4, Power hill spare 5, Airfield spare 2. Spare 1 and 6 stay free.
+- "(new)" is one of the four plates that wait for these finds in `content/plates.blood`: Station side, Power hill, Airfield and Promenade (28 to 31).
 
 ### Streets and shops (6 finds, 9 pairs)
 
