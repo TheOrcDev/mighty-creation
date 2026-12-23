@@ -1121,7 +1121,7 @@ Item wording here describes the usual case. An effect that refers to something n
 | Moon | Sun + Stone; Hill + Sun; Earth + Sun | Sky | law | A pale moon hangs in the sky and gently moves the waterline up and down the beach. |
 | Stars | Moon + Spark; Moon + Fire | Sky | law | The sky deepens for a few seconds and stars come out; they return every dusk and night. One after the other, some of them join into a picture: a boat, a whale, a cat. |
 | Rainbow | Rain + Sun | Sky | law | A solid, toy-like rainbow stands over the Vale after every shower. |
-| Storm | Wind + Lightning; Wind + Rain | Sea | law | A dark anvil cloud patrols the horizon. When it comes near, and in the rain, the open sea turns dark and rough with white crests. |
+| Storm | Wind + Lightning; Wind + Rain | Sea | law | A dark anvil cloud patrols the horizon. When it comes near, and in the rain, the open sea turns dark and rough with white crests, and whoever bathes walks ashore and home until it is over. |
 | Aurora | Stars + Ice | High crag | law | Green and pink ribbons hang over the high ground, faint by day and bright by night. |
 | Observatory | Lens + Stars | High crag | site | A domed observatory opens on the crag and draws lines between the stars: from now on all their pictures stand there at once. |
 | Moonbase | Rocket + Moon | Sky | site | A tiny lit dome appears on the moon and blinks back at the lighthouse. |
