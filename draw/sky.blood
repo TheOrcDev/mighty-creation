@@ -362,6 +362,57 @@ fn Scene.weather(mut s: Scene, seconds: f32) {
     s.air.energy = s.air.sky.energy
     if s.air.sky.fireworks > 0.05 && s.beat(901, 0.8, seconds) { s.firework() }
     s.confetti(seconds)
+    s.exhaust(s.air.sky.launch, seconds)
+}
+
+/// Sprites a second while a rocket's engine burns, and how many there may be in all by then.
+const FLAMES: f32 = 75.0
+const FUMES: f32 = 80.0
+/// Whiter than the smoke of chimneys.
+const FUME: [u8; 3] = [222, 218, 220]
+const EXHAUST_MOST: u64 = 540
+/// So near the ground, in units, the smoke rolls out over it.
+const ROLLS_BELOW: f32 = 5.0
+
+/// Fire under a rocket and the smoke it leaves: a little steam while it is counted down, a cloud that rolls
+/// out over the ground as it lifts off, and a trail into the sky.
+fn Scene.exhaust(mut s: Scene, l: stage.Launch, seconds: f32) {
+    if s.sprites.count() > EXHAUST_MOST { return }
+    let calm: f32 = if s.calm() { 0.3 } else { 1.0 }
+    if l.count > 0 {
+        let wisps = (14.0 * calm * seconds + s.sprites.chance()).to_u32()
+        for _ in 0..wisps { s.rolls_out(l, 0.9, 0.34, STEAM) }
+        return
+    }
+    if l.thrust <= 0.01 { return }
+    let high = std.f32.max(0.0, l.place.y - l.ground)
+    let flames = (FLAMES * calm * l.thrust * seconds + s.sprites.chance()).to_u32()
+    for k in 0..flames {
+        let hot: [[u8; 3]; 3] = [[255, 196, 70], [255, 128, 30], [255, 72, 20]]
+        let color = hot[(s.sprites.chance() * 2.99).to_u64()]
+        let way = math.Vec3 { x: (s.sprites.chance() - 0.5) * 2.2, y: -5.0 - 5.0 * s.sprites.chance(), z: (s.sprites.chance() - 0.5) * 2.2 }
+        let life = std.f32.min(0.36, 0.05 + high * 0.12)
+        s.sprites.add(Sprite { look: .Glow, place: l.place, speed: way, life, size: 1.5 * (0.5 + 0.5 * l.thrust), grown: 0.4, color, strength: 0.34, in_hand: false })
+    }
+    let fumes = (FUMES * calm * l.thrust * seconds + s.sprites.chance()).to_u32()
+    for k in 0..fumes {
+        if high < ROLLS_BELOW && s.sprites.chance() > high / ROLLS_BELOW * 0.6 {
+            s.rolls_out(l, 4.6 * (1.0 - 0.5 * high / ROLLS_BELOW), 0.8, FUME)
+        } else {
+            let place = l.place.sub(math.Vec3 { x: 0.0, y: 1.0 + s.sprites.chance(), z: 0.0 })
+            let way = math.Vec3 { x: (s.sprites.chance() - 0.5) * 0.7 + s.wind * 0.5, y: -0.9, z: (s.sprites.chance() - 0.5) * 0.7 }
+            s.sprites.add(Sprite { look: .Dust, place, speed: way, fall: 0.0, life: 2.4 + s.sprites.chance(), size: 0.5, grown: 1.6, color: FUME, strength: 0.55, in_hand: false })
+        }
+    }
+}
+
+/// One puff that runs out from under the rocket along the ground.
+fn Scene.rolls_out(mut s: Scene, l: stage.Launch, speed: f32, size: f32, color: [u8; 3]) {
+    let a = s.sprites.chance() * std.f32.TAU
+    let out = math.Vec3 { x: std.f32.cos(a), y: 0.0, z: std.f32.sin(a) }
+    let place = math.Vec3 { x: l.place.x, y: l.ground + 0.25, z: l.place.z }.add(out.scale(0.5))
+    let way = out.scale(speed * (0.6 + 0.6 * s.sprites.chance())).add(math.Vec3 { x: 0.0, y: 0.5, z: 0.0 })
+    s.sprites.add(Sprite { look: .Dust, place, speed: way, fall: -0.5, life: 1.7 + 0.8 * s.sprites.chance(), size, grown: size * 2.7, color, strength: 0.7, in_hand: false })
 }
 
 /// Between parties `sky.festival` rests below this.
@@ -515,6 +566,16 @@ fn Scene.lights(s: Scene, mut out: wire.Out, view: stage.View) -> u32 {
         }
     }
     if s.air.sky.sparks > 0.0 { n += s.fireflies(mut out, dark) }
+    let fire = s.air.sky.launch
+    if fire.count > 0 {
+        // One flash for each second that is counted.
+        still_sprite(mut out, .Glow, math.Vec3 { x: fire.place.x, y: fire.ground + 0.5, z: fire.place.z }, 4.0, [255, 92, 48], (70.0 + 130.0 * fire.thrust).to_u8())
+        n += 1
+    } else if fire.thrust > 0.01 {
+        let flicker = 0.85 + 0.15 * std.f32.sin(clock * 41.0)
+        still_sprite(mut out, .Glow, fire.place, 4.2 * fire.thrust * flicker, [255, 120, 36], (105.0 * flicker).to_u8())
+        n += 1 + pool(mut out, math.Vec3 { x: fire.place.x, y: fire.ground, z: fire.place.z }, 5.0, 120.0 * fire.thrust * flicker * std.f32.clamp(1.0 - (fire.place.y - fire.ground) / 9.0, 0.0, 1.0))
+    }
     let stars = s.air.sky.stars * (0.12 + 0.88 * dark)
     if stars > 0.01 { for i in 0..STARS { n += s.star(mut out, view, i, clock, stars) } }
     n
@@ -536,7 +597,7 @@ priv fn Scene.street_lamp(s: Scene, mut out: wire.Out, t: stage.Thing, i: u64, e
 fn Scene.evening(s: Scene) -> f32 {
     if s.air.held { return 0.0 }
     let hour = s.air.sky.hour
-    std.f32.max(rises(hour, 0.69, 0.78), 1.0 - rises(hour, 0.22, 0.30)) * s.air.sky.sun
+    std.f32.max(s.air.sky.lights, std.f32.max(rises(hour, 0.69, 0.78), 1.0 - rises(hour, 0.22, 0.30)) * s.air.sky.sun)
 }
 
 /// How late at night it is, 0 until midnight and 1 before dawn: one window after the other goes dark.
