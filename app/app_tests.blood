@@ -420,6 +420,121 @@ test "in the names test a thing stays in a finger that holds it" {
     assert g.hand.active_body_count() == 1
 }
 
+/// Captures the latest HTML written to `slot` across `frames` quiet frames.
+fn region_html(mut g: Game, slot: u32, frames: u64) -> str fails { std.Malformed } {
+    let html = ""
+    for _ in 0..frames {
+        g.frame([], g.now_ms + 16.6667)
+        for r in wire.records(g.out.words) {
+            if r.op == wire.OUT_REGION && g.out.words[r.at] == slot { html = wire.text_of(g.out.words, r, 1)? }
+        }
+    }
+    html
+}
+
+test "reset button shows only with items out, returns one or several, survives clash and double press" {
+    let g = started("")
+    let corner = ""
+    for r in wire.records(g.out.words) {
+        if r.op == wire.OUT_REGION && g.out.words[r.at] == wire.REGION_SETTINGS { corner = wire.text_of(g.out.words, r, 1)? }
+    }
+    let reset_tag = "id=\"b${page.BUTTON_RESET}\""
+    // 0 items out: hidden, clicking it does nothing and writes no save.
+    assert !corner.contains(reset_tag)
+    let gen0 = g.island.generation
+    let scenery0 = g.land.scenery().things.len()
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_RESET }]), g.now_ms + 16.6667)
+    assert wire.count_op(g.out.words, wire.OUT_SAVE) == 0
+    assert g.island.generation == gen0
+
+    // 1 item out: Reset button appears, clicking it returns the item without touching island or save.
+    g.hand.take(WATER)
+    let shown = region_html(mut g, wire.REGION_SETTINGS, 3)?
+    assert shown.contains(reset_tag)
+    assert shown.contains("Reset")
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_RESET }]), g.now_ms + 16.6667)
+    let hidden = ""
+    for r in wire.records(g.out.words) {
+        if r.op == wire.OUT_REGION && g.out.words[r.at] == wire.REGION_SETTINGS { hidden = wire.text_of(g.out.words, r, 1)? }
+    }
+    assert g.hand.active_body_count() == 0
+    assert !hidden.contains(reset_tag)
+    assert g.island.generation == gen0
+    assert g.land.scenery().things.len() == scenery0
+    assert wire.count_op(g.out.words, wire.OUT_SAVE) == 0
+
+    // Several items out (spaced beyond magnet range) + quick double press: all return cleanly.
+    g.hand.rest(WATER, math.Vec3 { x: -1.3, y: 1.0, z: 0.0 })
+    g.hand.rest(EARTH, math.Vec3 { x: 0.0, y: 0.1, z: 0.0 })
+    g.hand.rest(AIR, math.Vec3 { x: 1.3, y: 1.0, z: 0.0 })
+    assert region_html(mut g, wire.REGION_SETTINGS, 2)?.contains(reset_tag)
+    g.frame(
+        wire.encode_events([
+            wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_RESET }
+            wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_RESET }
+        ]),
+        g.now_ms + 16.6667,
+    )
+    assert g.hand.active_body_count() == 0
+    assert g.island.generation == gen0
+    assert g.land.scenery().things.len() == scenery0
+
+    // Escape closes settings first before putting items back.
+    g.hand.take(WATER)
+    let _ = play(mut g, 2)?
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_GEAR }]), g.now_ms + 16.6667)
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_KEY, id: wire.KEY_ESCAPE }]), g.now_ms + 16.6667)
+    assert g.hand.active_body_count() == 1
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_KEY, id: wire.KEY_ESCAPE }]), g.now_ms + 16.6667)
+    assert g.hand.active_body_count() == 0
+
+    // Pressing Reset during a clash does not break the clash or lose the discovery.
+    let mud = game.resolve(WATER, EARTH) ?? 255
+    g.hand.take(WATER)
+    let _ = play(mut g, 20)?
+    g.hand.take(EARTH)
+    let saw_clash = false
+    let saw_made = false
+    let saw_landed = false
+    for _ in 0..360 {
+        let _ = play(mut g, 1)?
+        for h in g.told {
+            if h is .Clash { .. } { saw_clash = true }
+            if h is .Made { item, first, .. } { if item == mud && first { saw_made = true } }
+            if h is .Landed { item, .. } { if item == mud { saw_landed = true } }
+        }
+        if saw_clash && !saw_made {
+            g.frame(
+                wire.encode_events([
+                    wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_RESET }
+                    wire.Event { kind: wire.IN_KEY, id: wire.KEY_ESCAPE }
+                ]),
+                g.now_ms + 16.6667,
+            )
+        }
+    }
+    assert saw_clash && saw_made && saw_landed
+    assert g.island.found.has(mud)
+    assert g.land.scenery().things.len() > scenery0
+
+    // Plain list mode: taking an item enables Put back, hides floating Reset, and Put back clears it.
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_GEAR }]), g.now_ms + 16.6667)
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_LIST }]), g.now_ms + 16.6667)
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_CLICK, id: WATER.to_u32() }]), g.now_ms + 16.6667)
+    let list_html = ""
+    for r in wire.records(g.out.words) {
+        if r.op == wire.OUT_REGION && g.out.words[r.at] == wire.REGION_LIST { list_html = wire.text_of(g.out.words, r, 1)? }
+    }
+    assert list_html.contains("In hand: <b>Water</b>")
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_PUT_BACK }]), g.now_ms + 16.6667)
+    let cleared = ""
+    for r in wire.records(g.out.words) {
+        if r.op == wire.OUT_REGION && g.out.words[r.at] == wire.REGION_LIST { cleared = wire.text_of(g.out.words, r, 1)? }
+    }
+    assert cleared.contains("Your hands are empty.")
+    assert g.hand.active_body_count() == 0
+}
+
 /// A game with this much found, as if opened from a save.
 fn returning(found: game.Found) -> Game {
     let island = game.SaveData.new(5)
@@ -501,4 +616,80 @@ test "All with 140 items and four things in the air stay inside the limits, over
     let laptop = heaviest_with_all(240, 0, 1440.0, 900.0)
     assert laptop.0 <= 200
     assert laptop.1 <= 900_000
+}
+
+/// A game that has these finds and people in their first era.
+fn with_people(items: [u8]) -> Game {
+    let state = game.SaveData.new_replacing(7, 1)
+    state.found.insert(content.ITEM_FOLK)
+    for item in items { state.found.insert(item) }
+    state.era = content.ERA_EMBERS
+    state.era_started_at = state.found.discovery_count()
+    started("${game.encode_save_text(state)}\n\n")
+}
+
+test "a tap on the Charm says how it is, and takes nothing from the Ring" {
+    let g = with_people([])
+    let _ = play(mut g, 60)?
+    let at = hand.RingLayout.shoulder(g.view)
+    let told: Vec<stage.Happening> = []
+    tap(mut g, at.0, at.1, mut told)
+    for t in told { assert !(t is .Taken { .. }) }
+    let _ = play(mut g, 5)?
+    assert g.page.line.starts_with("3 people. Food for\u{a0}3.")
+}
+
+test "playing with people and the Charm takes no memory, even while they ask" {
+    let g = with_people([])
+    let _ = play(mut g, 900)?
+    assert g.asks.asking().acted
+    let before = std.perf.heap_allocs()
+    for _ in 0..600 { g.frame([], g.now_ms + 16.6667) }
+    assert std.perf.heap_allocs() == before
+}
+
+test "an old save that has the Folk but no era gets its people" {
+    let state = game.SaveData.new_replacing(7, 1)
+    state.found.insert(content.ITEM_FOLK)
+    let g = started("${game.encode_save_text(state)}\n\n")
+    assert g.asks.asking().people == 3
+    assert g.island.era == content.ERA_EMBERS
+}
+
+test "people who come on a raft of their own stand on the Ring and the island" {
+    let state = game.SaveData.new_replacing(7, 1)
+    let g = started("${game.encode_save_text(state)}\n\n")
+    for _ in 0..60 {
+        if g.island.found.has(content.ITEM_FOLK) { break }
+        // The next find that does not make the Folk.
+        let done = false
+        for r in content.RECIPES {
+            if done || r.result == content.ITEM_FOLK || g.island.found.has(r.result) || !g.island.found.has(r.first) || !g.island.found.has(r.second) { continue }
+            g.clashed(r.first, r.second)
+            done = true
+        }
+        assert done
+    }
+    assert g.island.found.has(content.ITEM_FOLK)
+    assert g.raft
+    let _ = play(mut g, 300)?
+    assert !g.raft
+    assert g.asks.asking().people == 3
+    assert g.recent[0] == content.ITEM_FOLK
+}
+
+test "while the stone breaks the Charm keeps the old era, and it cannot be smashed twice" {
+    let state = game.SaveData.new_replacing(7, 1)
+    state.found = game.Found.all_core()
+    state.era = content.ERA_EMBERS
+    let g = started("${game.encode_save_text(state)}\n\n")
+    assert g.asks.asking().ready
+    g.carry_out(.SmashKeystone)
+    g.island_holds()
+    let _ = play(mut g, 60)?
+    assert g.island.era == content.ERA_CLAY
+    assert g.asks.asking().era == content.ERA_EMBERS
+    assert !g.asks.asking().ready
+    let _ = play(mut g, 600)?
+    assert g.asks.asking().era == content.ERA_CLAY
 }
