@@ -1,0 +1,127 @@
+/// The rocket on Far point leaves when somebody taps it: three seconds are counted, it goes up on its fire,
+/// turns round far above the island, and comes back to its pad on its own fire. New World's rocket burns
+/// the same way. While one is away its pad is empty.
+namespace world
+
+/// Seconds it climbs, hangs at the top and comes down. Together ROCKET_FLIGHT_S.
+const CLIMBS_S: f32 = 3.1
+const HANGS_S: f32 = 0.7
+const LANDS_S: f32 = 3.7
+/// How far up it goes, in units: out of the picture.
+const TOP: f32 = 38.0
+/// How it trembles on the pad, in units, and how often a second.
+const TREMBLES: f32 = 0.05
+/// The fire leaves the ship this much above its foot, as a part of its size.
+const NOZZLE: f32 = 0.12
+
+/// How high above its pad the rocket is so many seconds after it lifted off, and how hard it burns.
+fn flight(seconds: f32) -> (f32, f32) {
+    if seconds < CLIMBS_S {
+        let u = std.f32.clamp(seconds / CLIMBS_S, 0.0, 1.0)
+        return (TOP * u * u * (0.35 + 0.65 * u), 1.0)
+    }
+    if seconds < CLIMBS_S + HANGS_S { return (TOP, 0.15) }
+    let left = 1.0 - std.f32.clamp((seconds - CLIMBS_S - HANGS_S) / LANDS_S, 0.0, 1.0)
+    (TOP * left * left, if left <= 0.0 { 0.0 } else { 0.55 + 0.35 * (1.0 - left) })
+}
+
+/// Remembers how the rocket and the wheel stand, so that they leave from there and come back to it.
+fn MotionWorld.know_stills(mut mw: MotionWorld, things: [stage.Still]) {
+    mw.rocket_home = standing(things, 39, content.ITEM_ROCKET)
+    mw.wheel_home = standing(things, 10, content.ITEM_WHEEL)
+}
+
+fn standing(things: [stage.Still], site: u64, item: u8) -> Option<stage.Thing> {
+    let x = content.SITE_SPOTS[site].x_centi.to_f32() / 100.0
+    let z = content.SITE_SPOTS[site].z_centi.to_f32() / 100.0
+    for s in things {
+        if s.thing.form == content.shape(item) && std.f32.hypot(s.thing.place.x - x, s.thing.place.z - z) < 0.5 { return .Some(s.thing) }
+    }
+    .None
+}
+
+/// How much bigger the two parts of the rocket have to be than the whole one, which was made to fit the hand.
+fn part_size() -> f32 { forms.item_foot(content.ITEM_ROCKET) * 2.0 / forms.ROCKET_TALL }
+
+/// The ship alone, as it stands on the island, and the pad alone. Both have their foot on the ground.
+fn ship_of(home: stage.Thing) -> stage.Thing {
+    let t = home
+    t.form = forms.FORM_ROCKET_SHIP
+    t.place.y -= forms.item_foot(content.ITEM_ROCKET) * home.tall
+    t.wide *= part_size()
+    t.tall *= part_size()
+    t.shadow = false
+    t
+}
+
+fn pad_of(home: stage.Thing) -> stage.Thing {
+    let t = ship_of(home)
+    t.form = forms.FORM_ROCKET_PAD
+    t
+}
+
+/// The rocket now, and the pad it left.
+fn MotionWorld.push_rocket(mw: MotionWorld, mut things: Vec<stage.Thing>) {
+    if mw.rocket_state == 0 { return }
+    let .Some(home) = mw.rocket_home else { return }
+    let t = ship_of(home)
+    things.push(pad_of(home))
+    if mw.rocket_state == 1 {
+        // The nearer the end, the more it shakes.
+        let much = TREMBLES * (1.2 - mw.rocket_timer / ROCKET_COUNTDOWN_S)
+        t.place.x += std.f32.sin(mw.time * 53.0) * much
+        t.place.z += std.f32.sin(mw.time * 47.0) * much
+    } else {
+        let lift = flight(mw.rocket_timer).0
+        t.place.y += lift
+        t.turn = t.turn.mul(math.Quat.from_rotation_y(lift * 0.06))
+        t.glow = 60
+    }
+    things.push(t)
+}
+
+/// What the picture and the sound need of it.
+fn MotionWorld.launch(mw: MotionWorld) -> stage.Launch {
+    if mw.rocket_state == 0 { return stage.Launch {} }
+    let .Some(home) = mw.rocket_home else { return stage.Launch {} }
+    let foot = home.place.y - forms.item_foot(content.ITEM_ROCKET) * home.tall
+    let place = math.Vec3 { x: home.place.x, y: foot + NOZZLE * home.tall, z: home.place.z }
+    if mw.rocket_state == 1 {
+        let left = std.f32.clamp(mw.rocket_timer, 0.0, ROCKET_COUNTDOWN_S - 0.001)
+        let whole = std.f32.floor(left)
+        return stage.Launch { count: whole.to_u8() + 1, thrust: left - whole, place, ground: foot }
+    }
+    let now = flight(mw.rocket_timer)
+    place.y += now.0
+    stage.Launch { thrust: now.1, place, ground: foot }
+}
+
+/// New World's rocket burns all the way to the horizon and gets smaller with the distance.
+fn NewWorld.launch(nw: NewWorld, t: Terrain) -> stage.Launch {
+    if !nw.active || nw.phase != 1 || nw.clock >= NW_HORIZON_S { return stage.Launch {} }
+    let now = nw.ship(t)
+    stage.Launch { thrust: std.f32.clamp(now.wide / part_size() / nw.home_wide, 0.3, 1.0), place: now.place, ground: std.f32.max(0.0, t.height(nw.pad_place.x, nw.pad_place.z)) }
+}
+
+/// The digit over the pad while the seconds are counted, for `page` to show.
+pub fn World.labels(w: World, view: stage.View, mut labels: Vec<stage.Label>) {
+    if w.kind != .Living || w.dark { return }
+    let l = w.motion.launch()
+    if l.count == 0 { return }
+    let .Some(home) = w.motion.rocket_home else { return }
+    let .Some(at) = view.on_screen(home.place.add(math.Vec3 { x: 0.0, y: home.tall * 1.9, z: 0.0 })) else { return }
+    labels.push(stage.Label { item: 0, letter: 48 + l.count, x: at.0, y: at.1, size: 2.0 + 0.6 * l.thrust, opacity: std.f32.min(1.0, l.thrust * 3.0) })
+}
+
+/// What stands still and is out now, so that nothing is seen twice.
+pub fn World.out(w: World) -> [stage.Out; 2] {
+    let out: [stage.Out; 2] = [stage.Out {}; 2]
+    if w.kind != .Living { return out }
+    if w.motion.rocket_state > 0 || (w.new_world.active && w.new_world.phase == 1) {
+        if w.motion.rocket_home is .Some(t) { out[0] = stage.Out { form: t.form, place: t.place } }
+    }
+    if w.motion.has_wheel && w.motion.wheel_wobble_timer > 0.0 {
+        if w.motion.wheel_home is .Some(t) { out[1] = stage.Out { form: t.form, place: t.place } }
+    }
+    out
+}
