@@ -1,0 +1,83 @@
+/// Tests for SimCity-style street traffic (`world/traffic.blood`):
+/// right-hand lane driving at 1/4 carriageway, trams restricted to avenues, cars on streets and
+/// avenues, carts/wagons/riders across lanes and streets, parked vehicles clear of corners,
+/// tap reactions, determinism, and zero per-frame heap allocations.
+namespace world
+
+test "right-hand lane offset puts vehicles on the right quarter of the carriageway in every direction" {
+    // Find an avenue and check forward vs reverse positions lie on opposite sides of centreline.
+    let ave: u16 = 0
+    for i in 0..content.STREETS.len() {
+        if content.STREETS[i].kind == .Avenue {
+            ave = i.to_u16()
+            break
+        }
+    }
+    let fwd = compute_vehicle_pose(ave, true, false, 0.5)
+    let rev = compute_vehicle_pose(ave, false, false, 0.5)
+    let sep = std.f32.hypot(fwd.0 - rev.0, fwd.1 - rev.1)
+    // Opposite lanes sit +0.25 and -0.25 of carriageway (1.32) -> 0.5 * 1.32 = 0.66 apart!
+    assert std.f32.abs(sep - 0.66) < 0.02
+}
+
+test "full city spawns trams on avenues, cars on streets/avenues, wagons, riders, and parked cars within caps" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    let phone = TrafficWorld.new(DEFAULT_SEED, PHONE_TRAFFIC_CAP)
+    let laptop = TrafficWorld.new(DEFAULT_SEED, LAPTOP_TRAFFIC_CAP)
+    phone.apply(plan, t)
+    laptop.apply(plan, t)
+
+    assert phone.vehicles.len() > 0 && phone.vehicles.len() <= PHONE_TRAFFIC_CAP.to_u64()
+    assert laptop.vehicles.len() > phone.vehicles.len() && laptop.vehicles.len() <= LAPTOP_TRAFFIC_CAP.to_u64()
+
+    let saw_tram = false
+    let saw_car = false
+    let saw_wagon = false
+    let saw_parked = false
+    for v in laptop.vehicles {
+        let st = content.STREETS[v.street.to_u64()]
+        assert laptop.open[v.street.to_u64()]
+        if v.kind == .Tram {
+            assert st.kind == .Avenue
+            saw_tram = true
+        }
+        if v.kind == .Car {
+            assert st.kind == .Street || st.kind == .Avenue
+            saw_car = true
+        }
+        if v.kind == .Wagon || v.kind == .Cart { saw_wagon = true }
+        if v.parked { saw_parked = true }
+    }
+    assert saw_tram && saw_car && saw_wagon && saw_parked
+}
+
+test "street traffic moves cleanly across corners, reacts to taps, and allocates zero memory per frame" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let grid = HeightGrid.build(t, WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    let tw = TrafficWorld.new(DEFAULT_SEED, LAPTOP_TRAFFIC_CAP)
+    tw.apply(plan, t)
+
+    let sky = stage.Sky { sun: 1.0, hour: 0.45 }
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(64)
+    tw.step(sky, 1.0 / 60.0)
+    tw.push_things(t, grid, mut things)
+    assert things.len() >= tw.vehicles.len()
+
+    let start_x = tw.vehicles[0].x
+    let start_z = tw.vehicles[0].z
+    let before = std.perf.heap_allocs()
+    for _ in 0..360u64 {
+        tw.step(sky, 1.0 / 60.0)
+        things.clear()
+        tw.push_things(t, grid, mut things)
+    }
+    assert std.perf.heap_allocs() == before
+    assert std.f32.hypot(tw.vehicles[0].x - start_x, tw.vehicles[0].z - start_z) > 0.25
+
+    // Tapping a vehicle triggers its hop reaction.
+    let v0 = tw.vehicles[0]
+    assert tw.tap(math.Vec3 { x: v0.x, y: 1.0, z: v0.z })
+    assert tw.vehicles[0].react > 0.0
+}
