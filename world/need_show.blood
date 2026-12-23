@@ -23,7 +23,7 @@ const FLOATING_SIGN_MAX_SCALE: f32 = 3.40
 /// Duration of the door-to-door celebration when a shortage is answered, in seconds (section 4).
 pub const CELEBRATION_DURATION_S: f32 = 3.0
 /// Duration of each home's golden brightening pulse as the courier passes, in seconds.
-const HOME_PULSE_DURATION_S: f32 = 0.55
+const HOME_PULSE_DURATION_S: f32 = 0.70
 /// Maximum homes visited during one 3-second door-to-door celebration.
 const MAX_CELEBRATE_STOPS: u64 = 6
 /// Number of pegs gathered in a loose ring around the Keystone when ready to smash.
@@ -105,10 +105,8 @@ pub struct CelebrateStop {
     pub arrive_s: f32 = 0.0
     /// Remaining golden glow pulse seconds after arrival (`0.0` when idle or finished).
     pub glow_left: f32 = 0.0
-    /// Home form id to brighten cleanly when pulsing.
-    pub home_form: u16 = FORM_HOMESTEAD
-    pub home_yaw: f32 = 0.0
-    pub home_tall: f32 = 1.0
+    /// The very house that stands there, drawn once more and brighter; `.None` without houses.
+    pub home: Option<stage.Thing> = .None
 }
 
 /// Complete section 4 people-and-needs visual state: pantomime groups, >= 40 px floating sign,
@@ -135,6 +133,9 @@ pub struct NeedShow {
     pub celebrate_form: u16 = stage.FORM_CHARM
     pub stops: [CelebrateStop; 6]
     pub stop_count: u64 = 0
+    /// Those who were short, jumping for joy where they stood.
+    pub glad: [NeedGroup; 3]
+    pub glad_count: u64 = 0
     /// Keystone ground height on Home plate.
     pub keystone_y: f32 = 1.15
     /// True while the player is holding the lifted Keystone in the air (crowd looks up excitedly!).
@@ -161,6 +162,7 @@ pub fn NeedShow.new() -> NeedShow {
         ]
         fleet: NeedFleet.new()
         stops: [CelebrateStop {}; 6]
+        glad: [NeedGroup {}; 3]
     }
 }
 
@@ -191,14 +193,14 @@ pub fn NeedShow.set_asking(mut s: NeedShow, asking: stage.Asking, t: Terrain, ob
 
 /// Reacts to frame happenings: `Landed` (remembers item for courier), `NeedAnswered` (starts 3 s
 /// door-to-door celebration and boat launch), and `StoneSmashed` (starts 9 s Turning timeline).
-pub fn NeedShow.told(mut s: NeedShow, happenings: [stage.Happening], t: Terrain, mut out_told: Vec<stage.Happening>) {
+pub fn NeedShow.told(mut s: NeedShow, happenings: [stage.Happening], t: Terrain, homes: [HomeAnchor], stills: [stage.Still], mut out_told: Vec<stage.Happening>) {
     for h in happenings {
         match h {
             .Landed { item, .. } => {
                 s.last_landed_item = item
             }
             .NeedAnswered { need, place } => {
-                s.start_celebration(need, place, t, s.on_dark)
+                s.start_celebration(need, place, t, homes, stills)
                 let rush = std.num.max(3u32, s.asking.waiting)
                 s.fleet.launch(rush, BOAT_RACE_DEFAULT_S, mut out_told)
             }
@@ -391,7 +393,7 @@ pub fn NeedShow.push_things(s: NeedShow, t: Terrain, mut things: Vec<stage.Thing
 
     // 4. Door-to-door celebration courier carrying the new thing on its head + home glow pulses.
     if s.celebrating && s.stop_count > 0 {
-        push_celebration(s, t, mut things)
+        s.push_celebration(t, mut things)
     }
 }
 
@@ -473,7 +475,10 @@ priv fn NeedShow.is_built_over(s: NeedShow, obs: ObstacleGrid) -> bool {
 /// whoever carries the new thing from door to door. The boats' passengers do not live here yet.
 pub fn NeedShow.peg_count(s: NeedShow) -> u64 {
     let sum: u64 = if s.is_gathered() { std.num.min(KEYSTONE_CROWD_COUNT, s.asking.people.to_u64()) } else { 0 }
-    if s.celebrating && s.stop_count > 0 { sum += 1 }
+    if s.celebrating && s.stop_count > 0 {
+        sum += s.runners()
+        for i in 0..s.glad_count { sum += s.glad[i].actors }
+    }
     if s.is_acting() {
         for i in 0..s.group_count { sum += s.groups[i].actors }
     }
@@ -775,7 +780,7 @@ priv fn push_scene_cleanliness(g: NeedGroup, terr: Terrain, dark: bool, t: f32, 
                     form: need_puff_form()
                     place: math.Vec3 { x: mx + std.f32.cos(fa) * fr, y: fy, z: mz + std.f32.sin(fa) * fr }
                     wide: 0.10
-                    tall: 0.10
+                    tall: 0.16
                     r: 34, g: 30, b: 40
                     shadow: false
                 })
@@ -1173,170 +1178,170 @@ priv fn push_keystone_crowd(
 
 // ---- 3-second door-to-door celebration ---------------------------------------------------------
 
-priv fn NeedShow.start_celebration(mut s: NeedShow, need: u8, origin: math.Vec3, t: Terrain, dark: bool) {
+/// Plans the way from door to door: the nearest homes to `origin`, each time the nearest one next.
+priv fn NeedShow.start_celebration(mut s: NeedShow, need: u8, origin: math.Vec3, t: Terrain, homes: [HomeAnchor], stills: [stage.Still]) {
     s.celebrating = true
     s.celebrate_t = 0.0
     s.celebrate_need = need
-    s.celebrate_form = if s.last_landed_item < content.ITEM_COUNT.to_u8() {
-        s.last_landed_item.to_u16()
-    } else {
-        need_sign_form(need)
-    }
+    s.celebrate_form = if s.last_landed_item < content.ITEM_COUNT.to_u8() { s.last_landed_item.to_u16() } else { need_sign_form(need) }
+    s.glad = s.groups
+    s.glad_count = s.group_count
 
-    // Pick up to 6 nearest risen home slots around `origin` for the door-to-door tour.
-    let picked: [u64; 6] = [0; 6]
-    let picked_d2: [f32; 6] = [1.0e12; 6]
-    let count: u64 = 0
-
-    for i in 0..content.HOME_SLOT_COUNT {
-        let slot = content.HOME_SLOTS[i]
-        let hx = slot.x_centi.to_f32() / 100.0
-        let hz = slot.z_centi.to_f32() / 100.0
-        if !t.is_dry_land(hx, hz) { continue }
-        let dx = hx - origin.x
-        let dz = hz - origin.z
-        let d2 = dx * dx + dz * dz
-        // Insert into sorted top-6 nearest homes.
-        let pos = count
-        if pos == MAX_CELEBRATE_STOPS {
-            if d2 >= picked_d2[MAX_CELEBRATE_STOPS - 1] { continue }
-            pos = MAX_CELEBRATE_STOPS - 1
-        } else {
-            count += 1
+    let visited: [u8; 6] = [255; 6]
+    let x = origin.x
+    let z = origin.z
+    s.stop_count = 0
+    while s.stop_count < MAX_CELEBRATE_STOPS {
+        let next: Option<HomeAnchor> = .None
+        let nearest: f32 = 26.0
+        for home in homes {
+            let far = std.f32.hypot(home.x - x, home.z - z)
+            if far >= nearest { continue }
+            let is_new = true
+            for v in visited { if v == home.id { is_new = false } }
+            if !is_new { continue }
+            nearest = far
+            next = .Some(home)
         }
-        while pos > 0 && d2 < picked_d2[pos - 1] {
-            picked[pos] = picked[pos - 1]
-            picked_d2[pos] = picked_d2[pos - 1]
-            pos -= 1
+        let .Some(home) = next else { break }
+        // The doorstep lies towards where they come from, so nobody runs through the house.
+        let back = std.f32.max(0.01, nearest)
+        let door_x = home.x + (x - home.x) / back * std.f32.min(1.9, back)
+        let door_z = home.z + (z - home.z) / back * std.f32.min(1.9, back)
+        visited[s.stop_count] = home.id
+        s.stops[s.stop_count] = CelebrateStop {
+            active: true
+            x: door_x, y: need_ground_y(t, s.on_dark, door_x, door_z), z: door_z
+            home_x: home.x, home_z: home.z
+            home: standing_home(home, stills)
         }
-        picked[pos] = i
-        picked_d2[pos] = d2
+        s.stop_count += 1
+        x = door_x
+        z = door_z
     }
-
-    if count == 0 {
-        // Even before homes exist (first discovery in Embers), run a celebratory loop on Home plate.
-        let ring: [(f32, f32); 3] = [(1.8, 4.7), (4.6, 2.0), (-2.2, 4.4)]
+    if s.stop_count == 0 {
+        // No house yet: once round the place where they stood.
         for k in 0..3u64 {
-            let rx = ring[k].0
-            let rz = ring[k].1
-            let ry = std.f32.max(DRY_LAND_Y, need_ground_y(t, dark, rx, rz))
-            s.stops[k] = CelebrateStop {
-                active: true
-                x: rx, y: ry, z: rz
-                home_x: rx, home_z: rz
-                arrive_s: 0.35 + k.to_f32() * 0.90
-                glow_left: 0.0
-                home_form: FORM_LEAN_TO
-            }
+            let a = k.to_f32() * 2.09 + 0.6
+            let at_x = origin.x + std.f32.cos(a) * 2.4
+            let at_z = origin.z + std.f32.sin(a) * 2.4
+            s.stops[k] = CelebrateStop { active: true, x: at_x, y: need_ground_y(t, s.on_dark, at_x, at_z), z: at_z, home_x: at_x, home_z: at_z }
         }
         s.stop_count = 3
-        return
     }
+    let pace = (CELEBRATION_DURATION_S - 0.75) / s.stop_count.to_f32()
+    for k in 0..s.stop_count { s.stops[k].arrive_s = 0.20 + k.to_f32() * pace }
+    for k in s.stop_count..MAX_CELEBRATE_STOPS { s.stops[k].active = false }
+}
 
-    let span = (CELEBRATION_DURATION_S - 0.55) / std.f32.max(1.0, count.to_f32())
-    for k in 0..count {
-        let slot = content.HOME_SLOTS[picked[k]]
-        let hx = slot.x_centi.to_f32() / 100.0
-        let hz = slot.z_centi.to_f32() / 100.0
-        let hy = std.f32.max(DRY_LAND_Y, need_ground_y(t, dark, hx, hz))
-        // Doorstep sits 1.45 units in front of the home toward the lake/plate centre.
-        let vx = -hx
-        let vz = -hz
-        let vlen = std.f32.max(0.01, std.f32.hypot(vx, vz))
-        let dx = hx + (vx / vlen) * 1.45
-        let dz = hz + (vz / vlen) * 1.45
-        let dy = std.f32.max(DRY_LAND_Y, need_ground_y(t, dark, dx, dz))
-        let yaw = std.f32.atan2(vx, vz)
-        s.stops[k] = CelebrateStop {
-            active: true
-            x: dx, y: dy, z: dz
-            home_x: hx, home_z: hz
-            arrive_s: 0.20 + k.to_f32() * span
-            glow_left: 0.0
-            home_form: celebrate_home_form(slot.kind)
-            home_yaw: yaw
-            home_tall: 1.0
+/// The house at `home` exactly as it stands there.
+priv fn standing_home(home: HomeAnchor, stills: [stage.Still]) -> Option<stage.Thing> {
+    let form = living_home_form(home.kind)
+    for still in stills {
+        if still.thing.form == form && still.thing.place.x == home.x && still.thing.place.z == home.z { return .Some(still.thing) }
+    }
+    .None
+}
+
+/// Where somebody is who runs the round, `late` seconds behind the first.
+priv fn NeedShow.on_the_round(s: NeedShow, late: f32) -> (f32, f32, f32) {
+    let now = std.f32.max(s.stops[0].arrive_s, s.celebrate_t - late)
+    let at: u64 = 0
+    while at + 1 < s.stop_count && now >= s.stops[at + 1].arrive_s { at += 1 }
+    let a = s.stops[at]
+    if at + 1 >= s.stop_count { return (a.x, a.z, s.celebrate_t * 6.0) }
+    let b = s.stops[at + 1]
+    let u = std.f32.clamp((now - a.arrive_s) / std.f32.max(0.05, b.arrive_s - a.arrive_s), 0.0, 1.0)
+    (std.f32.lerp(a.x, b.x, u), std.f32.lerp(a.z, b.z, u), std.f32.atan2(b.x - a.x, b.z - a.z))
+}
+
+/// How many run the round: the first carries the new thing, the others skip along behind.
+priv fn NeedShow.runners(s: NeedShow) -> u64 { std.num.min(3u64, s.asking.people.to_u64()) }
+
+/// How glad everybody is after an answer: 1 at first, 0 when all go back to what they did.
+pub fn NeedShow.joy(s: NeedShow) -> f32 {
+    if !s.celebrating { return 0.0 }
+    std.f32.clamp(std.f32.min(s.celebrate_t / 0.2, (CELEBRATION_DURATION_S - s.celebrate_t) / 0.5), 0.0, 1.0)
+}
+
+priv fn NeedShow.push_celebration(s: NeedShow, terr: Terrain, mut things: Vec<stage.Thing>) {
+    for i in 0..s.runners() {
+        let at = s.on_the_round(i.to_f32() * 0.16)
+        let y = need_ground_y(terr, s.on_dark, at.0, at.1)
+        let hop = std.f32.abs(std.f32.sin(s.celebrate_t * 12.0 - i.to_f32() * 1.1)) * 0.5
+        things.push(stage.Thing {
+            form: FORM_PERSON_0 + ((i + 2) % PERSON_OUTFIT_COUNT.to_u64()).to_u16()
+            place: math.Vec3 { x: at.0, y: y + hop, z: at.1 }
+            turn: math.Quat.from_rotation_y(at.2)
+            wide: SCENE_SCALE
+            tall: SCENE_SCALE * (0.94 + hop * 0.2)
+            shadow: false
+        })
+        if i == 0 {
+            // The new thing, held high for everyone to see.
+            things.push(stage.Thing {
+                form: s.celebrate_form
+                place: math.Vec3 { x: at.0, y: y + hop + 1.85, z: at.1 }
+                turn: math.Quat.from_rotation_y(s.celebrate_t * 2.2)
+                wide: 1.4
+                tall: 1.4
+                glow: 95
+                shadow: false
+            })
         }
-        let _ = hy
     }
-    for k in count..MAX_CELEBRATE_STOPS {
-        s.stops[k].active = false
+    // Those who were short jump and turn where they stood.
+    let glad = s.joy()
+    for gi in 0..s.glad_count {
+        let g = s.glad[gi]
+        for i in 0..g.actors {
+            let a = (i.to_f32() / g.actors.to_f32()) * std.f32.TAU + 0.35
+            let px = g.x + std.f32.cos(a) * 1.7
+            let pz = g.z + std.f32.sin(a) * 1.7
+            let hop = std.f32.abs(std.f32.sin(s.celebrate_t * 8.5 + i.to_f32() * 1.3)) * 0.8 * glad
+            things.push(stage.Thing {
+                form: actor_outfit(g, i)
+                place: math.Vec3 { x: px, y: need_ground_y(terr, s.on_dark, px, pz) + hop, z: pz }
+                turn: math.Quat.from_rotation_y(s.celebrate_t * 5.0 + a)
+                wide: std.f32.lerp(1.0, SCENE_SCALE, glad)
+                tall: std.f32.lerp(1.0, SCENE_SCALE, glad)
+                shadow: false
+            })
+        }
     }
-    s.stop_count = count
-}
-
-priv fn celebrate_home_form(kind: content.HomeKind) -> u16 {
-    match kind {
-        .FirstHouse | .TownHome | .TimberHouse => FORM_TIMBER_HOUSE
-        .Homestead | .VillageHome => FORM_HOMESTEAD
-        .ClayHut => FORM_CLAY_HUT
-        .BrickHome => FORM_BRICK_TERRACE
-        .StarTower => FORM_STAR_TOWER
-        .CityTower | .Skyscraper => FORM_CITY_TOWER
-    }
-}
-
-priv fn push_celebration(s: NeedShow, terr: Terrain, mut things: Vec<stage.Thing>) {
-    // Interpolate the joyful courier peg hopping from doorstep to doorstep.
-    let seg: u64 = 0
-    while seg + 1 < s.stop_count && s.celebrate_t >= s.stops[seg + 1].arrive_s {
-        seg += 1
-    }
-    let a = s.stops[seg]
-    let b = if seg + 1 < s.stop_count { s.stops[seg + 1] } else { a }
-    let leg_dt = std.f32.max(0.05, b.arrive_s - a.arrive_s)
-    let u = if seg + 1 < s.stop_count {
-        std.f32.clamp((s.celebrate_t - a.arrive_s) / leg_dt, 0.0, 1.0)
-    } else {
-        1.0
-    }
-    let cx = std.f32.lerp(a.x, b.x, u)
-    let cz = std.f32.lerp(a.z, b.z, u)
-    let cy = need_ground_y(terr, s.on_dark, cx, cz)
-    let hop = std.f32.abs(std.f32.sin(s.celebrate_t * 12.0)) * 0.44
-    let dx = b.x - a.x
-    let dz = b.z - a.z
-    let yaw: f32 = if dx * dx + dz * dz > 0.001 { std.f32.atan2(dx, dz) } else { s.celebrate_t * 4.0 }
-
-    // Courier peg hopping briskly from door to door.
-    things.push(stage.Thing {
-        form: FORM_PERSON_2
-        place: math.Vec3 { x: cx, y: cy + hop, z: cz }
-        turn: math.Quat.from_rotation_y(yaw)
-        wide: 1.06
-        tall: 1.06 + hop * 0.14
-        glow: 30
-        shadow: false
-    })
-    // The newly invented thing carried high and proudly on the courier's head!
-    things.push(stage.Thing {
-        form: s.celebrate_form
-        place: math.Vec3 { x: cx, y: cy + hop + 1.38, z: cz }
-        turn: math.Quat.from_rotation_y(s.celebrate_t * 2.2)
-        wide: 0.62
-        tall: 0.62
-        glow: 95
-        shadow: false
-    })
-
-    // Each home brightens with Engine's exact recipe (glow 0 -> 110 -> 0, wide/tall 1 -> 1.08 -> 1)
-    // as the courier passes its doorstep!
+    // Every house they reach lights up, swells a little and throws confetti from its roof.
+    let paper: [(u8, u8, u8); 4] = [(255, 92, 70), (255, 204, 64), (84, 196, 255), (140, 226, 104)]
     for i in 0..s.stop_count {
         let st = s.stops[i]
         if !st.active || st.glow_left <= 0.0 { continue }
-        let progress = 1.0 - (st.glow_left / HOME_PULSE_DURATION_S)
+        let progress = 1.0 - st.glow_left / HOME_PULSE_DURATION_S
         let bell = std.f32.sin(progress * std.f32.PI)
-        let glow_u8 = std.f32.round(bell * 110.0).to_u8()
-        let bump = 1.0 + bell * 0.08
-        things.push(stage.Thing {
-            form: st.home_form
-            place: math.Vec3 { x: st.home_x, y: st.y, z: st.home_z }
-            turn: math.Quat.from_rotation_y(st.home_yaw)
-            wide: bump
-            tall: st.home_tall * bump
-            glow: glow_u8
-            shadow: false
-        })
+        if st.home is .Some(home) {
+            home.wide *= 1.0 + bell * 0.20
+            home.tall *= 1.0 + bell * 0.20
+            home.glow = std.f32.round(bell * 190.0).to_u8()
+            home.shadow = false
+            things.push(home)
+        }
+        for k in 0..8u32 {
+            let a = k.to_f32() * 0.785 + i.to_f32()
+            let out = progress * (0.9 + (k % 3u32).to_f32() * 0.45)
+            let tint = paper[(k % 4u32).to_u64()]
+            things.push(stage.Thing {
+                form: need_block_form()
+                place: math.Vec3 {
+                    x: st.home_x + std.f32.cos(a) * out
+                    y: st.y + 1.9 + progress * 3.0 - progress * progress * 2.2
+                    z: st.home_z + std.f32.sin(a) * out
+                }
+                turn: math.Quat.from_rotation_y(progress * 9.0 + a).mul(math.Quat.from_rotation_x(progress * 11.0 + a))
+                wide: 0.44 * (1.1 - progress)
+                tall: 0.16
+                r: tint.0, g: tint.1, b: tint.2
+                glow: 70
+                shadow: false
+            })
+        }
     }
 }
 
