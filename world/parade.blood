@@ -30,6 +30,8 @@ const FILE_ROOM: f32 = 0.21
 /// Whoever is this near falls in, and runs so fast until they are in their place.
 const FALLS_IN: f32 = 9.0
 const HURRIES: f32 = 3.0
+/// Whoever runs sees water and walls so far ahead, and runs round them.
+const RUNNERS_SEE: f32 = 0.6
 /// From so far away people come to see the band while it gathers.
 const COMES_TO_SEE: f32 = 15.0
 /// Whoever is this near and does not walk along stops and waves.
@@ -199,8 +201,8 @@ fn Crowd.step_parade(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, mut anim
         c.animal_falls_in(grid, obs, animals)
         if !marches { c.come_to_band() }
     }
-    for k in 0..c.parade.people_count { c.march(obs, k, seconds) }
-    c.lead_animals(obs, mut animals, seconds)
+    for k in 0..c.parade.people_count { c.march(grid, obs, k, seconds) }
+    c.lead_animals(grid, obs, mut animals, seconds)
     if marches { c.wave_at_parade() }
     c.play_after_parade()
     false
@@ -277,8 +279,25 @@ fn Crowd.past_cars(c: Crowd, obs: ObstacleGrid, x: f32, z: f32, to_x: f32, to_z:
     if c.crossings.car_at(beside.0, beside.1).is_some() || obs.hits(beside.0, beside.1, 0.0) { (x, z) } else { beside }
 }
 
+/// Where to run next to get there: straight on, or as little aside as it takes to stay out of water and walls.
+fn way_round(grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32, to_x: f32, to_z: f32) -> (f32, f32) {
+    let far = std.f32.hypot(to_x - x, to_z - z)
+    let look = std.f32.min(far, RUNNERS_SEE)
+    if look < 0.05 || is_free_way(grid, obs, x, z, x + (to_x - x) / far * look, z + (to_z - z) / far * look) { return (to_x, to_z) }
+    let straight = std.f32.atan2(to_x - x, to_z - z)
+    for k in 1..=7u32 {
+        for side in [-1.0f32, 1.0f32] {
+            let turn = straight + side * k.to_f32() * 0.3
+            let at_x = x + std.f32.sin(turn) * look
+            let at_z = z + std.f32.cos(turn) * look
+            if is_free_way(grid, obs, x, z, at_x, at_z) { return (at_x, at_z) }
+        }
+    }
+    (to_x, to_z)
+}
+
 /// One of them, in step with the others or running to catch up.
-fn Crowd.march(mut c: Crowd, obs: ObstacleGrid, k: u64, seconds: f32) {
+fn Crowd.march(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, k: u64, seconds: f32) {
     let i = c.parade.people[k].to_u64()
     let w = c.walkers[i]
     let place = person_place(k)
@@ -286,10 +305,11 @@ fn Crowd.march(mut c: Crowd, obs: ObstacleGrid, k: u64, seconds: f32) {
     let far = std.f32.hypot(at.0 - w.x, at.1 - w.z)
     let late = far > 0.5
     let step = std.f32.min(far, (if late { HURRIES } else { MARCHES * 1.5 }) * seconds)
-    let next = c.past_cars(obs, w.x, w.z, at.0, at.1, step)
+    let aim = if late { way_round(grid, obs, w.x, w.z, at.0, at.1) } else { (at.0, at.1) }
+    let next = c.past_cars(obs, w.x, w.z, aim.0, aim.1, step)
     w.x = next.0
     w.z = next.1
-    let goal = if late { std.f32.atan2(at.0 - w.x, at.1 - w.z) } else { at.2 }
+    let goal = if late { std.f32.atan2(aim.0 - w.x, aim.1 - w.z) } else { at.2 }
     w.facing += (std.f32.rem_euclid(goal - w.facing + std.f32.PI, std.f32.TAU) - std.f32.PI) * (1.0 - std.f32.exp(-9.0 * seconds))
     let plays = k >= 2 && k < 2 + BAND
     w.tool = plays && kind_of(i.to_u32(), w.child) == 0u8 && c.era >= 3u8
@@ -336,7 +356,7 @@ fn Crowd.animal_falls_in(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, anim
     c.parade.animal_count += 1
 }
 
-fn Crowd.lead_animals(mut c: Crowd, obs: ObstacleGrid, mut animals: Vec<Creature>, seconds: f32) {
+fn Crowd.lead_animals(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, mut animals: Vec<Creature>, seconds: f32) {
     for k in 0..c.parade.animal_count {
         let i = c.parade.animals[k].to_u64()
         if i >= animals.len() { continue }
@@ -345,8 +365,9 @@ fn Crowd.lead_animals(mut c: Crowd, obs: ObstacleGrid, mut animals: Vec<Creature
         let z = c.parade.animal_z[k]
         let far = std.f32.hypot(at.0 - x, at.1 - z)
         let step = std.f32.min(far, (if far > 0.6 { HURRIES } else { MARCHES * 1.5 }) * seconds)
-        let goal = if far > 0.6 { std.f32.atan2(at.0 - x, at.1 - z) } else { at.2 }
-        let next = c.past_cars(obs, x, z, at.0, at.1, step)
+        let aim = if far > 0.6 { way_round(grid, obs, x, z, at.0, at.1) } else { (at.0, at.1) }
+        let goal = if far > 0.6 { std.f32.atan2(aim.0 - x, aim.1 - z) } else { at.2 }
+        let next = c.past_cars(obs, x, z, aim.0, aim.1, step)
         x = next.0
         z = next.1
         c.parade.animal_x[k] = x

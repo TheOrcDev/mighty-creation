@@ -30,6 +30,11 @@ const PUSHES_AFTER: f32 = 7.0
 /// Somebody who cannot get out of the way for so long, wedged in between houses, is driven round: or
 /// a whole street would stand still for ever.
 const PASSES_AFTER: f32 = 12.0
+/// Where the player stands in its way it honks every so many seconds, and after so many it creeps on at this part
+/// of its speed.
+const HONKS_EVERY: f32 = 2.4
+const CREEPS_AFTER: f32 = 6.0
+const CREEPS: f32 = 0.3
 
 /// From the middle of a vehicle to its front, in units.
 priv fn length_of(kind: VehicleKind) -> f32 {
@@ -56,6 +61,13 @@ fn in_front(v: Vehicle, street: content.StreetKind, w: Walker) -> bool {
     // Beside a long tram people may stand as on any pavement; only its nose needs room.
     let room = if ahead > length_of(v.kind) - 0.1 { walks_at(street) - street_right_lane_offset(street) - 0.03 } else { 0.2 }
     ahead > 0.1 && ahead < reach && aside < room
+}
+
+/// Whether the player stands before it, or as good as under it.
+fn is_guest(v: Vehicle, x: f32, z: f32) -> bool {
+    let ahead = (x - v.x) * std.f32.sin(v.facing) + (z - v.z) * std.f32.cos(v.facing)
+    let aside = (x - v.x) * std.f32.cos(v.facing) - (z - v.z) * std.f32.sin(v.facing)
+    ahead > -length_of(v.kind) && ahead < length_of(v.kind) + 0.55 && std.f32.abs(aside) < 0.3
 }
 
 /// It swings round a corner instead of jumping from one lane to the next.
@@ -418,6 +430,7 @@ pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32, wal
 
         // Whoever is right in front goes first, wherever that is.
         let person = for k in 0..walkers.len() { if !at_kerb[k] && in_front(v, st.kind, walkers[k]) { break true } } else { false }
+        let guest = if crossings.visitor is .Some(p) { is_guest(v, p.0, p.1) } else { false }
         if left < line {
             crossings.occupy(ahead_corner)
         } else {
@@ -425,13 +438,16 @@ pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32, wal
             if left - dist_step < line && !crossings.may_enter(ahead_corner, v.eager > 0.0) { blocked = true }
         }
         if done < std.f32.min(INSIDE + length_of(v.kind) * 0.5, len * 0.45) { crossings.occupy(last_corner) }
-        if blocked || (person && v.passes <= 0.0) {
+        // The player may stand there as long as they like: after a while it creeps by, and they are pushed aside.
+        let creeps = guest && !blocked && v.held > CREEPS_AFTER
+        if blocked || (person && v.passes <= 0.0) || (guest && !creeps) {
             v.held += dt
+            if guest && std.f32.floor(v.held / HONKS_EVERY) != std.f32.floor((v.held - dt) / HONKS_EVERY) { v.react = 0.75 }
             if person && v.held > HONKS_AFTER { crossings.honk(v.x + std.f32.sin(v.facing) * length_of(v.kind), v.z + std.f32.cos(v.facing) * length_of(v.kind)) }
             tw.vehicles[i] = v.swung(dt)
             continue
         }
-        v.held = 0.0
+        if creeps { dist_step *= CREEPS } else { v.held = 0.0 }
         v.eager = std.f32.max(0.0, v.eager - dt)
         v.passes = std.f32.max(0.0, v.passes - dt)
         v.phase += dt * (4.0 + v.speed * 2.2)

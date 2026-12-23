@@ -25,6 +25,7 @@ const FRAME: str = """
       vec4 ebb;       // where the sea draws back: x, z, how far around, how much
       vec4 disc;      // toward the sun or moon whose light lies on the water; w: how lively the sea is
       vec4 glint;     // the colour of that light on the water; w: how far the lamps are lit
+      vec4 before;    // the player on the street: their chest in dots, how far away, and how many dots around them stay free
       vec4 weather;   // how wet the ground is; how hard drops fall into its puddles; how rough the sea is, 0 to 1
     };
     float ring_at(vec2 p) { float d = (distance(p, ring.xy) - ring.z) / 2.4; return ring.w * exp(-d * d); }
@@ -176,7 +177,21 @@ fn solid_vertex(hand: bool) -> str {
     """
 }
 
-fn solid_fragment(hand: bool) -> str {
+/// Whatever stands between the camera and the player on the street is drawn full of holes round them, so
+/// they are never lost behind a tree, a wall or a crowd. The ground they stand on stays whole.
+const PEEP_HOLE: str = """
+
+      if (1.0 / gl_FragCoord.w < before.z) {
+        vec2 off = (gl_FragCoord.xy - before.xy) / before.w;
+        if (off.y < 0.0) off.y *= 1.6;
+        float hole = 0.86 * (1.0 - smoothstep(0.5, 1.0, length(off)));
+        if (hole > fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(0.0671, 0.00584))))) discard;
+      }
+    """
+
+/// `street`: with the window. It costs a phone's chip a little, so it is a program of its own.
+fn solid_fragment(hand: bool, street: bool) -> str {
+    let window = if street { PEEP_HOLE } else { "" }
     let map = if hand { "u_shadow_hand" } else { "u_shadow" }
     let wet_in = if hand { "" } else { "in vec3 v_wet;" }
     let puddles = if hand { "" } else { PUDDLES }
@@ -197,7 +212,7 @@ fn solid_fragment(hand: bool) -> str {
       vec2 e = 1.0 / vec2(textureSize($map, 0));
       return (tap(vec2(-0.5, -1.4) * e) + tap(vec2(1.4, -0.5) * e) + tap(vec2(0.5, 1.4) * e) + tap(vec2(-1.4, 0.5) * e)) * 0.25;
     }
-    void main() {
+    void main() {$window
       float sunny = lit();
       vec3 l = v_shade * $dim + v_sun * sunny + v_glow.rgb;
       $puddles
@@ -233,6 +248,8 @@ fn shadow_fragment() -> str {
 /// They are text, because printing a decimal number costs the download 10 KB.
 const WATER_CELL: str = "3.2"
 const WATER_STEEP: str = "0.14"
+/// How wide the small faces of a storm sea are, in units.
+const STORM_CELL: str = "1.3"
 /// How wide a sliver of sunlight on the water is, in units.
 const GLINT_CELL: str = "2.1"
 
@@ -273,9 +290,8 @@ fn sea_fragment() -> str {
     float rough;
     // The surface is a net of triangles that heave slowly, like everything else in this world.
     // Every number before `t` is a whole number of hundredths, so the clock can start over unseen.
-    // A storm adds short steep waves; their share grows, never their speed, so nothing jumps.
     float heave(vec2 q, float t) {
-      return 1.5 * rough * sin(q.x * 1.31 + q.y * 1.83 + t * 1.7) + 1.1 * rough * sin(q.y * 2.07 - q.x * 1.12 - t * 1.4) + sin(q.x * 0.31 + q.y * 0.52 + t * 0.55) + 0.8 * sin(q.y * 0.83 - q.x * 0.27 - t * 0.42) + 0.22 * sin(q.x * 2.3 - q.y * 1.7 + t * 0.6);
+      return sin(q.x * 0.31 + q.y * 0.52 + t * 0.55) + 0.8 * sin(q.y * 0.83 - q.x * 0.27 - t * 0.42) + 0.22 * sin(q.x * 2.3 - q.y * 1.7 + t * 0.6);
     }
     vec3 facet(vec2 p, float t) {
       vec2 s = vec2(p.x + p.y * 0.57735, p.y * 1.1547) / ${WATER_CELL};
@@ -283,7 +299,7 @@ fn sea_fragment() -> str {
       vec2 f = s - c;
       float over = step(1.0, f.x + f.y);
       float a = heave(c + over, t), b = heave(c + vec2(1.0, 0.0), t), d = heave(c + vec2(0.0, 1.0), t);
-      vec2 g = mix(vec2(b - a, d - a), vec2(a - d, a - b), over) * ${WATER_STEEP} * (1.0 + 0.45 * rough);
+      vec2 g = mix(vec2(b - a, d - a), vec2(a - d, a - b), over) * ${WATER_STEEP};
       return normalize(vec3(-g.x, 1.0, -g.x * 0.57735 - g.y * 1.1547));
     }
     void main() {
@@ -304,7 +320,17 @@ fn sea_fragment() -> str {
       vec3 n = facet(p, t);
       float patch_ = sin(p.x * 0.07 + sin(p.y * 0.05 + t * 0.05) * 1.7 + t * 0.04) * sin(p.y * 0.09 + sin(p.x * 0.04) * 1.3 - t * 0.03);
       vec3 l = mix(mix(low, deep, 0.52), deep, mix(1.0, smoothstep(1.5, 9.5, v_shore + lap), lively));
-      l *= 1.0 + 0.10 * lively * patch_ + near * 0.85 * dot(n.xz, sun.xz);
+      l *= 1.0 + 0.10 * lively * patch_ + near * 0.85 * (1.0 - 0.9 * rough) * dot(n.xz, sun.xz);
+      if (rough > 0.01) {
+        // A storm: long swells roll in, bent and never quite alike, and small crooked faces ride on them.
+        // Their share grows, never their speed, so nothing jumps.
+        vec2 q = vec2(0.91 * p.x + 0.42 * p.y, 0.91 * p.y - 0.42 * p.x);
+        q += vec2(0.8 * sin(q.y * 0.83 + 1.3 * sin(q.x * 0.31)), 0.7 * sin(q.x * 0.71 + 1.1 * sin(q.y * 0.37)));
+        float roll = 0.6 * sin(q.y * 0.95 + 0.9 * sin(q.x * 0.23) - t * 0.9) + 0.4 * sin(q.y * 1.63 - q.x * 0.44 + 0.7 * sin(q.x * 0.52) - t * 1.3);
+        float seen = lively * rough * (1.0 - smoothstep(0.35, 1.4, length(fwidth(p))));
+        float small = lively * rough * (1.0 - smoothstep(0.22, 0.75, length(fwidth(p)) / ${STORM_CELL}));
+        l *= 1.0 + 0.15 * seen * roll + 1.5 * small * dot(facet(q * ${WATER_CELL} / ${STORM_CELL}, t * 2.0).xz, sun.xz);
+      }
       l = mix(l, low, 1.0 - smoothstep(2.6 - edge, 2.6 + edge, v_shore + lap));
       // The bed shines through where it is shallowest.
       l = mix(l, low * vec3(1.9, 1.22, 1.0) + sun_color.rgb * 0.05, lively * 0.75 * (1.0 - smoothstep(0.0, 1.9, v_shore + lap)));

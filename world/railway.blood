@@ -27,6 +27,10 @@ const RAIL_BRAKE_ZONE: f32 = 8.5
 const RAIL_STOP_WAIT_S: f32 = 2.6
 /// Longer dwell time in seconds at the Grand Station find (`content.ITEM_STATION`, site 64).
 const RAIL_GRAND_STOP_WAIT_S: f32 = 4.8
+/// Maximum extra seconds a stopped train waits while a walking visitor approaches the door.
+const RAIL_HOLD_MAX_S: f32 = 3.0
+/// Distance in world units within which a walking visitor holds a waiting train at a station.
+const RAIL_HOLD_REACH: f32 = 3.8
 const RAIL_GRAND_STATION_IDX: u64 = 5
 const RAIL_STATION_COUNT: u64 = 6
 const RAIL_PASSENGER_ID_BASE: u32 = 7000
@@ -134,6 +138,10 @@ pub struct RailwayWorld {
     /// Cached engine position updated every `step` for zero-alloc `train_place()`.
     engine_x: f32
     engine_z: f32
+    /// True while a walking visitor is riding in the passenger coach.
+    pub rider_on: bool = false
+    /// Extra hold time already used at the current station stop (capped at `RAIL_HOLD_MAX_S`).
+    hold_used: f32 = 0.0
 }
 
 /// Creates a new `RailwayWorld` with `passenger_cap` (6 on phone, 10 on laptop).
@@ -209,6 +217,10 @@ pub fn RailwayWorld.apply(mut rw: RailwayWorld, plan: game.Plan, t: Terrain) {
     next.stations_mask = active_mask
 
     rw.unlocks = next
+    if !next.train {
+        rw.rider_on = false
+        rw.hold_used = 0.0
+    }
     rw.pts = pts
     rw.cum = cum
     rw.station_dists = st_dists
@@ -276,22 +288,71 @@ pub fn RailwayWorld.tap(mut rw: RailwayWorld, place: math.Vec3) -> bool {
     false
 }
 
+/// Passenger coach world position `(x, z, yaw)` 1.65 units behind the locomotive.
+pub fn RailwayWorld.coach_pose(rw: RailwayWorld) -> (f32, f32, f32) {
+    sample_loop_at(rw.pts, rw.cum, rw.loop_len, rw.train_dist - 1.65)
+}
+
+/// Coordinates `(x, z, yaw_deg)` of station `idx` (`0..4` small stations, `5` Grand Station).
+pub fn RailwayWorld.station_spot(rw: RailwayWorld, idx: i8) -> (f32, f32, f32) {
+    if idx >= 0i8 && idx < 5i8 {
+        let st = content.STATIONS[idx.to_u64()]
+        return (st.x_centi.to_f32() / 100.0, st.z_centi.to_f32() / 100.0, st.yaw.to_f32())
+    }
+    grand_station_spot()
+}
+
+/// World `(x, z)` of the passenger coach's boarding door (on the station-facing side when stopped).
+pub fn RailwayWorld.coach_door(rw: RailwayWorld) -> (f32, f32) {
+    let cp = rw.coach_pose()
+    let rx = std.f32.cos(cp.2)
+    let rz = -std.f32.sin(cp.2)
+    let side: f32 = 1.0
+    if rw.active_station >= 0i8 {
+        let st = rw.station_spot(rw.active_station)
+        if (st.0 - cp.0) * rx + (st.1 - cp.1) * rz < 0.0 { side = -1.0 }
+    } else if cp.0 * rx + cp.1 * rz > 0.0 {
+        side = -1.0
+    }
+    (cp.0 + rx * side * 0.52, cp.1 + rz * side * 0.52)
+}
+
 /// Advances the train smoothly along the closed `content.RAILS` loop, braking into active
 /// stations, pausing for passengers, and accelerating cleanly out. Zero heap allocations.
 pub fn RailwayWorld.step(mut rw: RailwayWorld, seconds: f32) {
+    rw.step_with_visitor(seconds, .None)
+}
+
+/// Steps the train, holding a stopped train up to `RAIL_HOLD_MAX_S` (3 s) longer when a walking
+/// visitor approaches the passenger coach door. Zero heap allocations.
+pub fn RailwayWorld.step_with_visitor(mut rw: RailwayWorld, seconds: f32, visitor: Option<(f32, f32)>) {
     if !rw.unlocks.train || !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
     let dt = std.f32.clamp(seconds, 0.0, RAIL_MAX_STEP_S)
     rw.time += dt
     if rw.train_boost_timer > 0.0 { rw.train_boost_timer = std.f32.max(0.0, rw.train_boost_timer - dt) }
 
-    // Standing at a station: count down wait timer until departure.
+    // Standing at a station: count down wait timer until departure, holding up to 3 s for a visitor.
     if rw.train_wait > 0.0 {
-        rw.train_wait = std.f32.max(0.0, rw.train_wait - dt)
+        let holding = false
+        if !rw.rider_on && rw.hold_used < RAIL_HOLD_MAX_S && rw.train_wait <= 0.45 {
+            if visitor is .Some(v) {
+                let door = rw.coach_door()
+                if std.f32.hypot(v.0 - door.0, v.1 - door.1) <= RAIL_HOLD_REACH {
+                    rw.hold_used = std.f32.min(RAIL_HOLD_MAX_S, rw.hold_used + dt)
+                    rw.train_wait = 0.45
+                    holding = true
+                }
+            }
+        }
+        if !holding {
+            rw.train_wait = std.f32.max(0.0, rw.train_wait - dt)
+        }
         rw.train_speed = 0.0
         rw.train_brakes = false
         if rw.train_wait <= 0.0 {
             rw.last_station = rw.active_station
             rw.active_station = -1i8
+            rw.hold_used = 0.0
         }
         return
     }
