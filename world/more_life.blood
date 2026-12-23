@@ -1,0 +1,443 @@
+/// Living animals and moving machines of Batch 6 ("Hills, fields and holidays", docs/MORE.md):
+/// - **Camel** (235, `FORM_CAMEL_ONE` 366): three camels walking single-file over the Dunes,
+///   carrying bright bundles and looking down proudly on everyone.
+/// - **Flamingo** (236, `FORM_FLAMINGO_ONE` 367 / `FORM_FLAMINGO_FLYING` 368): pink birds
+///   standing on one leg in shallow water at Quiet Lake and all taking off together at dusk.
+/// - **Tractor** (234, `FORM_TRACTOR_ALONE` 369): little red tractor ploughing back-and-forth
+///   furrows across East Fields with hopping birds behind it, resting by the plot edge at night.
+/// - **Glider** (224, `FORM_GLIDER_ALONE` 370): launches off High Meadow crag under its bright
+///   wing and circles slowly down over the village roofs.
+/// - **Cable car cabins** (225, `FORM_CABIN_ONE` 377): two cabins hanging from a steel rope
+///   gliding in opposite directions between the lower village edge and High Meadow station.
+///
+/// Flat `Copy` struct, zero heap allocations per frame, suppressed during phone Turning.
+namespace world
+
+// ---- Tunable timings, sizes & spans (seconds, world units) ---------------------------------
+const CAMEL_COUNT: u64 = 3
+const CAMEL_LAP_S: f32 = 46.0
+const FLAMINGO_LAPTOP: u64 = 5
+const FLAMINGO_PHONE: u64 = 3
+const TRACTOR_ROW_S: f32 = 11.0
+const TRACTOR_ROWS: u64 = 4
+const GLIDER_CYCLE_S: f32 = 34.0
+const CABLE_TRIP_S: f32 = 28.0
+const MORE_LIFE_TAP_REACH: f32 = 3.2
+
+/// Compact state for Batch 6 moving animals and machines (`Camel`, `Flamingo`, `Tractor`,
+/// `Glider`, `Cable car` cabins). Zero heap allocations per frame.
+@derive(Copy, Eq)
+pub struct MoreLife {
+    pub time: f32 = 0.0
+    pub hour: f32 = 0.42
+    pub wind: f32 = 0.2
+    pub on_phone: bool = false
+    pub has_camel: bool = false
+    pub has_flamingo: bool = false
+    pub has_tractor: bool = false
+    pub has_glider: bool = false
+    pub has_cable: bool = false
+    /// Anchors resolved from risen plates on `apply` (falling back to Home so every find shows at once).
+    pub camel_cx: f32 = 24.0
+    pub camel_cz: f32 = -16.0
+    pub flam_cx: f32 = -48.0
+    pub flam_cz: f32 = -6.0
+    pub flam_y: f32 = 0.0
+    pub flam_r: f32 = 2.6
+    pub trac_cx: f32 = 48.0
+    pub trac_cz: f32 = 10.0
+    pub glide_x: f32 = -15.0
+    pub glide_y: f32 = 8.5
+    pub glide_z: f32 = -34.0
+    pub cable_top: math.Vec3 = math.Vec3 { x: -18.6, y: 5.5, z: -37.5 }
+    pub cable_bot: math.Vec3 = math.Vec3 { x: -8.5, y: 4.2, z: -13.5 }
+    /// Cached live tap centres updated each `step`.
+    pub camel_x: f32 = 24.0
+    pub camel_z: f32 = -16.0
+    pub trac_x: f32 = 48.0
+    pub trac_z: f32 = 10.0
+    pub glide_now: math.Vec3 = math.Vec3 { x: -15.0, y: 8.5, z: -34.0 }
+    /// Tap excitement countdowns (seconds).
+    pub camel_react: f32 = 0.0
+    pub flam_flight: f32 = 0.0
+    pub trac_react: f32 = 0.0
+    pub glide_react: f32 = 0.0
+    pub cable_boost: f32 = 0.0
+}
+
+/// Reconciles active Batch 6 animals and machines from `plan` and `t`.
+pub fn MoreLife.apply(mut m: MoreLife, plan: game.Plan, t: Terrain, on_phone: bool) {
+    m.on_phone = on_phone
+    m.has_camel = is_found(plan, content.ITEM_CAMEL)
+    m.has_flamingo = is_found(plan, content.ITEM_FLAMINGO)
+    m.has_tractor = is_found(plan, content.ITEM_TRACTOR)
+    m.has_glider = is_found(plan, content.ITEM_GLIDER)
+    m.has_cable = is_found(plan, content.ITEM_CABLE_CAR)
+
+    // 1. Camels: Dunes ridge (fallback Home sunlit edge).
+    if plate_active(plan.plates, content.PLATE_DUNES) {
+        m.camel_cx = plate_cx(content.PLATE_DUNES.to_u64())
+        m.camel_cz = plate_cz(content.PLATE_DUNES.to_u64())
+    } else {
+        m.camel_cx = 4.5
+        m.camel_cz = -4.5
+    }
+    m.camel_x = m.camel_cx
+    m.camel_z = m.camel_cz
+
+    // 2. Flamingos: Quiet Lake shallow water (fallback Home Lake pond, else front shallow shore).
+    let got_pond = false
+    for p in t.ponds() {
+        if p.plate == content.PLATE_QUIET_LAKE {
+            m.flam_cx = p.x
+            m.flam_cz = p.z
+            m.flam_y = p.y
+            m.flam_r = std.f32.max(1.2, p.radius - 0.55)
+            got_pond = true
+            break
+        }
+    }
+    if !got_pond {
+        let ponds = t.ponds()
+        if ponds.len() > 0 {
+            let p = ponds[0]
+            m.flam_cx = p.x
+            m.flam_cz = p.z
+            m.flam_y = p.y
+            m.flam_r = std.f32.max(0.9, p.radius - 0.55)
+        } else {
+            let sh = off_coast(t, 315.0, 1.4)
+            m.flam_cx = sh.x
+            m.flam_cz = sh.z
+            m.flam_y = SEA_LEVEL
+            m.flam_r = 1.4
+        }
+    }
+
+    // 3. Tractor: East Fields plots (fallback Meadow, else Home open edge).
+    if plate_active(plan.plates, content.PLATE_EAST_FIELDS) {
+        m.trac_cx = plate_cx(content.PLATE_EAST_FIELDS.to_u64()) - 0.8
+        m.trac_cz = plate_cz(content.PLATE_EAST_FIELDS.to_u64()) - 0.6
+    } else if plate_active(plan.plates, content.PLATE_MEADOW) {
+        m.trac_cx = plate_cx(content.PLATE_MEADOW.to_u64())
+        m.trac_cz = plate_cz(content.PLATE_MEADOW.to_u64())
+    } else {
+        m.trac_cx = -5.0
+        m.trac_cz = 2.0
+    }
+    m.trac_x = m.trac_cx
+    m.trac_z = m.trac_cz
+
+    // 4. Glider: launches from High Meadow crag (fallback High Crag or Home peak).
+    if plate_active(plan.plates, content.PLATE_HIGH_MEADOW) {
+        m.glide_x = plate_cx(content.PLATE_HIGH_MEADOW.to_u64()) + 1.5
+        m.glide_z = plate_cz(content.PLATE_HIGH_MEADOW.to_u64()) + 2.5
+    } else if plate_active(plan.plates, content.PLATE_HIGH_CRAG) {
+        m.glide_x = plate_cx(content.PLATE_HIGH_CRAG.to_u64())
+        m.glide_z = plate_cz(content.PLATE_HIGH_CRAG.to_u64())
+    } else {
+        m.glide_x = -2.0
+        m.glide_z = -5.0
+    }
+    m.glide_y = std.f32.max(4.5, t.height(m.glide_x, m.glide_z) + 2.4)
+    m.glide_now = math.Vec3 { x: m.glide_x, y: m.glide_y, z: m.glide_z }
+
+    // 5. Cable car rope endpoints: upper station at SITE_SPOTS[99] (High Meadow) to lower village edge.
+    let sp = content.SITE_SPOTS[99]
+    let top_x = sp.x_centi.to_f32() / 100.0
+    let top_z = sp.z_centi.to_f32() / 100.0
+    if plate_active(plan.plates, content.PLATE_HIGH_MEADOW) {
+        let ty = t.height(top_x, top_z) + 3.2
+        let bx: f32 = -8.2
+        let bz: f32 = -12.8
+        let by = std.f32.max(t.height(bx, bz) + 3.8, 5.2)
+        m.cable_top = math.Vec3 { x: top_x, y: ty, z: top_z }
+        m.cable_bot = math.Vec3 { x: bx, y: by, z: bz }
+    } else {
+        let bx: f32 = -4.5
+        let bz: f32 = -5.5
+        let tx: f32 = 4.5
+        let tz: f32 = -5.5
+        m.cable_top = math.Vec3 { x: tx, y: t.height(tx, tz) + 3.6, z: tz }
+        m.cable_bot = math.Vec3 { x: bx, y: t.height(bx, bz) + 3.4, z: bz }
+    }
+}
+
+/// People pegs needed by `MoreLife` (0: all five forms carry their own pilot/driver or are animals).
+pub fn MoreLife.desired_pegs(_m: MoreLife) -> u64 { 0u64 }
+
+/// Advances camels, flamingos, tractor, glider, and cable car cabins by `dt` seconds. Zero allocs.
+pub fn MoreLife.step(mut m: MoreLife, sky: stage.Sky, dt: f32) {
+    if !std.f32.is_finite(dt) || dt <= 0.0 { return }
+    let step_s = std.f32.min(dt, 0.05)
+    m.time = std.f32.rem_euclid(m.time + step_s, 10800.0)
+    m.hour = sky.hour
+    m.wind = sky.wind
+    if m.camel_react > 0.0 { m.camel_react = std.f32.max(0.0, m.camel_react - step_s) }
+    if m.flam_flight > 0.0 { m.flam_flight = std.f32.max(0.0, m.flam_flight - step_s) }
+    if m.trac_react > 0.0 { m.trac_react = std.f32.max(0.0, m.trac_react - step_s) }
+    if m.glide_react > 0.0 { m.glide_react = std.f32.max(0.0, m.glide_react - step_s) }
+    if m.cable_boost > 0.0 { m.cable_boost = std.f32.max(0.0, m.cable_boost - step_s) }
+
+    if m.has_camel {
+        let cp = m.camel_at(0u64)
+        m.camel_x = cp.0
+        m.camel_z = cp.1
+    }
+    if m.has_tractor {
+        let tp = m.tractor_pose()
+        m.trac_x = tp.0
+        m.trac_z = tp.1
+    }
+    if m.has_glider {
+        let gp = m.glider_pose()
+        m.glide_now = gp.0
+    }
+}
+
+/// Handles a player tap on camels, flamingos, tractor, glider, or cable car cabins.
+pub fn MoreLife.tap(mut m: MoreLife, place: math.Vec3) -> bool {
+    if !std.f32.is_finite(place.x) || !std.f32.is_finite(place.z) { return false }
+    if m.has_glider && std.f32.hypot(place.x - m.glide_now.x, place.z - m.glide_now.z) <= MORE_LIFE_TAP_REACH + 1.0 {
+        m.glide_react = 4.0
+        return true
+    }
+    if m.has_camel && std.f32.hypot(place.x - m.camel_x, place.z - m.camel_z) <= MORE_LIFE_TAP_REACH {
+        m.camel_react = 3.0
+        return true
+    }
+    if m.has_flamingo && std.f32.hypot(place.x - m.flam_cx, place.z - m.flam_cz) <= MORE_LIFE_TAP_REACH + 1.2 {
+        m.flam_flight = 7.5
+        return true
+    }
+    if m.has_tractor && std.f32.hypot(place.x - m.trac_x, place.z - m.trac_z) <= MORE_LIFE_TAP_REACH {
+        m.trac_react = 3.0
+        return true
+    }
+    if m.has_cable {
+        let mid_x = (m.cable_top.x + m.cable_bot.x) * 0.5
+        let mid_z = (m.cable_top.z + m.cable_bot.z) * 0.5
+        if std.f32.hypot(place.x - mid_x, place.z - mid_z) <= 5.5 || std.f32.hypot(place.x - m.cable_top.x, place.z - m.cable_top.z) <= MORE_LIFE_TAP_REACH {
+            m.cable_boost = 4.5
+            return true
+        }
+    }
+    false
+}
+
+/// Returns `(x, z, yaw)` for camel `k` (`0..2`) walking in a slow stately caravan across Dunes.
+priv fn MoreLife.camel_at(m: MoreLife, k: u64) -> (f32, f32, f32) {
+    let lag = k.to_f32() * 0.34
+    let a = m.time * (std.f32.TAU / CAMEL_LAP_S) - lag
+    let rx: f32 = 3.6
+    let rz: f32 = 2.4
+    let x = m.camel_cx + std.f32.cos(a) * rx
+    let z = m.camel_cz + std.f32.sin(a) * rz
+    let dx = -std.f32.sin(a) * rx
+    let dz = std.f32.cos(a) * rz
+    (x, z, std.f32.atan2(dx, dz))
+}
+
+/// Returns `(x, z, yaw, driving)` for the red tractor ploughing back-and-forth furrows across East Fields.
+priv fn MoreLife.tractor_pose(m: MoreLife) -> (f32, f32, f32, bool) {
+    let resting = m.hour < 0.24 || m.hour >= 0.76
+    if resting && m.trac_react <= 0.0 {
+        return (m.trac_cx - 2.4, m.trac_cz - 1.5, 0.4, false)
+    }
+    let total_s = TRACTOR_ROW_S * TRACTOR_ROWS.to_f32()
+    let t = std.f32.rem_euclid(m.time, total_s)
+    let row = std.f32.floor(t / TRACTOR_ROW_S)
+    let u = std.f32.fract(t / TRACTOR_ROW_S)
+    let fwd = row.to_u64() % 2u64 == 0u64
+    let along = std.f32.smoothstep(0.0, 1.0, u)
+    let lx = if fwd { std.f32.lerp(-2.3, 2.3, along) } else { std.f32.lerp(2.3, -2.3, along) }
+    let lz = (row - 1.5) * 0.95
+    let yaw: f32 = if fwd { std.f32.HALF_PI } else { -std.f32.HALF_PI }
+    (m.trac_cx + lx, m.trac_cz + lz, yaw, true)
+}
+
+/// Returns `(pos, yaw, pitch, roll)` for the soaring hang-glider launching off High Meadow over roofs.
+priv fn MoreLife.glider_pose(m: MoreLife) -> (math.Vec3, f32, f32, f32) {
+    let u = std.f32.fract(m.time / GLIDER_CYCLE_S)
+    let boost: f32 = if m.glide_react > 0.0 { 1.8 } else { 0.0 }
+    if u < 0.12 {
+        // Launch run off the high ridge!
+        let p = u / 0.12
+        let x = m.glide_x + p * 3.2
+        let z = m.glide_z + p * 5.0
+        let y = m.glide_y + std.f32.sin(p * std.f32.PI) * 1.1 + boost
+        return (math.Vec3 { x, y, z }, 0.56, 0.14, 0.0)
+    }
+    let f = (u - 0.12) / 0.88
+    // Wide, slow circling glide descending smoothly over the village roofs, then rising back to launch.
+    let cx = std.f32.lerp(m.glide_x + 3.2, 2.0, std.f32.sin(f * std.f32.PI))
+    let cz = std.f32.lerp(m.glide_z + 5.0, -4.0, std.f32.sin(f * std.f32.PI))
+    let a = f * std.f32.TAU * 2.0
+    let rad = 9.5 + std.f32.sin(f * std.f32.PI) * 4.5
+    let x = cx + std.f32.cos(a) * rad
+    let z = cz + std.f32.sin(a) * rad * 0.78
+    let dx = -std.f32.sin(a) * rad
+    let dz = std.f32.cos(a) * rad * 0.78
+    let y = m.glide_y + 2.4 - std.f32.sin(f * std.f32.PI) * 3.8 + std.f32.sin(a * 0.5) * 0.4 + boost
+    (math.Vec3 { x, y, z }, std.f32.atan2(dx, dz), -0.06, 0.24)
+}
+
+/// Evaluates the cable car rope position with realistic catenary sag at progress `u` (`0..1`).
+priv fn MoreLife.cable_point(m: MoreLife, u: f32) -> math.Vec3 {
+    let sag = 4.0 * u * (1.0 - u) * 1.45
+    math.Vec3 {
+        x: std.f32.lerp(m.cable_bot.x, m.cable_top.x, u)
+        y: std.f32.lerp(m.cable_bot.y, m.cable_top.y, u) - sag
+        z: std.f32.lerp(m.cable_bot.z, m.cable_top.z, u)
+    }
+}
+
+/// Appends Batch 6 camels, flamingos, tractor + trailing birds, glider, and cable car cabins. Zero allocs.
+pub fn MoreLife.push_things(m: MoreLife, grid: HeightGrid, in_turning: bool, mut things: Vec<stage.Thing>) {
+    if m.on_phone && in_turning { return }
+    let dark = m.hour < 0.25 || m.hour > 0.75
+
+    // 1. Three camels walking slowly single-file over the Dunes, proud heads high!
+    if m.has_camel {
+        let tints: [(u8, u8, u8); 3] = [(255, 255, 255), (255, 246, 232), (242, 224, 200)]
+        for k in 0..CAMEL_COUNT {
+            let fk = k.to_f32()
+            let cp = m.camel_at(k)
+            let gy = if grid.heights.len() > 0 { grid.height(cp.0, cp.1) } else { 0.8 }
+            let sway = std.f32.sin(m.time * 2.6 + fk * 1.3) * 0.06
+            let nod = 0.05 + (if m.camel_react > 0.0 { std.f32.sin(m.camel_react * 8.0) * 0.14 } else { std.f32.sin(m.time * 2.6 + fk) * 0.04 })
+            let tint = tints[k]
+            things.push(stage.Thing {
+                form: forms.FORM_CAMEL_ONE
+                place: math.Vec3 { x: cp.0, y: gy, z: cp.1 }
+                turn: creature_turn(cp.2, nod, sway, true)
+                wide: 0.92, tall: 0.92
+                r: tint.0, g: tint.1, b: tint.2
+                shadow: false
+            })
+        }
+    }
+
+    // 2. Pink flamingos standing on one leg in Quiet Lake shallows, all taking off together at dusk!
+    if m.has_flamingo {
+        let dusk_flight = (m.hour >= 0.68 && m.hour <= 0.84) || m.flam_flight > 0.0
+        let n_flam: u64 = if m.on_phone { FLAMINGO_PHONE } else { FLAMINGO_LAPTOP }
+        for k in 0..n_flam {
+            let fk = k.to_f32()
+            if dusk_flight {
+                let a = m.time * 0.72 - fk * 0.32
+                let rad = m.flam_r + 1.8 + (k % 2).to_f32() * 0.7
+                let fx = m.flam_cx + std.f32.cos(a) * rad
+                let fz = m.flam_cz + std.f32.sin(a) * rad * 0.85
+                let fy = m.flam_y + 2.8 + (k % 3).to_f32() * 0.45 + std.f32.sin(m.time * 3.0 + fk) * 0.25
+                let yaw = std.f32.atan2(-std.f32.sin(a) * rad, std.f32.cos(a) * rad * 0.85)
+                let flap = std.f32.sin(m.time * 10.5 + fk * 1.1)
+                things.push(stage.Thing {
+                    form: forms.FORM_FLAMINGO_FLYING
+                    place: math.Vec3 { x: fx, y: fy, z: fz }
+                    turn: creature_turn(yaw, flap * 0.08, 0.26, true)
+                    wide: 1.05, tall: 1.05 + flap * 0.14
+                    shadow: false
+                })
+            } else {
+                let a = 0.20 + fk * 0.52
+                let fx = m.flam_cx + std.f32.cos(a) * m.flam_r
+                let fz = m.flam_cz + std.f32.sin(a) * m.flam_r
+                let dip = if std.f32.fract(m.time * 0.22 + fk * 0.31) < 0.22 { -0.24 } else { 0.0 }
+                let sway = std.f32.sin(m.time * 1.4 + fk) * 0.05
+                things.push(stage.Thing {
+                    form: forms.FORM_FLAMINGO_ONE
+                    place: math.Vec3 { x: fx, y: m.flam_y - 0.04, z: fz }
+                    turn: creature_turn(a + std.f32.PI + std.f32.sin(m.time * 0.4 + fk) * 0.35, dip, sway, true)
+                    wide: 1.08, tall: 1.08
+                    shadow: false
+                })
+            }
+        }
+    }
+
+    // 3. Little red tractor ploughing across East Fields with hopping birds behind it!
+    if m.has_tractor {
+        let tp = m.tractor_pose()
+        let gy = if grid.heights.len() > 0 { grid.height(tp.0, tp.1) } else { 0.8 }
+        let chug = if tp.3 { std.f32.abs(std.f32.sin(m.time * 11.0)) * 0.03 } else { 0.0 }
+        things.push(stage.Thing {
+            form: forms.FORM_TRACTOR_ALONE
+            place: math.Vec3 { x: tp.0, y: gy, z: tp.1 }
+            turn: creature_turn(tp.2, 0.0, if tp.3 { std.f32.sin(m.time * 7.0) * 0.03 } else { 0.0 }, true)
+            wide: 0.96, tall: 0.96 + chug
+            glow: if dark { 80u8 } else { 0u8 }
+            shadow: false
+        })
+        if tp.3 {
+            // Two little birds hopping behind the plough for freshly turned worms (reuses ITEM_BIRD: 0 new calls).
+            let fx = std.f32.sin(tp.2)
+            let fz = std.f32.cos(tp.2)
+            let n_birds: u64 = if m.on_phone { 1u64 } else { 2u64 }
+            for b in 0..n_birds {
+                let fb = b.to_f32()
+                let bx = tp.0 - fx * (1.35 + fb * 0.65) + fz * (fb - 0.5) * 0.45
+                let bz = tp.1 - fz * (1.35 + fb * 0.65) - fx * (fb - 0.5) * 0.45
+                let bgy = if grid.heights.len() > 0 { grid.height(bx, bz) } else { gy }
+                let hop = std.f32.abs(std.f32.sin(m.time * 7.5 + fb * 2.2)) * 0.22
+                things.push(stage.Thing {
+                    form: content.ITEM_BIRD.to_u16()
+                    place: math.Vec3 { x: bx, y: bgy + 0.16 + hop, z: bz }
+                    turn: creature_turn(tp.2, 0.0, 0.0, false)
+                    wide: 0.30, tall: 0.30
+                    shadow: false
+                })
+            }
+            // Small white tractor exhaust puff.
+            if !m.on_phone {
+                let age = std.f32.fract(m.time * 1.4)
+                let px = tp.0 + fx * 0.52
+                let pz = tp.1 + fz * 0.52
+                let sc = 0.18 * (1.0 - age * 0.65)
+                things.push(puff(math.Vec3 { x: px, y: gy + 0.95 + age * 0.8, z: pz }, sc, sc, (238, 242, 248)))
+            }
+        }
+    }
+
+    // 4. Hang-glider soaring slowly in sunlit circles from High Meadow over the roofs!
+    if m.has_glider {
+        let gp = m.glider_pose()
+        things.push(stage.Thing {
+            form: forms.FORM_GLIDER_ALONE
+            place: gp.0
+            turn: creature_turn(gp.1, gp.2, gp.3, true)
+            wide: 1.05, tall: 1.05
+            shadow: false
+        })
+    }
+
+    // 5. Two Cable car cabins gliding in opposite directions along the mountain-to-village rope!
+    if m.has_cable {
+        let speed: f32 = if m.cable_boost > 0.0 { 1.9 } else { 1.0 }
+        let raw = std.f32.fract((m.time * speed) / CABLE_TRIP_S)
+        let u0 = there_and_back(raw, 0.10)
+        let u1 = 1.0 - u0
+        let dx = m.cable_top.x - m.cable_bot.x
+        let dz = m.cable_top.z - m.cable_bot.z
+        let rope_yaw = std.f32.atan2(dx, dz)
+        let cabin_u: [f32; 2] = [u0, u1]
+        let cabin_rgb: [(u8, u8, u8); 2] = [(255, 255, 255), (255, 224, 132)]
+        for k in 0..2u64 {
+            let p = m.cable_point(cabin_u[k])
+            let side: f32 = if k == 0u64 { -0.42 } else { 0.42 }
+            let sx = std.f32.cos(rope_yaw) * side
+            let sz = -std.f32.sin(rope_yaw) * side
+            let sway = std.f32.sin(m.time * 2.1 + k.to_f32() * 1.9) * (0.07 + m.wind * 0.06)
+            let rgb = cabin_rgb[k]
+            things.push(stage.Thing {
+                form: forms.FORM_CABIN_ONE
+                place: math.Vec3 { x: p.x + sx, y: p.y, z: p.z + sz }
+                turn: creature_turn(rope_yaw, 0.0, sway, true)
+                wide: 1.05, tall: 1.05
+                r: rgb.0, g: rgb.1, b: rgb.2
+                glow: if dark { 105u8 } else { 0u8 }
+                shadow: false
+            })
+        }
+    }
+}
