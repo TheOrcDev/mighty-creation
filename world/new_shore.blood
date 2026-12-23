@@ -1,0 +1,153 @@
+/// New land has come up out of the sea: whoever is near drops everything, runs over to it, and jumps
+/// for joy when they are there.
+namespace world
+
+/// So long the ground takes until it can be run on, in seconds.
+const LAND_SETTLES: f32 = 2.0
+/// So many run, from no farther than this, and so much faster than they walk.
+const RUNNERS: u64 = 24
+const RUNNERS_FROM: f32 = 46.0
+const RUNS_FASTER: f32 = 2.1
+/// They spread out over so much of the new land, in units.
+const RUNNERS_SPREAD: f32 = 4.5
+/// Whoever has not got there after so many seconds gives up.
+const RUNNERS_TIRE: f32 = 30.0
+/// Once so many are there, a cheer goes up.
+const RUNNERS_CHEER: u64 = 4
+
+pub struct ShoreRun {
+    /// Seconds since they set out, while somebody runs.
+    age: f32 = -1.0
+    x: f32 = 0.0
+    z: f32 = 0.0
+    runs: [bool; 256] = [false; 256]
+    to_x: [f32; 256] = [0.0; 256]
+    to_z: [f32; 256] = [0.0; 256]
+    walked: [f32; 256] = [0.0; 256]
+    there: u64 = 0
+    /// Seconds a cheer has left to begin.
+    cheer: f32 = 0.0
+}
+
+pub fn ShoreRun.is_on(r: ShoreRun) -> bool { r.age >= 0.0 }
+
+/// Which of the plates that have just risen people run to: the one nearest to the old land.
+fn new_land(before: u32, now: u32) -> Option<u8> {
+    let risen = now & (before ^ 0xFFFFFFFFu32)
+    if before == 0u32 || risen == 0u32 { return .None }
+    let best: f32 = 1.0e9
+    let found: Option<u8> = .None
+    for p in 0..content.PLATES.len() {
+        if (risen >> p.to_u32()) & 1u32 == 0u32 { continue }
+        let parent = content.PLATES[p].parent.to_u32()
+        if parent.to_u64() == p || (before >> parent) & 1u32 == 0u32 { continue }
+        let a = plate_middle(p)
+        let b = plate_middle(parent.to_u64())
+        let far = std.f32.hypot(a.0 - b.0, a.1 - b.1)
+        if far < best { best = far; found = .Some(p.to_u8()) }
+    }
+    found
+}
+
+fn plate_middle(p: u64) -> (f32, f32) { (content.PLATES[p].center_x_centi.to_f32() / 100.0, content.PLATES[p].center_z_centi.to_f32() / 100.0) }
+
+/// Those nearest to the new plate set out for it.
+fn Crowd.run_to(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, plate: u8) {
+    c.stop_running()
+    let new = plate_middle(plate.to_u64())
+    let old = plate_middle(content.PLATES[plate.to_u64()].parent.to_u64())
+    // Not only to its edge, and not all the way through it.
+    let x = std.f32.lerp(old.0, new.0, 0.85)
+    let z = std.f32.lerp(old.1, new.1, 0.85)
+    c.shore.age = 0.0
+    c.shore.there = 0
+    c.shore.x = x
+    c.shore.z = z
+    for k in 0..RUNNERS {
+        let ang = k.to_f32() * 2.39996
+        let far = RUNNERS_SPREAD * std.f32.sqrt((k.to_f32() + 0.5) / RUNNERS.to_f32())
+        let .Some(at) = find_walkable_near_grid(grid, obs, x + std.f32.cos(ang) * far, z + std.f32.sin(ang) * far, 0.0, 2.0, mut c.rng) else { continue }
+        let nearest = RUNNERS_FROM
+        let who: u64 = 256
+        for i in 0..c.walkers.len() {
+            if i >= 256 { break }
+            let w = c.walkers[i]
+            if c.shore.runs[i] || w.seat != NO_SEAT || w.fun != NO_FUN || w.indoors || c.errands[i].busy || c.party.dances[i] || c.parade.walks[i] { continue }
+            let d = std.f32.hypot(w.x - at.0, w.z - at.1)
+            if d < nearest { nearest = d; who = i }
+        }
+        if who >= 256 { break }
+        c.end_errand(who)
+        c.shore.runs[who] = true
+        c.shore.to_x[who] = at.0
+        c.shore.to_z[who] = at.1
+        c.shore.walked[who] = c.walkers[who].speed
+        c.walkers[who].speed = c.walkers[who].speed * RUNS_FASTER
+        c.walkers[who].tool = false
+        // Not all in the same moment.
+        c.walkers[who].wait = (k % 7).to_f32() * 0.12
+        c.walkers[who].tx = at.0
+        c.walkers[who].tz = at.1
+        c.ways[who] = Way {}
+    }
+}
+
+/// Keeps them on their way, and lets them jump once they are there.
+fn Crowd.step_run(mut c: Crowd, seconds: f32) {
+    if c.shore.cheer > 0.0 { c.shore.cheer = std.f32.max(0.0, c.shore.cheer - seconds) }
+    if c.shore.age < 0.0 { return }
+    c.shore.age += seconds
+    let left: u64 = 0
+    for i in 0..c.walkers.len() {
+        if i >= 256 { break }
+        if !c.shore.runs[i] { continue }
+        let w = c.walkers[i]
+        let called = w.seat != NO_SEAT || w.fun != NO_FUN || w.indoors || c.errands[i].stop != NO_STOP || c.party.dances[i] || c.parade.walks[i]
+        if called || c.shore.age > RUNNERS_TIRE {
+            c.stands_still(i)
+            continue
+        }
+        if std.f32.hypot(c.shore.to_x[i] - w.x, c.shore.to_z[i] - w.z) < 0.9 {
+            c.stands_still(i)
+            c.shore.there += 1
+            if c.shore.there == RUNNERS_CHEER { c.shore.cheer = CHEER_BEGINS }
+            // Three jumps, and then they look about.
+            c.walkers[i].welcome_yaw = std.f32.atan2(w.x - c.shore.x, w.z - c.shore.z)
+            c.walkers[i].welcome_hops = 3u8
+            c.walkers[i].welcome_time = -0.01
+            continue
+        }
+        w.tx = c.shore.to_x[i]
+        w.tz = c.shore.to_z[i]
+        c.walkers[i] = w
+        left += 1
+    }
+    if left == 0 { c.shore.age = -1.0 }
+}
+
+/// This one walks again.
+fn Crowd.stands_still(mut c: Crowd, i: u64) {
+    c.shore.runs[i] = false
+    c.walkers[i].speed = c.shore.walked[i]
+}
+
+fn Crowd.stop_running(mut c: Crowd) {
+    for i in 0..c.walkers.len() { if i < 256 && c.shore.runs[i] { c.stands_still(i) } }
+    c.shore.age = -1.0
+}
+
+/// The middle of those who still run, for whoever listens.
+pub fn Crowd.runners_place(c: Crowd) -> Option<math.Vec3> {
+    if c.shore.age < 0.0 { return .None }
+    let x: f32 = 0.0
+    let z: f32 = 0.0
+    let n: f32 = 0.0
+    for i in 0..c.walkers.len() {
+        if i >= 256 || !c.shore.runs[i] || c.walkers[i].wait > 0.0 { continue }
+        x += c.walkers[i].x
+        z += c.walkers[i].z
+        n += 1.0
+    }
+    if n == 0.0 { return .None }
+    .Some(math.Vec3 { x: x / n, y: 0.5, z: z / n })
+}
