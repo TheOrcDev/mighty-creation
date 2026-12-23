@@ -8,12 +8,14 @@
 /// cleanly in whole-island view with zero extra draw calls.
 namespace world
 
-// ---- Swappable town-furniture form constants (update when `forms/details.blood` lands) ---------
+// ---- Swappable town-furniture form constants (real `forms/plants.blood` + `needs_forms`) -------
 const TOWN_FORM_BENCH: u16 = forms.FORM_SCENE_STAGE
 const TOWN_FORM_CRATE: u16 = forms.FORM_SCENE_CRATE
 const TOWN_FORM_POST: u16 = forms.FORM_SCENE_BLOCK
 const TOWN_FORM_AWNING: u16 = forms.FORM_ERA_BANNER
-const TOWN_FORM_PLANTER: u16 = forms.FORM_ERA_PLANTER
+const TOWN_FORM_PLANTER: u16 = forms.FORM_FLOWERS
+const TOWN_FORM_STREET_TREE: u16 = forms.FORM_STREET_TREE
+const TOWN_FORM_ALLOTMENT: u16 = forms.FORM_VEGETABLES
 const TOWN_FORM_POT: u16 = forms.FORM_ERA_POT
 const TOWN_FORM_BARROW: u16 = forms.FORM_PROP_BARROW
 const TOWN_FORM_WASHLINE: u16 = forms.FORM_PROP_WASHLINE
@@ -306,7 +308,7 @@ pub fn push_town_details(
             })
             prop_count += 1
         }
-        // Small neighbourhood allotment garden plots on the sunny terrace edge.
+        // Small neighbourhood vegetable allotment beds on the sunny terrace edge.
         let allot: [(f32, f32); 2] = [(cx - 5.2, cz - 1.2), (cx - 5.2, cz + 1.4)]
         for al in allot {
             if !hgrid.walkable_ground(al.0, al.1) || grid.hits(al.0, al.1, 0.75) { continue }
@@ -314,10 +316,9 @@ pub fn push_town_details(
                 plate: content.PLATE_BRASS_TERRACES
                 fine: true
                 thing: stage.Thing {
-                    form: FORM_FIELD_PLOT
+                    form: TOWN_FORM_ALLOTMENT
                     place: math.Vec3 { x: al.0, y: hgrid.height(al.0, al.1), z: al.1 }
-                    wide: 0.55, tall: 0.55
-                    r: 196, g: 236, b: 168
+                    wide: 1.0, tall: 1.0
                     shadow: false
                 }
             })
@@ -363,7 +364,7 @@ pub fn push_town_details(
     if t.plates[content.PLATE_CITY_SHELF.to_u64()] > 0.001 {
         let cx = plate_cx(content.PLATE_CITY_SHELF.to_u64())
         let cz = plate_cz(content.PLATE_CITY_SHELF.to_u64())
-        // Boulevard street trees in square planters.
+        // Boulevard street trees in square stone grates (`forms.FORM_STREET_TREE`).
         for k in 0..4u64 {
             let ang = k.to_f32() * (std.f32.TAU / 4.0) + 0.25
             let sx = cx + std.f32.cos(ang) * 4.4
@@ -373,14 +374,9 @@ pub fn push_town_details(
             still.push(stage.Still {
                 plate: content.PLATE_CITY_SHELF
                 fine: true
-                thing: stage.Thing { form: TOWN_FORM_PLANTER, place: math.Vec3 { x: sx, y, z: sz }, wide: 0.92, tall: 0.72, shadow: false }
+                thing: stage.Thing { form: TOWN_FORM_STREET_TREE, place: math.Vec3 { x: sx, y, z: sz }, wide: 1.0, tall: 1.0, shadow: false }
             })
-            still.push(stage.Still {
-                plate: content.PLATE_CITY_SHELF
-                fine: true
-                thing: stage.Thing { form: FORM_TREE, place: math.Vec3 { x: sx, y: y + 0.28, z: sz }, wide: 0.56, tall: 0.58, shadow: false }
-            })
-            prop_count += 2
+            prop_count += 1
         }
         // Park playground (swing frame + bright seesaw + sandbox) beside Park (25.78, -26.78).
         if has_park {
@@ -430,6 +426,126 @@ pub fn push_town_details(
             })
             prop_count += 3
             break
+        }
+    }
+
+    // 10. Street-edge furniture snapped to `content.STREETS` outer pavements (never on corners!)
+    //     plus blooming pocket gardens on active `content.LOTS` with `LotKind.Garden`.
+    push_street_furniture_and_gardens(t, hgrid, plan, grid, mut still, mut signs, mut prop_count)
+}
+
+/// Places street lamps, benches, corner bins, and street planters neatly on the outer 0.1 of active
+/// `content.STREETS` pavements (mid-segment only, never on corners) and dresses every active
+/// `LotKind.Garden` lot from `content.LOTS` with flower beds, a bench, and a compact fruit shrub.
+priv fn push_street_furniture_and_gardens(
+    t: Terrain,
+    hgrid: HeightGrid,
+    plan: game.Plan,
+    grid: ObstacleGrid,
+    mut still: Vec<stage.Still>,
+    mut signs: Vec<stage.Sign>,
+    mut prop_count: u64,
+) {
+    if plan.people == 0u32 { return }
+    let has_lamp = has_bit(plan.dresses, DRESS_LAMP)
+    let has_flower = has_bit(plan.scatters, SCATTER_FLOWER)
+    let has_sprout = has_bit(plan.scatters, SCATTER_SPROUT)
+    let pal = plan.flower_palette
+
+    // 1. Street-aligned lamps, benches & planters on the outer edge of Street/Avenue pavements.
+    let lamp_lights: u64 = 0
+    for si in 0..content.STREETS.len() {
+        let st = content.STREETS[si]
+        if st.kind == .Lane { continue }
+        if t.plates[st.plate.to_u64()] <= 0.001 || t.plates[st.also.to_u64()] <= 0.001 { continue }
+        let ca = content.CORNERS[st.from.to_u64()]
+        let cb = content.CORNERS[st.to.to_u64()]
+        let ax = ca.x_centi.to_f32() / 100.0
+        let az = ca.z_centi.to_f32() / 100.0
+        let bx = cb.x_centi.to_f32() / 100.0
+        let bz = cb.z_centi.to_f32() / 100.0
+        let dx = bx - ax
+        let dz = bz - az
+        let len = std.f32.sqrt(dx * dx + dz * dz)
+        if len < 3.0 { continue }
+
+        // Outer 0.1 of pavement: Street half-width = 0.80 -> offset 0.74; Avenue = 1.00 -> offset 0.94.
+        let offset: f32 = if st.kind == .Avenue { 0.94 } else { 0.74 }
+        let nx = -dz / len
+        let nz = dx / len
+        let side: f32 = if (si % 2) == 0 { 1.0 } else { -1.0 }
+        let mx = (ax + bx) * 0.5 + nx * offset * side
+        let mz = (az + bz) * 0.5 + nz * offset * side
+        if !hgrid.walkable_ground(mx, mz) || grid.hits(mx, mz, 0.42) || hits_wish_circle(mx, mz, 0.35) { continue }
+        let my = hgrid.height(mx, mz)
+        let street_yaw = std.f32.atan2(dx, dz)
+
+        let mod3 = si % 4
+        if mod3 == 0 && (has_lamp || plan.people >= 60u32) {
+            still.push(stage.Still {
+                plate: st.plate, fine: true
+                thing: stage.Thing { form: FORM_LAMP, place: math.Vec3 { x: mx, y: my, z: mz }, turn: math.Quat.from_rotation_y(street_yaw), shadow: false }
+            })
+            if has_lamp && lamp_lights < 6 {
+                signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x: mx, y: my + 1.15, z: mz }, size: 0.85 })
+                lamp_lights += 1
+            }
+            prop_count += 1
+        } else if mod3 == 1 && plan.people >= 40u32 {
+            // Roadside bench facing the carriageway.
+            still.push(stage.Still {
+                plate: st.plate, fine: true
+                thing: stage.Thing { form: TOWN_FORM_BENCH, place: math.Vec3 { x: mx, y: my, z: mz }, turn: math.Quat.from_rotation_y(street_yaw), wide: 0.44, tall: 0.24, r: 176, g: 136, b: 96, shadow: false }
+            })
+            prop_count += 1
+        } else if mod3 == 2 && plan.people >= 80u32 {
+            // Street tree in stone grate or brimming flower planter box along urban avenues.
+            let is_tree = st.kind == .Avenue && (si % 6) == 2
+            still.push(stage.Still {
+                plate: st.plate, fine: true
+                thing: stage.Thing {
+                    form: if is_tree { TOWN_FORM_STREET_TREE } else { TOWN_FORM_PLANTER }
+                    place: math.Vec3 { x: mx, y: my, z: mz }
+                    turn: math.Quat.from_rotation_y(street_yaw)
+                    wide: if is_tree { 0.95 } else { 0.85 }
+                    tall: if is_tree { 0.95 } else { 0.85 }
+                    shadow: false
+                }
+            })
+            prop_count += 1
+        }
+    }
+
+    // 2. Pocket gardens on every active `content.LOTS` entry with `LotKind.Garden`.
+    for li in 0..content.LOTS.len() {
+        let lot = content.LOTS[li]
+        if lot.kind != .Garden { continue }
+        if t.plates[lot.plate.to_u64()] <= 0.001 { continue }
+        if plan.people < lot.from_people.to_u32() { continue }
+        let gx = lot.x_centi.to_f32() / 100.0
+        let gz = lot.z_centi.to_f32() / 100.0
+        if !hgrid.walkable_ground(gx, gz) || grid.hits(gx, gz, 0.55) || hits_wish_circle(gx, gz, 0.40) { continue }
+        let gy = hgrid.height(gx, gz)
+        let yaw = lot.yaw.to_f32() * (std.f32.PI / 180.0)
+        // Garden bench + flower bed + leafy corner bush.
+        still.push(stage.Still {
+            plate: lot.plate, fine: true
+            thing: stage.Thing { form: TOWN_FORM_BENCH, place: math.Vec3 { x: gx, y: gy, z: gz }, turn: math.Quat.from_rotation_y(yaw), wide: 0.48, tall: 0.26, r: 186, g: 144, b: 100, shadow: false }
+        })
+        prop_count += 1
+        if has_flower {
+            let ft = detail_flower_tint(pal, (li % 3).to_u8())
+            still.push(stage.Still {
+                plate: lot.plate, fine: true
+                thing: stage.Thing { form: FORM_FLOWER_0 + (li % 3).to_u16(), place: math.Vec3 { x: gx + 0.46, y: gy, z: gz + 0.28 }, turn: math.Quat.from_rotation_y(yaw), wide: 0.92, tall: 0.92, r: ft.0, g: ft.1, b: ft.2, shadow: false }
+            })
+            prop_count += 1
+        } else if has_sprout {
+            still.push(stage.Still {
+                plate: lot.plate, fine: true
+                thing: stage.Thing { form: DETAIL_FORM_BUSH, place: math.Vec3 { x: gx + 0.46, y: gy, z: gz + 0.28 }, turn: math.Quat.from_rotation_y(yaw), wide: 1.05, tall: 0.95, r: 108, g: 184, b: 86, shadow: false }
+            })
+            prop_count += 1
         }
     }
 }
