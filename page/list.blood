@@ -41,9 +41,9 @@ pub struct List {
     unread: u64 = 0
     /// Scarcest first. Empty until there are people.
     supplies: Vec<game.Supply>
-    wishes: Vec<game.Wish>
-    /// How many hints were asked for each wish.
-    hints: [u8; 3] = [0; 3]
+    wishing: stage.Wishing = stage.Wishing {}
+    /// `app` tells what is wished for. Until it does, the rules alone are asked.
+    is_wishing_told: bool = false
     /// Items picked up or hovering, oldest first.
     in_hand: Vec<u8>
     /// Newest first. An item already here keeps its place, so buttons do not jump about.
@@ -58,7 +58,7 @@ pub struct List {
 
 pub fn List.new() -> List {
     let l = List {
-        found: game.Found.initial(), tried: game.TriedPairs.empty(), supplies: [], wishes: [], news: Vec.with_capacity(4)
+        found: game.Found.initial(), tried: game.TriedPairs.empty(), supplies: [], news: Vec.with_capacity(4)
         in_hand: Vec.with_capacity(8), recent: Vec.with_capacity(16), used: Vec.with_capacity(16)
     }
     l.remember_found()
@@ -72,9 +72,11 @@ pub fn List.know(mut l: List, state: game.SaveData) {
     l.found = state.found
     l.tried = state.tried.clone()
     l.supplies = if game.people(state.found, state.era) > 0 { game.supplies(state.found, state.era) } else { [] }
-    let wishes = game.wishes(state.found, state.era, state.seed, l.asking.acted)
-    if wishes != l.wishes { l.hints = [0; 3] }
-    l.wishes = move wishes
+    if !l.is_wishing_told {
+        let now = wishing_from(state)
+        for i in 0..now.wishes.len() { if now.wishes[i].item == l.wishing.wishes[i].item { now.wishes[i].taps = l.wishing.wishes[i].taps } }
+        l.wishing = now
+    }
     let steps = game.hint_for_shortage(state.found, state.era, 3)
     let pair: Option<(u8, u8)> = if steps is .Some(.BothIngredients { first, second }) { .Some((first, second)) } else { .None }
     if pair != l.need_pair { l.need_hints = 0 }
@@ -92,6 +94,15 @@ pub fn List.know(mut l: List, state: game.SaveData) {
     }
     l.land = land
     if !l.is_told { l.asking = asking_from(state) }
+}
+
+fn wishing_from(state: game.SaveData) -> stage.Wishing {
+    let now = stage.Wishing {}
+    let wishes = game.wishes(state.found, state.era, state.seed, false)
+    for i in 0..std.num.min(wishes.len(), stage.MOST_WISHES) {
+        now.wishes[i] = stage.Wish { item: wishes[i].item, first: wishes[i].first_ingredient, second: wishes[i].second_ingredient }
+    }
+    now
 }
 
 /// What the rules alone say, until `app` hands over what the island really asks for.
@@ -387,17 +398,22 @@ fn write_hint(mut html: str, asked: u8, first: u8, second: u8) {
 }
 
 priv fn List.write_wishes(l: List, mut html: str) {
-    if l.wishes.is_empty() { return }
+    let is_any = false
+    for w in l.wishing.wishes { if w.item != stage.NO_ITEM { is_any = true } }
+    if !is_any { return }
     html.push("<section aria-labelledby=\"wishes\"><h2 id=\"wishes\">The island wishes</h2><ul class=\"wishes\">")
-    for i in 0..std.num.min(l.wishes.len(), l.hints.len()) {
-        let w = l.wishes[i]
+    for i in 0..l.wishing.wishes.len() {
+        let w = l.wishing.wishes[i]
+        if w.item == stage.NO_ITEM { continue }
         html.push("<li><p>")
         words(mut html, content.ITEMS[w.item.to_u64()].wish)
         html.push("</p>")
-        begin_button(mut html, BUTTON_WISH + i.to_u32(), "hint", if l.hints[i] >= 2 { .Idle } else { .Plain })
-        write_hint(mut html, l.hints[i], w.first_ingredient, w.second_ingredient)
+        // The first tap on the island tells the sentence. Here it can already be read.
+        let asked = std.num.max(w.taps, 1) - 1
+        begin_button(mut html, BUTTON_WISH + i.to_u32(), "hint", if asked >= 2 { .Idle } else { .Plain })
+        write_hint(mut html, asked, w.first, w.second)
         // Three buttons called Hint would sound alike.
-        if l.hints[i] == 0 { unseen(mut html, " for wish ${i + 1}") }
+        if asked == 0 { unseen(mut html, " for wish ${i + 1}") }
         end_button(mut html)
         html.push("</li>")
     }
