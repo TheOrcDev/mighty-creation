@@ -14,12 +14,16 @@ pub const WALKER_MIN_SLOPE: f32 = 0.65
 pub const WALKER_VOLCANO_CLEAR: f32 = 3.2
 /// Hop height in world units while walking.
 const WALKER_HOP: f32 = 0.22
+/// Hop height in world units during a joyful return-welcome bounce.
+const WELCOME_HOP: f32 = 0.36
+/// Duration of one joyful welcome bounce cycle, in seconds.
+const WELCOME_HOP_S: f32 = 0.42
 /// Hop cycle rate in radians per second.
 const WALKER_HOP_RATE: f32 = 11.0
 /// Maximum step delta clamped per update, in seconds.
 const MAX_STEP_S: f32 = 0.05
 
-/// One walking peg-person on the island.
+/// One walking peg-person on the island (kept <= 64 bytes for Copy efficiency).
 @derive(Copy, Eq)
 pub struct Walker {
     pub x: f32
@@ -40,6 +44,12 @@ pub struct Walker {
     pub going_out: bool
     /// True for half-size children unlocked by Family.
     pub child: bool = false
+    /// Return-welcome timer: negative = stagger/shore-walk delay, positive = active bounce time.
+    pub welcome_time: f32 = 0.0
+    /// Target yaw facing the player's camera during welcome bounces, in radians.
+    pub welcome_yaw: f32 = 0.0
+    /// Lower 4 bits: bounce count (2 or 3); bit 0x80: jaunty hat-waving tilt while hopping.
+    pub welcome_hops: u8 = 0
 }
 
 /// Syncs an existing living crowd when a live discovery lands (`World.reveal`) without
@@ -156,6 +166,58 @@ pub fn Crowd.sync_living(
             going_out: true
             child: is_child
         })
+    }
+}
+
+/// Triggers a warm return-home greeting (PLAN.md section 4, "Leaving for a week"):
+/// up to 12 front-side folk trot toward the camera-facing shore first, then everyone turns toward
+/// the camera and hops 2 or 3 times in a staggered wave (some rocking their hats) before resuming
+/// their walk. Accepts either a camera direction vector (`view.toward`) or camera position (`view.eye`).
+pub fn Crowd.welcome(mut c: Crowd, t: Terrain, obs: ObstacleGrid, toward: math.Vec3) {
+    if c.walkers.len() == 0 { return }
+    let valid_dir = std.f32.is_finite(toward.x) && std.f32.is_finite(toward.z)
+    let len_xz = if valid_dir { std.f32.hypot(toward.x, toward.z) } else { 0.0 }
+    // Distinguish a unit direction (e.g. view.toward, |xz| <= 2.5) from a world camera eye position.
+    let is_pos = len_xz > 2.5
+    let dir_x: f32 = if !is_pos && len_xz > 0.001 { toward.x / len_xz } else { 0.0 }
+    let dir_z: f32 = if !is_pos && len_xz > 0.001 { toward.z / len_xz } else { 1.0 }
+
+    let shore_greeters: u32 = 0
+    for i in 0..c.walkers.len() {
+        let w = c.walkers[i]
+        let dx = if is_pos { toward.x - w.x } else { dir_x }
+        let dz = if is_pos { toward.z - w.z } else { dir_z }
+        let d_len = std.f32.hypot(dx, dz)
+        let yaw = if d_len > 0.001 { std.f32.atan2(dx, dz) } else { 0.0 }
+
+        let h = next_u32(mut c.rng)
+        let hops: u8 = if (h & 1u32) == 0u32 { 2u8 } else { 3u8 }
+        let wave_bit: u8 = if ((h >> 1u32) & 1u32) == 1u32 { 0x80u8 } else { 0u8 }
+
+        // Stagger start across 0.05..0.95s so the crowd ripples naturally instead of jumping in unison.
+        let delay = 0.05 + ((h >> 4u32) & 0xFFu32).to_f32() / 255.0 * 0.85
+
+        // Let up to 12 camera-facing folk trot a few steps toward the shore first (section 4).
+        let extra_shore_delay: f32 = 0.0
+        if shore_greeters < 12u32 {
+            let ux = if d_len > 0.001 { dx / d_len } else { 0.0 }
+            let uz = if d_len > 0.001 { dz / d_len } else { 1.0 }
+            let cand_x = w.x + ux * 2.2
+            let cand_z = w.z + uz * 2.2
+            if is_walkable(t, obs, cand_x, cand_z) {
+                w.tx = cand_x
+                w.tz = cand_z
+                w.wait = 0.0
+                extra_shore_delay = 0.65
+                shore_greeters += 1
+            }
+        }
+
+        w.welcome_yaw = yaw
+        w.welcome_hops = hops | wave_bit
+        // Negative welcome_time counts up toward 0 (stagger / shore trot); on crossing 0, jumps begin!
+        w.welcome_time = -(delay + extra_shore_delay)
+        c.walkers[i] = w
     }
 }
 
@@ -425,6 +487,32 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
 
     for i in 0..c.walkers.len() {
         let w = c.walkers[i]
+        // Handle active return-welcome greeting: negative time = stagger/shore-trot, positive = bouncing!
+        if w.welcome_hops != 0u8 {
+            if w.welcome_time < 0.0 {
+                let next_t = w.welcome_time + dt
+                if next_t >= 0.0 {
+                    // Start bouncing now, facing straight toward the camera!
+                    let hops = (w.welcome_hops & 0x0Fu8).to_f32()
+                    w.welcome_time = hops * WELCOME_HOP_S
+                    w.facing = w.welcome_yaw
+                    w.wait = 0.0
+                    c.walkers[i] = w
+                    continue
+                }
+                w.welcome_time = next_t
+            } else {
+                w.facing = w.welcome_yaw
+                w.welcome_time -= dt
+                if w.welcome_time <= 0.0 {
+                    w.welcome_time = 0.0
+                    w.welcome_hops = 0u8
+                    w.wait = 0.15
+                }
+                c.walkers[i] = w
+                continue
+            }
+        }
         if w.wait > 0.0 {
             w.wait = std.f32.max(0.0, w.wait - dt)
             c.walkers[i] = w
@@ -499,14 +587,40 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
 /// Appends every moving walker, offshore boat, and drifting cloud into `things`.
 /// Allocates zero heap memory when `things` has sufficient capacity.
 pub fn Crowd.push_things(c: Crowd, grid: HeightGrid, mut things: Vec<stage.Thing>) {
-    for w in c.walkers {
-        let hop = if w.wait > 0.0 { 0.0 } else { std.f32.abs(std.f32.sin(w.phase)) * WALKER_HOP }
+    c.push_things_limited(grid, c.walkers.len(), mut things)
+}
+
+/// Appends up to `max_walkers` moving walkers plus boats and clouds into `things`, so combined
+/// walkers + NeedShow actors never exceed the island's real population on the Charm. Zero allocs.
+pub fn Crowd.push_things_limited(c: Crowd, grid: HeightGrid, max_walkers: u64, mut things: Vec<stage.Thing>) {
+    let limit = if max_walkers < c.walkers.len() { max_walkers } else { c.walkers.len() }
+    for idx in 0..limit {
+        let w = c.walkers[idx]
+        let hop: f32 = 0.0
+        let tilt: f32 = 0.0
+        if w.welcome_hops != 0u8 && w.welcome_time > 0.0 {
+            let hops_f = (w.welcome_hops & 0x0Fu8).to_f32()
+            let total = hops_f * WELCOME_HOP_S
+            let elapsed = std.f32.clamp(total - w.welcome_time, 0.0, total)
+            let cycle = (elapsed / WELCOME_HOP_S) * std.f32.PI
+            hop = std.f32.abs(std.f32.sin(cycle)) * WELCOME_HOP
+            if (w.welcome_hops & 0x80u8) != 0u8 {
+                tilt = std.f32.sin(cycle * 2.0) * 0.24
+            }
+        } else if w.wait <= 0.0 {
+            hop = std.f32.abs(std.f32.sin(w.phase)) * WALKER_HOP
+        }
         let y = grid.height(w.x, w.z) + hop
         let scale: f32 = if w.child { 0.62 } else { 1.0 }
+        let turn = if tilt != 0.0 {
+            math.Quat.from_rotation_y(w.facing).mul(math.Quat.from_rotation_z(tilt))
+        } else {
+            math.Quat.from_rotation_y(w.facing)
+        }
         things.push(stage.Thing {
             form: FORM_PERSON_0 + w.outfit.to_u16()
             place: math.Vec3 { x: w.x, y, z: w.z }
-            turn: math.Quat.from_rotation_y(w.facing)
+            turn
             wide: scale
             tall: scale
             shadow: false

@@ -408,7 +408,9 @@ test "every one of the 136 core discoveries visibly changes the living island on
     for i in content.ELEMENT_COUNT..content.ITEM_COUNT {
         let item = i.to_u8()
         let f = game.Found.initial().with(item)
-        let plan = game.plan(f, content.ERA_BEFORE_PEOPLE, 77)
+        // Discovering Folk enters ERA_EMBERS in game.apply_clash so plan.people == 3.
+        let era = if item == content.ITEM_FOLK { content.ERA_EMBERS } else { content.ERA_BEFORE_PEOPLE }
+        let plan = game.plan(f, era, 77)
         let w = World.living(77, PHONE_PEOPLE_CAP)
         w.apply(plan)
         let sc = w.scenery()
@@ -516,7 +518,8 @@ test "loaded OrcDev save opens lush and green with reserved Keystone, wish circl
         .with(content.ITEM_HOUSE).with(content.ITEM_FARM).with(content.ITEM_ROAD)
 
     let w = World.living(7, PHONE_PEOPLE_CAP)
-    let plan = game.plan(found, content.ERA_BEFORE_PEOPLE, 7)
+    // app/asking.blood wakes saves with Folk into ERA_EMBERS so plan.people matches the Charm.
+    let plan = game.plan(found, content.ERA_EMBERS, 7)
     w.apply(plan)
     let sc = w.scenery()
 
@@ -526,7 +529,7 @@ test "loaded OrcDev save opens lush and green with reserved Keystone, wish circl
     assert sc.sea.len() == 0
     assert w.tree_count >= 50
     assert w.home_count >= 4
-    assert w.crowd.walkers.len() >= 3
+    assert w.crowd.walkers.len() == plan.people.to_u64()
 
     // Keystone is omitted from still things, its spot (-5.55, 4.22) is flat and clear by >= 1.3 units.
     let ks = w.site_spot(content.SITE_KEYSTONE)
@@ -552,7 +555,7 @@ test "loaded OrcDev save opens lush and green with reserved Keystone, wish circl
     // when Road is absent; with Road active, adding a new site rebuilds ONLY its own plate to
     // connect the cobblestone spur!
     let found2 = found.with(content.ITEM_HEARTH)
-    w.reveal(game.plan(found2, content.ERA_BEFORE_PEOPLE, 7), content.ITEM_HEARTH)
+    w.reveal(game.plan(found2, content.ERA_EMBERS, 7), content.ITEM_HEARTH)
     assert w.last_rebuilt_plates == 1
 
     // Zero heap allocations per frame during step + things (walkers + life + motion + laws).
@@ -714,5 +717,66 @@ test "full 136-discovery Stars living island stays within phone triangle/people 
     for wk in w.crowd.walkers {
         assert w.terrain.is_dry_land(wk.x, wk.z)
         assert !w.obstacles.hits(wk.x, wk.z, WALKER_RADIUS - 0.02)
+    }
+}
+
+test "drawn peg-people never exceed plan.people on the Charm, even with shortage scenes active" {
+    let found = game.Found.initial()
+        .with(content.ITEM_MUD).with(content.ITEM_LAKE).with(content.ITEM_FOLK)
+    let w = World.living(7, PHONE_PEOPLE_CAP)
+    // At era 0 (plan.people == 0), zero walkers appear.
+    w.apply(game.plan(found, content.ERA_BEFORE_PEOPLE, 7))
+    assert w.crowd.walkers.len() == 0
+
+    // In Embers with 3 people and an active Food shortage (NeedShow wants 5 actors), total drawn
+    // pegs on the grass must be at most 3 (matching the Charm!).
+    let p3 = game.plan(found, content.ERA_EMBERS, 7)
+    assert p3.people == 3
+    w.apply(p3)
+    w.asking(stage.Asking { era: content.ERA_EMBERS, people: 3, full_at: 15, waiting: 3, need: content.NEED_FOOD, serves: 3, acted: true })
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(64)
+    w.things(mut things)
+    let pegs: u64 = 0
+    for th in things {
+        if th.form >= FORM_PERSON_0 && th.form < FORM_PERSON_0 + PERSON_OUTFIT_COUNT.to_u16() { pegs += 1 }
+    }
+    assert pegs == 3
+}
+
+test "World.welcome turns people to the camera, hops 2-3 times in a staggered wave, and resumes walking with zero allocs" {
+    let found = game.Found.initial()
+        .with(content.ITEM_MUD).with(content.ITEM_LAKE).with(content.ITEM_SPROUT)
+        .with(content.ITEM_FOLK).with(content.ITEM_HOUSE).with(content.ITEM_FARM)
+        .with(content.ITEM_HEARTH)
+    let w = World.living(88, PHONE_PEOPLE_CAP)
+    w.apply(game.plan(found, content.ERA_EMBERS, 88))
+    assert w.crowd.walkers.len() >= 10
+
+    // Trigger welcome toward front-right camera direction.
+    w.welcome(math.Vec3 { x: 0.45, y: 0.59, z: 0.67 })
+    let saw_stagger = false
+    let first_t = w.crowd.walkers[0].welcome_time
+    for wk in w.crowd.walkers {
+        assert wk.welcome_hops != 0u8
+        if std.f32.abs(wk.welcome_time - first_t) > 0.08 { saw_stagger = true }
+    }
+    assert saw_stagger
+
+    // Step across 4 seconds: people bounce (allocating zero memory) and finish cleanly.
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(64)
+    let saw_bounce = false
+    let before = std.perf.heap_allocs()
+    for _ in 0..260u64 {
+        w.step(1.0 / 60.0)
+        things.clear()
+        w.things(mut things)
+        for wk in w.crowd.walkers {
+            if wk.welcome_hops != 0u8 && wk.welcome_time > 0.0 { saw_bounce = true }
+        }
+    }
+    assert std.perf.heap_allocs() == before
+    assert saw_bounce
+    for wk in w.crowd.walkers {
+        assert wk.welcome_hops == 0u8
     }
 }
