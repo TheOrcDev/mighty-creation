@@ -608,7 +608,7 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 3 | Stadium | Airfield | -35.3, 16.1 | 2.4 | 0 | |
 | 3 | Fishing | Harbour point | -28.9, 22.3 | 1.0 | 0 | |
 | 3 | Pier | Promenade | 1.6, 49.6 | 1.8 | 0 | |
-| 3 | Sandcastle | Long beach | -9.3, 16.9 | 0.8 | 0 | |
+| 3 | Sandcastle | Long beach | -9.3, 16.9 | 0.8 | 0 | From Clay on by the water on Sandy bay: -14.5, 24.5 |
 | 3 | Treehouse | Grove | -18.2, 3.1 | 1.1 | 183 | Lot 12 |
 | 3 | Pie | Village green | 21.3, 17.2 | 0.8 | 0 | |
 | 3 | Ice cream | Promenade | 3.6, 46.0 | 0.8 | 0 | |
