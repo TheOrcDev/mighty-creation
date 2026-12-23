@@ -629,6 +629,7 @@ Checked on 2026-12-23 at release 0.0.19. All come from Blood's own repository, a
 | Vercel, without its CLI | Actions puts the finished files on a branch called `site`, and Vercel serves that branch as it is: framework "Other", no build step. Production tracks `site`, which is rebuilt after every change to `main`. The `vercel.json` at the root of the source tells Vercel never to publish any other branch, because those hold the source and this plan |
 
 - **Pinned:** Blood 0.0.19, Linux x86-64 archive, SHA-256 `1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8`. `workspace.blood` also names the version, so a different compiler fetches the pinned one instead of building with itself. A copy of the archive is kept on Warchief in case the download disappears.
+- **Source can never be published.** `vercel.json` in the root turns deployments off for every branch that carries it, skips the build, and, if someone starts one by hand anyway, makes the build fail with nothing to serve. The branch `site` has its own `vercel.json`, made from `web/vercel.json`, which allows its deployments.
 - **The repo is private, and Vercel only publishes commits from people in the Vercel account.** So commits on `site` keep the author of the commit they were built from. A bot author would be refused.
 - **Builds repeat exactly on the same Clang.** Two clean builds of the trial rules gave identical bytes on each machine we tried, but Clang 20, 22 and 23 each give different bytes. So a release is only ever built by Actions, which builds it twice and compares.
 
