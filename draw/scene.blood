@@ -49,6 +49,10 @@ const SHADOW_HAND: u32 = 1024
 const HAND_SUN: math.Vec3 = math.Vec3 { x: -0.50, y: 0.56, z: 0.66 }
 /// The island's shadows are drawn anew once the sun has moved half a degree: the cosine of that.
 const SUN_MOVED: f32 = 0.999962
+/// Land lower than this many units casts no shadow of its own, once there are more than a few
+/// plates: each would cost a draw call and shade only its own beach.
+const FLAT_LAND: f32 = 2.8
+const FEW_LANDS: u64 = 4
 /// Held things must look good in any weather, so their light is part mood and part daylight.
 const HAND_DAYLIGHT: f32 = 0.7
 /// Seconds after which the clock for waves and wind starts over. A whole number of turns.
@@ -74,6 +78,8 @@ pub struct Scene {
     kept: stage.Scenery
     /// Which of the lands each still thing stands on.
     home_of: Vec<u8>
+    /// One bit for each land high enough to cast a shadow worth a draw call.
+    tall_lands: u32 = 0
     /// One bit for each land in view when the still things were last sent.
     seen: u32 = 0
     /// So much of the island is in view that small things are left out.
@@ -146,6 +152,13 @@ pub fn Scene.scenery(mut s: Scene, scenery: stage.Scenery) {
         s.camera.middle = s.middle
     }
     s.find_hot_spots()
+    s.tall_lands = 0
+    for i in 0..s.kept.lands.len() {
+        let peak: f32 = 0.0
+        for c in s.kept.lands[i].corners { peak = std.f32.max(peak, c.y) }
+        // A small island can afford the shadow of its own shore on the sea.
+        if peak > FLAT_LAND || s.kept.lands.len() <= FEW_LANDS { s.tall_lands = s.tall_lands | (1u32 << i.to_u32()) }
+    }
     s.home_of.clear()
     for still in scenery.things {
         let home: u8 = 0
@@ -204,7 +217,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     if moving_shadows || !s.shadow_fresh {
         out.pass(wire.PASS_SHADOW, s.shadow_size(), wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
         out.state(wire.DRAW_SOLID)
-        s.draw_lands(mut out, PROGRAM_SHADOW, 0xFFFFFFFF)
+        s.draw_lands(mut out, PROGRAM_SHADOW, s.tall_lands)
         s.draw_layer(mut out, LAYER_STILL_SHADOW, PROGRAM_SHADOW)
         if moving_shadows { s.draw_layer(mut out, LAYER_WORLD, PROGRAM_SHADOW) }
         s.shadow_fresh = !moving_shadows
@@ -364,12 +377,31 @@ priv fn Scene.detail(s: Scene, layer: u32) -> forms.Detail {
 }
 
 priv fn write(mut out: wire.Out, t: stage.Thing) {
+    let coated = forms.coats(t.form)
+    let tint: [u8; 3] = [t.r, t.g, t.b]
+    // A strong colour is the roof `world` wants. A light one only shades the coat this house picks
+    // by where it stands, and keeps.
+    if coated is .Some(paints) && std.num.min(t.r, std.num.min(t.g, t.b)) >= LIGHT_TINT {
+        let paint = paints[coat_at(t.place)].rgb()
+        tint = [shaded(paint[0], t.r), shaded(paint[1], t.g), shaded(paint[2], t.b)]
+    }
     out.instance(wire.Instance {
         x: t.place.x, y: t.place.y, z: t.place.z
         qx: t.turn.x, qy: t.turn.y, qz: t.turn.z, qw: t.turn.w
         wide: t.wide, tall: t.tall
-        r: t.r, g: t.g, b: t.b, alpha: t.alpha, glow: t.glow
+        r: tint[0], g: tint[1], b: tint[2], alpha: t.alpha, glow: t.glow
+        frost: if coated.is_some() { 255 } else { 0 }
     })
+}
+
+const LIGHT_TINT: u8 = 170
+
+priv fn shaded(paint: u8, tint: u8) -> u8 { (paint.to_u32() * tint.to_u32() / 255).to_u8() }
+
+/// Which of the four coats a house at this spot wears: half wear the usual one.
+priv fn coat_at(place: math.Vec3) -> u64 {
+    let luck = chance(std.f32.round(place.x * 4.0).to_i32(), std.f32.round(place.z * 4.0).to_i32(), 61)
+    if luck < 0.5 { 0 } else { std.num.min(3u64, 1 + ((luck - 0.5) * 6.0).to_u64()) }
 }
 
 priv fn Scene.clear_layer(mut s: Scene, layer: u32) { for i in 0..FORMS { s.counts[(layer * FORMS + i).to_u64()] = 0 } }
@@ -497,7 +529,7 @@ priv fn Scene.uniforms(s: Scene, mut out: wire.Out, view: stage.View) {
     matrix(mut out, sun_camera(hand_sun, view.middle, hand_reach))
     // A surface asks for its shadow two dots of the map away from itself.
     row(mut out, sun, s.reach * 4.0 / s.shadow_size().to_f32())
-    row(mut out, m.sun_color, 0.0)
+    row(mut out, m.sun_color, m.foam_wide)
     row(mut out, m.sky, 0.0)
     row(mut out, m.ground, 0.0)
     row(mut out, m.haze, m.haze_most)
