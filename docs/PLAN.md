@@ -1,8 +1,8 @@
 # Mighty Creation: the plan
 
-Status: second version, 2026-12-23, waiting for OrcDev's approval. New since the first: the island keeps growing, people move in and multiply, and their needs push it through five eras. The look, fixed places and AI combos made in advance are settled. No game code exists yet. This document is the source of truth for builders; section 13 says what to build first.
+Status: approved by OrcDev on 2026-12-23, to be written 100% in Blood. No game code exists yet. This document is the source of truth for builders; section 9 says how we build and section 13 says what to build first.
 
-Contents: [1 The game](#1-the-game) · [2 Playing it](#2-playing-it) · [3 The island](#3-the-island) · [4 What the island asks for](#4-what-the-island-asks-for) · [5 Oddities](#5-oddities-the-ai-made-layer) · [6 Art](#6-art-direction) · [7 Sound](#7-sound) · [8 Architecture and data](#8-architecture-and-data) · [9 Stack](#9-stack) · [10 Performance budget](#10-performance-budget) · [11 Saves](#11-saves) · [12 Costs](#12-costs-accounts-and-money) · [13 Roadmap](#13-roadmap) · [14 Slice recipes](#14-the-vertical-slice-recipes) · [15 Core tree](#15-the-core-tree) · [16 Risks and open choices](#16-risks-and-open-choices)
+Contents: [1 The game](#1-the-game) · [2 Playing it](#2-playing-it) · [3 The island](#3-the-island) · [4 What the island asks for](#4-what-the-island-asks-for) · [5 Oddities](#5-oddities-the-ai-made-layer) · [6 Art](#6-art-direction) · [7 Sound](#7-sound) · [8 Architecture and data](#8-architecture-and-data) · [9 Engine, tools and building in Blood](#9-engine-tools-and-building-in-blood) · [10 Performance budget](#10-performance-budget) · [11 Saves](#11-saves) · [12 Costs](#12-costs-accounts-and-money) · [13 Roadmap](#13-roadmap) · [14 Slice recipes](#14-the-vertical-slice-recipes) · [15 Core tree](#15-the-core-tree) · [16 Risks and open choices](#16-risks-and-open-choices)
 
 ## 1. The game
 
@@ -190,11 +190,11 @@ Low things go in front and tall things at the back, so nothing hides behind anyt
 
 ### Growing without breaking what is there
 
-- **The world is a pure function.** `planWorld(found, era, seed)` returns the whole island: land, homes, people and supplies. Order does not matter. A returning player's island is rebuilt by calling it once, with no replay.
-- **Live growth is the difference between two plans.** After a discovery the game calls `planWorld` again, compares, and animates only what changed.
+- **The world is a pure function.** `game.plan(found, era, seed)` returns the whole island: land, homes, people and supplies. Order does not matter. A returning player's island is rebuilt by calling it once, with no replay.
+- **Live growth is the difference between two plans.** After a discovery the game calls `game.plan` again, compares, and animates only what changed.
 - **Scatter never reshuffles.** Every possible tree has a fixed position and rank from the seed. More trees means going further down the list. A new building only removes the trees standing on its own spot, and they shrink away.
 - **An effect that mentions something you do not have yet waits.** If Paint comes before the village, it paints the one house. New houses arrive painted.
-- **Something always stays** (core discoveries; Oddities rotate). When the village becomes a town, the first house keeps its original form. Two checks guard this: `planWorld` with any one discovery removed must give a different plan (all 136), and for everything with a body, a picture at a frozen moment must differ too.
+- **Something always stays** (core discoveries; Oddities rotate). When the village becomes a town, the first house keeps its original form. Two checks guard this: `game.plan` with any one discovery removed must give a different plan (all 136), and for everything with a body, a picture at a frozen moment must differ too.
 
 ### Staying readable
 
@@ -376,185 +376,367 @@ Rejected: voxels (they read as another famous game, and small outlines blur toge
 - Same colour, same meaning everywhere: orange is hot, cream is lived in, brass is a machine, violet is strange.
 - **Five home styles**, one per era, plus the first house and the city towers. Each need adds one shared prop to every home, in a full and an empty version, so nine small props make hundreds of looks.
 - Four lighting states: first twilight (violet, lit only by embers), day, dusk, night with lit windows.
-- Almost no interface: a settings gear, names under the Ring's tokens and the name of what you just made, in one rounded open-licence font shipped with the game.
+- Almost no interface: a settings gear, names under the Ring's tokens and the name of what you just made, in one rounded open-licence font shipped with the game (one file, cut down to the letters we use, about 20 KB).
 
 **Why not downloaded models.** Free sets (Kenney, Quaternius, KayKit) cover most of the list and their licence (CC0) allows it, but they differ in proportion and bevel, which recolouring does not fix. They also could not build Oddities. A scratch test settled it: 16 models written as part lists produced a full island that already holds together as one style, at about 80,000 triangles once small parts are kept coarse.
-- **What that test did not cover is animals.** So the three hardest, dragon, whale and horse, are built beside milestone 2, long before the rest. If OrcDev turns one down twice, all 13 or so animals come from CC0 packs (Quaternius first), flattened and recoloured to the palette by a script and credited in `docs/CREDITS.md`. People, buildings, props and Oddities stay code-built either way.
+- **What that test did not cover is animals.** So the three hardest, dragon, whale and horse, are built beside milestone 2, long before the rest. If OrcDev turns one down twice, all 13 or so animals come from CC0 packs (Quaternius first), flattened and recoloured to the palette by a Blood tool and credited in `docs/CREDITS.md`. People, buildings, props and Oddities stay code-built either way.
 
 ## 7. Sound
 
-- **Clash sounds are layered.** Each item has one of nine materials (stone, wood, water, metal, glass, soft, fire, air, spirit) with three samples each. A clash plays both materials plus a thump, with pitch shifted by up to 8% and volume by speed.
-- **The score grows with the island.** One slow piece in one scale, played by the game from short notes. Each family adds a voice when its first item is found. Each new era adds a deeper voice, and Music adds the melody. No recorded soundtrack is needed.
+- **Every sound is made by our own Blood code.** No recordings are needed. When the page is idle after loading, the game renders its short sounds once into memory, and the browser plays them. A test rendered wood, glass, metal, bell and felt strikes in 0.1 to 1.1 ms each on a desktop and added 10 KB to the download.
+- **Clash sounds are layered.** Each item has one of nine materials (stone, wood, water, metal, glass, soft, fire, air, spirit) with three variants each. A clash plays both materials plus a thump, with pitch shifted by up to 8% and volume by speed.
+- **The score grows with the island.** One slow piece in one scale, played by the game from short notes. Each family adds a voice when its first item is found. Each new era adds a deeper voice, and Music adds the melody.
 - **Every discovery plays three notes** that fit whatever is playing.
 - Quiet place sounds (waves, birds, forge) follow the camera.
-- Sound starts on the first touch. Set `navigator.audioSession.type = 'playback'` where it exists, so an iPhone's silent switch does not mute the game. A mute button is always in reach.
-- Samples: Kenney's CC0 audio packs (no account), plus sounds synthesised in code.
+- Sound starts on the first touch. The loader sets `navigator.audioSession.type = 'playback'` where it exists, so an iPhone's silent switch does not mute the game. A mute button is always in reach.
+- If a made-up sound is not good enough after two tries, use a file from Kenney's CC0 packs. The browser decodes it and the game plays it the same way.
 
 ## 8. Architecture and data
 
-The rules know nothing about 3D. The 3D code never decides a result.
+**The whole game is written in Blood**: rules, world, drawing, physics, sound, input, saves, interface, tests and tools. OrcDev decided this on 2026-12-23. The exceptions are the things a browser does not accept from WebAssembly:
 
-```
-src/
-  game/      pure TypeScript, no Three.js, no DOM: catalog, resolve(), needs, eras, wishes, planWorld(), save code
-  forms/     parts kit, palette, buildForm(): part list to geometry (core items and Oddities)
-  world/     terrain, plates, scatter, moving things, laws, and the director that animates plan changes
-  hand/      input, the Ring, held objects, clash detection, Rapier
-  fx/ audio/ particles, shake, hit-stop; material layers and the score
-  ui/        React over the canvas: name plate, settings, plain list mode, wish text
-  main.ts    renderer, frame loop, quality control
-content/     items.ts, needs.ts, plates.ts, sites.ts, wishes.ts, oddities.json
-tools/       check-recipes, check-needs, check-layout, contact-sheet (pictures of every model), bench
-```
-
-One turn: `hand` reports a pair, `game.resolve` returns an outcome, the store saves it, `planWorld` gives the new plan, the `director` plays the difference. A Turning is the same turn with `era + 1` instead of a new item. React reads the store and never runs per frame.
-
-```ts
-type Item = {
-  id: number;                 // permanent, never reused: saves depend on it
-  key: string; name: string; family: Family; material: Material;
-  recipes: [ItemKey, ItemKey][];
-  form: FormSpec;             // how it looks in the hand
-  effect: Effect[];           // what it does to the island
-  wish: string;               // one line, asked for by the island
-};
-type Effect =
-  | { kind: 'terrain'; layer: LayerId; plate: PlateId }
-  | { kind: 'site'; site: SiteId; form: FormId; plate: PlateId }
-  | { kind: 'scatter'; form: FormId; plate: PlateId; count: number }
-  | { kind: 'evolve'; group: GroupId; stage: number; keep: SiteId }
-  | { kind: 'dress'; tag: Tag; detail: DetailId }
-  | { kind: 'life'; actor: ActorId; count: number; home: PlateId | 'sea' | 'sky' }
-  | { kind: 'law'; law: LawId };
-
-type Need = {
-  key: string; from: 1 | 2 | 3 | 4 | 5;          // the era it starts in
-  alone: number;                                // people it serves before anything is found
-  answers: { item: ItemKey; serves: number }[]; // how many more people each one serves
-  scene: SceneId; sign: FormSpec;               // what people act out; the object on the Charm, the flag and overhead
-  homeProp: { full: FormId; empty: FormId }; line: string;
-};
-type Plate = { id: PlateId; at: [x: number, z: number]; radius: number; joins: PlateId | null; era?: 2 | 3 | 4 | 5 };
-type WorldPlan = {
-  plates: PlateId[]; sites: SiteId[]; homes: HomeId[]; laws: LawId[];
-  people: number; full: boolean;                // full: the Keystone may be smashed
-  supplies: { need: string; serves: number }[]; // scarcest first; the first one is the shortage
-  steps: ItemKey[];                             // shortest way to answer it, empty if over three discoveries
-  waiting: number;                              // people in the boats: who would come if it were answered
-};
-declare function planWorld(found: ReadonlySet<ItemKey>, era: 0 | 1 | 2 | 3 | 4 | 5, seed: number): WorldPlan;
-
-type Outcome =
-  | { type: 'new'; item: ItemKey } | { type: 'known'; item: ItemKey }
-  | { type: 'oddity'; id: number; isNew: boolean } | { type: 'nothing' } | { type: 'pending' };
-```
-
-**People** are not simulated in the rules. The plan gives a number, and `world/` turns it into walkers: each picks a home and a place from the plan, decides where to go five times a second at most, and is moved in between by a cheap interpolation. They are not saved.
-
-**The plan is pure; timing is not its job.** `planWorld` says what is scarcest. The `director` decides when to show it: the breath after an arrival, the eight discoveries before people stop acting, the nudge. It keeps that in memory only, and forgetting it does no harm.
-
-**Terrain** is one height function, split into one mesh per plate: the plates joined with rounded seams, plus a sum of layers (hill, lake, volcano, river), each with a strength from 0 to 1. Growing means moving one strength while everything standing on the ground follows it.
-
-**Drawing.** Repeated things use one instanced mesh per model. Finished buildings, homes and all home props are merged into one mesh per plate, rebuilt when something on that plate changes, so props cost no extra draw calls. Only the building being built is separate. In the whole-island view small props, homes and people cast no shadow. Wind sway and water run in the shader. The shadow map (1024 on phones, 2048 on laptops) is redrawn when something static changes, and once the sun has moved half a degree, which is about 1.5 times a second during the day cycle. People, animals and clouds use a soft blob shadow on the ground. Grass, flowers and pebbles cast none, and swaying plants keep a still shadow.
-
-**Physics** covers only what is in the hand, the debris and the falling result: at most 40 bodies, on a simplified copy of the terrain. Nothing standing on the island is a physics body.
-
-**Checks on every push:** types, lint, unit tests for `game/`, the recipe check (every item reachable, no pair with two results, no family over 16, every effect present, every wish written, nothing people build possible before people), the needs check (section 4's fairness table, over simulated games of every play style), the layout check, the old-saves check, the order and "something always stays" tests, and a browser run that plays the slice from start to finish and records the performance counters.
-
-## 9. Stack
-
-**Decision: TypeScript now, with the rules behind a boundary narrow enough that Blood can take them over later.** The table is the stack; Blood is covered after it.
-
-| Part | Choice | Why, and what was rejected |
+| Not Blood | Why | Limit |
 | --- | --- | --- |
-| 3D | **Three.js r188**, WebGL 2 renderer | Largest body of examples, and OrcDev's strongest earlier scenes use it. The WebGPU renderer is ready, but we draw under 100 batches and need nothing it adds; it is 73 KB larger compressed and would mean testing two graphics paths on every phone. Custom shaders stay in one folder so a later move is small. Babylon.js and PlayCanvas are good but heavier, with less for us to reuse |
-| React for the 3D scene | **No.** Plain Three.js | React Three Fiber suits scenes described as components. Here the island is computed as a plan and changed by one director, and everything in the hand updates each frame. React would be a second owner of the same objects. |
-| Interface | **React 19** over the canvas | Settings, wish text and list mode are ordinary UI, and OrcDev knows it |
-| Build | **Vite 8**, TypeScript | One canvas and no server pages. Next.js adds routing and server rendering that a game cannot use |
-| Physics | **Rapier 0.21** (`@dimforge/rapier3d-simd`) | The clash is the heart of the game, and real tumbling and bouncing carry it. Measured download: **836 KB** with Brotli, loaded while the opening scene shows. Avoid the `-compat` build (1.18 MB). Avoid `@react-three/rapier`, which pins an older version. `cannon-es` is small, but its last commit was in January 2024. Its size is 42% of the download limit, so it has to earn it: milestone 1 also builds a small hand-written version behind the same interface, and OrcDev tries both unlabelled |
-| State | **Zustand** | One small store that plain code and React can both read |
-| Sound | **Web Audio directly** | We need exact timing, pitch and layering. Howler's last release was in 2023 |
-| Tests | Vitest, Playwright | Standard with Vite |
-| Hosting | **Vercel** | OrcDev already uses it, and the game is static files. Cloudflare Workers would add unlimited free traffic and a free database but needs a new account. Move there if monthly traffic passes the Vercel plan; nothing in the code depends on the host |
+| `web/loader.js` | Only JavaScript can start WebAssembly and reach the screen, sound, touch and storage | One hand-written file, 24 KB at most before compression, no libraries, no game words in it. A check fails the build otherwise. Blood cannot generate it (it writes C headers for its exports, not JavaScript). The proof engine's is 23 KB with its shaders and test hooks, both of which move out |
+| `web/index.html`, `web/style.css` | The page and its text styles | Small and static |
+| Shaders (GLSL text inside Blood files) | The only language WebGL accepts | About eight short programs |
+| `tools/get-tools.sh` | Something has to fetch the Blood compiler before any Blood can run | One short shell script |
+| CI and hosting settings | GitHub and Vercel read YAML and JSON | - |
 
-Pin exact versions. Three.js and Rapier upgrades happen between milestones, not during them.
+### The browser is a printer
 
-### Blood
+**The game imports nothing from JavaScript.** Each frame the loader hands over what happened (touches, time, size), calls one function, and gets back a list of things to do. The loader does them without knowing what they mean.
 
-[Blood](https://github.com/anomalyco/blood) is a new language that compiles to small, fast WebAssembly. OrcDev asked whether the game could use it. We tried it on 2026-12-23 with version 0.0.19, its first public release, one day old.
-
-**It did well.** A small island simulation written in Blood compiled on the first attempt, gave exactly the same results as its TypeScript twin, and ran a step in 3.7 millionths of a second against 10.7. A second run by the planner gave 3.5 against 9.6. The file is 11 to 12 KB compressed.
-
-**What that means for this game.** The test ran a food economy on every frame. This design has no such thing: needs, eras and people are worked out once per discovery. The planner timed those real rules, in plain JavaScript on a desktop, at about 0.01 ms per discovery and 0.16 ms at worst. The tested code is a fair, somewhat heavy, stand-in for the walking crowd, which does run every frame, and there both languages use less than 0.1% of a desktop frame. **Players would not notice either way.**
-
-| Option | Verdict |
-| --- | --- |
-| A. The whole game in Blood | **Not possible today.** It has no 3D engine, no browser graphics, sound or touch support, and no physics library. We would be writing those instead of a game |
-| B. Rules in Blood now, Three.js for the rest | **Works, at OrcDev's risk.** It adds a compiler, Clang 19 or newer and a WebAssembly linker to every build, a hand-written bridge, and harder debugging. Blood warns of "no backward compatibility before 1.0", has about 800 open issues and takes no outside fixes |
-| C. TypeScript now, ready for Blood | **Recommended.** The same game for players, one set of tools, and a later swap stays small |
-
-**The boundary.** Three functions, numbers in and numbers out. Everything on the other side of them (3D, sound, interface) never learns which language answered.
-
-```ts
-interface Rules {
-  load(content: Uint8Array): void;                              // recipes, needs, plates: built from content/*.ts into one flat table
-  resolve(a: number, b: number): number;                        // item ids in; result id, or -1 for no recipe
-  plan(found: Uint8Array, era: number, seed: number): Int32Array; // called once per discovery or Turning
-  dispose(): void;
-}
-interface Crowd {                                               // the one per-frame part, kept separate
-  setPlan(plan: Int32Array): void;                              // once per discovery or Turning
-  step(ms: number): Float32Array;                               // x, z, facing, pose for each person drawn
-  dispose(): void;
-}
+```
+touch, keys, time, size  ->  mc_frame()  ->  draw list      -> WebGL 2
+                                             sound list     -> Web Audio
+                                             page changes   -> HTML text and buttons
+                                             save bytes     -> localStorage
 ```
 
-- **The module owns every buffer it returns.** The caller reads it before the next call and copies it to keep it. That lets a WebAssembly version hand out a view of its own memory with no copying, and lets it move that memory when it grows.
-- **Timing stays outside.** The rules know no clock and no history. Breaths, nudges and the 5 discoveries between Turnings belong to the `director` and the save. Oddities are looked up by the wrapper when `resolve` returns -1.
-- `src/game/` implements `Rules` and `src/world/crowd.ts` implements `Crowd`. A thin wrapper turns the numbers into the friendly `WorldPlan` of section 8, and it is the only code that calls them.
-- **Forbidden inside:** strings, objects crossing the line, callbacks, the clock, `Math.random`, and imports from outside the folder. A lint rule enforces it from milestone 1.
-- **Whole-number arithmetic in `Rules`,** so two languages cannot round differently. The number of people is the smallest of a few sums, so there is nothing to round.
-- **A golden file** of 1,000 cases (found, era, seed, and a checksum of the plan) is written in milestone 2. Any new version, in any language, must match all of them.
-- Calls stay few and large. In the test, asking Blood about one person at a time was about 200 times slower than sharing one block of numbers.
+This gives three things. The whole game runs in an ordinary test on a desktop with no browser: feed it touches, read the lists. A crash can be cured by starting a fresh copy. And the loader stays small enough to read in one sitting.
 
-**When to swap.** All three of these: Blood promises that new releases keep old code working; it builds for the web on an ordinary Linux build machine from one pinned download; and a Blood version passes the golden file. Plus one reason to bother: OrcDev wants it, or `Crowd` takes over 1 ms a frame on the test phone.
+**The exact contract** (the package `wire` owns it; the loader's copy of the numbers is written by a tool, so the two cannot drift):
 
-**If OrcDev chooses B:** milestone 1 stays as it is, because it has almost no rules. Milestone 2 writes `Rules` in Blood, pinned to one version, with the compiled file kept in the repo so hosting needs no new tools. If a compiler fault holds the milestone up, `Rules` is rewritten in TypeScript behind the same three functions.
+| Export | Does |
+| --- | --- |
+| `mc_boot(save, width, height, dpr, flags) -> state` | Starts from saved bytes, or fresh. Flags: reduced motion, no WebGL, high contrast, bench |
+| `mc_frame(state, events, now_ms) -> header` | One frame. Events are fixed 24-byte records, oldest first |
+| `mc_sample(state, index) -> header` | Renders one sound during idle time |
+| `mc_reset_gl(state)` | The graphics context was lost: send everything again |
+
+The header is a fixed block of numbers: where each list starts and how long it is. Lists are 32-bit words: an operation number, then its arguments. The memory the header points to belongs to the game and is valid until the next call. The loader makes a new view whenever memory has grown.
+
+**Why a list and not direct calls:** Blood can also call JavaScript directly, and in a test that was just as cheap (110 calls took about half a millionth of a second). The list wins because the game then needs nothing from JavaScript, so every test can read exactly what would have been drawn, played or saved. The first proof engine works this way: 110 draw calls replay in 0.025 ms.
+
+| List | Operations |
+| --- | --- |
+| Draw | make or free a mesh; fill instances; make a program from shader text; begin shadow pass; begin main pass; draw mesh; draw instances; draw particles |
+| Sound | define a sample; play a sample (pitch, loudness, side, delay); stop all; set volume |
+| Page | set a region's HTML; place a label at x, y; focus; announce; copy text; share |
+| Save | store slot 0 or 1; forget |
+
+Shader text lives in `draw` and crosses once at start-up, so the loader holds no shaders.
+
+### Packages
+
+```
+workspace.blood      pins the compiler version, lists the packages
+wire/       the contract with the loader: event records, operation numbers, list writers and readers
+content/    tables: items, recipes, needs, plates, sites, words, forms, Oddities
+game/       pure rules: resolve, plan, needs, eras, wishes, save code. No floats, no clock
+forms/      parts kit: a part list becomes a mesh; palette; two levels of detail
+world/      terrain, scatter, laws, crowd, animals, and the director that animates plan changes
+hand/       gestures, the Ring, held objects, the solver, the clash timeline
+draw/       camera, visibility, shadows, particles, water, the draw list, shaders
+sound/      materials, notes, the score, the sound list
+page/       names, settings, list mode, wish text: builds HTML text, never touches a browser
+app/        the four exports, the frame, saves, recovery. The only package allowed to talk to JavaScript
+tools/      native programs: check, sheet, serve, pack, golden, bench
+web/        loader.js, index.html, style.css
+```
+
+**Who may use whom:** `wire` uses nothing. `content` and `forms` use nothing but `math`. `game` uses `content`. `world`, `hand`, `draw`, `sound` and `page` use those four and `math`, never each other: they meet only in `app`. Blood enforces this, because a package can only name what its manifest lists. Every package except `app` and `tools` declares `caps: []` (no files, network, clock or randomness); `sound` is allowed `.Fs` only because the `audio` package asks for it.
+
+One turn: `hand` reports a pair, `game.resolve` returns an outcome, the state changes, `game.plan` gives the new plan, the `director` plays the difference. A Turning is the same turn with `era + 1` instead of a new item.
+
+### Data
+
+```blood
+namespace game
+
+pub struct Item {
+    pub key: str                      // permanent position in the table is its id; saves depend on it
+    pub name: str
+    pub family: Family
+    pub material: Material
+    pub plate: u8                     // 255: sky, sea or everywhere
+    pub effect: Effect
+    pub wish: str
+}
+@derive(Copy, Eq)
+pub enum Effect {
+    Terrain { layer: u8 }
+    Site { site: u8 }
+    Scatter { form: u16, count: u16 }
+    Evolve { group: u8, stage: u8 }
+    Dress { tag: u8, detail: u8 }
+    Life { actor: u8, count: u8 }
+    Law(u8)
+}
+pub struct Need {
+    pub key: str
+    pub from_era: u8
+    pub alone: u32                    // people it serves before anything is found
+    pub serves: Vec<Serve>            // Serve { item, people }
+    pub scene: u8                     // what people act out
+    pub sign: u16                     // the object on the Charm, the flag and overhead
+    pub line: str
+}
+pub struct Plan {
+    pub plates: u32                   // one bit each
+    pub sites: Vec<u8>
+    pub homes: Vec<u8>
+    pub laws: u32
+    pub people: u32
+    pub full: bool                    // the Keystone may be smashed
+    pub supplies: Vec<Supply>         // scarcest first; the first one is the shortage
+    pub steps: Vec<u8>                // shortest way to answer it; empty if over three discoveries
+    pub waiting: u32                  // people in the boats
+}
+pub fn resolve(a: u8, b: u8) -> Option<u8> { ... }
+pub fn plan(found: Found, era: u8, seed: u32) -> Plan { ... }
+
+@derive(Copy, Eq)
+pub enum Outcome { New(u8), Known(u8), Oddity { id: u16, first: bool }, Nothing, Pending }
+```
+
+- `Found` is one bit per item in five 32-bit words. **All rules use whole numbers**, so every build gives the same answer.
+- **A golden file** holds 1,000 cases (found, era, people, and a checksum of the plan). It is written once from this plan's checked numbers. Tests compare it on three engines: Blood's own virtual machine, a native build and the WebAssembly build. Because its answers were worked out without Blood, it is also our alarm for compiler faults. A trial of `resolve`, `land` and `people` already passes all 1,000 on all three; it is 3 KB compressed and takes about 5 millionths of a second a call.
+- **The plan is pure; timing is not its job.** `plan` says what is scarcest. The `director` decides when to show it: the breath after an arrival, the eight discoveries before people stop acting, the nudge. It keeps that in memory only, and forgetting it does no harm.
+- **People** are not in the rules. The plan gives a number, and `world` turns it into walkers: each picks a home and a place, decides where to go five times a second at most, and moves in between. They are not saved.
+- **Terrain** is one height function, split into one mesh per plate: the plates joined with rounded seams, plus a sum of layers (hill, lake, volcano, river), each with a strength from 0 to 1. Growing means moving one strength while everything standing on the ground follows it.
+
+## 9. Engine, tools and building in Blood
+
+### What 100% Blood adds to the work
+
+Said plainly: Three.js, Rapier, React and Playwright would have given us a renderer, physics, interface parts and browser tests that have been used by millions of people. We now write the parts of them we need, in a language that had its first public release on 2026-12-22. By our estimate that is 6,000 to 9,000 extra lines of Blood. The design below keeps it down by building only what this game shows.
+
+What we get back: a much smaller download (the physics library alone was 836 KB; the whole first download now has a limit of 150 KB), one language for everything, and a game that can be tested whole without a browser.
+
+### The engine: this and nothing more
+
+**WebGL 2, not WebGPU.** It works on every phone in the target list, needs a much smaller loader (state is a few numbers, not descriptor objects), and we draw about 110 batches.
+
+| Piece | What it must do | Deliberately left out |
+| --- | --- | --- |
+| Meshes | One vertex layout of 16 bytes: position, normal, palette colour. Static meshes per plate; one instanced mesh per repeated model | Skeletons, textures, morphs, model files |
+| Instances | 32 bytes each: place, turn, size, tint, sway phase, state. Rewritten only when a plate changes; people and animals every frame | A scene graph. Lists are rebuilt from the plan |
+| Light | One sun, a sky-and-ground tint, one shadow map (1024 on phones, 2048 on laptops) with soft edges | Point lights, reflections, bloom. Glow is a sprite |
+| Shadows | Redrawn when something static changes, and once the sun has moved half a degree. People, animals and clouds use a soft blob on the ground | Moving shadows for moving things |
+| Water | One flat sheet with a shader for ripples and foam near the shore | Real reflections |
+| Particles | One pool of 600 sprites: spark, chip, dust, steam, petal, spray | Particles that collide |
+| Camera | Fixed tilt, 70 degrees of turn each way, working view and whole-island view, spring movement | Free flight |
+| Visibility | Whole plates only; two levels of detail per plate | Per-object culling |
+| Picking | A ray from the finger against spheres and capsules, then the ground height | Triangle picking |
+| Text | HTML text placed over the canvas: up to 12 moving labels. Crisp on every screen and readable by assistive software | A font renderer. The five era names are built from the parts kit |
+| Parts kit | About 40 parts, part lists to meshes, palette, slight darkening toward the base. Everything is built at start-up from tables | Downloaded models, except the animals if the test beside milestone 2 fails. A tool would turn those into the same tables |
+| Lost graphics context | Every mesh can be rebuilt from its table, so the game sends everything again | - |
+
+**Proven on 2026-12-23** by a throwaway engine of about 2,600 lines of Blood (`mighty-creation-planning/blood-engine/`, not in this repo): 19 plates, homes, trees, boats and 240 moving people, with instancing and a 2048 shadow map. On a desktop with a weak built-in graphics chip (Radeon 610M):
+
+| | Blood | The same scene in Three.js |
+| --- | --- | --- |
+| Draw calls / triangles, shadows included | 110 / 151,000 | 106 / 164,000 |
+| Processor time per frame | 0.05 ms | 0.27 ms |
+| Whole frame including graphics | 4.6 ms | 5.4 ms |
+| Start-up | 9 ms | 44 ms |
+| Download, compressed | 32 KB with physics, sound and saves | 118 KB, drawing only |
+
+The planner ran the test again and got the same picture (4.7 ms against 5.6 ms). **A desktop processor is not a phone**, so milestone 1 step 1 repeats it on one. Builders may read the proof engine for ideas, and write the real one fresh to the contract above: the proof sends 36 bytes a corner and 64 an instance where we want 16 and 32, keeps shaders in the loader, and scatters some homes in the wrong places.
+
+### Physics: only what the hand needs
+
+At most 40 bodies, 120 fixed steps a second. It decides how things move and never what they become. These are all the behaviours it must support:
+
+1. **Shapes:** every object is one to four balls stuck together. One is a ball, three in a row a capsule, four in a square a box. The model you see is still the full chunky one.
+2. **Hold:** a spring from the finger to the object, with lag and swing. Two fingers at once.
+3. **Hover:** a let-go object floats, bobs, and stays on the crafting plane.
+4. **Magnet:** two objects within 1.2 units pull together; contact at 0.15 fires the clash.
+5. **Bounce and rub:** contacts with bounce and friction, one point for each pair of balls that touch.
+6. **Tumble:** spin from off-centre hits.
+7. **Throw:** a flick keeps the finger's speed from the last 80 ms, capped at 30 units a second so nothing tunnels.
+8. **Debris:** chips fall, bounce on the terrain height, slide and fade within two seconds.
+9. **The result** falls, lands and settles.
+10. **Sleep:** still bodies cost nothing.
+
+Tokens on the Ring are not bodies. They sit in a groove and use one spring each, so they nudge their neighbours and wobble. There are no joints, no piles higher than three, and nothing on the island is a body.
+
+**Why balls only.** The proof engine tried both. With 40 bodies, two fingers and a fast throw at a wall:
+
+| | Balls only | True boxes and capsules |
+| --- | --- | --- |
+| Length | 168 lines (about 230 on its own) | 553 lines |
+| One step, 40 moving bodies | 0.010 ms | 0.015 ms |
+| A box dropped on a box | Rests 3 degrees off flat, perfectly still | Rests 1 degree off flat, with a trace of jitter |
+| A ball thrown at 30 units a second | Never passed through | Never passed through |
+
+For things that tumble in the air and are rarely stacked, balls are the better trade. A cancelled finger let go gently (1.1 units a second, against 10 for a real throw), and two fingers dragged two objects at once.
+
+### Input
+
+The loader passes raw pointer, wheel and key records with their times. `hand` turns them into tap, hold, drag, flick, pinch and double-tap. Rules: at most two pointers count; a cancelled or lost pointer lets go gently, never throws; leaving the page lets go of everything. Recorded touch tapes are test data: a tape of a real thumb on a real phone becomes a test that must keep passing.
+
+### Plain list mode and accessibility
+
+`page` keeps the interface as text. It has five regions: names, message, settings, list mode, and a live region that screen readers announce. When a region changes, the loader replaces that region's HTML, keeps the keyboard focus on the same button, and passes clicks back as numbers. All text comes from our own tables, so nothing a player types is ever put into the page.
+
+List mode is the same game state with real `<button>` elements: families, items, the two in hand, the result, supplies and open wishes. It works with no graphics at all, so it is also what players get when WebGL 2 is missing. Reduced motion, contrast and text size are read from the browser and passed to the game.
+
+### When something goes wrong
+
+| What | What the player sees |
+| --- | --- |
+| The game crashes in a frame | The loader reads what Blood reports, throws that copy away, and starts a fresh one from the last save. In 20 forced crashes in a row on a desktop, the next picture came after 4 ms (5 at worst), the save was intact every time, and memory did not grow. The meshes stay on the graphics chip, so nothing is rebuilt. A small note says "The island hiccuped". The last discovery is safe, because every discovery is saved before its animation |
+| Three crashes in a minute | It stops and offers three buttons: try again, open list mode, copy my island. "Copy report" gives the build number, the crash place and the last 50 events, so an agent can replay it. Preview builds use `--symbols` (3 KB more), which puts Blood function names in the browser's own error text |
+| The save is damaged | The one before it is used. Two are always kept, each with a checksum |
+| The graphics context is lost | A still frame for a moment, then everything is sent again. Five out of five in a test, in 8 ms |
+| No WebGL 2 | List mode, with one sentence saying why |
+| No sound, or no storage | The game goes on; the settings gear shows a dot, and the island link is offered for keeping progress |
+| The download fails | A retry button. Files carry their checksum in their name, so old and new never mix |
+
+### Blood packages we use
+
+Checked on 2026-12-23 at release 0.0.19. All come from Blood's own repository, are MIT licensed, contain no unsafe code or C, and are locked by checksum in `package.lock`.
+
+| Package | For | Read |
+| --- | --- | --- |
+| `math` | Vectors, turns, matrices | 7,000 lines, 147 tests. Its README sets conventions we adopt: right-handed, column-major, `perspective_rh_no` for WebGL |
+| `audio`, `audio.sfx` | Rendering sounds | 20,000 lines, over 350 tests. It asks for file access (for WAV files), which we must grant and never use |
+| `motion` | Springs and easing | 1,000 lines, 36 tests |
+| `verify` | Generated tests | Tests only |
+
+**Not used:** `ui` and `ui.web` (a whole interface system with about 130 KB of its own JavaScript), `gpu` and `shader` (aimed at WebGPU), `noise` and `color` (we need a few lines of each). We found no Blood physics or 3D engine by anyone. A package from outside Blood's repository needs OrcDev's approval, a read of its source, and a pinned commit.
+
+### Building
+
+| Where | How |
+| --- | --- |
+| Any machine | `tools/get-tools.sh` downloads Blood and checks it against the checksum **written in our repo**, not only the one beside the download. It then checks for Clang 19 or newer and the matching `lld`. After that: `blood test`, `blood run tools.serve` |
+| Warchief | Has Clang 23 but not `lld`. One `sudo pacman -S lld` is needed. Without it, native tests fail to link in 0.0.19 and web builds cannot link at all |
+| GitHub Actions | `ubuntu-26.04` with `clang-22` and `lld-22`, versions pinned. The toolchain is cached. Every push: check, lint, tests on three engines, content and layout checks, web build, size check, one real run in Chrome |
+| Vercel, without its CLI | Actions puts the finished files on a branch called `site`, and Vercel serves that branch as it is: framework "Other", no build step. Production tracks `site`; each pull request gets `site-pr-<number>` as a preview |
+
+- **Pinned:** Blood 0.0.19, Linux x86-64 archive, SHA-256 `1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8`. `workspace.blood` also names the version, so a different compiler fetches the pinned one instead of building with itself. A copy of the archive is kept on Warchief in case the download disappears.
+- **The repo is private, and Vercel only publishes commits from people in the Vercel account.** So commits on `site` keep the author of the commit they were built from. A bot author would be refused.
+- **Builds repeat exactly on the same Clang.** Two clean builds of the trial rules gave identical bytes on each machine we tried, but Clang 20, 22 and 23 each give different bytes. So a release is only ever built by Actions, which builds it twice and compares.
+
+**Proven on empty machines** on 2026-12-23, with the trial rules package:
+
+| | Ubuntu 26.04, Clang and lld 22.1.2 | Ubuntu 24.04, Clang and lld 20.1.2 |
+| --- | --- | --- |
+| Install Clang and lld | 25 s | 20 s |
+| Download, check and unpack Blood | 2 s | 3 s |
+| Tests, first run / nothing changed | 0.6 s / 0.002 s | 0.5 s / 0.002 s |
+| Web build, first / after clearing our cache | 3.5 s / 0.3 s | 3.6 s / 0.3 s |
+
+### Tests without a browser, and one with
+
+- **Rules, physics, gestures, layout:** ordinary Blood tests, many with generated input from `verify`.
+- **Whole game, no browser:** a test feeds a tape of touches to `mc_frame` and reads the lists. The slice is played from start to finish this way on every push.
+- **No memory taken during play:** a test runs 600 frames and fails if the heap count moves.
+- **Real browser:** a Blood tool serves the page and starts Chrome with `?selftest`. The page plays a tape, writes its result into the page, and the tool reads it and takes a picture. It covers what tests cannot: shaders compile, sound starts, the loader works.
+- **Real phones:** `?bench`, by hand, each milestone.
+
+### Living with a compiler this young
+
+**Upgrading.** Only between milestones, on its own branch, one version at a time, and never because a new one exists. Take one when it fixes something we hit or a pinned version stops working. Steps: read `UPGRADE.md` and `api-diff.txt`; change the version and checksum; run everything on three engines; compare the golden file, download size, `?bench` and the pictures; merge only if all are equal or better. The old version stays one line away.
+
+**When we hit a compiler fault:**
+
+1. Cut it down to the smallest file that shows it, and save that in `faults/` with a test that says what should happen.
+2. Search Blood's open issues. Many are answered there.
+3. Write around it, with a comment naming the fault, so it can be undone later.
+4. OrcDev decides whether we report it upstream. Outside fixes are not accepted there, but reports are.
+5. If it is not solved in a day, take the simpler version of the feature from the list in section 16. Do not switch language.
+
+A wrong answer is worse than a refusal, and there are two kinds. Faults in the last stage of the compiler show up when the virtual machine, the native build and the web build disagree, so we compare them. Faults in the language itself give the **same** wrong answer everywhere: we checked the first three in the table below on 0.0.19, and both the virtual machine and the native build got them wrong. Only answers worked out some other way catch those. That is why the golden file comes from this plan's own checks, which are not Blood, and why physics and drawing tests compare against hand-worked numbers. The three are kept as tests in `faults/`, so an upgrade that fixes them tells us.
+
+**Hosting it.** The game is one static file with no server, no secrets and no passwords, so the unaudited parts of Blood (encryption, network) are never used.
+
+### Writing good Blood
+
+The first build thread turns this into `AGENTS.md` in the repo.
+
+**Read first, in this order:** `skills/blood/SKILL.md`, then `blood guide language`, `ownership`, `traps`, `ffi` (the WebAssembly part) and `testing`, all at the pinned version. Then section 8. Before using a function, look it up with `blood map --sig`; do not trust memory, because the language is newer than any model's training.
+
+**Loop:** edit, `blood test`. Before a pull request: `blood check`, `blood lint` with no findings, web build.
+
+**Style:**
+
+- Small packages with the names in section 8. `pub` on what others use, `priv` on the rest. No abbreviations in names.
+- Tables in `content` are plain constants. Code never contains an item's name except in tests.
+- Data touched every frame is a flat `Vec` of small `Copy` structs, sized once at start.
+- Ids are numbers; turn them into words only in `page`.
+- Lists of fields use commas or new lines, never semicolons. Closures cannot be stored; write a `priv fn`.
+- Hashes and random numbers are marked `@overflow(wrap)`; everything else keeps the checks.
+- One state value, held by `app`, taken once at the start of a frame and put back at the end.
+- Every rule has a test that would fail without it. Every fixed bug has a tape or a case.
+
+**Known faults in 0.0.19 that give wrong answers silently. Avoid the pattern; reviewers look for these:**
+
+| Do not write | What happens | Issue |
+| --- | --- | --- |
+| `f(p, g(mut p))` | `f` sees `p` after `g` changed it. Copy it with `let` first | #917 |
+| `f(mut if a { x } else { y })` | The change lands on a copy and is lost | #1982 |
+| `let p = rows[i]` on a struct that is not `Copy`, then writing to `p` | The change lands on a copy. Write `rows[i].n = ...` | #649 |
+| Comparing decimals that may be "not a number" | A release build may answer differently. Test inputs for being finite | #1770 |
+| A closure that captures a value which a later argument changes | It may see the changed value | #1765 |
+| A decimal constant given its type two different ways | It can round differently. Write `let x: f32 = 0.1` everywhere | #535 |
 
 ## 10. Performance budget
 
-Phone means a mid-range one from about 2023 (Samsung Galaxy A54 or similar) and an iPhone 13. Laptop means a MacBook Air M1 or an Intel laptop with integrated graphics.
+Phone means a mid-range one from about 2023 (Samsung Galaxy A54 or similar) and an iPhone 13. Laptop means a MacBook Air M1 or an Intel laptop with integrated graphics. The compiled game needs iOS 16.4 or Chrome 91 at least.
 
 | Measure | Phone | Laptop | How it is measured |
 | --- | --- | --- | --- |
 | Frame rate, full island, 300 people, in both views | 60 fps median, 1% low at least 40 | 60 fps, 1% low at least 55 | `?bench` on the real device |
 | Worst frame in a clash, a rising and a Turning | 33 ms | 20 ms | `?bench` |
+| Blood's share of a frame | 4 ms | 2 ms | Timed around `mc_frame` in `?bench` |
+| Loader's share of a frame | 2 ms | 1 ms | Same |
 | People drawn and moving | 120 | 240 | Counter in `?bench` |
-| Draw calls, shadows included | 120 | 200 | `renderer.info`, automatic on every push |
+| Draw calls, shadows included | 120 | 200 | Counted in the draw list by an ordinary test on every push |
 | Triangles drawn, shadows included | 350,000 | 900,000 | Same |
-| Pixel ratio | 1.5, may drop to 1 | 2, may drop to 1 | Quality control log in `?bench` |
-| Memory, JavaScript heap | 150 MB | 250 MB | Chrome remote debugging, after 20 minutes |
-| Download before first clash | 2 MB | 2 MB | Playwright network log on every push |
-| Whole game | 6 MB | 6 MB | Same |
-| First frame / first grab | 2.5 s / 5 s | 1.5 s / 3 s | Playwright throttled to 10 Mbps; then by hand on the phone |
+| Sharpness (pixel ratio) | 1.5, may drop to 1 | 2, may drop to 1 | Quality log in `?bench` |
+| Memory, whole WebAssembly instance | 96 MB | 160 MB | Reported by the game after 20 minutes; it may grow only at start-up and on a rising |
+| Memory taken from the heap per frame | None | None | Test over 600 frames |
+| Download before first clash, font included | 150 KB | 150 KB | Size check on every push |
+| Whole game, Oddities included | 500 KB | 500 KB | Same |
+| Loader | 24 KB before compression | - | Same |
+| First frame / first grab | 2 s / 3 s | 1 s / 2 s | Chrome slowed to 10 Mbps; then by hand on the phone |
 | Heat | No more than 15% fps loss after 15 minutes | Same | `?bench=long` |
 
-`?bench` loads a finished island, flies a fixed 60-second path, triggers ten clashes, one rising and one Turning, and shows one pass/fail screen that can be screenshotted. An automated browser on a desktop cannot stand in for a phone's frame rate, so **each milestone needs one run on a real phone, including a mid-range Android**. If OrcDev does not have one, borrow one before milestone 2 closes.
+`?bench` loads a finished island, flies a fixed 60-second path, triggers ten clashes, one rising and one Turning, and shows one pass/fail screen that can be screenshotted. A desktop browser cannot stand in for a phone's frame rate, so **each milestone needs one run on a real phone, including a mid-range Android**. If OrcDev does not have one, borrow one before milestone 2 closes.
 
-When frames run long, reduce in this order: pixel ratio, shadow size, grass and flowers, number of moving things. Never remove a discovery. Bloom is laptop only; phones fake glow with sprites.
+**Where we start from:** the proof engine in section 9 uses 0.05 ms of processor time per frame on a fast desktop, takes no new memory over 6,000 frames (it stays at 4.4 MB), and downloads 32 KB in all. A phone's processor may be ten times slower and its graphics slower still, so the phone limits above are not a formality.
+
+When frames run long, the game reduces in this order: sharpness, shadow size, grass and flowers, number of moving things. Never remove a discovery.
 
 **A bigger island must not cost more per frame.** Plates outside the view are skipped. In the whole-island view each plate switches to a simpler version without grass, flowers or small props. The terrain is about 9,000 triangles at full size, because empty sea has none.
 
-A scratch render of this version's layout, at full size with all 74 homes and towers, drew **163,000 triangles in 106 batches with 240 people**, and 146,000 with 120 people in a phone's whole-island view, shadows included. The 27-discovery slice drew 32,000. That test skipped nothing and used about 45 simple models rather than all of them, so builders should treat 250,000 triangles and 110 batches at milestone 3 as the warning line. It ran on a desktop graphics card and says nothing about a phone's frame rate.
+Two earlier scratch renders in JavaScript set the scale: the full island with 74 homes and towers and 240 people drew 163,000 triangles in 106 batches; the slice drew 32,000. They used about 45 models rather than all of them, so treat 250,000 triangles and 110 batches at milestone 3 as the warning line.
 
 When milestone 3 is over budget, the order of cuts is: people drawn, trees per plate, props per home. The number of people living there is never cut.
 
 ## 11. Saves
 
-- Saved in the browser (`localStorage`) after every discovery: found items, the era and when it began, tried pairs, Oddities, seed, settings. Land, homes, people and needs are worked out from those, never saved. Under 10 KB.
-- **An island fits in a link.** Because the world depends only on what was found and the era, a version byte, the seed, the era, the discovery it began at and one bit per item come to 24 bytes: 32 characters. Adding Oddities makes about 130. "Copy my island" gives a link that opens a view-only visit, with a button to continue it as your own.
+- `game` turns the state into bytes and back; the loader only stores them in the browser (`localStorage`). Saved after every discovery, before its animation: found items, the era and when it began, tried pairs, Oddities, seed, settings. Land, homes, people and shortages are worked out from those, never saved. Under 10 KB.
+- **Two copies are kept, each with a version and a checksum.** If the newest is damaged, the one before it opens.
+- **An island fits in a link.** A version byte, the seed, the era, the discovery it began at and one bit per item come to 24 bytes: 32 characters after the `#`. Adding Oddities makes about 130. "Copy my island" gives a link that opens a view-only visit, with a button to continue it as your own.
 - The link is also the backup. Safari deletes a site's stored data after seven days without a visit unless it is on the home screen, so the game offers the link at 10 discoveries and again at 50.
 - Item ids are permanent. New items may be added; none is renumbered. An old save opens in a new version with everything it had, in the same places, with at least as many people. An era already reached is never taken back, even if an update changes the needs. If an update would leave a save with fewer people than before, the check fails and the update's supply numbers are raised.
+- Bytes from a link or from storage are never trusted: a damaged one gives a clear message, not a crash. A test feeds the reader 100,000 random inputs.
 - **Closing the game for a week changes nothing.** The date is not saved or read.
 - No account and no server. Accounts would be needed only for automatic sync between devices.
 
@@ -564,15 +746,16 @@ Building and running the game through milestone 6 needs **no new account and no 
 
 | Item | Cost | Notes |
 | --- | --- | --- |
-| Hosting, Vercel Pro | No extra if already on Pro ($20 a month) | Includes 1 TB and 1 million requests a month. At 4 MB and 15 files a first visit, that is about 66,000 first visits; requests run out first. The next step is $20 a month for 10 million |
-| Hosting, Vercel free plan | $0 | 100 GB, about 25,000 first visits a month; the site can be paused above that. Its terms allow only personal, non-commercial use |
-| Models, sounds, font | $0 | Built in code, CC0, or open licence |
+| Hosting, Vercel Pro | No extra if already on Pro ($20 a month) | Includes 1 TB and 1 million requests a month. At about 500 KB and 6 files a first visit, that is about 160,000 first visits; requests run out first. The next step is $20 a month for 10 million |
+| Hosting, Vercel free plan | $0 | 100 GB, about 200,000 first visits a month by size; the site can be paused above that. Its terms allow only personal, non-commercial use |
+| Models, sounds, font | $0 | Built in code, or open licence |
 | Oddities file | $0 | Written with subscriptions OrcDev already has |
-| Automatic checks | $0 expected | GitHub Actions on a private repo, within the minutes included in OrcDev's plan (not checked). Checks can also run on Warchief |
+| Automatic checks | $0 expected | GitHub Actions on a private repo, within the minutes included in OrcDev's plan (not checked). The compiler download is 125 MB and is cached. Checks can also run on Warchief |
+| Blood | $0 | MIT licence |
 | Domain name | About $10 to $20 a year | Optional; a free `vercel.app` address works |
 | Trademark check on the name | Not priced | **Do this before the public launch.** No game called Mighty Creation was found on the main stores, but nobody has searched the trademark registers |
 
-**Only if live AI is approved (milestone 7):** an Anthropic API account with at least $5 of credit, and a small shared store from the Vercel Marketplace (Upstash Redis, free tier). Claude Haiku 5.5 costs $0.10 per million tokens in and $0.50 out. At 600 tokens in and 250 out per new pair, 1,000 new pairs cost **about $0.19**. Repeats are free from the store. With the cap at $1 a day the worst month is $31. OpenAI's `gpt-6-luna` costs the same and is the backup. (The model the research first suggested, `gpt-4.1-nano`, was shut down in October 2026.)
+**Only if live AI is approved (milestone 7):** an Anthropic API account with at least $5 of credit, and a small shared store from the Vercel Marketplace (Upstash Redis, free tier). Claude Haiku 5.5 costs $0.10 per million tokens in and $0.50 out. At 600 tokens in and 250 out per new pair, 1,000 new pairs cost **about $0.19**. Repeats are free from the store. With the cap at $1 a day the worst month is $31. OpenAI's `gpt-6-luna` costs the same and is the backup. (The model the research first suggested, `gpt-4.1-nano`, was shut down in October 2026.) **This is the one part that cannot sensibly be Blood today:** it is a small server that holds a secret key and speaks encrypted HTTP, and Blood's makers say their encryption is unaudited and not for production. If milestone 7 is ever wanted, that decision comes first.
 
 Prices checked 2026-12-23.
 
@@ -585,20 +768,43 @@ The playtests need real people: OrcDev plus four others for milestones 1 to 3, a
 ### Milestone 1: The clash
 
 **Play:** the dark island before sunrise, four elements on the Ring, all ten first pairs with full effects and sound. Results land on the rock as plain props.
-**Build:** project setup and checks, the `Rules` boundary, renderer and quality control, parts kit, the Ring, hand and Rapier, clash timeline, sound layers.
-**Riskiest assumption:** that this feels great on a phone, and that the Ring works with 100+ items. A test mode fills the Ring with all 140 names on simple shapes, with at least 16 abstract ones (Dream, Story, Peace, Energy) drawn properly, so the second question is answered now.
+**Riskiest assumptions:** that this feels great on a phone, that our own engine and physics can carry it, and that the Ring works with 100+ items. A test mode fills the Ring with all 140 names on simple shapes, with at least 16 abstract ones (Dream, Story, Peace, Energy) drawn properly.
 
-Exit:
-- [ ] OrcDev plays it on a phone and wants to keep clashing things. If not, stay here.
+It is built in three steps, riskiest first. Each step ends with a link OrcDev can open on a phone.
+
+**Step 1, first light.** A lit, shadowed, bevelled object made by the parts kit, which you can drag, throw and bump into another with a sound. Everything else depends on this working on real phones.
+- [ ] One page, made only of Blood, the loader, HTML, CSS and shaders, opens from the Vercel address on an iPhone and on a mid-range Android phone.
+- [ ] Two objects collide and tumble under two thumbs. OrcDev says the weight feels right, or says what is wrong.
+- [ ] The full-size test island (140 items' worth of land, homes and 120 people) holds 60 fps on the Android phone. If not, use the cuts in section 10 now, not in milestone 3.
+- [ ] A forced crash recovers by itself in under a second on the phone, with nothing lost.
+- [ ] A push builds, tests and publishes itself. Two builds give identical bytes.
+
+**Step 2, the Ring.**
 - [ ] With 140 tokens, five people who have not seen it each find six named items on a phone: median 5 s or less, none over 12 s.
-- [ ] OrcDev tries Rapier and the hand-written physics unlabelled on a phone. Rapier stays only if it is clearly better.
+- [ ] The same ten clashes can be made in list mode with a keyboard only.
+
+**Step 3, the clash.**
+- [ ] OrcDev plays it on a phone and wants to keep clashing things. If not, stay here.
 - [ ] Outcome never depends on speed or angle: 1,000 scripted clashes, no mismatch.
-- [ ] Download before first clash is under 2 MB; phone frame-rate limits pass.
+- [ ] Every sound was made by our own code, and OrcDev accepts them or names the ones to replace.
+- [ ] Download before first clash is under 150 KB, the loader is under 24 KB, and phone frame-rate limits pass.
+
+**Who builds what.** The first two threads start together; the rest start once the workspace exists, which is thread A's first pull request.
+
+| Thread | Owns | Starts | Needs from others |
+| --- | --- | --- | --- |
+| A. Ground | `workspace.blood`, `wire/`, `tools/`, `app/`, `web/`, CI, `site` branch, `AGENTS.md`, crash recovery, the self-test page | First | Nothing |
+| B. Rules | `content/`, `game/`: all items, recipes, needs and plates from sections 3, 4 and 15; checks; golden file; save code | First, in its own folder | Nothing |
+| C. Engine | `forms/`, `draw/`: parts kit, meshes, shadows, camera, picking, shaders, the full-size test island | After A's first pull request | `wire` from A |
+| D. Hand | `hand/`: gestures, solver, clash timeline, the Ring's movement | After A's first pull request | `math` and the event records in `wire`; tested without drawing |
+| E. Sound and page | `sound/`, `page/`: materials, notes, list mode, labels | After A's first pull request | `wire` from A, item names from B |
+
+A, B, C, D and E touch different folders, so all five can run at once after A's first pull request. A joins the pieces. Only A changes `wire`; the others ask.
 
 ### Milestone 2: The vertical slice
 
 **Play:** all 27 discoveries of section 14 with their real effects. A twilight rock becomes a green island with a volcano and a lake. Three people arrive and food is short. You invent the farm, a house and a hearth, and the island fills to 15. You smash the Keystone and it turns to Clay: a new quarter rises and 25 people live there. Then the lake is too far to walk, so you dig a well; more people come, **and the farm is no longer enough**, so you grow grain. It ends at 35 people. Saves, the island link, wishes and the first growing score.
-**Build:** `planWorld`, director, terrain, plates Home, Crag, Grove, Meadow, Village green and Low cottages, scatter, first laws, wishes, saves; the first four needs, the Charm, waiting boats, people walking and acting, the Keystone, one Turning.
+**Build:** the director, terrain, plates Home, Crag, Grove, Meadow, Village green and Low cottages, scatter, first laws, wishes, saves; the first four needs, the Charm, waiting boats, people walking and acting, the Keystone, one Turning.
 **Left out on purpose:** the other five needs and eras. When this build has no answer left to offer, nobody asks.
 **Riskiest assumption:** that running short makes players want to invent, and that it feels like play rather than chores.
 
@@ -612,17 +818,17 @@ Exit:
 - [ ] At most one calls the people a chore. If more do, the supply numbers are raised until shortages are rare. That is a change to one table, not to the code.
 - [ ] Shown the first and last picture, all five say unprompted that the island got bigger and more people live there.
 - [ ] At least four of them react out loud to the Turning, or ask for the next one.
-- [ ] Every order gives the same island: 500 random orders, identical plans. The golden file of 1,000 cases is written and passes.
+- [ ] Every order gives the same island: 500 random orders, identical plans. The golden file of 1,000 cases passes on all three engines.
 - [ ] Reload rebuilds the island in under 1 s, identical. A save opened with the clock set a month ahead is identical too.
 - [ ] Phone budget passes at slice scale; the art matches the approved direction in OrcDev's judgement.
 - [ ] **OrcDev decides whether to continue.**
 
-**Beside it, not blocking it: the animal test.** Dragon, whale and horse are built from the parts kit on a plain page while the playtests run. OrcDev accepts them, or the animals move to CC0 packs. This has to be settled before milestone 4, not before milestone 2 closes.
+**Beside it, not blocking it: the animal test.** Dragon, whale and horse are built from the parts kit on a plain page while the playtests run. OrcDev accepts them, or the animals move to CC0 packs, turned into our own tables by a Blood tool. This has to be settled before milestone 4, not before milestone 2 closes.
 
 ### Milestone 3: The whole island in grey
 
 **Play:** two sliders, discoveries from 0 to 136 and era from 0 to 5. Every plate, home, site, person and moving thing is present as a plain grey-box stand-in, with final sizes and positions.
-**Build:** all plates and sites, risings, the two camera views, caps, detail-by-distance, merging, `?bench`, a rough scene for all 9 needs.
+**Build:** all plates and sites, risings, the two camera views, caps, detail-by-distance, merging, the full `?bench`, a rough scene for all 9 needs.
 **Riskiest assumption:** that an island five times as wide as it began, with 300 people, stays readable and fast. Testing it before the art is made keeps a bad answer cheap.
 
 Exit:
@@ -668,11 +874,13 @@ Exit:
 - [ ] Eight of ten new players make a discovery within 30 seconds, unaided.
 - [ ] The game can be finished in plain list mode with a keyboard only.
 - [ ] Current Chrome, Safari, Firefox and Edge all pass, plus iPhone Safari and Android Chrome.
+- [ ] The release is built with a Blood version whose upgrade was tested as section 9 says, and the last good build can be put back with one push.
 - [ ] OrcDev approves the release.
 
 ### Milestone 7: Live AI (optional, separate approval)
 
 **Play:** Oddities combine with everything.
+**First decide:** what runs the small server, because it cannot sensibly be Blood today (section 12).
 **Riskiest assumption:** that players still want more once the shipped set is in.
 
 Exit:
@@ -731,7 +939,7 @@ After Grain nothing in this build can answer the next shortage, so nobody asks. 
 
 ## 15. The core tree
 
-136 discoveries, 251 pairs. ◆ marks the slice. Checked by script on 2026-12-23: every item is reachable from the four elements, no pair has two results, no family exceeds 16, and the slice is complete by itself. Nine discoveries are new in this version because needs lacked answers: Well, Canal, Soap, Bath, Herbs, Hospital, School, Statue and Park. Things people build now always need people somewhere in their recipe. Milestone 1 turns these tables into `content/items.ts` and moves the check into the repo; after that the code is the source of truth.
+136 discoveries, 251 pairs. ◆ marks the slice. Checked by script on 2026-12-23: every item is reachable from the four elements, no pair has two results, no family exceeds 16, and the slice is complete by itself. Nine discoveries are new in this version because needs lacked answers: Well, Canal, Soap, Bath, Herbs, Hospital, School, Statue and Park. Things people build now always need people somewhere in their recipe. Milestone 1 turns these tables into the Blood package `content` and moves the checks into the repo as Blood tools; after that the code is the source of truth.
 
 Item wording here describes the usual case. An effect that refers to something not yet found leaves that part out until it is. "The Vale" means Home and the Village green together; "the Works" is the Works slope.
 
@@ -925,6 +1133,12 @@ Item wording here describes the usual case. An effect that refers to something n
 
 | Risk | Early test | If it fails |
 | --- | --- | --- |
+| Our own drawing is too slow or looks worse than planned | Milestone 1 step 1, full-size test island on a phone | The simplify-first list below, then section 10's cuts |
+| Our own physics feels light or jittery | Milestone 1 step 1, two thumbs | More springs and less bounce; true boxes are proven possible if balls look wrong |
+| A compiler fault gives a wrong answer | Answers worked out outside Blood, on three engines, every push | Write around it (section 9) |
+| A Blood release breaks our code, or 0.0.19 disappears | Upgrade branch; a kept copy of the archive | Stay on the pinned version; nothing forces an upgrade |
+| Agents write poor or outdated Blood | First pull requests of each thread, reviewed by the other model | More examples in `AGENTS.md`; smaller tasks |
+| Bugs that only show on one phone are hard to find | Crash report with tape, milestone 1 step 1 | Replay the tape in a native test; `--symbols` build for that phone |
 | The clash is not fun enough | Milestone 1, OrcDev on a phone | Stay and tune; nothing else matters until it is |
 | The Ring is slow with 100+ items | Milestone 1, all 140 names | Two rows of smaller tokens; then a pull-up shelf, still in 3D |
 | The full island is a mess or too slow | Milestone 3, grey boxes | Fewer moving things, then merge minor sites; cut discoveries last |
@@ -936,12 +1150,24 @@ Item wording here describes the usual case. An effect that refers to something n
 | A crowd of 300 is too slow or too busy | Milestone 3, grey boxes | Draw fewer; more lit windows |
 | Five eras of homes and nine more models is too much work | End of milestone 2 | Merge Brass and Stars; the needs table allows it |
 | Fixed places feel impersonal | Milestone 2 playtest question | Let players nudge or swap houses within a plate |
-| Blood is chosen and a compiler fault stops work | Milestone 2, before any 3D depends on it | Rewrite three functions in TypeScript behind the same boundary |
 | Oddities are filler | Milestone 5, first 40 | Ship fewer, or none; the game is complete without them |
 
-**Settled by OrcDev on 2026-12-23:** faceted low-poly toy look; the game places things; AI combos made in advance.
+**Simplify first, in this order, if a piece of the engine proves too hard.** None of these changes the game's design.
 
-**For OrcDev to decide:**
+1. Shadows: soft blobs under everything, no shadow map.
+2. Water: flat colour with a foam ring.
+3. Terrain rising: plates slide up whole instead of growing from a point.
+4. Score: single notes and one drone, no families of voices.
+5. Two levels of detail become one, with fewer trees.
+6. Debris: chips fade in the air and never touch the ground.
+7. Animals: birds and fish only until milestone 4.
 
-1. Approve this version, or ask for changes.
-2. Blood. Recommended: TypeScript now, ready for Blood later (option C in section 9). The alternative is Blood for the rules from milestone 2 (option B).
+What we would not simplify: the clash timing, the Ring, list mode, saves and crash recovery.
+
+**Settled by OrcDev on 2026-12-23:** this plan; faceted low-poly toy look; the game places things; AI combos made in advance; the whole game in Blood, with no TypeScript.
+
+**Still open.** Building can start without any of these; the first two are needed to finish milestone 1 step 1:
+
+1. A mid-range Android phone for testing.
+2. Connecting the Vercel project to the repo's `site` branch, once, in the dashboard. It must be the Vercel account that OrcDev's commits belong to.
+3. Whether we report compiler faults publicly to Blood's makers.
