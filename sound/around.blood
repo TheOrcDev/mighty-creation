@@ -81,8 +81,8 @@ pub struct Around {
     talk: f32 = 3.0
     look: f32 = 0.0
     calls: [f32; 27] = [0.0; 27]
-    /// The endless ones are running.
-    is_running: bool = false
+    /// Which of the endless ones are running, one bit for each voice.
+    running: u32 = 0
 }
 
 /// Where the player listens from: the spot in the middle of the picture, and how much is seen.
@@ -141,7 +141,7 @@ fn Sound.listen_around(mut s: Sound, view: stage.View, seconds: f32, mut out: wi
         let pitch = s.dice.between(0.78, 1.12)
         let loud = WAVE_LOUDNESS * s.dice.between(0.45, 1.0)
         let side = s.dice.between(-WIDEST, WIDEST)
-        s.play(sample, pitch, loud, side, 0.0, mut out)
+        s.play_behind(sample, pitch, loud, side, 0.0, mut out)
     }
     s.around.gust -= seconds
     if s.around.gust <= 0.0 {
@@ -150,7 +150,7 @@ fn Sound.listen_around(mut s: Sound, view: stage.View, seconds: f32, mut out: wi
         let pitch = s.dice.between(0.7, 1.15)
         let loud = WIND_LOUDNESS * s.dice.between(0.5, 1.0) * (if windy { 1.35f32 } else { 1.0 })
         let side = s.dice.between(-WIDEST, WIDEST)
-        s.play(SAMPLE_GUST, pitch, loud, side, 0.0, mut out)
+        s.play_behind(SAMPLE_GUST, pitch, loud, side, 0.0, mut out)
     }
     for i in 0..CALLS.len() {
         if !s.found.has(CALLS[i].item) { continue }
@@ -177,7 +177,7 @@ fn Sound.call(mut s: Sound, c: Call, ear: Ear, view: stage.View, mut out: wire.O
         let bent = pitch * s.dice.between(0.985, 1.015)
         let force = loud * s.dice.between(0.75, 1.0)
         let when = i.to_f32() * c.gap * s.dice.between(0.96, 1.04)
-        s.play(sample, bent, force, side, when, mut out)
+        s.play_behind(sample, bent, force, side, when, mut out)
     }
 }
 
@@ -193,7 +193,7 @@ fn Sound.people_around(mut s: Sound, ear: Ear, seconds: f32, mut out: wire.Out) 
         let gap = s.dice.between(0.15, 0.2)
         for i in 0..3 + s.dice.next() % 4 {
             let bent = pitch * s.dice.between(0.93, 1.07)
-            s.play(SAMPLE_STEP, bent, loud, side, i.to_f32() * gap, mut out)
+            s.play_behind(SAMPLE_STEP, bent, loud, side, i.to_f32() * gap, mut out)
         }
     }
     s.around.talk -= seconds
@@ -221,7 +221,7 @@ fn Sound.talk(mut s: Sound, syllables: u32, voice: f32, loud: f32, side: f32, st
         // The last one goes up or down more: a question or an answer.
         let bend: f32 = if i + 1 == syllables { s.dice.between(0.86, 1.2) } else { s.dice.between(0.93, 1.09) }
         let force = loud * s.dice.between(0.75, 1.0)
-        s.play(sample, voice * bend, force, side, when, mut out)
+        s.play_behind(sample, voice * bend, force, side, when, mut out)
         when += s.dice.between(0.13, 0.21)
     }
     when
@@ -229,24 +229,46 @@ fn Sound.talk(mut s: Sound, syllables: u32, voice: f32, loud: f32, side: f32, st
 
 /// Starts the sounds without an end, and keeps each as loud as it is near.
 fn Sound.tend_the_endless(mut s: Sound, ear: Ear, mut out: wire.Out) {
-    if !s.is_heard() || !s.is_complete() { return }
-    if !s.around.is_running {
-        s.around.is_running = true
-        out.hold(SAMPLE_SEA, VOICE_SEA, 0.9, 0.0, 0.0, 0.0, true)
-        out.hold(SAMPLE_STREAM, VOICE_STREAM, 0.94, 0.0, 0.0, 0.0, true)
-        out.hold(SAMPLE_CRACKLE, VOICE_FIRE, 0.96, 0.0, 0.0, 0.0, true)
-        out.hold(SAMPLE_HUM, VOICE_HUM, 1.0, 0.0, 0.0, 0.0, true)
-    }
+    if !s.is_heard() { return }
     // From high above there is more sea to hear.
-    glide(mut out, VOICE_SEA, SEA_LOUDNESS * (1.4 - 0.4 * ear.close))
-    glide(mut out, VOICE_STREAM, STREAM_LOUDNESS * s.nearest(ear, STREAMS))
-    glide(mut out, VOICE_FIRE, FIRE_LOUDNESS * s.nearest(ear, FIRES))
+    s.keep(SAMPLE_SEA, VOICE_SEA, 0.9, SEA_LOUDNESS * (1.4 - 0.4 * ear.close), mut out)
+    let stream = STREAM_LOUDNESS * s.nearest(ear, STREAMS)
+    s.keep(SAMPLE_STREAM, VOICE_STREAM, 0.94, stream, mut out)
+    let fire = FIRE_LOUDNESS * s.nearest(ear, FIRES)
+    s.keep(SAMPLE_CRACKLE, VOICE_FIRE, 0.96, fire, mut out)
     let stone = content.SITE_SPOTS[content.SITE_KEYSTONE.to_u64()]
     let near = if s.in_hand { 1.4f32 } else { ear.hears(stone.x_centi.to_f32() / 100.0, stone.z_centi.to_f32() / 100.0) }
-    glide(mut out, VOICE_HUM, if s.hums { HUM_LOUDNESS * near } else { 0.0 })
+    s.keep(SAMPLE_HUM, VOICE_HUM, 1.0, if s.hums { HUM_LOUDNESS * near } else { 0.0 }, mut out)
 }
 
-fn glide(mut out: wire.Out, voice: u32, loud: f32) { out.record(wire.OUT_LOUDNESS, [voice, loud.to_bits(), (0.8f32).to_bits()]) }
+/// Keeps one endless sound at this loudness. It starts, in silence, as soon as its sample is there.
+fn Sound.keep(mut s: Sound, sample: u32, voice: u32, pitch: f32, loud: f32, mut out: wire.Out) {
+    if !s.have[sample.to_u64()] { return }
+    if s.around.running & (1u32 << voice) == 0 {
+        s.around.running = s.around.running | 1u32 << voice
+        out.hold(sample, voice, pitch, 0.0, 0.0, 0.0, true)
+    }
+    out.record(wire.OUT_LOUDNESS, [voice, loud.to_bits(), (0.8f32).to_bits()])
+}
+
+/// Whether the island, as it is, makes this sound by itself or is about to.
+fn Sound.is_around(s: Sound, id: u32) -> bool {
+    if id == SAMPLE_WAVE_FAR { return true }
+    if id == SAMPLE_STREAM { return s.has_any(STREAMS) }
+    if id == SAMPLE_CRACKLE { return s.has_any(FIRES) }
+    if s.hums && (id == SAMPLE_HUM || id == SAMPLE_GREAT_BELL || id == SAMPLE_SHIMMER || id == SAMPLE_CRUMBLE) { return true }
+    if s.people > 0 && (id == SAMPLE_STEP || id >= SAMPLE_VOICE && id < SAMPLE_VOICE + 3) { return true }
+    for c in CALLS {
+        let more: u32 = if c.sample == SAMPLE_BIRD || c.sample == SAMPLE_VOICE { 3 } else { 1 }
+        if id >= c.sample && id < c.sample + more && s.found.has(c.item) { return true }
+    }
+    false
+}
+
+fn Sound.has_any(s: Sound, items: [u8]) -> bool {
+    for item in items { if s.found.has(item) { return true } }
+    false
+}
 
 /// How near the nearest of these is, among those found.
 fn Sound.nearest(s: Sound, ear: Ear, items: [u8]) -> f32 {
