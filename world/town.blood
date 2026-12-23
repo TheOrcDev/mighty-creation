@@ -1,0 +1,145 @@
+/// What stands on the lots between the homes (docs/PLAN.md, "The town"): shops, inns, workshops,
+/// row houses, offices and small gardens. They are nobody's home and change no supply. A lot fills
+/// when enough people live on the island, and since nobody ever leaves, it stays full.
+namespace world
+
+/// A lot with something on it.
+@derive(Copy, Eq)
+pub struct TownHouse {
+    /// Its number in `content.LOTS`.
+    pub lot: u8
+    pub kind: content.LotKind
+    pub plate: u8
+    /// The middle of the lot, on the ground.
+    pub place: math.Vec3
+    /// Radians: its front looks along (sin, cos) of this.
+    pub yaw: f32
+    pub wide: f32
+    pub deep: f32
+}
+
+/// Every lot that is full, by its number.
+pub fn town_houses(t: Terrain, plan: game.Plan) -> Vec<TownHouse> {
+    let out: Vec<TownHouse> = Vec.with_capacity<TownHouse>(content.LOTS.len())
+    for i in 0..content.LOTS.len() {
+        let l = content.LOTS[i]
+        if plan.people < l.from_people.to_u32() || t.plates[l.plate.to_u64()] <= 0.001 { continue }
+        let x = l.x_centi.to_f32() / 100.0
+        let z = l.z_centi.to_f32() / 100.0
+        out.push(TownHouse {
+            lot: i.to_u8()
+            kind: l.kind
+            plate: l.plate
+            place: math.Vec3 { x, y: t.height(x, z), z }
+            yaw: front(l.yaw)
+            wide: l.wide_centi.to_f32() / 100.0
+            deep: l.deep_centi.to_f32() / 100.0
+        })
+    }
+    out
+}
+
+/// A model on a lot: its form, how much of the lot's width one unit of it takes, its height for
+/// one storey, and whether its tint paints the walls.
+@derive(Copy, Eq)
+struct Look {
+    form: u16
+    wide: f32
+    tall: f32
+}
+
+/// What a house looks like. Everything here is as fixed as the map: it depends on the lot alone.
+fn look_of(h: TownHouse, luck: u32) -> Look {
+    let floors = content.LOTS[h.lot.to_u64()].floors.to_f32()
+    let grow = 0.92 + 0.2 * hash_f32(luck, 11)
+    match h.kind {
+        .Cottage | .Garden => Look { form: FORM_HOMESTEAD, wide: 0.94, tall: grow }
+        .Workshop | .Warehouse => Look { form: FORM_BARN, wide: 0.72, tall: 0.8 * grow }
+        .Shop => Look { form: FORM_TIMBER_HOUSE, wide: 0.84, tall: 0.72 * grow }
+        .Inn => Look { form: FORM_TIMBER_HOUSE, wide: 0.88, tall: 0.95 * grow }
+        .RowHouse => if h.plate == content.PLATE_BELL_QUARTER || (h.plate == content.PLATE_UPTOWN && luck % 3 != 0) {
+            Look { form: FORM_TIMBER_HOUSE, wide: 0.88, tall: 0.86 * grow }
+        } else {
+            Look { form: FORM_BRICK_TERRACE, wide: 0.86, tall: 0.86 * grow }
+        }
+        .Office => if h.plate == content.PLATE_CITY_SHELF || h.plate == content.PLATE_FAR_POINT || h.plate == content.PLATE_STAR_GARDENS {
+            Look { form: FORM_CITY_TOWER, wide: 0.92, tall: (0.18 + 0.082 * floors) * grow }
+        } else {
+            Look { form: FORM_BRICK_TERRACE, wide: 0.9, tall: 1.12 * grow }
+        }
+    }
+}
+
+const ROOFS: [(u8, u8, u8); 8] = [
+    (206, 92, 66), (226, 138, 70), (120, 146, 176), (166, 88, 74), (92, 140, 122), (214, 166, 92), (142, 112, 152), (184, 116, 82)
+]
+const WALLS: [(u8, u8, u8); 6] = [
+    (255, 255, 255), (255, 238, 214), (236, 246, 255), (255, 226, 206), (238, 255, 236), (250, 240, 255)
+]
+
+fn tint_of(form: u16, luck: u32) -> (u8, u8, u8) {
+    let pick = hash_u32(luck, 5)
+    if forms.coats(form).is_some() { ROOFS[pick.to_u64() % ROOFS.len()] } else { WALLS[pick.to_u64() % WALLS.len()] }
+}
+
+/// Puts the models of all full lots on the island.
+priv fn push_town(houses: Vec<TownHouse>, t: Terrain, plan: game.Plan, mut still: Vec<stage.Still>, mut signs: Vec<stage.Sign>) {
+    let smoking: u64 = 0
+    for h in houses {
+        let luck = hash_u32(0x70776E, 40000u32 + h.lot.to_u32())
+        if h.kind == .Garden {
+            push_garden(h, luck, t, plan, mut still)
+            continue
+        }
+        let look = look_of(h, luck)
+        let tint = tint_of(look.form, luck)
+        still.push(stage.Still {
+            plate: h.plate
+            thing: stage.Thing {
+                form: look.form
+                place: h.place
+                turn: math.Quat.from_rotation_y(h.yaw)
+                wide: look.wide
+                tall: look.tall
+                r: tint.0, g: tint.1, b: tint.2
+                shadow: true
+            }
+        })
+        if (h.kind == .Inn || h.kind == .Workshop) && smoking < 8 {
+            signs.push(stage.Sign { kind: .Smoke, place: h.at(0.4, -0.2, 2.0 * look.tall), size: 0.7 })
+            smoking += 1
+        }
+    }
+}
+
+/// A spot on a lot: `right` and `forward` of its middle as seen by the house, and `up`.
+pub fn TownHouse.at(h: TownHouse, right: f32, forward: f32, up: f32) -> math.Vec3 {
+    let s = std.f32.sin(h.yaw)
+    let c = std.f32.cos(h.yaw)
+    math.Vec3 { x: h.place.x + right * c + forward * s, y: h.place.y + up, z: h.place.z - right * s + forward * c }
+}
+
+/// The green between the houses: a tree, and flowers in rows.
+fn push_garden(h: TownHouse, luck: u32, t: Terrain, plan: game.Plan, mut still: Vec<stage.Still>) {
+    let tree = h.at(-0.4 + 0.8 * hash_f32(luck, 21), -0.35, 0.0)
+    let size = 0.62 + 0.2 * hash_f32(luck, 22)
+    still.push(stage.Still {
+        plate: h.plate
+        thing: stage.Thing {
+            form: FORM_TREE, place: math.Vec3 { x: tree.x, y: t.height(tree.x, tree.z), z: tree.z }
+            turn: math.Quat.from_rotation_y(hash_f32(luck, 23) * std.f32.TAU), wide: size, tall: size, shadow: true
+        }
+    })
+    for k in 0..6u64 {
+        let row = (k / 3).to_f32()
+        let p = h.at((k % 3).to_f32() * 0.48 - 0.48, 0.62 - row * 0.42, 0.0)
+        still.push(stage.Still {
+            plate: h.plate
+            fine: true
+            thing: stage.Thing {
+                form: FORM_FLOWER_0 + (k / 3).to_u16(), place: math.Vec3 { x: p.x, y: t.height(p.x, p.z), z: p.z }
+                turn: math.Quat.from_rotation_y(h.yaw + k.to_f32()), shadow: false
+            }
+        })
+    }
+}
