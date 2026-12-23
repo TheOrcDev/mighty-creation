@@ -604,13 +604,13 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 2 | Cinema | Promenade | -3.8, 40.4 | 1.5 | 346 | |
 | 3 | Pool | Promenade | -0.6, 41.2 | 1.6 | 0 | |
 | 3 | Funfair | Promenade | 6.2, 40.4 | 2.0 | 0 | |
-| 3 | Race | Dunes | 33.1, -12.8 | 2.2 | 0 | |
+| 3 | Race | Dunes | 26.9, -15.8 | 2.0 | 0 | |
 | 3 | Stadium | Airfield | -35.3, 16.1 | 2.4 | 0 | |
 | 3 | Fishing | Harbour point | -28.9, 22.3 | 1.0 | 0 | |
-| 3 | Pier | Promenade | 1.6, 48.0 | 1.8 | 0 | |
+| 3 | Pier | Promenade | 1.6, 49.6 | 1.8 | 0 | |
 | 3 | Sandcastle | Long beach | -9.3, 16.9 | 0.8 | 0 | |
 | 3 | Treehouse | Grove | -18.2, 3.1 | 1.1 | 183 | Lot 12 |
-| 3 | Pie | Village green | 10.1, 12.4 | 0.8 | 103 | Lot 21 |
+| 3 | Pie | Village green | 21.3, 17.2 | 0.8 | 0 | |
 | 3 | Ice cream | Promenade | 3.6, 46.0 | 0.8 | 0 | |
 | 3 | Chicken | Meadow | 12.5, -1.6 | 1.0 | 20 | |
 | 4 | Seal | Harbour point | -31.3, 19.1 | 1.1 | 0 | |
