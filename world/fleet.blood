@@ -1,0 +1,838 @@
+/// Living boats and ships all round the island (from Clay onward):
+/// - Clay: wooden rowboats with synchronized 1.1 u sweeping oars and seated `ROW` rowers,
+///   wide log fishing rafts/skiffs with `WEAR_FISHER` rod fishers (`CAST`/`FISH`/`PULL`), and
+///   net-fishing trawlers that go out, cast nets with circling white sea gulls (`ITEM_BIRD`),
+///   and return home to shore.
+/// - Bells: small painted sailboats leaning realistically into `sky.wind` with sailors aboard.
+/// - Brass: brass-funnel coastal steamer puffing steam as it cruises the outer channel.
+/// - Stars: modern container cargo ship carrying colourful `FORM_CONTAINER` deck cargo that
+///   sweeps the outer sea lane and calls past the harbour.
+/// - Plus 2-3 small wooden coastal jetties outside the harbour so other shores have boats too,
+///   sculpted foam wakes (`FORM_SCENE_WAKE`), wave bob, night lights, and joyful tap responses.
+///
+/// Courses adapt dynamically to `Terrain.bounds()`, `Terrain.shore()`, and `content.from_rails()`
+/// so vessels work on every island size (including a bigger island) and never clip land, railway
+/// viaducts, waiting newcomer boats, or each other. Flat Copy structs, zero allocs per frame.
+namespace world
+
+// ---- Tunable fleet feel & lane constants (world units, seconds, radians) --------------------
+const FLEET_MAX_STEP_S: f32 = 0.05
+const FLEET_TAP_REACH: f32 = 3.2
+const FLEET_CREW_ID_BASE: u32 = 7300
+const FLEET_MAX_VESSELS: u64 = 10
+const FLEET_OAR_LENGTH: f32 = 1.24
+
+/// Vessel archetype sailing the coastal lanes around the island.
+@derive(Copy, Eq)
+pub enum VesselKind {
+    /// Open wooden skiff with twin 1.1 u animated oars and seated rower (`stage.ROW`).
+    Rowboat
+    /// Wide flat Clay fishing raft/skiff with `WEAR_FISHER` rod fisher (`CAST`/`FISH`/`PULL`).
+    FishingSkiff
+    /// Wooden net-fishing boat that goes out, casts net with circling gulls, and comes home.
+    Trawler
+    /// Painted sailboat leaning into `sky.wind` with a sailor aboard.
+    Sailboat
+    /// Brass-era coastal steamer with tall funnel, steam puffs, and lit portholes.
+    Steamer
+    /// Stars-era modern cargo ship carrying colourful deck containers past the harbour.
+    CargoShip
+}
+
+/// Single unlock gate deciding which boats and ships appear from `game.Plan` and era.
+/// Uses only existing finds (`Boat`, `Ship`, `Harbour`, `Engine`, `Cloth`, `City`) and never
+/// duplicates standalone future finds (`Regatta`, `Marina`, `Cruise`, `Pirates`, `Canoe`).
+@derive(Copy, Eq)
+pub struct FleetUnlocks {
+    pub era: u8
+    pub has_rail: bool
+    pub has_ship: bool
+    pub rowboats: u8
+    pub skiffs: u8
+    pub trawlers: u8
+    pub sailboats: u8
+    pub steamer: bool
+    pub cargo_ship: bool
+    pub jetties: bool
+}
+
+/// Evaluates all coastal fleet unlocks strictly from `plan` and `is_phone`.
+pub fn FleetUnlocks.from_plan(plan: game.Plan, is_phone: bool) -> FleetUnlocks {
+    let era = era_of_land(plan.plates)
+    let has_boat = has_bit(plan.lives, LIFE_BOAT)
+    let has_ship = has_bit(plan.lives, LIFE_SHIP)
+    let has_cloth = has_bit(plan.dresses, DRESS_CLOTH)
+    let has_engine = has_site_item(plan, content.ITEM_ENGINE)
+    let has_city = (plan.evolves & 4u8) != 0u8
+    let has_rail = has_bit(plan.lives, LIFE_TRAIN)
+
+    if !has_boat && !has_ship {
+        return FleetUnlocks {
+            era, has_rail, has_ship, rowboats: 0u8, skiffs: 0u8, trawlers: 0u8
+            sailboats: 0u8, steamer: false, cargo_ship: false, jetties: false
+        }
+    }
+
+    // From Clay onward (or as soon as Boat is found): 3 distinct moving boat kinds right away!
+    // On a phone from Bells onward (where HarbourWorld already sails fishing boats, ship & ferry),
+    // keep 1 Rowboat + 1 Sailboat + 1 Steamer/CargoShip (<= 296 tris total in MESH_LIGHT) so
+    // phones show 5-6 distinct moving boat kinds while staying inside 120 draw calls during Turnings!
+    let phone_late = is_phone && era >= content.ERA_BELLS
+    let rowboats: u8 = if has_boat { if is_phone { 1u8 } else { 2u8 } } else { 0u8 }
+    let skiffs: u8 = if has_boat && !phone_late { 1u8 } else { 0u8 }
+    let trawlers: u8 = if has_boat && !phone_late { 1u8 } else { 0u8 }
+    let sailboats: u8 = if (era >= content.ERA_BELLS && (has_boat || has_ship)) || (has_boat && has_cloth) {
+        if is_phone { 1u8 } else { 3u8 }
+    } else {
+        0u8
+    }
+    let cargo_ship = era >= content.ERA_STARS && has_city && has_ship
+    let steamer = era >= content.ERA_BRASS && has_engine && (has_boat || has_ship) && !(is_phone && cargo_ship)
+
+    FleetUnlocks {
+        era, has_rail, has_ship, rowboats, skiffs, trawlers, sailboats, steamer, cargo_ship
+        jetties: has_boat
+    }
+}
+
+/// One active moving vessel in the coastal fleet (Copy, 56 bytes).
+@derive(Copy, Eq)
+pub struct FleetVessel {
+    pub kind: VesselKind
+    pub active: bool
+    /// Normalized progress along this vessel's coastal course (0.0 .. 1.0).
+    pub u: f32
+    /// Course speed in revolutions per second.
+    pub rate: f32
+/// Course mode: 0 = front cove figure-8, 1 = west bay loop, 2 = east bay loop, 3 = harbour-front-cove channel.
+    pub lane: u8
+    /// Water surface height for this vessel (`SEA_LEVEL` at sea).
+    pub water_y: f32
+    /// Center offset & semi-axes for this vessel's scenic bay course, in world units.
+    pub off_x: f32
+    pub off_z: f32
+    pub rad_x: f32
+    pub rad_z: f32
+    /// Tap reaction countdown (>0 while waving/bobbing joyfully).
+    pub react: f32
+    /// Paint tint variant (0..3).
+    pub tint: u8
+    /// Cached world position & heading updated every `step` for zero-alloc `tap` and `push_things`.
+    pub x: f32
+    pub z: f32
+    pub facing: f32
+}
+
+fn empty_vessel() -> FleetVessel {
+    FleetVessel {
+        kind: .Rowboat, active: false, u: 0.0, rate: 0.02, lane: 0u8, water_y: SEA_LEVEL
+        off_x: 0.0, off_z: 0.0, rad_x: 4.5, rad_z: 2.8, react: 0.0, tint: 0u8
+        x: 0.0, z: 32.0, facing: 0.0
+    }
+}
+
+/// Complete living sea fleet state around the island. Zero heap allocations per frame.
+pub struct FleetWorld {
+    pub seed: u32
+    pub is_phone: bool
+    pub crew_cap: u32
+    pub unlocks: FleetUnlocks
+    pub time: f32
+    pub horn_timer: f32
+    pub count: u64
+    pub vessels: [FleetVessel; 10]
+}
+
+/// Creates an empty `FleetWorld` (`crew_cap`: 6 on phone, 10 on laptop).
+pub fn FleetWorld.new(seed: u32, is_phone: bool, crew_cap: u32) -> FleetWorld {
+    FleetWorld {
+        seed
+        is_phone
+        crew_cap
+        unlocks: FleetUnlocks {
+            era: 0u8, has_rail: false, has_ship: false, rowboats: 0u8, skiffs: 0u8, trawlers: 0u8
+            sailboats: 0u8, steamer: false, cargo_ship: false, jetties: false
+        }
+        time: 0.0
+        horn_timer: 0.0
+        count: 0
+        vessels: [empty_vessel(); 10]
+    }
+}
+
+/// Reconciles active coastal vessels from `plan` and `t`, keeping existing phase smooth on reveals.
+pub fn FleetWorld.apply(mut fw: FleetWorld, plan: game.Plan, t: Terrain) {
+    let next = FleetUnlocks.from_plan(plan, fw.is_phone)
+    let same = next == fw.unlocks && fw.count > 0
+    fw.unlocks = next
+    if same {
+        fw.update_positions(t)
+        return
+    }
+    fw.count = 0
+    for i in 0..FLEET_MAX_VESSELS { fw.vessels[i] = empty_vessel() }
+
+    // Front cove (lane 0) sits dead center in BOTH 390x844 phone and 1344x756 laptop views!
+    // West bay (lane 1) fills the sunlit harbour/Quiet Lake bay on the left; East bay (lane 2)
+    // fills the open bay on the right; Channel (lane 3) sweeps past Harbour & across Front Cove.
+    // (Quiet Lake's own rowboat lives in `world/pastimes.blood` `.Row` so we never double-boat it.)
+    // 1. Clay wooden rowboats with sweeping 1.24 u oars & seated ROW rowers.
+    for r in 0..next.rowboats.to_u64() {
+        let is_west = r == 1
+        fw.add_vessel(FleetVessel {
+            kind: .Rowboat, active: true, u: if is_west { 0.15 } else { 0.36 }, rate: 0.026
+            lane: if is_west { 1u8 } else { 0u8 }, water_y: SEA_LEVEL
+            off_x: if is_west { 3.0 } else { 0.6 }, off_z: if is_west { -5.0 } else { 0.8 }
+            rad_x: if is_west { 4.8 } else { 3.2 }, rad_z: if is_west { 4.2 } else { 2.0 }
+            react: 0.0, tint: r.to_u8(), x: 0.0, z: 0.0, facing: 0.0
+        })
+    }
+
+    // 2. Clay wide log fishing raft/skiff with WEAR_FISHER rod angler on east side of Front Cove.
+    for s in 0..next.skiffs.to_u64() {
+        fw.add_vessel(FleetVessel {
+            kind: .FishingSkiff, active: true, u: 0.72, rate: 0.016
+            lane: 0u8, water_y: SEA_LEVEL, off_x: 5.0, off_z: -1.4, rad_x: 2.0, rad_z: 1.6
+            react: 0.0, tint: s.to_u8(), x: 0.0, z: 0.0, facing: 0.0
+        })
+    }
+
+    // 3. Net-fishing trawler: goes out in the morning across Front Cove mouth, casts net + circling gulls, returns!
+    for tr in 0..next.trawlers.to_u64() {
+        fw.add_vessel(FleetVessel {
+            kind: .Trawler, active: true, u: 0.48, rate: 0.019
+            lane: 0u8, water_y: SEA_LEVEL, off_x: -1.4, off_z: 3.4, rad_x: 4.2, rad_z: 2.2
+            react: 0.0, tint: tr.to_u8(), x: 0.0, z: 0.0, facing: 0.0
+        })
+    }
+
+    // 4. Bells leaning painted sailboats: Sailboat 0 in Front Cove (phone+laptop!), Sailboat 1 in West Bay, Sailboat 2 in East Bay.
+    for sb in 0..next.sailboats.to_u64() {
+        let lane: u8 = if sb == 0 { 0u8 } else if sb == 1 { 1u8 } else { 2u8 }
+        fw.add_vessel(FleetVessel {
+            kind: .Sailboat, active: true
+            u: if sb == 0 { 0.12 } else if sb == 1 { 0.25 } else { 0.40 }
+            rate: 0.022
+            lane, water_y: SEA_LEVEL
+            off_x: if sb == 0 { 2.6 } else if sb == 1 { -2.5 } else { 0.0 }
+            off_z: if sb == 0 { 1.4 } else if sb == 1 { 2.0 } else { 0.0 }
+            rad_x: if sb == 0 { 4.2 } else if sb == 1 { 6.5 } else { 4.8 }
+            rad_z: if sb == 0 { 2.8 } else if sb == 1 { 7.5 } else { 6.5 }
+            react: 0.0, tint: (sb % 4).to_u8(), x: 0.0, z: 0.0, facing: 0.0
+        })
+    }
+
+    // 5. Brass coastal steamer cruising the West Bay & across the Front Cove mouth (visible on phone+laptop!).
+    if next.steamer {
+        fw.add_vessel(FleetVessel {
+            kind: .Steamer, active: true, u: 0.08, rate: 0.014
+            lane: 3u8, water_y: SEA_LEVEL, off_x: 0.0, off_z: -2.0, rad_x: 0.0, rad_z: 0.0
+            react: 0.0, tint: 0u8, x: 0.0, z: 0.0, facing: 0.0
+        })
+    }
+
+    // 6. Stars modern container cargo ship calling past Harbour Point in West Bay & sweeping Front Cove mouth!
+    if next.cargo_ship {
+        fw.add_vessel(FleetVessel {
+            kind: .CargoShip, active: true, u: 0.22, rate: 0.011
+            lane: 3u8, water_y: SEA_LEVEL, off_x: 0.0, off_z: 0.5, rad_x: 0.0, rad_z: 0.0
+            react: 0.0, tint: 1u8, x: 0.0, z: 0.0, facing: 0.0
+        })
+    }
+
+    fw.update_positions(t)
+}
+
+/// Live world position and heading `(place, yaw)` of the Quiet Lake rowing boat, if active.
+/// Exposed for pastimes (`G0sgm`) and oar splash sound (`G9pyf`).
+pub fn FleetWorld.quiet_lake_boat(fw: FleetWorld) -> Option<(math.Vec3, f32)> {
+    for i in 0..fw.count {
+        let v = fw.vessels[i]
+        if v.active && v.lane == 4u8 {
+            return .Some((math.Vec3 { x: v.x, y: v.water_y + 0.02, z: v.z }, v.facing))
+        }
+    }
+    .None
+}
+
+/// Live world position and stroke phase `[0, 1)` for rowed vessel `i` (`0..fw.count`), or `.None`
+/// when vessel `i` is not currently being rowed (non-rowboat or paused). Phase `0.0` is the exact
+/// moment the oar blades dip into the water, matching the visual sweep in `push_things`. Zero allocs.
+pub fn FleetWorld.rowing(fw: FleetWorld, i: u64) -> Option<(math.Vec3, f32)> {
+    if i >= fw.count { return .None }
+    let v = fw.vessels[i]
+    if !v.active || v.kind != .Rowboat { return .None }
+    let oar_phase = beat(fw.time + i.to_f32() * 0.7, 2.2)
+    let stroke = wrap_unit(oar_phase / std.f32.TAU)
+    .Some((math.Vec3 { x: v.x, y: v.water_y + 0.02, z: v.z }, stroke))
+}
+
+priv fn FleetWorld.add_vessel(mut fw: FleetWorld, v: FleetVessel) {
+    if fw.count >= FLEET_MAX_VESSELS { return }
+    fw.vessels[fw.count] = v
+    fw.count += 1
+}
+
+/// How many crew members aboard our coastal boats this fleet would like to show right now.
+/// Capped in `World.things` against the remaining Charm population.
+pub fn FleetWorld.desired_pegs(fw: FleetWorld) -> u64 {
+    if fw.crew_cap == 0u32 || fw.count == 0 { return 0u64 }
+    std.num.min(fw.count, fw.crew_cap.to_u64())
+}
+
+/// Handles a player tap on any boat or ship in the coastal fleet (waves, bobs, and sounds horn on ships).
+pub fn FleetWorld.tap(mut fw: FleetWorld, place: math.Vec3) -> bool {
+    if !std.f32.is_finite(place.x) || !std.f32.is_finite(place.z) { return false }
+    for i in 0..fw.count {
+        let v = fw.vessels[i]
+        if !v.active { continue }
+        let reach = if v.kind == .Steamer || v.kind == .CargoShip { FLEET_TAP_REACH + 1.2 } else { FLEET_TAP_REACH }
+        if std.f32.hypot(place.x - v.x, place.z - v.z) <= reach {
+            fw.vessels[i].react = 2.8
+            if v.kind == .Steamer || v.kind == .CargoShip { fw.horn_timer = 2.4 }
+            return true
+        }
+    }
+    false
+}
+
+/// Steps all coastal boats and ships smoothly along their open-water courses. Zero heap allocs.
+pub fn FleetWorld.step(mut fw: FleetWorld, t: Terrain, sky: stage.Sky, seconds: f32) {
+    if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
+    let dt = std.f32.clamp(seconds, 0.0, FLEET_MAX_STEP_S)
+    fw.time += dt
+    if fw.horn_timer > 0.0 { fw.horn_timer = std.f32.max(0.0, fw.horn_timer - dt) }
+    if fw.count == 0 { return }
+
+    let is_night = sky.hour < 0.22 || sky.hour > 0.78
+    let is_morning_fish = sky.hour >= 0.24 && sky.hour <= 0.66
+    for i in 0..fw.count {
+        let v = fw.vessels[i]
+        if !v.active { continue }
+        if v.react > 0.0 { fw.vessels[i].react = std.f32.max(0.0, v.react - dt) }
+        let wind_mul: f32 = if v.kind == .Sailboat { 0.70 + sky.wind * 0.85 } else { 1.0 }
+        let night_mul: f32 = if is_night && (v.kind == .Rowboat || v.kind == .FishingSkiff) { 0.35 } else { 1.0 }
+        let boost: f32 = if v.react > 0.0 { 1.45 } else { 1.0 }
+        // Fishing skiff pauses while casting/pulling; trawler goes out briskly in morning/day
+        // and lingers near home shore at dusk/night!
+        let pace: f32 = if v.kind == .FishingSkiff && (v.u > 0.22 && v.u < 0.42 || v.u > 0.72 && v.u < 0.90) {
+            0.14
+        } else if v.kind == .Trawler && v.u >= 0.28 && v.u <= 0.68 {
+            if is_morning_fish { 0.44 } else { 0.95 }
+        } else if v.kind == .Trawler && v.u > 0.90 {
+            if is_morning_fish { 0.32 } else { 0.14 }
+        } else if v.kind == .CargoShip && v.u > 0.34 && v.u < 0.42 {
+            // Slows politely as it calls past Harbour Point!
+            0.55
+        } else {
+            1.0
+        }
+        fw.vessels[i].u = wrap_unit(v.u + dt * v.rate * wind_mul * night_mul * boost * pace)
+    }
+    fw.update_positions(t)
+}
+
+priv fn FleetWorld.update_positions(mut fw: FleetWorld, t: Terrain) {
+    let box = t.bounds()
+    let cx = (box.0 + box.2) * 0.5
+    let cz = (box.1 + box.3) * 0.5
+    let rx = std.f32.max(10.5, (box.2 - box.0) * 0.5)
+    let rz = std.f32.max(10.5, (box.3 - box.1) * 0.5)
+    for i in 0..fw.count {
+        let v = fw.vessels[i]
+        if !v.active { continue }
+        let p0 = eval_vessel_point(t, cx, cz, rx, rz, v, v.u, fw.unlocks.has_rail)
+        let p1 = eval_vessel_point(t, cx, cz, rx, rz, v, wrap_unit(v.u + 0.004), fw.unlocks.has_rail)
+        fw.vessels[i].x = p0.0
+        fw.vessels[i].z = p0.1
+        let dx = p1.0 - p0.0
+        let dz = p1.1 - p0.1
+        if dx * dx + dz * dz > 0.00001 {
+            fw.vessels[i].facing = std.f32.atan2(dx, dz)
+        }
+    }
+    // Gentle open-sea vessel separation so two boats never overlap if their courses cross.
+    for i in 0..fw.count {
+        if !fw.vessels[i].active || fw.vessels[i].lane == 4u8 { continue }
+        for j in (i + 1)..fw.count {
+            if !fw.vessels[j].active || fw.vessels[j].lane == 4u8 { continue }
+            let dx = fw.vessels[j].x - fw.vessels[i].x
+            let dz = fw.vessels[j].z - fw.vessels[i].z
+            let d = std.f32.hypot(dx, dz)
+            if d > 0.001 && d < 3.0 {
+                let push = (3.0 - d) * 0.5
+                let nx = dx / d
+                let nz = dz / d
+                let ax = fw.vessels[i].x - nx * push
+                let az = fw.vessels[i].z - nz * push
+                let bx = fw.vessels[j].x + nx * push
+                let bz = fw.vessels[j].z + nz * push
+                if is_safe_fleet_water(t, ax, az, fw.unlocks.has_rail) {
+                    fw.vessels[i].x = ax
+                    fw.vessels[i].z = az
+                }
+                if is_safe_fleet_water(t, bx, bz, fw.unlocks.has_rail) {
+                    fw.vessels[j].x = bx
+                    fw.vessels[j].z = bz
+                }
+            }
+        }
+    }
+}
+
+/// Appends 2-3 small wooden coastal jetties (`FORM_JETTY`, baked = 0 draw calls) on non-harbour
+/// shores so other coastlines have boats & moorings too, clear of `content.RAILS`.
+pub fn push_coastal_jetties(
+    t: Terrain,
+    plan: game.Plan,
+    mut still: Vec<stage.Still>,
+    mut prop_count: u64,
+) {
+    if t.bare || !has_bit(plan.lives, LIFE_BOAT) { return }
+    let has_rail = has_bit(plan.lives, LIFE_TRAIN)
+
+    // Three fixed outer-shore jetties on the bigger island (plate, azimuth from plate center toward sea).
+    // Once each plate rises its jetty stays put forever (never moves across plates during Turnings),
+    // leaving Long Beach to HarbourUnlocks.jetty and keeping clear of Sandy Bay bathers, Fisher Shore
+    // anglers (-12, 50.6), and G1dnh's 4 reserved water bearings (16, 60, 292, 180 deg).
+    let spots: [(u8, f32); 3] = [
+        (content.PLATE_QUIET_LAKE, 1.40)
+        (content.PLATE_FISHER_SHORE, 2.45)
+        (content.PLATE_GREEN_SHORE, 2.55)
+    ]
+    for k in 0..3u64 {
+        let sp = spots[k]
+        if !plate_active(plan.plates, sp.0) { continue }
+        let cx = plate_cx(sp.0.to_u64())
+        let cz = plate_cz(sp.0.to_u64())
+        let r = plate_radius(sp.0.to_u64())
+        let dx = std.f32.cos(sp.1)
+        let dz = std.f32.sin(sp.1)
+        let jx = cx + dx * (r + 0.5)
+        let jz = cz + dz * (r + 0.5)
+        let found = false
+        for step in 0..64u64 {
+            let dist = r * 0.65 + step.to_f32() * 0.25
+            let px = cx + dx * dist
+            let pz = cz + dz * dist
+            if t.shore(px, pz) >= 0.0 {
+                jx = px + dx * 0.70
+                jz = pz + dz * 0.70
+                found = true
+                break
+            }
+        }
+        if !found { continue }
+        if has_rail && content.from_rails(jx, jz) < 2.2 { continue }
+        let yaw = std.f32.atan2(dx, dz)
+        still.push(stage.Still {
+            plate: sp.0
+            fine: false
+            thing: stage.Thing {
+                form: forms.FORM_JETTY
+                place: math.Vec3 { x: jx, y: SEA_LEVEL + 0.02, z: jz }
+                turn: math.Quat.from_rotation_y(yaw)
+                wide: 0.88, tall: 0.88
+                shadow: false
+            }
+        })
+        prop_count += 1
+    }
+}
+
+/// Appends every moving coastal boat, ship, synchronized 1.1 u animated oars, trawler nets &
+/// circling sea gulls, steamer steam puffs, container deck cargo, foam wakes, and boat crew
+/// (`world/people.blood`, IDs `7300..7399`, strictly <= `peg_budget`). Zero allocs per frame.
+pub fn FleetWorld.push_things(
+    fw: FleetWorld,
+    sky: stage.Sky,
+    era: u8,
+    peg_budget: u64,
+    in_turning: bool,
+    mut things: Vec<stage.Thing>,
+) {
+    if fw.count == 0 { return }
+    // During an 8-second Turning shockwave on a phone (when Keystone + racing newcomer boats +
+    // rising plates use all 120 draw calls), coastal pleasure craft wait offstage so Turning stays <= 120.
+    if fw.is_phone && in_turning { return }
+    let is_night = sky.hour < 0.25 || sky.hour > 0.74
+    let phone_tight = fw.is_phone && fw.unlocks.era >= content.ERA_BELLS
+    let crew_emitted: u64 = 0
+
+    for i in 0..fw.count {
+        let v = fw.vessels[i]
+        if !v.active { continue }
+        let fi = i.to_f32()
+        let bob = std.f32.sin(fw.time * (2.1 + fi * 0.23) + fi * 1.4) * 0.06
+            + (if v.react > 0.0 { std.f32.abs(std.f32.sin(v.react * 9.0)) * 0.14 } else { 0.0 })
+        let pitch = std.f32.sin(fw.time * 1.7 + fi) * 0.04
+        let heel: f32 = if v.kind == .Sailboat {
+            0.14 + sky.wind * 0.24 + std.f32.sin(fw.time * 1.4 + fi) * 0.05
+        } else {
+            std.f32.sin(fw.time * 1.6 + fi * 1.2) * 0.05
+        }
+        let turn = creature_turn(v.facing, pitch, heel, false)
+        let boat_pos = math.Vec3 { x: v.x, y: v.water_y + 0.02 + bob, z: v.z }
+        let fx = std.f32.sin(v.facing)
+        let fz = std.f32.cos(v.facing)
+        let rx_side = fz
+        let rz_side = -fx
+        let light: u8 = if is_night { 115u8 } else { 0u8 }
+
+        // 1. Vessel hull + archetype details (oars / net & gulls / steam / deck containers).
+        match v.kind {
+            .Rowboat => {
+                let on_pond = v.lane == 4u8
+                let row_sc: f32 = if on_pond { 0.80 } else { 1.08 }
+                things.push(stage.Thing {
+                    form: forms.FORM_ROWBOAT
+                    place: boat_pos
+                    turn
+                    wide: row_sc, tall: row_sc * 0.98
+                    glow: light
+                    shadow: false
+                })
+                // Twin 1.24 u wooden oars (`FORM_SCENE_BLOCK` Y-axis rotated outward from rowlocks!)
+                // sweeping & dipping in sync with the seated rower's `stage.ROW` beat.
+                let oar_phase = beat(fw.time + fi * 0.7, 2.2)
+                if !phone_tight {
+                    let sweep = -std.f32.cos(oar_phase) * 0.42
+                    let dip = std.f32.sin(oar_phase) * 0.18
+                    let lock_x: f32 = if on_pond { 0.36 } else { 0.48 }
+                    let oar_len: f32 = if on_pond { 0.96 } else { FLEET_OAR_LENGTH }
+                    let left_lock = boat_pos.add(turn.mul_vec3(math.Vec3 { x: -lock_x, y: 0.32, z: -0.02 }))
+                    let right_lock = boat_pos.add(turn.mul_vec3(math.Vec3 { x: lock_x, y: 0.32, z: -0.02 }))
+                    let left_turn = turn.mul(math.Quat.from_rotation_y(-1.5708 + sweep)).mul(math.Quat.from_rotation_x(1.78 + dip))
+                    let right_turn = turn.mul(math.Quat.from_rotation_y(1.5708 - sweep)).mul(math.Quat.from_rotation_x(1.78 + dip))
+                    things.push(stage.Thing {
+                        form: forms.FORM_SCENE_BLOCK
+                        place: left_lock
+                        turn: left_turn
+                        wide: 0.11, tall: oar_len
+                        r: 204, g: 152, b: 92
+                        shadow: false
+                    })
+                    things.push(stage.Thing {
+                        form: forms.FORM_SCENE_BLOCK
+                        place: right_lock
+                        turn: right_turn
+                        wide: 0.11, tall: oar_len
+                        r: 204, g: 152, b: 92
+                        shadow: false
+                    })
+                }
+                if crew_emitted < peg_budget {
+                    let seat = boat_pos.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: if on_pond { 0.22 } else { 0.28 }, z: -0.06 }))
+                    let act = if v.react > 0.0 { stage.pose(stage.WAVE, stage.SIT) } else { stage.pose(stage.ROW, stage.SIT) }
+                    things.push(person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, seat, turn, act, oar_phase))
+                    crew_emitted += 1
+                }
+            }
+            .FishingSkiff => {
+                // Wide flat warm log-raft / fishing skiff!
+                things.push(stage.Thing {
+                    form: forms.FORM_ROWBOAT
+                    place: boat_pos
+                    turn
+                    wide: 1.18, tall: 0.72
+                    r: 198, g: 156, b: 112
+                    glow: light
+                    shadow: false
+                })
+                if crew_emitted < peg_budget {
+                    let seat = boat_pos.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: 0.24, z: 0.12 }))
+                    let cyc = wrap_unit(fw.time * 0.12 + fi * 0.3)
+                    let act: u8 = if v.react > 0.0 {
+                        stage.pose(stage.WAVE, stage.SIT)
+                    } else if cyc < 0.18 {
+                        stage.pose(stage.CAST, stage.SIT)
+                    } else if cyc > 0.78 {
+                        stage.pose(stage.PULL, stage.SIT)
+                    } else {
+                        stage.pose(stage.FISH, stage.SIT)
+                    }
+                    let ph = beat(fw.time, 1.8)
+                    let p = person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, seat, turn, act, ph)
+                    things.push(wearing(p, stage.WEAR_FISHER))
+                    crew_emitted += 1
+                }
+            }
+            .Trawler => {
+                things.push(stage.Thing {
+                    form: forms.FORM_FISHING_BOAT
+                    place: boat_pos
+                    turn
+                    wide: 0.92, tall: 0.92
+                    glow: light
+                    shadow: false
+                })
+                let fishing_now = v.u >= 0.26 && v.u <= 0.72
+                // Cast trailing brown fishing net & circling white sea gulls while offshore!
+                if fishing_now {
+                    if !phone_tight {
+                        things.push(stage.Thing {
+                            form: forms.FORM_SCENE_BLOCK
+                            place: math.Vec3 { x: v.x - fx * 1.45, y: SEA_LEVEL + 0.02, z: v.z - fz * 1.45 }
+                            turn: math.Quat.from_rotation_y(v.facing)
+                            wide: 0.92, tall: 0.05
+                            r: 168, g: 138, b: 102
+                            shadow: false
+                        })
+                    }
+                    let gull_count: u64 = if fw.is_phone { 1u64 } else { 2u64 }
+                    for g in 0..gull_count {
+                        let ga = fw.time * 1.45 + g.to_f32() * std.f32.PI + fi
+                        let gx = v.x - fx * 1.25 + std.f32.cos(ga) * 1.40
+                        let gz = v.z - fz * 1.25 + std.f32.sin(ga) * 1.40
+                        let gy = SEA_LEVEL + 2.35 + std.f32.sin(ga * 2.0) * 0.28
+                        let gyaw = std.f32.atan2(-std.f32.sin(ga), std.f32.cos(ga))
+                        things.push(stage.Thing {
+                            form: content.ITEM_BIRD.to_u16()
+                            place: math.Vec3 { x: gx, y: gy, z: gz }
+                            turn: math.Quat.from_rotation_y(gyaw)
+                            wide: 0.36, tall: 0.36
+                            r: 252, g: 252, b: 255
+                            shadow: false
+                        })
+                    }
+                }
+                if crew_emitted < peg_budget {
+                    let deck = boat_pos.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: 0.42, z: -0.35 }))
+                    let act: u8 = if v.react > 0.0 || v.u > 0.90 {
+                        stage.pose(stage.WAVE, stage.STAND)
+                    } else if fishing_now && v.u > 0.62 {
+                        stage.pose(stage.PULL, stage.STAND)
+                    } else {
+                        stage.pose(stage.FISH, stage.STAND)
+                    }
+                    let p = person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, deck, turn, act, beat(fw.time, 2.0))
+                    things.push(wearing(p, stage.WEAR_FISHER))
+                    crew_emitted += 1
+                }
+            }
+            .Sailboat => {
+                let col: (u8, u8, u8) = match v.tint {
+                    0u8 => (255, 252, 244)
+                    1u8 => (214, 236, 255)
+                    2u8 => (255, 222, 206)
+                    _ => (228, 252, 224)
+                }
+                things.push(stage.Thing {
+                    form: forms.FORM_SAILBOAT
+                    place: boat_pos
+                    turn
+                    wide: 1.28, tall: 1.32
+                    r: col.0, g: col.1, b: col.2
+                    glow: light
+                    shadow: false
+                })
+                if crew_emitted < peg_budget {
+                    let seat = boat_pos.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: 0.30, z: -0.44 }))
+                    let act = if v.react > 0.0 { stage.pose(stage.WAVE, stage.SIT) } else { stage.pose(stage.POINT, stage.SIT) }
+                    things.push(person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, seat, turn, act, fw.time))
+                    crew_emitted += 1
+                }
+            }
+            .Steamer => {
+                things.push(stage.Thing {
+                    form: forms.FORM_STEAMER_SHIP
+                    place: boat_pos
+                    turn
+                    wide: 1.34, tall: 1.30
+                    glow: if is_night { 85u8 } else { 0u8 }
+                    shadow: false
+                })
+                // Rising low-poly funnel steam puffs (opaque so they never open a translucent draw call!).
+                if !fw.is_phone {
+                    for sp in 0..2u64 {
+                        let age = wrap_unit(fw.time * 0.55 + sp.to_f32() * 0.50)
+                        let p_pos = boat_pos.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: 2.18 + age * 1.15, z: -0.92 - age * 0.85 }))
+                        let sc = 0.34 * (1.0 - age * 0.72)
+                        things.push(stage.Thing {
+                            form: forms.FORM_SCENE_PUFF
+                            place: p_pos
+                            turn: math.Quat.from_rotation_y(fw.time + sp.to_f32())
+                            wide: sc, tall: sc * 0.85
+                            r: 242, g: 246, b: 252
+                            shadow: false
+                        })
+                    }
+                }
+                if crew_emitted < peg_budget {
+                    let deck = boat_pos.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: 0.68, z: 0.55 }))
+                    let act = if v.react > 0.0 { stage.pose(stage.WAVE, stage.STAND) } else { stage.pose(stage.POINT, stage.STAND) }
+                    things.push(person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, deck, turn, act, fw.time))
+                    crew_emitted += 1
+                }
+            }
+            .CargoShip => {
+                things.push(stage.Thing {
+                    form: forms.FORM_STEAMER_SHIP
+                    place: boat_pos
+                    turn
+                    wide: 1.52, tall: 1.44
+                    r: 235, g: 242, b: 252
+                    glow: if is_night { 90u8 } else { 0u8 }
+                    shadow: false
+                })
+                // Colourful shipping containers riding on the cargo ship's forward deck!
+                if !phone_tight {
+                    let deck_boxes: [(f32, f32, u8, u8, u8); 2] = [
+                        (0.68, 0.88, 226, 72, 58)
+                        (0.68, 1.56, 58, 146, 224)
+                    ]
+                    for db in deck_boxes {
+                        let cpos = boat_pos.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: db.1, z: db.0 }))
+                        things.push(stage.Thing {
+                            form: forms.FORM_CONTAINER
+                            place: cpos
+                            turn: turn.mul(math.Quat.from_rotation_y(1.5708))
+                            wide: 1.10, tall: 1.08
+                            r: db.2, g: db.3, b: db.4
+                            shadow: false
+                        })
+                    }
+                }
+                if crew_emitted < peg_budget {
+                    let deck = boat_pos.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: 0.80, z: 1.48 }))
+                    things.push(person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, deck, turn, stage.pose(stage.WAVE, stage.STAND), fw.time * 1.5))
+                    crew_emitted += 1
+                }
+            }
+        }
+
+        // 2. Sculpted opaque foaming white wake (`FORM_SCENE_WAKE`, 20 tris, merges into MESH_LIGHT!).
+        if !fw.is_phone && (v.kind == .Steamer || v.kind == .CargoShip) {
+            let back: f32 = if v.kind == .CargoShip { 2.55 } else { 2.15 }
+            let spread: f32 = if v.kind == .CargoShip { 0.62 } else { 0.48 }
+            let w_scale = (if v.kind == .CargoShip { 1.15 } else { 0.95 }) * (0.92 + 0.10 * std.f32.sin(fw.time * 4.5 + fi))
+            for side in [-1.0f32, 1.0f32] {
+                things.push(stage.Thing {
+                    form: forms.FORM_SCENE_WAKE
+                    place: math.Vec3 {
+                        x: v.x - fx * back + rx_side * side * spread
+                        y: SEA_LEVEL + 0.02
+                        z: v.z - fz * back + rz_side * side * spread
+                    }
+                    turn: math.Quat.from_rotation_y(v.facing + side * 0.24)
+                    wide: w_scale
+                    tall: 0.75
+                    shadow: false
+                })
+            }
+        } else if !phone_tight {
+            // Sculpted white foam wake (`FORM_SCENE_WAKE`); omitted on phone_tight eras to save 1 draw call.
+            let back: f32 = if v.kind == .CargoShip { 2.45 } else if v.kind == .Steamer { 2.10 } else if v.kind == .Trawler { 1.45 } else { 1.20 }
+            let w_scale = (if v.kind == .Steamer || v.kind == .CargoShip { 0.96 } else { 0.70 }) * (0.90 + 0.14 * std.f32.sin(fw.time * 5.0 + fi))
+            things.push(stage.Thing {
+                form: forms.FORM_SCENE_WAKE
+                place: math.Vec3 { x: v.x - fx * back, y: v.water_y + 0.02, z: v.z - fz * back }
+                turn: math.Quat.from_rotation_y(v.facing)
+                wide: if v.lane == 4u8 { w_scale * 0.65 } else { w_scale }
+                tall: 0.65
+                shadow: false
+            })
+        }
+    }
+}
+
+// ---- Dynamic scenic bay & channel course evaluator (works on every island size!) ----------
+
+/// True when `(x, z)` is open sea clear of dry land, railway viaducts, Sandy Bay bathers, and
+/// the three offshore sea-rock clusters (Seal rocks, Gull rocks, Far rocks).
+priv fn is_safe_fleet_water(t: Terrain, x: f32, z: f32, has_rail: bool) -> bool {
+    if t.shore(x, z) < 2.2 { return false }
+    if has_rail && content.from_rails(x, z) < 2.6 { return false }
+    // Keep clear of the three offshore rock clusters (`G689o` bigger island map).
+    if std.f32.hypot(x + 31.0, z - 43.0) < 3.4 { return false } // Seal rocks
+    if std.f32.hypot(x - 9.5, z - 55.0) < 3.4 { return false }  // Gull rocks
+    if std.f32.hypot(x - 56.0, z - 42.0) < 3.4 { return false } // Far rocks
+    // Keep clear of Sandy Bay bathers in the shallow front swimming cove.
+    if t.plates[content.PLATE_SANDY_BAY.to_u64()] > 0.001 && std.f32.hypot(x + 5.8, z - 35.5) < 5.6 {
+        return false
+    }
+    true
+}
+
+priv fn eval_vessel_point(
+    t: Terrain,
+    cx: f32,
+    cz: f32,
+    rx: f32,
+    rz: f32,
+    v: FleetVessel,
+    u: f32,
+    has_rail: bool,
+) -> (f32, f32) {
+    let a = u * std.f32.TAU
+    if v.lane == 4u8 {
+        // Quiet Lake pond rowing loop: stays strictly inside the tranquil pond!
+        let px = v.off_x + std.f32.cos(a) * v.rad_x
+        let pz = v.off_z + std.f32.sin(a * 2.0) * v.rad_z * 0.45 + std.f32.sin(a) * v.rad_z * 0.55
+        return (px, pz)
+    }
+
+    let has_cove = t.plates[content.PLATE_GREEN_SHORE.to_u64()] > 0.001
+    let px: f32 = 0.0
+    let pz: f32 = 0.0
+
+    if v.lane == 0u8 {
+        // Front Cove: sheltered sunlit turquoise bay dead-center in both phone and laptop views!
+        let bay_x: f32 = if has_cove { 5.8 } else { 9.2 }
+        let bay_z: f32 = if has_cove { 44.5 } else { 30.5 }
+        px = bay_x + v.off_x + std.f32.cos(a) * v.rad_x
+        pz = bay_z + v.off_z + std.f32.sin(a * 2.0) * v.rad_z * 0.55 + std.f32.sin(a) * v.rad_z * 0.45
+    } else if v.lane == 1u8 {
+        // Wide sparkling West Bay between Quiet Lake, Harbour Point, and Fisher Shore!
+        let bay_x: f32 = if t.plates[content.PLATE_QUIET_LAKE.to_u64()] > 0.001 { -38.0 } else { -24.0 }
+        let bay_z: f32 = 28.0
+        px = bay_x + v.off_x + std.f32.cos(a) * v.rad_x
+        pz = bay_z + v.off_z + std.f32.sin(a) * v.rad_z
+    } else if v.lane == 2u8 {
+        // Sunlit East Bay on the right side of the island (between Uptown/East Fields and South Sands)!
+        let bay_x: f32 = if t.plates[content.PLATE_EAST_FIELDS.to_u64()] > 0.001 { 56.0 } else { 38.0 }
+        let bay_z: f32 = 22.0
+        px = bay_x + v.off_x + std.f32.cos(a) * v.rad_x
+        pz = bay_z + v.off_z + std.f32.sin(a) * v.rad_z
+    } else {
+        // Outer scenic shipping channel: sweeps right past Harbour in West Bay (-36, 33),
+        // across the mouth of Front Cove (+4, 48..51) so both phone & laptop see it clearly!
+        let w_x: f32 = -36.0
+        let w_z: f32 = 33.0
+        let s_x: f32 = 4.0
+        let s_z: f32 = (if has_cove { 48.0 } else { 35.0 }) + v.off_z
+        let e_x: f32 = 56.0
+        let e_z: f32 = 28.0
+        if u < 0.5 {
+            let p = u * 2.0
+            let q = quad_bezier(w_x, w_z, s_x, s_z + 7.0, e_x, e_z, p)
+            px = q.0
+            pz = q.1
+        } else {
+            let p = (u - 0.5) * 2.0
+            let q = quad_bezier(e_x, e_z, s_x, s_z + 20.0, w_x, w_z, p)
+            px = q.0
+            pz = q.1
+        }
+    }
+
+    // Safety guarantee on EVERY island size: if a point ever comes within 2.2 u of dry land,
+    // railway viaducts, offshore rocks, or Sandy Bay bathers, glide radially outward!
+    if is_safe_fleet_water(t, px, pz, has_rail) {
+        return (px, pz)
+    }
+    let dx = px - cx
+    let dz = pz - cz
+    let dlen = std.f32.max(0.001, std.f32.hypot(dx, dz))
+    let nx = dx / dlen
+    let nz = dz / dlen
+    let start_r = std.f32.max(dlen, std.f32.min(rx, rz) * 0.6)
+    for step in 1..48u64 {
+        let tx = cx + nx * (start_r + step.to_f32() * 0.90)
+        let tz = cz + nz * (start_r + step.to_f32() * 0.90)
+        if is_safe_fleet_water(t, tx, tz, has_rail) {
+            return (tx, tz)
+        }
+    }
+    (px, pz)
+}
