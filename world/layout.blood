@@ -1,0 +1,621 @@
+/// Static island placement: 74 authored homes, 49 civic/offshore sites, Keystone,
+/// rank-ordered seeded scatter per plate, and a flat spatial obstacle grid.
+/// Scenery forms 210..236 stand on y = 0 in real world units (agreed with forms/ and draw/).
+namespace world
+
+// ---- Agreed scenery form numbers (forms/ 210..236) -----------------------------------------
+pub const FORM_PERSON_0: u16 = 210
+pub const FORM_PERSON_1: u16 = 211
+pub const FORM_PERSON_2: u16 = 212
+pub const FORM_PERSON_3: u16 = 213
+pub const FORM_PERSON_4: u16 = 214
+pub const PERSON_OUTFIT_COUNT: u32 = 5
+
+pub const FORM_TREE: u16 = 215
+pub const FORM_PINE: u16 = 216
+pub const FORM_ROCK: u16 = 217
+pub const FORM_TUFT: u16 = 218
+pub const FORM_FLOWER_0: u16 = 219
+pub const FORM_FLOWER_1: u16 = 220
+pub const FORM_FLOWER_2: u16 = 221
+pub const FORM_LAMP: u16 = 222
+pub const FORM_BOAT: u16 = 223
+pub const FORM_CLOUD: u16 = 224
+pub const FORM_LEAN_TO: u16 = 225
+pub const FORM_HOMESTEAD: u16 = 226
+pub const FORM_CLAY_HUT: u16 = 227
+pub const FORM_TIMBER_HOUSE: u16 = 228
+pub const FORM_BRICK_TERRACE: u16 = 229
+pub const FORM_STAR_TOWER: u16 = 230
+pub const FORM_CITY_TOWER: u16 = 231
+pub const FORM_WINDMILL: u16 = 232
+pub const FORM_TURBINE: u16 = 233
+pub const FORM_LIGHTHOUSE: u16 = 234
+pub const FORM_BARN: u16 = 235
+pub const FORM_FIELD_PLOT: u16 = 236
+
+/// Plate tag for offshore/sky items that do not belong to one land plate.
+pub const NO_PLATE: u8 = 255
+
+/// Spatial grid covering the entire island ([-56, +64] x [-48, +48]) in 4-unit cells.
+const OBS_GRID_X0: f32 = -56.0
+const OBS_GRID_Z0: f32 = -48.0
+const OBS_CELL: f32 = 4.0
+const OBS_COLS: u64 = 30
+const OBS_ROWS: u64 = 24
+const OBS_CELL_COUNT: u64 = 720
+
+/// Clearance margin around buildings/sites when placing scatter props, in world units.
+const SCATTER_CLEARANCE: f32 = 0.65
+/// Minimum terrain normal.y for placing trees, rocks, tufts and flowers.
+const SCATTER_MIN_SLOPE: f32 = 0.72
+/// Minimum distance from volcano crater rim for trees and plants, in world units.
+const TREE_VOLCANO_CLEAR: f32 = 4.8
+
+/// Circular footprint of a house or site that scatter and walkers must stay outside.
+@derive(Copy, Eq)
+pub struct Obstacle {
+    pub x: f32
+    pub z: f32
+    /// Footprint radius in world units.
+    pub radius: f32
+    pub plate: u8
+}
+
+/// One cell slice into `ObstacleGrid.refs`.
+@derive(Copy, Eq)
+struct CellSpan {
+    start: u32 = 0
+    len: u32 = 0
+}
+
+/// Flat uniform spatial index of all static building/site obstacles.
+/// Built once when the island layout changes; queried with zero heap allocations per frame.
+pub struct ObstacleGrid {
+    pub list: Vec<Obstacle>
+    cells: Vec<CellSpan>
+    refs: Vec<u16>
+}
+
+pub fn ObstacleGrid.build(move obstacles: Vec<Obstacle>) -> ObstacleGrid {
+    let counts: Vec<u32> = Vec.with_capacity<u32>(OBS_CELL_COUNT)
+    for _ in 0..OBS_CELL_COUNT { counts.push(0) }
+
+    for o in obstacles {
+        let span = obs_cell_bounds(o.x, o.z, o.radius + 1.0)
+        for rz in span.2..=span.3 {
+            for cx in span.0..=span.1 {
+                let idx = rz * OBS_COLS + cx
+                counts[idx] = counts[idx] + 1
+            }
+        }
+    }
+
+    let cells: Vec<CellSpan> = Vec.with_capacity<CellSpan>(OBS_CELL_COUNT)
+    let total: u32 = 0
+    for i in 0..OBS_CELL_COUNT {
+        cells.push(CellSpan { start: total, len: 0 })
+        total += counts[i]
+    }
+
+    let refs: Vec<u16> = Vec.with_capacity<u16>(total.to_u64())
+    for _ in 0..total.to_u64() { refs.push(0) }
+
+    for oi in 0..obstacles.len() {
+        let o = obstacles[oi]
+        let span = obs_cell_bounds(o.x, o.z, o.radius + 1.0)
+        for rz in span.2..=span.3 {
+            for cx in span.0..=span.1 {
+                let idx = rz * OBS_COLS + cx
+                let pos = cells[idx].start + cells[idx].len
+                refs[pos.to_u64()] = oi.to_u16()
+                cells[idx].len = cells[idx].len + 1
+            }
+        }
+    }
+
+    ObstacleGrid { list: move obstacles, cells: move cells, refs: move refs }
+}
+
+/// Whether a circle at (x, z) with radius `pad` overlaps any obstacle. Zero heap allocations.
+pub fn ObstacleGrid.hits(g: ObstacleGrid, x: f32, z: f32, pad: f32) -> bool {
+    let c = obs_cell_of(x, z)
+    let idx = c.1 * OBS_COLS + c.0
+    let span = g.cells[idx]
+    let end = (span.start + span.len).to_u64()
+    for k in span.start.to_u64()..end {
+        let o = g.list[g.refs[k].to_u64()]
+        let dx = x - o.x
+        let dz = z - o.z
+        let lim = o.radius + pad
+        if dx * dx + dz * dz < lim * lim { return true }
+    }
+    false
+}
+
+/// Pushes (x, z) radially outside any overlapping obstacle with radius `pad`.
+/// Returns `(out_x, out_z, pushed)`. Zero heap allocations.
+pub fn ObstacleGrid.push_out(g: ObstacleGrid, x: f32, z: f32, pad: f32) -> (f32, f32, bool) {
+    let px = x
+    let pz = z
+    let pushed = false
+    for _ in 0..2u32 {
+        let c = obs_cell_of(px, pz)
+        let idx = c.1 * OBS_COLS + c.0
+        let span = g.cells[idx]
+        let end = (span.start + span.len).to_u64()
+        for k in span.start.to_u64()..end {
+            let o = g.list[g.refs[k].to_u64()]
+            let dx = px - o.x
+            let dz = pz - o.z
+            let lim = o.radius + pad
+            let d2 = dx * dx + dz * dz
+            if d2 < lim * lim {
+                let d = std.f32.sqrt(d2)
+                let nx: f32 = if d > 0.001 { dx / d } else { 1.0 }
+                let nz: f32 = if d > 0.001 { dz / d } else { 0.0 }
+                // Nudge slightly past boundary plus tiny tangent slide so walkers glide around corners.
+                let push = lim - d + 0.04
+                px += nx * push - nz * 0.06
+                pz += nz * push + nx * 0.06
+                pushed = true
+            }
+        }
+    }
+    (px, pz, pushed)
+}
+
+/// Complete stationary layout of the full island: sorted `stage.Still`s, obstacles, and walker anchors.
+pub struct Layout {
+    pub still: Vec<stage.Still>
+    pub obstacles: ObstacleGrid
+    /// Walkable home anchor positions (plate, x, z) for spawning people near homes.
+    pub home_spots: Vec<(u8, f32, f32)>
+    /// Walkable civic/landmark anchor positions (plate, x, z) that people visit.
+    pub visit_spots: Vec<(u8, f32, f32)>
+    pub home_count: u64
+    pub site_count: u64
+    pub tree_count: u64
+    pub prop_count: u64
+}
+
+/// Builds the full-size island layout (140 items' worth: 74 homes, 49 sites/Keystone,
+/// offshore turbines, and deterministic rank-ordered scatter) standing on `terrain`.
+pub fn build_full_layout(t: Terrain, seed: u32) -> Layout {
+    let still: Vec<stage.Still> = Vec.with_capacity<stage.Still>(1200)
+    let obstacles: Vec<Obstacle> = Vec.with_capacity<Obstacle>(160)
+    let home_spots: Vec<(u8, f32, f32)> = Vec.with_capacity<(u8, f32, f32)>(content.HOME_SLOT_COUNT)
+    let visit_spots: Vec<(u8, f32, f32)> = Vec.with_capacity<(u8, f32, f32)>(content.SITE_SPOT_COUNT)
+
+    // 1. All 74 permanent homes from content.HOME_SLOTS.
+    let home_count: u64 = 0
+    for i in 0..content.HOME_SLOT_COUNT {
+        let slot = content.HOME_SLOTS[i]
+        let x = slot.x_centi.to_f32() / 100.0
+        let z = slot.z_centi.to_f32() / 100.0
+        let r = slot.radius_centi.to_f32() / 100.0
+        let y = t.height(x, z)
+        let h = hash_u32(seed, 1000u32 + i.to_u32())
+        let yaw = facing_plate_center(slot.plate, x, z, h)
+        let form = home_form(slot.kind)
+        let tall: f32 = home_tall_scale(slot.kind, h)
+        let tint = home_tint(slot.kind, h)
+        still.push(stage.Still {
+            plate: slot.plate
+            fine: false
+            thing: stage.Thing {
+                form
+                place: math.Vec3 { x, y, z }
+                turn: math.Quat.from_rotation_y(yaw)
+                wide: 1.0
+                tall
+                r: tint.0, g: tint.1, b: tint.2
+                shadow: true
+            }
+        })
+        obstacles.push(Obstacle { x, z, radius: r, plate: slot.plate })
+        home_spots.push((slot.plate, x, z))
+        home_count += 1
+    }
+
+    // 2. All authored sites from content.SITE_SPOTS (skipping House and Skyscraper already placed as homes).
+    let site_count: u64 = 0
+    for i in 0..content.SITE_SPOT_COUNT {
+        let spot = content.SITE_SPOTS[i]
+        if spot.item == content.ITEM_HOUSE || spot.item == content.ITEM_SKYSCRAPER { continue }
+        if spot.plate == content.NO_PLATE {
+            if spot.item == content.ITEM_TURBINE {
+                // Three white wind turbines standing in the sea east of Far Field (PLAN.md section 15).
+                let turbines: [(f32, f32); 3] = [(54.5, 6.0), (57.5, 1.5), (56.5, 11.5)]
+                for k in 0..3u64 {
+                    let tx = turbines[k].0
+                    let tz = turbines[k].1
+                    still.push(stage.Still {
+                        plate: NO_PLATE
+                        fine: false
+                        thing: stage.Thing {
+                            form: FORM_TURBINE
+                            place: math.Vec3 { x: tx, y: SEA_LEVEL, z: tz }
+                            turn: math.Quat.from_rotation_y(0.35 + k.to_f32() * 0.25)
+                            shadow: true
+                        }
+                    })
+                    site_count += 1
+                }
+            }
+            continue
+        }
+
+        let x = spot.x_centi.to_f32() / 100.0
+        let z = spot.z_centi.to_f32() / 100.0
+        let r = spot.radius_centi.to_f32() / 100.0
+        let y = t.height(x, z)
+        let h = hash_u32(seed, 2000u32 + i.to_u32())
+        let yaw = facing_plate_center(spot.plate, x, z, h)
+        let form = site_form(spot)
+        // Item forms 0..199 are centred at origin in a radius-1 ball; lift them so they stand on y.
+        let y_off: f32 = if form < 200 || form == stage.FORM_KEYSTONE { 0.85 } else { 0.0 }
+        still.push(stage.Still {
+            plate: spot.plate
+            fine: false
+            thing: stage.Thing {
+                form
+                place: math.Vec3 { x, y: y + y_off, z }
+                turn: math.Quat.from_rotation_y(yaw)
+                shadow: true
+            }
+        })
+        obstacles.push(Obstacle { x, z, radius: r, plate: spot.plate })
+        visit_spots.push((spot.plate, x, z))
+        site_count += 1
+
+        // Farm gets a neighbouring striped field plot if dry land beside the barn is clear.
+        if spot.item == content.ITEM_FARM {
+            let fx = x + 2.3
+            let fz = z + 1.4
+            if t.is_dry_land(fx, fz) {
+                still.push(stage.Still {
+                    plate: spot.plate
+                    fine: false
+                    thing: stage.Thing {
+                        form: FORM_FIELD_PLOT
+                        place: math.Vec3 { x: fx, y: t.height(fx, fz), z: fz }
+                        turn: math.Quat.from_rotation_y(0.15)
+                        shadow: false
+                    }
+                })
+                site_count += 1
+            }
+        }
+    }
+
+    // Build obstacle grid before generating scatter so trees and props never overlap buildings.
+    let grid = ObstacleGrid.build(move obstacles)
+
+    // 3. Deterministic rank-ordered scatter per plate (PLAN.md section 3: scatter never reshuffles).
+    let tree_count: u64 = 0
+    let prop_count: u64 = 0
+    for pi in 0..PLATE_COUNT {
+        let p_id = pi.to_u8()
+        let cx = plate_cx(pi)
+        let cz = plate_cz(pi)
+        let pr = plate_radius(pi)
+        let cover = plate_cover(p_id)
+        let area_scale = (pr / 9.0) * (pr / 9.0)
+
+        // Trees & pines: lush on Grove (2), Deepwood (8), High crag (7); absent on Dunes (12) and Far point (18).
+        if cover != .Sand {
+            let want_trees: u64 = if pi == 8 { 44 } else if pi == 2 { 26 } else if pi == 7 { 18 } else if pi == 5 { 14 } else { 7 }
+            let placed_trees: u64 = 0
+            for rank in 0..(want_trees * 3) {
+                if placed_trees >= want_trees { break }
+                let pos = scatter_point(seed, p_id, 100u32, rank.to_u32(), cx, cz, pr - 1.1)
+                let x = pos.0
+                let z = pos.1
+                if !t.is_dry_land(x, z) { continue }
+                if t.nearest_plate(x, z) != p_id { continue }
+                if volcano_distance(x, z) < TREE_VOLCANO_CLEAR { continue }
+                if t.normal(x, z).y < SCATTER_MIN_SLOPE { continue }
+                if grid.hits(x, z, SCATTER_CLEARANCE + 0.35) { continue }
+                let h = hash_u32(seed, p_id.to_u32() * 4096u32 + rank.to_u32() + 17u32)
+                let is_pine = pi == 7 || (pi == 8 && (h % 2u32) == 0u32) || (h % 3u32) == 0u32
+                let scale = 0.85 + hash_f32(h, 1u32) * 0.40
+                let tint = nature_tint(h)
+                still.push(stage.Still {
+                    plate: p_id
+                    fine: false
+                    thing: stage.Thing {
+                        form: if is_pine { FORM_PINE } else { FORM_TREE }
+                        place: math.Vec3 { x, y: t.height(x, z), z }
+                        turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
+                        wide: scale
+                        tall: scale * (0.92 + hash_f32(h, 3u32) * 0.20)
+                        r: tint.0, g: tint.1, b: tint.2
+                        shadow: true
+                    }
+                })
+                placed_trees += 1
+                tree_count += 1
+            }
+        }
+
+        // Rocks (~50 across the island).
+        let want_rocks = std.f32.round(3.0 * area_scale).to_u64()
+        let placed_rocks: u64 = 0
+        for rank in 0..(want_rocks * 3) {
+            if placed_rocks >= want_rocks { break }
+            let pos = scatter_point(seed, p_id, 200u32, rank.to_u32(), cx, cz, pr - 1.0)
+            let x = pos.0
+            let z = pos.1
+            if !t.is_dry_land(x, z) || t.nearest_plate(x, z) != p_id { continue }
+            if grid.hits(x, z, SCATTER_CLEARANCE) { continue }
+            let h = hash_u32(seed, p_id.to_u32() * 4096u32 + rank.to_u32() + 701u32)
+            let scale = 0.55 + hash_f32(h, 1u32) * 0.50
+            still.push(stage.Still {
+                plate: p_id
+                fine: false
+                thing: stage.Thing {
+                    form: FORM_ROCK
+                    place: math.Vec3 { x, y: t.height(x, z), z }
+                    turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
+                    wide: scale
+                    tall: scale * (0.75 + hash_f32(h, 3u32) * 0.35)
+                    shadow: true
+                }
+            })
+            placed_rocks += 1
+            prop_count += 1
+        }
+
+        // Grass tufts & flowers (fine detail: hidden in whole-island view, no shadow).
+        if cover != .Sand {
+            let density: f32 = if cover == .Paved { 0.35 } else if cover == .Stony { 0.40 } else { 1.0 }
+            let want_tufts = std.f32.round(34.0 * area_scale * density).to_u64()
+            let placed_tufts: u64 = 0
+            for rank in 0..(want_tufts * 2) {
+                if placed_tufts >= want_tufts { break }
+                let pos = scatter_point(seed, p_id, 300u32, rank.to_u32(), cx, cz, pr - 0.9)
+                let x = pos.0
+                let z = pos.1
+                if !t.is_dry_land(x, z) || t.nearest_plate(x, z) != p_id { continue }
+                if volcano_distance(x, z) < TREE_VOLCANO_CLEAR { continue }
+                if t.normal(x, z).y < SCATTER_MIN_SLOPE { continue }
+                if grid.hits(x, z, SCATTER_CLEARANCE) { continue }
+                let h = hash_u32(seed, p_id.to_u32() * 4096u32 + rank.to_u32() + 1409u32)
+                let scale = 0.75 + hash_f32(h, 1u32) * 0.50
+                still.push(stage.Still {
+                    plate: p_id
+                    fine: true
+                    thing: stage.Thing {
+                        form: FORM_TUFT
+                        place: math.Vec3 { x, y: t.height(x, z), z }
+                        turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
+                        wide: scale
+                        tall: scale
+                        shadow: false
+                    }
+                })
+                placed_tufts += 1
+                prop_count += 1
+            }
+
+            let want_flowers = std.f32.round(14.0 * area_scale * density).to_u64()
+            let placed_flowers: u64 = 0
+            for rank in 0..(want_flowers * 2) {
+                if placed_flowers >= want_flowers { break }
+                let pos = scatter_point(seed, p_id, 400u32, rank.to_u32(), cx, cz, pr - 0.9)
+                let x = pos.0
+                let z = pos.1
+                if !t.is_dry_land(x, z) || t.nearest_plate(x, z) != p_id { continue }
+                if volcano_distance(x, z) < TREE_VOLCANO_CLEAR { continue }
+                if t.normal(x, z).y < SCATTER_MIN_SLOPE { continue }
+                if grid.hits(x, z, SCATTER_CLEARANCE) { continue }
+                let h = hash_u32(seed, p_id.to_u32() * 4096u32 + rank.to_u32() + 2503u32)
+                let scale = 0.80 + hash_f32(h, 1u32) * 0.45
+                let flower_form = FORM_FLOWER_0 + (h % 3u32).to_u16()
+                still.push(stage.Still {
+                    plate: p_id
+                    fine: true
+                    thing: stage.Thing {
+                        form: flower_form
+                        place: math.Vec3 { x, y: t.height(x, z), z }
+                        turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
+                        wide: scale
+                        tall: scale
+                        shadow: false
+                    }
+                })
+                placed_flowers += 1
+                prop_count += 1
+            }
+        }
+
+        // Street lamps in town & city quarters (fine detail, no shadow).
+        if pi == 4 || pi == 11 || pi == 13 || pi == 14 || pi == 16 {
+            let placed_lamps: u64 = 0
+            for rank in 0..12u64 {
+                if placed_lamps >= 4 { break }
+                let pos = scatter_point(seed, p_id, 500u32, rank.to_u32(), cx, cz, pr - 1.3)
+                let x = pos.0
+                let z = pos.1
+                if !t.is_dry_land(x, z) || t.nearest_plate(x, z) != p_id { continue }
+                if grid.hits(x, z, SCATTER_CLEARANCE) { continue }
+                still.push(stage.Still {
+                    plate: p_id
+                    fine: true
+                    thing: stage.Thing {
+                        form: FORM_LAMP
+                        place: math.Vec3 { x, y: t.height(x, z), z }
+                        shadow: false
+                    }
+                })
+                placed_lamps += 1
+                prop_count += 1
+            }
+        }
+    }
+
+    // Sort once by (plate, fine, form) so draw can walk plates cleanly in order.
+    sort_still_by_plate(mut still)
+
+    Layout {
+        still: move still
+        obstacles: move grid
+        home_spots: move home_spots
+        visit_spots: move visit_spots
+        home_count
+        site_count
+        tree_count
+        prop_count
+    }
+}
+
+// ---- Internal helpers ----------------------------------------------------------------------
+
+priv fn home_form(kind: content.HomeKind) -> u16 {
+    match kind {
+        .FirstHouse => FORM_TIMBER_HOUSE
+        .Homestead => FORM_HOMESTEAD
+        .VillageHome => FORM_HOMESTEAD
+        .TownHome => FORM_TIMBER_HOUSE
+        .CityTower => FORM_CITY_TOWER
+        .Skyscraper => FORM_CITY_TOWER
+        .ClayHut => FORM_CLAY_HUT
+        .TimberHouse => FORM_TIMBER_HOUSE
+        .BrickHome => FORM_BRICK_TERRACE
+        .StarTower => FORM_STAR_TOWER
+    }
+}
+
+priv fn home_tall_scale(kind: content.HomeKind, h: u32) -> f32 {
+    let vary = 0.92 + hash_f32(h, 4u32) * 0.18
+    match kind {
+        .Skyscraper => 1.45
+        .CityTower => 0.85 + hash_f32(h, 4u32) * 0.45
+        .StarTower => 0.85 + hash_f32(h, 4u32) * 0.40
+        _ => vary
+    }
+}
+
+priv fn home_tint(kind: content.HomeKind, h: u32) -> (u8, u8, u8) {
+    let pick = h % 3u32
+    match kind {
+        .FirstHouse => (255, 245, 240)
+        .VillageHome | .TimberHouse | .TownHome => {
+            if pick == 0u32 { (255, 255, 255) } else if pick == 1u32 { (245, 248, 255) } else { (255, 250, 238) }
+        }
+        _ => (255, 255, 255)
+    }
+}
+
+/// Maps each authored site spot to a shared scenery form (or hero item form) so the full
+/// 19-plate island stays comfortably under section 10's 120 phone draw-call budget.
+priv fn site_form(spot: content.SiteSpot) -> u16 {
+    if spot.site == content.SITE_KEYSTONE { return stage.FORM_KEYSTONE }
+    let item = spot.item
+    if item == content.ITEM_FARM { return FORM_BARN }
+    if item == content.ITEM_MILL { return FORM_WINDMILL }
+    if item == content.ITEM_LIGHTHOUSE { return FORM_LIGHTHOUSE }
+    if item == content.ITEM_TURBINE { return FORM_TURBINE }
+    // Hero landmarks keep their own item form (12 hero batches).
+    if item == content.ITEM_ROCKET || item == content.ITEM_WELL || item == content.ITEM_MARKET
+        || item == content.ITEM_STATUE || item == content.ITEM_OBSERVATORY || item == content.ITEM_FACTORY
+        || item == content.ITEM_GREENHOUSE || item == content.ITEM_SUNFIELD || item == content.ITEM_BELL
+        || item == content.ITEM_HARBOUR || item == content.ITEM_PARK || item == content.ITEM_HEARTH {
+        return item.to_u16()
+    }
+    // Smaller civic and natural sites share architectural / terrain forms to keep batch count low.
+    if item == content.ITEM_LIBRARY || item == content.ITEM_THEATRE || item == content.ITEM_HOSPITAL
+        || item == content.ITEM_SCHOOL || item == content.ITEM_TOWER {
+        return FORM_TIMBER_HOUSE
+    }
+    if item == content.ITEM_KILN || item == content.ITEM_ORE || item == content.ITEM_METAL
+        || item == content.ITEM_ENGINE || item == content.ITEM_ELECTRICITY {
+        return FORM_BRICK_TERRACE
+    }
+    if item == content.ITEM_HERBS || item == content.ITEM_BATH || item == content.ITEM_BREAD
+        || item == content.ITEM_HONEY {
+        return FORM_CLAY_HUT
+    }
+    if item == content.ITEM_CAVE || item == content.ITEM_COAL || item == content.ITEM_FOSSIL
+        || item == content.ITEM_SALT || item == content.ITEM_GEYSER || item == content.ITEM_BRICK {
+        return FORM_ROCK
+    }
+    if item == content.ITEM_RADIO || item == content.ITEM_LENS || item == content.ITEM_SOAP {
+        return FORM_LAMP
+    }
+    FORM_HOMESTEAD
+}
+
+priv fn facing_plate_center(plate: u8, x: f32, z: f32, h: u32) -> f32 {
+    let cx = plate_cx(plate.to_u64())
+    let cz = plate_cz(plate.to_u64())
+    let base = std.f32.atan2(cx - x, cz - z)
+    base + (hash_f32(h, 5u32) - 0.5) * 0.7
+}
+
+priv fn nature_tint(h: u32) -> (u8, u8, u8) {
+    let r = (240 + (h & 15u32)).to_u8()
+    let g = (240 + ((h >> 4u32) & 15u32)).to_u8()
+    let b = (238 + ((h >> 8u32) & 15u32)).to_u8()
+    (r, g, b)
+}
+
+priv fn scatter_point(seed: u32, plate: u8, kind_salt: u32, rank: u32, cx: f32, cz: f32, max_r: f32) -> (f32, f32) {
+    let h1 = hash_u32(seed ^ (plate.to_u32() * 7919u32), kind_salt * 10007u32 + rank * 2u32)
+    let h2 = hash_u32(seed ^ (plate.to_u32() * 7919u32), kind_salt * 10007u32 + rank * 2u32 + 1u32)
+    let rad = std.f32.sqrt(hash_f32(h1, 0u32)) * std.f32.max(1.0, max_r)
+    let ang = hash_f32(h2, 0u32) * std.f32.TAU
+    (cx + std.f32.cos(ang) * rad, cz + std.f32.sin(ang) * rad)
+}
+
+priv fn obs_cell_of(x: f32, z: f32) -> (u64, u64) {
+    let cx = std.f32.floor((x - OBS_GRID_X0) / OBS_CELL).to_i32()
+    let cz = std.f32.floor((z - OBS_GRID_Z0) / OBS_CELL).to_i32()
+    let c = if cx < 0 { 0u64 } else if cx.to_u64() >= OBS_COLS { OBS_COLS - 1 } else { cx.to_u64() }
+    let r = if cz < 0 { 0u64 } else if cz.to_u64() >= OBS_ROWS { OBS_ROWS - 1 } else { cz.to_u64() }
+    (c, r)
+}
+
+priv fn obs_cell_bounds(x: f32, z: f32, r: f32) -> (u64, u64, u64, u64) {
+    let lo = obs_cell_of(x - r, z - r)
+    let hi = obs_cell_of(x + r, z + r)
+    (lo.0, hi.0, lo.1, hi.1)
+}
+
+priv fn still_key(s: stage.Still) -> u32 {
+    (s.plate.to_u32() << 17u32) | ((if s.fine { 1u32 } else { 0u32 }) << 16u32) | s.thing.form.to_u32()
+}
+
+/// Simple in-place shell sort (run once at layout build time, zero extra memory).
+priv fn sort_still_by_plate(mut items: Vec<stage.Still>) {
+    let n = items.len()
+    let gap = n / 2
+    while gap > 0 {
+        for i in gap..n {
+            let cur = items[i]
+            let key = still_key(cur)
+            let j = i
+            while j >= gap && still_key(items[j - gap]) > key {
+                items[j] = items[j - gap]
+                j -= gap
+            }
+            items[j] = cur
+        }
+        gap /= 2
+    }
+}
+
+@overflow(wrap)
+pub fn hash_u32(seed: u32, salt: u32) -> u32 {
+    let x = (seed ^ (salt * 2654435761u32)) + 0x9e3779b9u32
+    let y = (x ^ (x >> 16u32)) * 0x7feb352du32
+    let z = (y ^ (y >> 15u32)) * 0x846ca68bu32
+    z ^ (z >> 16u32)
+}
+
+@overflow(wrap)
+pub fn hash_f32(h: u32, mix: u32) -> f32 {
+    let v = hash_u32(h, mix + 1u32)
+    (v & 0xFFFFFFu32).to_f32() / 16777216.0
+}

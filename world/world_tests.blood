@@ -1,0 +1,227 @@
+/// Tests for the full-size test island: terrain plates, sea sheet, homes/sites/scatter on land,
+/// 120/240 walkers avoiding houses and water, determinism, section 10 budgets, bench gaze,
+/// and zero per-frame heap allocations.
+namespace world
+
+test "full island builds all 19 plate meshes within the 9000 triangle budget" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let meshes = t.build_all_plates()
+    assert meshes.len() == PLATE_COUNT
+    let total_tris: u64 = 0
+    for i in 0..PLATE_COUNT {
+        let tris = meshes[i].corners.len() / 3
+        assert tris > 100
+        assert meshes[i].reach > 4.0
+        total_tris += tris
+        for v in meshes[i].corners {
+            assert std.f32.is_finite(v.x) && std.f32.is_finite(v.y) && std.f32.is_finite(v.z)
+            assert std.f32.is_finite(v.nx) && std.f32.is_finite(v.ny) && std.f32.is_finite(v.nz)
+            let nlen = std.f32.sqrt(v.nx * v.nx + v.ny * v.ny + v.nz * v.nz)
+            assert std.f32.abs(nlen - 1.0) < 0.01
+            // World coordinates fit inside wire.Vertex i16 range (-128..127).
+            assert std.f32.abs(v.x) < 120.0 && std.f32.abs(v.z) < 120.0
+        }
+    }
+    // PLAN.md section 10: terrain is about 9,000 triangles at full size because empty sea has none.
+    assert total_tris >= 6000 && total_tris <= 12000
+}
+
+test "adjacent plates meet seamlessly on shared world vertices" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let home = t.build_plate_mesh(0)
+    let crag = t.build_plate_mesh(1)
+    let shared: u64 = 0
+    for a in home.corners {
+        if a.z > -6.0 { continue }
+        for b in crag.corners {
+            if std.f32.abs(a.x - b.x) < 0.001 && std.f32.abs(a.z - b.z) < 0.001 {
+                assert std.f32.abs(a.y - b.y) < 0.001
+                shared += 1
+                break
+            }
+        }
+    }
+    assert shared >= 6
+}
+
+test "sea and lake sheet encode shore distance into vertex red bytes" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let sea = t.build_sea()
+    assert sea.len() > 300
+    assert sea.len() % 3 == 0
+    let has_near_shore = false
+    let has_open_sea = false
+    let has_lake = false
+    for v in sea {
+        assert std.f32.is_finite(v.x) && std.f32.is_finite(v.y) && std.f32.is_finite(v.z)
+        if v.y > 0.5 { has_lake = true }
+        if v.r < 70 { has_near_shore = true }
+        if v.r > 200 { has_open_sea = true }
+    }
+    assert has_near_shore && has_open_sea && has_lake
+    let rim = build_sea_rim()
+    assert rim.len() == 24
+}
+
+test "start island has only the home plate and far fewer triangles" {
+    let start = Terrain.start_island(7)
+    let meshes = start.build_all_plates()
+    assert meshes.len() == 1
+    assert meshes[0].plate == 0
+    assert meshes[0].corners.len() / 3 > 200
+    assert start.height(33.0, 9.0) < SEA_LEVEL
+    assert !start.is_dry_land(33.0, 9.0)
+}
+
+test "every authored home and land site in content stands on dry land" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    for i in 0..content.HOME_SLOT_COUNT {
+        let slot = content.HOME_SLOTS[i]
+        let x = slot.x_centi.to_f32() / 100.0
+        let z = slot.z_centi.to_f32() / 100.0
+        assert t.is_dry_land(x, z)
+    }
+    for i in 0..content.SITE_SPOT_COUNT {
+        let spot = content.SITE_SPOTS[i]
+        if spot.plate == content.NO_PLATE { continue }
+        let x = spot.x_centi.to_f32() / 100.0
+        let z = spot.z_centi.to_f32() / 100.0
+        assert t.is_dry_land(x, z)
+    }
+}
+
+test "full test island stands every land object on dry land and sorts still things by plate" {
+    let w = World.test_island(LAPTOP_PEOPLE_CAP)
+    let sc = w.scenery()
+    assert sc.version == 1
+    assert sc.lands.len() == PLATE_COUNT
+    assert w.home_count == content.HOME_SLOT_COUNT
+    assert w.site_count >= 45
+    assert w.tree_count >= 120
+    assert w.prop_count >= 300
+
+    let prev_plate: u8 = 0
+    for s in sc.things {
+        assert s.plate >= prev_plate
+        prev_plate = s.plate
+        let p = s.thing.place
+        assert std.f32.is_finite(p.x) && std.f32.is_finite(p.y) && std.f32.is_finite(p.z)
+        if s.plate != NO_PLATE {
+            assert w.terrain.is_dry_land(p.x, p.z)
+            let ground_y = w.terrain.height(p.x, p.z)
+            assert p.y >= ground_y - 0.01 && p.y <= ground_y + 1.0
+        }
+    }
+}
+
+test "counts stay inside section 10 draw call and people budgets" {
+    let phone = World.test_island(PHONE_PEOPLE_CAP)
+    let laptop = World.test_island(LAPTOP_PEOPLE_CAP)
+    assert phone.crowd.walkers.len() == PHONE_PEOPLE_CAP.to_u64()
+    assert laptop.crowd.walkers.len() == LAPTOP_PEOPLE_CAP.to_u64()
+
+    // PLAN.md section 10: <= 120 draw calls on phone, shadows included (even with all 19 plates visible).
+    let calls = phone.worst_case_draw_calls()
+    assert calls >= 50 && calls <= 105
+    let tris = phone.terrain_triangles()
+    assert tris >= 6000 && tris <= 12000
+}
+
+test "same seed gives the exact same island" {
+    let a = World.test_island_seeded(777, PHONE_PEOPLE_CAP)
+    let b = World.test_island_seeded(777, PHONE_PEOPLE_CAP)
+    let sa = a.scenery()
+    let sb = b.scenery()
+    assert sa.things.len() == sb.things.len()
+    for i in 0..sa.things.len() {
+        assert sa.things[i] == sb.things[i]
+    }
+    assert a.crowd.walkers.len() == b.crowd.walkers.len()
+    for i in 0..a.crowd.walkers.len() {
+        assert a.crowd.walkers[i] == b.crowd.walkers[i]
+    }
+    for i in 0..PLATE_COUNT {
+        assert sa.lands[i].corners.len() == sb.lands[i].corners.len()
+        for k in 0..sa.lands[i].corners.len() {
+            assert sa.lands[i].corners[k] == sb.lands[i].corners[k]
+        }
+    }
+}
+
+test "240 walkers move without ever entering water or houses over 300 frames" {
+    let w = World.test_island(LAPTOP_PEOPLE_CAP)
+    let start_x: Vec<f32> = []
+    let start_z: Vec<f32> = []
+    for wk in w.crowd.walkers {
+        assert is_walkable(w.terrain, w.obstacles, wk.x, wk.z)
+        start_x.push(wk.x)
+        start_z.push(wk.z)
+    }
+
+    for _ in 0..300u64 {
+        w.step(1.0 / 60.0)
+        for wk in w.crowd.walkers {
+            assert w.terrain.is_dry_land(wk.x, wk.z)
+            assert !w.obstacles.hits(wk.x, wk.z, WALKER_RADIUS - 0.02)
+        }
+    }
+
+    // Confirm walkers actually walked rather than standing still.
+    let moved: u64 = 0
+    for i in 0..w.crowd.walkers.len() {
+        let dx = w.crowd.walkers[i].x - start_x[i]
+        let dz = w.crowd.walkers[i].z - start_z[i]
+        if dx * dx + dz * dz > 0.25 { moved += 1 }
+    }
+    assert moved > 180
+}
+
+test "bench_gaze flies a continuous 60-second path covering both views" {
+    let saw_working = false
+    let saw_whole = false
+    let prev = World.bench_gaze(0.0)
+    for sec in 0..=60u64 {
+        let g = World.bench_gaze(sec.to_f32())
+        assert std.f32.is_finite(g.target.x) && std.f32.is_finite(g.target.y) && std.f32.is_finite(g.target.z)
+        assert std.f32.is_finite(g.across) && std.f32.is_finite(g.turn)
+        assert g.across >= 40.0 && g.across <= 120.0
+        assert std.f32.abs(g.turn) <= 1.22
+        if g.across < 60.0 { saw_working = true }
+        if g.across > 95.0 { saw_whole = true }
+        if sec > 0 {
+            assert g.target.distance(prev.target) < 12.0
+        }
+        prev = g
+    }
+    assert saw_working && saw_whole
+    // Loops seamlessly at 60s and survives NaN.
+    assert World.bench_gaze(0.0) == World.bench_gaze(BENCH_DURATION_S)
+    assert World.bench_gaze(std.f32.NAN) == World.bench_gaze(0.0)
+}
+
+test "stepping and collecting moving things allocates no memory per frame" {
+    let w = World.test_island(LAPTOP_PEOPLE_CAP)
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(300)
+    w.step(1.0 / 60.0)
+    things.clear()
+    w.things(mut things)
+    assert things.len() == LAPTOP_PEOPLE_CAP.to_u64() + 8
+
+    let before = std.perf.heap_allocs()
+    for _ in 0..600u64 {
+        w.step(1.0 / 60.0)
+        things.clear()
+        w.things(mut things)
+    }
+    assert std.perf.heap_allocs() == before
+    assert things.len() == LAPTOP_PEOPLE_CAP.to_u64() + 8
+}
+
+test "non-finite inputs never trap" {
+    let w = World.test_island(10)
+    let nan = std.f32.NAN
+    assert w.height(nan, 0.0) < SEA_LEVEL
+    assert !w.terrain.is_dry_land(nan, 0.0)
+    w.step(nan)
+    w.step(-1.0)
+}

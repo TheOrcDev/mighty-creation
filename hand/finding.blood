@@ -1,0 +1,154 @@
+/// The names test: can people find a named item among all 140 with a thumb? It asks for six, one
+/// from each of six families, and times them. `app` runs it on the page `?names`, shows `text`
+/// in the message region and sends `report` when it is over.
+///
+/// The goal (docs/PLAN.md, section 13): half of all finds within 5 seconds and none over 12.
+namespace hand
+
+pub const FINDS: u64 = 6
+const GOAL_MIDDLE: f32 = 5.0
+const GOAL_LONGEST: f32 = 12.0
+/// After this long it counts as not found, and the next one is asked for. In seconds.
+const GIVE_UP: f32 = 40.0
+/// How long the time of a find stays on the screen, in seconds.
+const PRAISE: f32 = 1.2
+
+@derive(Copy, Eq)
+pub enum FindingPart {
+    /// Waiting for the first token to be taken, so that people start when they are ready.
+    Ready
+    Looking
+    /// Showing how long the last one took.
+    Between
+    Over
+}
+
+@derive(Copy, Eq)
+pub struct Finding {
+    pub wanted: [u8; 6]
+    /// Seconds each find took.
+    pub times: [f32; 6] = [0.0; 6]
+    /// Other things that were taken first.
+    pub wrong: u32 = 0
+    /// Which of the six it is at.
+    pub at: u64 = 0
+    pub part: FindingPart = .Ready
+    clock: f32 = 0.0
+}
+
+/// Another seed asks for other items.
+pub fn Finding.new(seed: u32) -> Finding {
+    let wanted: [u8; 6] = [0; 6]
+    let families = content.FAMILY_COUNT.to_u32()
+    let random = scramble(seed)
+    // Every family is as likely as another, and none is asked for twice.
+    let first = random % families
+    let stride: u32 = [1u32, 3, 7, 9][((random >> 8) % 4).to_u64()]
+    for i in 0..FINDS {
+        random = scramble(random)
+        wanted[i] = nth_of(((first + i.to_u32() * stride) % families).to_u8(), random)
+    }
+    Finding { wanted }
+}
+
+/// One item of a family.
+fn nth_of(family: u8, random: u32) -> u8 {
+    let size: u32 = 0
+    for item in 0..content.item_count() { if content.family(item.to_u8()) == family { size += 1 } }
+    let left = random % std.num.max(1, size)
+    for item in 0..content.item_count() {
+        if content.family(item.to_u8()) != family { continue }
+        if left == 0 { return item.to_u8() }
+        left -= 1
+    }
+    0
+}
+
+@overflow(wrap)
+fn scramble(x: u32) -> u32 {
+    let h = (x ^ (x >> 16)) * 0x45D9F3B + 0x9E3779B9
+    h = (h ^ (h >> 15)) * 0x2C1B3C6D
+    h ^ (h >> 14)
+}
+
+/// Moves the clock on and reads what was taken. Answers true when `text` has changed.
+pub fn Finding.step(mut f: Finding, seconds: f32, told: [stage.Happening]) -> bool {
+    let before = (f.part, f.at)
+    if f.part == .Looking || f.part == .Between { f.clock += std.f32.max(0.0, seconds) }
+    if f.part == .Between && f.clock >= PRAISE { f.ask() }
+    for happening in told {
+        if happening is .Taken { item, .. } { f.took(item) }
+    }
+    if f.part == .Looking && f.clock >= GIVE_UP { f.done(GIVE_UP) }
+    (f.part, f.at) != before
+}
+
+fn Finding.ask(mut f: Finding) {
+    f.part = .Looking
+    f.clock = 0.0
+}
+
+fn Finding.took(mut f: Finding, item: u8) {
+    if f.part == .Ready {
+        f.ask()
+    } else if f.part == .Looking {
+        if item == f.wanted[f.at] { f.done(f.clock) } else { f.wrong += 1 }
+    }
+}
+
+fn Finding.done(mut f: Finding, seconds: f32) {
+    f.times[f.at] = seconds
+    f.at += 1
+    f.clock = 0.0
+    f.part = if f.at == FINDS { .Over } else { .Between }
+}
+
+/// The time in the middle, once it is over.
+pub fn Finding.middle(f: Finding) -> f32 {
+    let sorted = f.times
+    for i in 1..FINDS {
+        let k = i
+        while k > 0 && sorted[k - 1] > sorted[k] {
+            let bigger = sorted[k - 1]
+            sorted[k - 1] = sorted[k]
+            sorted[k] = bigger
+            k -= 1
+        }
+    }
+    (sorted[FINDS / 2 - 1] + sorted[FINDS / 2]) * 0.5
+}
+
+pub fn Finding.longest(f: Finding) -> f32 {
+    let longest: f32 = 0.0
+    for time in f.times { longest = std.f32.max(longest, time) }
+    longest
+}
+
+pub fn Finding.passed(f: Finding) -> bool {
+    f.part == .Over && f.middle() <= GOAL_MIDDLE && f.longest() <= GOAL_LONGEST
+}
+
+/// What to show, as HTML made only from our own names.
+pub fn Finding.text(f: Finding) -> str {
+    match f.part {
+        .Ready => "<p>Find six things on the Ring. Take any token to begin.</p>"
+        .Looking => "<p>Find <b>${content.name(f.wanted[f.at])}</b></p><p>${f.at + 1} of $FINDS</p>"
+        .Between => "<p>${content.name(f.wanted[f.at - 1])}: ${tenths(f.times[f.at - 1])} s</p>"
+        .Over => "<p>Done. In the middle ${tenths(f.middle())} s, longest ${tenths(f.longest())} s.</p>"
+    }
+}
+
+/// The result as one line of plain text. Empty until it is over.
+pub fn Finding.report(f: Finding) -> str {
+    if f.part != .Over { return "" }
+    let line = if f.passed() { "names: pass" } else { "names: fail" }
+    line.push(", middle ${tenths(f.middle())} s, longest ${tenths(f.longest())} s, wrong ${f.wrong}")
+    for i in 0..FINDS { line.push("; ${content.name(f.wanted[i])} ${tenths(f.times[i])}") }
+    line
+}
+
+/// Seconds with one digit after the point.
+fn tenths(seconds: f32) -> str {
+    let t = std.f32.round(std.f32.clamp(seconds, 0.0, 9999.0) * 10.0).to_u32()
+    "${t / 10}.${t % 10}"
+}

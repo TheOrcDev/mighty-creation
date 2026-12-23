@@ -1,0 +1,239 @@
+/// Full clash timeline, result landing/settling, dud dimming, and 1,000 scripted clash
+/// speed/angle invariance tests.
+namespace hand
+
+fn clash_view() -> stage.View {
+    stage.View.looking(math.Vec3 { x: 0.0, y: 8.5, z: 14.0 }, math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, 0.7, 8.0, 390.0, 844.0)
+}
+
+test "a new discovery plays the full timeline: freeze, chips, inward glow, pop, island launch and Landed" {
+    let v = clash_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(101)
+    h.rest(0, math.Vec3 { x: -0.5, y: 0.2, z: 0.0 })
+    h.rest(1, math.Vec3 { x: 0.5, y: 0.2, z: 0.0 })
+    h.bodies[0].velocity = math.Vec3 { x: 4.5, y: 0.0, z: 0.0 }
+    h.bodies[1].velocity = math.Vec3 { x: -4.5, y: 0.0, z: 0.0 }
+
+    let told: Vec<stage.Happening> = Vec.with_capacity(64)
+    let things: Vec<stage.Thing> = Vec.with_capacity(64)
+    let clash_frame: u64 = 0
+    let made_frame: u64 = 0
+    let landed_frame: u64 = 0
+    let saw_glow = false
+    let saw_chips = false
+
+    for f in 1..=260u64 {
+        told.clear()
+        things.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        h.things(v, mut things)
+        for ev in told {
+            if ev is .Clash { a, b, .. } {
+                clash_frame = f
+                let made = game.resolve(a, b)
+                assert made.is_some()
+                h.answer(made, true)
+            }
+            if ev is .Made { first: true, .. } { made_frame = f }
+            if ev is .Landed { .. } { landed_frame = f }
+        }
+        for t in things {
+            if t.glow == 255 { saw_glow = true }
+            if t.form == stage.FORM_CHIP { saw_chips = true }
+        }
+    }
+
+    assert clash_frame > 0
+    assert saw_chips
+    assert saw_glow
+    // Made pops around 0.70 s (~42 frames) after Clash.
+    assert made_frame > clash_frame + 36 && made_frame < clash_frame + 50
+    // Landed occurs after the 1.4 s launch + arc down to the island ground.
+    assert landed_frame > made_frame + 40
+}
+
+test "an already-known discovery pops under 0.5 s and does not emit Landed" {
+    let v = clash_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(102)
+    h.take(0)
+    h.take(1)
+
+    let told: Vec<stage.Happening> = Vec.with_capacity(32)
+    let clash_frame: u64 = 0
+    let made_frame: u64 = 0
+    let saw_landed = false
+    for f in 1..=160u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        for ev in told {
+            if ev is .Clash { a, b, .. } {
+                clash_frame = f
+                h.answer(game.resolve(a, b), false)
+            }
+            if ev is .Made { first: false, .. } { made_frame = f }
+            if ev is .Landed { .. } { saw_landed = true }
+        }
+    }
+    assert clash_frame > 0
+    assert made_frame > clash_frame
+    assert (made_frame - clash_frame).to_f32() / 60.0 < 0.50
+    assert !saw_landed
+}
+
+test "a dud clash tells Dud and holding one item afterwards dims its dud partner" {
+    let v = clash_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(103)
+    h.set_ring(0, [0, 1, 2])
+    h.rest(0, math.Vec3 { x: -0.45, y: 0.2, z: 0.0 })
+    h.rest(2, math.Vec3 { x: 0.45, y: 0.2, z: 0.0 })
+    h.bodies[0].velocity = math.Vec3 { x: 4.0, y: 0.0, z: 0.0 }
+    h.bodies[1].velocity = math.Vec3 { x: -4.0, y: 0.0, z: 0.0 }
+
+    let told: Vec<stage.Happening> = Vec.with_capacity(32)
+    let saw_dud = false
+    for _ in 0..20u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        for ev in told {
+            if ev is .Clash { .. } { h.answer(.None, false) }
+            if ev is .Dud { .. } { saw_dud = true }
+        }
+    }
+    assert saw_dud
+
+    // Now pick up item 0; item 2 (its dud partner) should be dimmed in `things()`, while item 1 is bright.
+    let s = v.on_screen(v.hand_to_world(h.bodies[0].place)) ?? (195.0, 400.0)
+    h.touched(wire.Event { kind: wire.IN_DOWN, id: 1, x: s.0, y: s.1 + TOUCH_LIFT_PIXELS, a: 1, time: 0 }, v)
+    let things: Vec<stage.Thing> = Vec.with_capacity(32)
+    h.things(v, mut things)
+    let shelf_item1_bright = false
+    let shelf_item2_dim = false
+    for t in things {
+        if t.form == 1 && t.alpha == 255 { shelf_item1_bright = true }
+        if t.form == 2 && t.alpha < 200 { shelf_item2_dim = true }
+    }
+    assert shelf_item1_bright
+    assert shelf_item2_dim
+}
+
+test "a body let go within 1.2 units is pulled together by the magnet and clashes" {
+    let v = clash_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(104)
+    // Placed 1.05 units apart (< MAGNET_RANGE = 1.2) with zero initial velocity.
+    h.rest(0, math.Vec3 { x: -0.525, y: 0.2, z: 0.0 })
+    h.rest(1, math.Vec3 { x: 0.525, y: 0.2, z: 0.0 })
+    let told: Vec<stage.Happening> = Vec.with_capacity(32)
+    let saw_clash = false
+    for _ in 0..45u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        for ev in told {
+            if ev is .Clash { a, b, .. } {
+                assert (a == 0 && b == 1) || (a == 1 && b == 0)
+                saw_clash = true
+                h.answer(game.resolve(a, b), true)
+            }
+        }
+        if saw_clash { break }
+    }
+    assert saw_clash
+}
+
+test "rapid discoveries queue and play at double speed, all landing cleanly" {
+    let v = clash_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(105)
+    let told: Vec<stage.Happening> = Vec.with_capacity(64)
+    let landed_count: u64 = 0
+
+    // Trigger two clashes back-to-back as soon as the first pops.
+    h.take(0)
+    h.take(1)
+    let second_started = false
+    for _ in 0..320u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        for ev in told {
+            if ev is .Clash { a, b, .. } { h.answer(game.resolve(a, b), true) }
+            if ev is .Made { .. } && !second_started {
+                second_started = true
+                // Start a second pair immediately while the first waits to launch!
+                h.rest(0, math.Vec3 { x: -0.45, y: 0.4, z: 0.0 })
+                h.rest(2, math.Vec3 { x: 0.45, y: 0.4, z: 0.0 })
+                for bi in 0..h.bodies.len() {
+                    if h.bodies[bi].active && h.bodies[bi].item == 0 { h.bodies[bi].velocity = math.Vec3 { x: 5.0, y: 0.0, z: 0.0 } }
+                    if h.bodies[bi].active && h.bodies[bi].item == 2 { h.bodies[bi].velocity = math.Vec3 { x: -5.0, y: 0.0, z: 0.0 } }
+                }
+            }
+            if ev is .Landed { .. } { landed_count += 1 }
+        }
+    }
+    assert landed_count >= 2
+}
+
+/// 1,000 scripted clashes across 10 real recipes x 100 speeds (1..30 u/s), angles (0..2pi),
+/// orderings and off-centre offsets: `hand` always reports the exact unordered pair and
+/// `game.resolve` produces the exact same outcome with zero mismatches.
+test "1,000 scripted clashes never let speed or angle change the outcome" {
+    let v = clash_view()
+    let g = stage.Ground { height: 0.0 }
+    let told: Vec<stage.Happening> = Vec.with_capacity(16)
+    let total_clashes: u64 = 0
+    let mismatches: u64 = 0
+
+    // Use the first 10 real recipes from `content.RECIPES` (all first-era pairs).
+    for recipe_idx in 0..10u64 {
+        let recipe = content.RECIPES[recipe_idx]
+        let expected = game.resolve(recipe.first, recipe.second)
+        assert expected == .Some(recipe.result)
+
+        for trial in 0..100u64 {
+            let h = Hand.new((recipe_idx * 100 + trial + 1).to_u32())
+            // Vary angle across the full circle, speed from 1.5 to 30 u/s, and swap order every odd trial.
+            let angle = (trial.to_f32() / 100.0) * std.f32.PI * 2.0
+            let speed: f32 = 1.5 + ((trial * 17) % 100).to_f32() * 0.285
+            let swap = (trial & 1) == 1
+            let item_a = if swap { recipe.second } else { recipe.first }
+            let item_b = if swap { recipe.first } else { recipe.second }
+            let dir = math.Vec3 { x: std.f32.cos(angle), y: std.f32.sin(angle), z: 0.0 }
+            let perp = math.Vec3 { x: -dir.y, y: dir.x, z: 0.0 }
+            // Small glancing offset so bodies hit off-centre too.
+            let offset = (((trial % 5).to_f32()) - 2.0) * 0.06
+            let sep: f32 = 0.56
+            let p_a = dir.scale(-sep).add(perp.scale(offset))
+            let p_b = dir.scale(sep).sub(perp.scale(offset))
+
+            h.rest(item_a, p_a)
+            h.rest(item_b, p_b)
+            h.bodies[0].velocity = dir.scale(speed * 0.5)
+            h.bodies[1].velocity = dir.scale(-speed * 0.5)
+
+            let resolved: Option<u8> = .None
+            for _ in 0..35u64 {
+                told.clear()
+                h.step(1.0 / 60.0, v, g, mut told)
+                for ev in told {
+                    if ev is .Clash { a, b, .. } {
+                        let same_pair = (a == item_a && b == item_b) || (a == item_b && b == item_a)
+                        if !same_pair { mismatches += 1 }
+                        resolved = game.resolve(a, b)
+                        h.answer(resolved, true)
+                        break
+                    }
+                }
+                if resolved.is_some() { break }
+            }
+            if resolved != expected {
+                mismatches += 1
+            }
+            total_clashes += 1
+        }
+    }
+
+    assert total_clashes == 1000
+    assert mismatches == 0
+}
