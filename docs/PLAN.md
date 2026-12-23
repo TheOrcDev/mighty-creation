@@ -43,7 +43,7 @@ A floating stone ring circles the island. Its near edge fills the bottom quarter
 - The Ring shows **one family at a time**. Swipe to spin it. Tokens are at least 64 CSS px wide, so five fit across a 390 px phone. **Each visible token has its name under it**, because nobody can tell Dream from Story by shape alone.
 - Below the tokens, twelve stones in two rows of six choose the family. Each is at least 58 x 48 px and faces the camera flat. They are Recent, Oddities and the ten families: Water, Stone, Sky, Fire, Green, Creatures, Folk and Ideas, Materials, Machines, Town. The largest holds 16 items and each family loops, so any item is at most one tap and two swipes away. The recipe check fails if a family passes 16. On a laptop the stones sit in one row.
 - The four elements lead their own families (Water, Stone, Sky, Fire). Recent holds the last ten things you picked up or made, and is open by default after a new discovery.
-- **Resting items.** When everything an item can still make has been found, it settles into a sleeping pose at the end of its family. In simulation this cuts the crafting set from 114 items to about 34 late in the game.
+- **Resting items.** When everything an item can still make has been found, it settles into a sleeping pose at the end of its family. In simulation this cuts the crafting set from 114 items to about 34 late in the game. Once all 136 discoveries are made, every token wakes and stands upright and bright again.
 - **The Charm** sits on the Ring's left shoulder: one small object that shows what the island is shortest of, and how many people live there (section 4).
 - **You can also take things from the island.** Press and hold any placed thing for 250 ms and a copy lifts into your hand. A short tap only pokes it.
 
