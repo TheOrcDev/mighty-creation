@@ -101,6 +101,6 @@ case $cmd in
     fi
     commit=$(git commit-tree "$tree" "${parent[@]}" -m "Build of $(git rev-parse --short HEAD)")
     git push origin "$commit:refs/heads/site" ;;
-  web|check|serve|pack|selftest) env_ready; exec blood run tools -- "$cmd" "$@" ;;
+  web|check|check-debug|check-release|check-web|serve|pack|selftest) env_ready; exec blood run tools -- "$cmd" "$@" ;;
   *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac
