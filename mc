@@ -28,6 +28,7 @@ setup() {
     mv -T "$tmp/blood" "$BLOOD_DIR" 2>/dev/null || [ -x "$BLOOD_DIR/blood" ]
   fi
   if ! find_lld && [ ! -x "$LLD_DIR/bin/lld" ]; then
+    ldconfig -p | grep -q "libLLVM.so.${LLD_VERSION%.*}" || { echo "install the linker: sudo apt install lld-$CLANG_V" >&2; exit 1; }
     fetch "$LLD_URL" "$LLD_SHA256" "$tmp/lld.tzst"
     mkdir "$tmp/lld"; tar --zstd -xf "$tmp/lld.tzst" -C "$tmp/lld"
     mv -T "$tmp/lld/usr" "$LLD_DIR" 2>/dev/null || [ -x "$LLD_DIR/bin/lld" ]
@@ -66,7 +67,7 @@ env_ready() {
       ln -s "$WASM_LD" "$new/wasm-ld"; ln -s "$ELF_LD" "$new/ld.lld"
     else
       for x in wasm-ld ld.lld; do
-        printf '#!/bin/sh\nLD_LIBRARY_PATH=%s/lib exec %s/bin/%s "$@"\n' "$LLD_DIR" "$LLD_DIR" "$x" > "$new/$x"
+        printf '#!/bin/sh\nLD_LIBRARY_PATH="%s/lib" exec "%s/bin/%s" "$@"\n' "$LLD_DIR" "$LLD_DIR" "$x" > "$new/$x"
         chmod +x "$new/$x"
       done
     fi

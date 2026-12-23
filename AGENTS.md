@@ -24,9 +24,9 @@ The whole game is written in **Blood**. The plan is `docs/PLAN.md`: read section
 | `wire/`, `stage/`, `app/`, `tools/`, `web/`, `faults/`, `mc`, `.github/` | Contract with the loader, shared words, the joined game, checks, loader | A, Ground |
 | `content/`, `game/` | Tables and pure rules | B, Rules |
 | `forms/`, `draw/` | Parts kit, meshes, light, camera, picking | C, Engine |
-| `hand/` | Gestures, held objects, physics, the Ring, the clash | D, Hand |
+| `hand/` | Gestures, held objects, physics, the clash (D); the Ring | D, Hand and Ring |
 | `sound/`, `page/`, `web/page.css` | Sounds and score; labels, settings and plain list mode | E, Sound and page |
-| `world/` | Terrain, crowd, director | Milestone 2 |
+| `world/` | The full-size test island now; terrain, crowd and director in milestone 2 | World |
 
 ## How the game talks to the browser
 
@@ -39,7 +39,7 @@ They never call each other. Each keeps one value, `app` holds them all, and once
 ```blood
 // D, hand: everything the fingers touch
 pub fn hand.Hand.new(seed: u32) -> Hand
-pub fn hand.Hand.set_ring(mut h: Hand, family: u8, items: [u8])            // what the Ring shows; app calls it when that changes. Before the Ring exists they rest along the bottom of hand space
+pub fn hand.Hand.set_ring(mut h: Hand, family: u8, items: [u8])            // family 0-9 as in content, 10 Recent, 11 Oddities; app answers each Happening.Family with this. Before the Ring exists they rest along the bottom of hand space
 pub fn hand.Hand.touched(mut h: Hand, e: wire.Event, view: stage.View)     // pointers and wheel
 pub fn hand.Hand.take(mut h: Hand, item: u8)                               // from a key or plain list mode
 pub fn hand.Hand.rest(mut h: Hand, item: u8, place: math.Vec3)             // let an item hover at a spot in hand space (first light, tests)
@@ -53,10 +53,21 @@ pub fn hand.Hand.shake(h: Hand) -> f32                                     // ca
 // C, draw: the picture
 pub fn draw.Scene.new(flags: u32) -> Scene                                 // wire.FLAG_*
 pub fn draw.Scene.look(mut s: Scene, seconds: f32, width: f32, height: f32, look: stage.Look, shake: f32) -> stage.View
+pub fn draw.Scene.screen(mut s: Scene, pixel_ratio: f32)                   // the screen's real sharpness, on every IN_SIZE
 pub fn draw.Scene.told(mut s: Scene, told: [stage.Happening])              // sparks, dust, light
 pub fn draw.Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [stage.Thing], seconds: f32)
 pub fn draw.Scene.lost(mut s: Scene)                                       // send every program, mesh and batch again
 pub fn draw.Scene.pace(mut s: Scene, frame_ms: f32)                        // lower or raise the quality
+
+// Neon, world: the island (first the full-size test island for ?bench)
+pub fn world.World.test_island(people: u32) -> World                       // 120 on a touch screen, 240 elsewhere
+pub fn world.World.step(mut w: World, seconds: f32)
+pub fn world.World.scenery(w: World) -> view stage.Scenery                 // land and everything that stands still
+pub fn world.World.things(w: World, mut things: Vec<stage.Thing>)          // what moves: people, boats, clouds
+pub fn world.World.ground(w: World) -> stage.Ground
+pub fn world.World.bench_gaze(seconds: f32) -> stage.Gaze                  // the fixed 60-second flight
+pub fn draw.Scene.scenery(mut s: Scene, scenery: stage.Scenery)            // draw: keep it on the chip until its version changes
+pub fn draw.Scene.gaze(mut s: Scene, gaze: Option<stage.Gaze>)             // draw: fly there; .None gives the view back to the player
 
 // E, sound and page
 pub fn sound.Sound.new(seed: u32) -> Sound
@@ -85,6 +96,8 @@ One frame in `app`:
 
 Shared words live in `stage/`: `View` (where we look from, and **hand space**, which is fixed to the camera and is where held things live), `Thing` (what to draw), `Label`, `Ground`, `Happening`, `Command`. Read its three short files first. If a word is missing, ask for it.
 
+`?bench` is joined by `app`: it opens the test island, flies `bench_gaze`, times every frame and writes the verdict with OUT_REPORT. `?names` opens the "can you find it?" test; `hand` owns that test as a plain value and `app` shows its text.
+
 Until the others are in, test against the words: `hand` can be tested with a made-up `View.looking(..)`, `draw` with made-up things, `sound` and `page` with made-up happenings.
 
 Also:
@@ -104,7 +117,7 @@ Also:
 | Words on screen | `OUT_LABEL_TEXT` when they change, `out.label_at(..)` when they move |
 | Page text | `OUT_REGION` with HTML made from our own tables, never from a player |
 
-Ids are yours to number, so packages never collide: meshes, batches and programs belong to `draw`; samples 0 to 127 and voices 1 to 15 to `sound`; label slots 0 to 7 (the Ring's names) and 8 to 11 (names in the air) to `page`. Plain list mode later gets a `page.Facts` value from `app`; thread E defines it.
+Ids are yours to number, so packages never collide: meshes, batches and programs belong to `draw`; samples 0 to 127 and voices 1 to 15 to `sound`; label slots 0 to 27 (the Ring's names) and 28 to 31 (names in the air) to `page`. Plain list mode later gets a `page.Facts` value from `app`; thread E defines it.
 
 Send meshes and programs once. Send them again when `app` tells you the graphics were lost.
 
