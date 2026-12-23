@@ -49,7 +49,7 @@ function listen() {
   const kinds = { mouse: 0, touch: 1, pen: 2 };
   const down = new Set();
   const pointer = (kind) => (e) => {
-    if (e.button > 0 && kind !== W.IN_MOVE) return; // the other mouse buttons
+    if (e.button > 0 && kind !== W.IN_MOVE) return;
     if (kind !== W.IN_MOVE) down[kind === W.IN_DOWN ? 'add' : 'delete'](e.pointerId);
     if (kind === W.IN_DOWN) {
       try { view.setPointerCapture(e.pointerId); } catch {}
@@ -82,7 +82,7 @@ function listen() {
     wakeSound();
     const at = document.activeElement;
     const onPage = at && at !== document.body && at !== view;
-    if (e.isComposing || (onPage && e.key !== 'Escape')) return; // buttons keep their own keys
+    if (e.isComposing || (onPage && e.key !== 'Escape')) return; // buttons keep their keys
     const id = named[e.key] ?? ([...e.key].length === 1 ? e.key.codePointAt(0) : 0);
     if (id) tell(W.IN_KEY, id, 0, 0, (e.shiftKey ? 1 : 0) | (e.ctrlKey || e.metaKey ? 2 : 0) | (e.altKey ? 4 : 0));
   });
@@ -101,7 +101,7 @@ function listen() {
   document.addEventListener('visibilitychange', () => {
     tell(document.hidden ? W.IN_HIDDEN : W.IN_SHOWN);
     if (audio) (document.hidden ? audio.suspend() : audio.resume()).catch(() => {});
-    if (document.hidden && !stopped) frame(performance.now()); // one last frame, so it can save
+    if (document.hidden && !stopped) frame(performance.now()); // so it can save
     revive();
   });
   for (const setting of [calm, contrast]) setting.addEventListener('change', () => tell(W.IN_FLAGS, flags()));
@@ -152,7 +152,7 @@ function compile(vertex, fragment) {
     gl.shaderSource(s, text);
     gl.compileShader(s);
     gl.attachShader(p, s);
-    gl.deleteShader(s); // it lives on inside the program
+    gl.deleteShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw Error('shader: ' + gl.getShaderInfoLog(s));
   }
   gl.linkProgram(p);
@@ -388,12 +388,13 @@ function carryOut(count) {
       }
       case W.OUT_FOCUS: $(text(p))?.focus(); break;
       case W.OUT_COPY: copy(link(text(p))); break;
-      case W.OUT_SHARE: {
-        const url = link(text(p));
-        if (navigator.share) navigator.share({ url }).catch((e) => e.name !== 'AbortError' && copy(url));
-        else copy(url);
+      case W.OUT_PICTURE:
+        view.toBlob((b) => {
+          const files = [new File([b], 'my-town.jpg', { type: b.type })];
+          if (navigator.maxTouchPoints && navigator.canShare?.({ files })) navigator.share({ files }).catch(() => {});
+          else Object.assign(document.createElement('a'), { href: URL.createObjectURL(b), download: files[0].name }).click();
+        }, 'image/jpeg');
         break;
-      }
       case W.OUT_VIBRATE: navigator.vibrate?.(words[p]); break;
       case W.OUT_CANVAS: view.hidden = !words[p]; break;
 

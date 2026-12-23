@@ -131,6 +131,10 @@ struct Walking {
     ride_stands: bool = false
     /// A quiet look through their own eyes, with nothing over the picture.
     looks: bool = false
+    /// The picture is handed out at the end of this frame, when it is drawn.
+    takes: bool = false
+    /// They were sent to a bench, and sit down when they are there.
+    sits_there: bool = false
     /// The finger that has the little person, the spot under them, and how they swing.
     held: Option<Finger> = .None
     over: Option<(f32, f32, f32)> = .None
@@ -200,6 +204,7 @@ fn Game.fall_to(mut g: Game, spot: (f32, f32, f32), from: (f32, f32), tall: f32,
 }
 
 fn Game.end_walk(mut g: Game) {
+    if g.walking.looks { return g.walk_looks(false) }
     if g.walking.phase != .Down && g.walking.phase != .There { return }
     g.gets_off()
     g.walking.from = g.scene.camera.street
@@ -259,7 +264,7 @@ fn Game.walk_touched(mut g: Game, e: wire.Event) -> bool {
     }
     match e.kind {
         wire.IN_KEY => {
-            if g.walking.looks { g.walk_looks(false) } else if e.id == wire.KEY_ESCAPE || e.id == wire.KEY_HOME { g.end_walk() } else if e.id == wire.KEY_ENTER || e.id == KEY_E || e.id == KEY_SPACE { g.walk_does() } else { g.key_comes(e.id, e.a & 1 != 0) }
+            if g.walking.looks && e.id == wire.KEY_ESCAPE { g.walk_looks(false) } else if e.id == wire.KEY_ESCAPE || e.id == wire.KEY_HOME { g.end_walk() } else if e.id == wire.KEY_ENTER || e.id == KEY_E || e.id == KEY_SPACE { g.walk_does() } else { g.key_comes(e.id, e.a & 1 != 0) }
         }
         wire.IN_DOWN => g.finger_comes(e)
         wire.IN_MOVE => g.finger_moves(e)
@@ -400,6 +405,7 @@ fn Game.finger_goes(mut g: Game, e: wire.Event, tapped: bool) {
     if g.land_under(ray.0, ray.1) is .Some(place) {
         g.walking.goal = .Some((place.x, place.z))
         g.walking.held_up = 0.0
+        g.walking.sits_there = g.land.bench_near(place.x, place.z).is_some()
     }
 }
 
@@ -408,6 +414,7 @@ fn Game.finger_goes(mut g: Game, e: wire.Event, tapped: bool) {
 /// What is offered where they are now.
 fn Game.walk_offer(g: Game) -> stage.Offer {
     if g.walking.phase != .There { return .Nothing }
+    if g.walking.looks { return .TakePicture }
     if g.walking.ride.is_some() { return if g.walking.ride_stands { .GetOff } else { .Nothing } }
     if g.walking.seat.is_some() { return .GetUp }
     if g.land.ride_here(g.walking.x, g.walking.z).is_some() { return .GetIn }
@@ -434,6 +441,10 @@ fn Game.walk_does(mut g: Game) {
             g.told.push(.Visitor { beat: 0, place: g.body() })
         }
         .GetOff => g.gets_off()
+        .TakePicture => {
+            g.walking.takes = true
+            g.told.push(.Visitor { beat: 0, place: g.body() })
+        }
         _ => {}
     }
 }
@@ -604,7 +615,10 @@ fn Game.step_feet(mut g: Game, seconds: f32) {
     }
     if g.walking.goal is .Some(spot) {
         g.walking.held_up = if went < WALKS * seconds * 0.25 { g.walking.held_up + seconds } else { 0.0 }
-        if std.f32.hypot(spot.0 - g.walking.x, spot.1 - g.walking.z) < ARRIVES || g.walking.held_up > GIVES_UP { g.walking.goal = .None }
+        if std.f32.hypot(spot.0 - g.walking.x, spot.1 - g.walking.z) < ARRIVES || g.walking.held_up > GIVES_UP {
+            g.walking.goal = .None
+            if g.walking.sits_there && g.walk_offer() == .Sit { return g.walk_does() }
+        }
     }
     g.walking.trapped = if want.2 > 0.0 && went < 0.001 && g.land.walk_trapped(g.walking.x, g.walking.z) { g.walking.trapped + seconds } else { 0.0 }
     if g.walking.trapped > TRAPPED && g.land.walk_spot(g.walking.x, g.walking.z) is .Some(spot) {
@@ -742,4 +756,11 @@ fn Game.stick_things(mut g: Game) {
     let wide = g.view.units(STICK_FULL)
     g.things.push(stage.Thing { form: stage.FORM_CHIP, place: g.view.hand_to_world(base), turn, wide: wide * 0.9, tall: wide * 0.9, r: 60, g: 56, b: 96, alpha: 110, in_hand: true })
     g.things.push(stage.Thing { form: stage.FORM_CHIP, place: g.view.hand_to_world(math.Vec3 { x: knob.x, y: knob.y, z: 0.3 }), turn, wide: wide * 0.42, tall: wide * 0.42, r: 255, g: 244, b: 214, in_hand: true })
+}
+
+/// Hands the picture to the player's own device. Call it after everything is drawn.
+fn Game.hand_picture(mut g: Game) {
+    if !g.walking.takes { return }
+    g.walking.takes = false
+    g.out.record(wire.OUT_PICTURE, [])
 }
