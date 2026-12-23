@@ -52,6 +52,24 @@ const SHIP_LOOP_S: f32 = 64.0
 /// a cape in a corner of that box stays clear of it.
 pub const SHIP_OUT: f32 = 17.0
 const BALLOON_LOOP_S: f32 = 58.0
+/// Hot-air balloon flight states: drifting, descending to pad, waiting on grass, ascending.
+pub const BALLOON_AIR: u8 = 0u8
+pub const BALLOON_DESCEND: u8 = 1u8
+pub const BALLOON_WAIT: u8 = 2u8
+pub const BALLOON_ASCEND: u8 = 3u8
+const BALLOON_SCALE: f32 = 1.38
+/// Seconds spent drifting before a spontaneous touchdown on the landing meadow.
+const BALLOON_AIR_S: f32 = 54.0
+/// Seconds to glide smoothly between cruise altitude and the grassy landing pad.
+const BALLOON_MOVE_S: f32 = 5.5
+/// Seconds the balloon rests on the meadow when nobody steps aboard.
+const BALLOON_WAIT_S: f32 = 9.0
+/// Short settle pause (seconds) after a visitor boards before lifting off for one scenic round.
+const BALLOON_BOARD_WAIT_S: f32 = 1.1
+/// Extra seconds the balloon waits on the meadow while a walking visitor approaches.
+const BALLOON_HOLD_MAX_S: f32 = 6.0
+/// Distance in world units within which a walking visitor beckons the balloon down to the pad.
+const BALLOON_CALL_REACH: f32 = 3.2
 const PLANE_LOOP_S: f32 = 24.0
 const CART_TRIP_S: f32 = 28.0
 
@@ -124,6 +142,22 @@ pub struct MotionWorld {
     // ---- Tap surprises & interactive state ----
     /// True while camera/player chose to ride the hot-air balloon.
     pub riding_balloon: bool
+    /// Balloon flight state (`BALLOON_AIR`, `BALLOON_DESCEND`, `BALLOON_WAIT`, `BALLOON_ASCEND`).
+    pub balloon_state: u8 = 0u8
+    /// True while a walking visitor is aboard the balloon basket.
+    pub balloon_rider: bool = false
+    /// Elapsed seconds in the current balloon state.
+    balloon_timer: f32 = 0.0
+    /// Fraction of the scenic loop remaining for a boarded visitor (`1.0` down to `0.0`).
+    pub balloon_round_left: f32 = 0.0
+    /// Extra hold seconds used while waiting for an approaching visitor on the meadow.
+    balloon_hold: f32 = 0.0
+    /// Flat open-ground landing spot `(x, y, z)` near the town.
+    pub balloon_pad: (f32, f32, f32)
+    /// True once a valid dry open-ground landing spot has been placed.
+    pub balloon_has_pad: bool = false
+    /// Saved balloon world position at the start of descent for smooth cubic easing.
+    balloon_from: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
     /// Plane celebratory vertical loop timer (>0 while looping!).
     pub plane_loop_timer: f32
     /// The top of the runway, once there is one: the plane lands there now and then.
@@ -201,6 +235,7 @@ pub fn MotionWorld.new(seed: u32) -> MotionWorld {
         balloon_u: 0.35
         plane_u: 0.0
         riding_balloon: false
+        balloon_pad: (11.5, 1.5, -1.5)
         plane_loop_timer: 0.0
         train_boost_timer: 0.0
         rocket_state: 0u8
@@ -267,6 +302,12 @@ pub fn MotionWorld.apply(mut mw: MotionWorld, plan: game.Plan, t: Terrain) {
     mw.has_kite = ((plan.lives >> ACTOR_KITE.to_u32()) & 1u32) != 0u32
     mw.has_train = ((plan.lives >> ACTOR_TRAIN.to_u32()) & 1u32) != 0u32
     mw.has_balloon = ((plan.lives >> ACTOR_BALLOON.to_u32()) & 1u32) != 0u32
+    if !mw.has_balloon {
+        mw.balloon_rider = false
+        mw.balloon_state = BALLOON_AIR
+        mw.balloon_round_left = 0.0
+        mw.balloon_timer = 0.0
+    }
     mw.has_plane = ((plan.lives >> ACTOR_PLANE.to_u32()) & 1u32) != 0u32
     mw.runway = if has_find(plan, content.ITEM_AIRPORT) && t.plates[content.PLATE_AIRFIELD.to_u64()] > 0.001 { .Some(strip_height(t) + 0.06) } else { .None }
 
@@ -420,9 +461,67 @@ pub fn MotionWorld.balloon_gaze(mw: MotionWorld) -> Option<stage.Gaze> {
     })
 }
 
+/// Picks a flat, dry, unobstructed open-ground landing spot near the town for the hot-air balloon.
+pub fn MotionWorld.set_balloon_pad(mut mw: MotionWorld, t: Terrain, obstacles: ObstacleGrid, roads: RoadNet) {
+    if t.bare { mw.balloon_has_pad = false; return }
+    let spots: [(f32, f32); 8] = [
+        (11.5, -1.5), (16.5, 1.5), (6.5, 8.5), (-6.5, 8.5)
+        (18.0, -5.0), (4.0, -7.5), (14.5, 4.5), (-9.5, 2.5)
+    ]
+    for sp in spots {
+        if balloon_pad_clear(t, obstacles, roads, sp.0, sp.1) {
+            mw.balloon_pad = (sp.0, t.height(sp.0, sp.1), sp.1)
+            mw.balloon_has_pad = true
+            return
+        }
+    }
+    // Radial fallback scan around the meadow near Home.
+    for ring in 1..6u64 {
+        let r = ring.to_f32() * 2.2
+        for k in 0..12u64 {
+            let a = k.to_f32() * (std.f32.TAU / 12.0)
+            let x = 10.0 + std.f32.cos(a) * r
+            let z = 1.0 + std.f32.sin(a) * r
+            if balloon_pad_clear(t, obstacles, roads, x, z) {
+                mw.balloon_pad = (x, t.height(x, z), z)
+                mw.balloon_has_pad = true
+                return
+            }
+        }
+    }
+    if t.is_dry_land(11.5, -1.5) {
+        mw.balloon_pad = (11.5, t.height(11.5, -1.5), -1.5)
+        mw.balloon_has_pad = true
+    } else {
+        mw.balloon_has_pad = false
+    }
+}
+
+priv fn balloon_pad_clear(t: Terrain, obstacles: ObstacleGrid, roads: RoadNet, x: f32, z: f32) -> bool {
+    if !t.is_dry_land(x, z) || t.shore(x, z) > -2.0 { return false }
+    if obstacles.hits(x, z, 1.7) { return false }
+    let plate = t.nearest_plate(x, z)
+    if roads.on_road(plate, x, z, 1.1) || content.from_rails(x, z) < 2.4 { return false }
+    for pi in 0..ROWS {
+        let p = PASTIMES[pi]
+        if t.plates[p.plate.to_u64()] <= 0.001 { continue }
+        if std.f32.hypot(x - p.x, z - p.z) < 2.6 { return false }
+    }
+    true
+}
+
+/// Measured foot height of `ITEM_BALLOON` (unscaled, radius-1 mesh).
+pub fn MotionWorld.balloon_foot(mw: MotionWorld) -> f32 { mw.item_feet[5] }
+
 /// Steps all rotating sails/blades/beams, vehicles, boats, train, balloon, plane, and rocket.
 /// Takes zero heap memory.
 pub fn MotionWorld.step(mut mw: MotionWorld, sky: stage.Sky, seconds: f32) {
+    mw.step_with_visitor(sky, seconds, .None)
+}
+
+/// Steps all moving machines and the balloon's landing/flight cycle, beckoning the balloon down
+/// when a walking visitor stands at the landing meadow. Takes zero heap memory.
+pub fn MotionWorld.step_with_visitor(mut mw: MotionWorld, sky: stage.Sky, seconds: f32, visitor: Option<(f32, f32)>) {
     if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
     let dt = std.f32.clamp(seconds, 0.0, MOTION_MAX_STEP_S)
     mw.time += dt
@@ -453,10 +552,71 @@ pub fn MotionWorld.step(mut mw: MotionWorld, sky: stage.Sky, seconds: f32) {
         mw.ship_u = wrap_unit(mw.ship_u + (dt * ship_speed) / SHIP_LOOP_S)
     }
 
-    // Hot-air balloon drifts calmly around the island.
+    // Hot-air balloon drifts calmly around the island, touching down now and then or when
+    // beckoned by a walking visitor at the landing meadow, and flying one slow round when boarded.
     if mw.has_balloon {
         let drift = 0.75 + sky.wind * 0.40
-        mw.balloon_u = wrap_unit(mw.balloon_u + (dt * drift) / BALLOON_LOOP_S)
+        let du = (dt * drift) / BALLOON_LOOP_S
+        let visitor_at_pad = false
+        if mw.balloon_has_pad {
+            if visitor is .Some(v) {
+                if std.f32.hypot(v.0 - mw.balloon_pad.0, v.1 - mw.balloon_pad.2) <= BALLOON_CALL_REACH {
+                    visitor_at_pad = true
+                }
+            }
+        }
+        if mw.balloon_state == BALLOON_AIR {
+            mw.balloon_u = wrap_unit(mw.balloon_u + du)
+            if mw.balloon_rider {
+                mw.balloon_round_left = std.f32.max(0.0, mw.balloon_round_left - du)
+                if mw.balloon_round_left <= 0.0 && mw.balloon_has_pad {
+                    mw.balloon_from = mw.balloon_cruise_place()
+                    mw.balloon_state = BALLOON_DESCEND
+                    mw.balloon_timer = 0.0
+                }
+            } else if mw.balloon_has_pad {
+                mw.balloon_timer += dt
+                if mw.balloon_timer >= BALLOON_AIR_S || visitor_at_pad {
+                    mw.balloon_from = mw.balloon_cruise_place()
+                    mw.balloon_state = BALLOON_DESCEND
+                    mw.balloon_timer = 0.0
+                }
+            }
+        } else if mw.balloon_state == BALLOON_DESCEND {
+            mw.balloon_timer += dt
+            if mw.balloon_timer >= BALLOON_MOVE_S {
+                mw.balloon_state = BALLOON_WAIT
+                mw.balloon_timer = 0.0
+                mw.balloon_hold = 0.0
+            }
+        } else if mw.balloon_state == BALLOON_WAIT {
+            if mw.balloon_rider {
+                if mw.balloon_round_left > 0.0 {
+                    // Visitor just stepped aboard: settle briefly, then lift off for one scenic round!
+                    mw.balloon_timer += dt
+                    if mw.balloon_timer >= BALLOON_BOARD_WAIT_S {
+                        mw.balloon_state = BALLOON_ASCEND
+                        mw.balloon_timer = 0.0
+                    }
+                }
+                // If `balloon_round_left == 0.0`, stay landed until `ride_leave(.Balloon)` is called.
+            } else if visitor_at_pad && mw.balloon_hold < BALLOON_HOLD_MAX_S {
+                mw.balloon_hold += dt
+            } else {
+                mw.balloon_timer += dt
+                if mw.balloon_timer >= BALLOON_WAIT_S {
+                    mw.balloon_state = BALLOON_ASCEND
+                    mw.balloon_timer = 0.0
+                }
+            }
+        } else {
+            // BALLOON_ASCEND
+            mw.balloon_timer += dt
+            if mw.balloon_timer >= BALLOON_MOVE_S {
+                mw.balloon_state = BALLOON_AIR
+                mw.balloon_timer = 0.0
+            }
+        }
     }
 
     // Plane sweeps figure-8s and celebratory loops!
@@ -690,18 +850,20 @@ pub fn MotionWorld.push_things(mw: MotionWorld, t: Terrain, grid: HeightGrid, sk
         }
     }
 
-    // 13. Striped hot-air balloon drifting serenely round the island!
+    // 13. Striped hot-air balloon drifting serenely round the island (and landing on its meadow)!
     if mw.has_balloon {
         let bp = mw.balloon_place()
-        let scale: f32 = 1.38
+        let scale: f32 = BALLOON_SCALE
         let burner_pulse = std.f32.max(0.0, std.f32.sin(mw.time * 1.2))
-        let sway = std.f32.sin(mw.time * 0.85) * 0.08
+        let sway_amp: f32 = if mw.balloon_state == BALLOON_WAIT { 0.015 } else { 0.08 }
+        let sway = std.f32.sin(mw.time * 0.85) * sway_amp
+        let bright = mw.riding_balloon || mw.balloon_rider || mw.balloon_state == BALLOON_ASCEND || burner_pulse > 0.75
         things.push(stage.Thing {
             form: content.ITEM_BALLOON.to_u16()
             place: bp
             turn: math.Quat.from_rotation_y(mw.time * 0.12).mul(math.Quat.from_rotation_z(sway))
             wide: scale, tall: scale
-            glow: if mw.riding_balloon || burner_pulse > 0.75 { 65 } else { 20 }
+            glow: if mw.balloon_state == BALLOON_ASCEND { 105 } else if bright { 65 } else { 20 }
             shadow: false
         })
     }
@@ -982,7 +1144,7 @@ priv fn MotionWorld.rebuild_routes(mut mw: MotionWorld, plan: game.Plan, t: Terr
     }
 }
 
-pub fn MotionWorld.balloon_place(mw: MotionWorld) -> math.Vec3 {
+priv fn MotionWorld.balloon_cruise_place(mw: MotionWorld) -> math.Vec3 {
     let ang = mw.balloon_u * std.f32.TAU
     let rx: f32 = 24.0
     let rz: f32 = 19.0
@@ -990,6 +1152,37 @@ pub fn MotionWorld.balloon_place(mw: MotionWorld) -> math.Vec3 {
         x: std.f32.cos(ang) * rx + 4.0
         y: 12.2 + std.f32.sin(mw.time * 0.65) * 1.35
         z: std.f32.sin(ang) * rz - 2.0
+    }
+}
+
+priv fn MotionWorld.balloon_pad_place(mw: MotionWorld) -> math.Vec3 {
+    math.Vec3 {
+        x: mw.balloon_pad.0
+        y: mw.balloon_pad.1 + mw.item_feet[5] * BALLOON_SCALE
+        z: mw.balloon_pad.2
+    }
+}
+
+/// Forward heading (radians) of the hot-air balloon along its scenic loop.
+pub fn MotionWorld.balloon_yaw(mw: MotionWorld) -> f32 {
+    let ang = mw.balloon_u * std.f32.TAU
+    std.f32.atan2(-24.0 * std.f32.sin(ang), 19.0 * std.f32.cos(ang))
+}
+
+pub fn MotionWorld.balloon_place(mw: MotionWorld) -> math.Vec3 {
+    if mw.balloon_state == BALLOON_AIR || !mw.balloon_has_pad {
+        return mw.balloon_cruise_place()
+    }
+    let pad = mw.balloon_pad_place()
+    if mw.balloon_state == BALLOON_WAIT {
+        return pad
+    }
+    let u = std.f32.clamp(mw.balloon_timer / BALLOON_MOVE_S, 0.0, 1.0)
+    let s = u * u * (3.0 - 2.0 * u)
+    if mw.balloon_state == BALLOON_DESCEND {
+        mw.balloon_from.lerp(pad, s)
+    } else {
+        pad.lerp(mw.balloon_cruise_place(), s)
     }
 }
 
