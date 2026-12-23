@@ -3,6 +3,7 @@
 #   ./mc setup    download and verify the tools (runs by itself when needed)
 #   ./mc test     tests, natively                 ./mc check   everything CI checks
 #   ./mc web      build dist/                     ./mc serve   build and serve it on this machine
+#   ./mc selftest try it in a real Chrome         ./mc publish put dist/ on the branch `site` (CI does this)
 #   ./mc blood …  the pinned compiler with the right settings
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -83,6 +84,22 @@ case $cmd in
   setup) find_clang; setup; env_ready; blood --version; echo "clang $CLANG_V, $(wasm-ld --version)" ;;
   blood) env_ready; exec blood "$@" ;;
   test) env_ready; exec blood test "$@" ;;
+  publish) # dist/ becomes one new commit on the branch `site`; needs a finished `./mc check`
+    # The repository is private, and Vercel only serves commits by someone in its team, so the
+    # commit keeps the author of the source it was built from.
+    export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_INDEX_FILE
+    GIT_AUTHOR_NAME=$(git log -1 --format=%an); GIT_AUTHOR_EMAIL=$(git log -1 --format=%ae)
+    GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME; GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
+    GIT_INDEX_FILE=$(mktemp -u)
+    git --work-tree=dist add --force --all .
+    tree=$(git write-tree); rm -f "$GIT_INDEX_FILE"
+    parent=()
+    if git fetch -q origin site 2>/dev/null; then
+      [ "$(git rev-parse FETCH_HEAD^{tree})" = "$tree" ] && { echo "site already shows this"; exit 0; }
+      parent=(-p "$(git rev-parse FETCH_HEAD)")
+    fi
+    commit=$(git commit-tree "$tree" "${parent[@]}" -m "Build of $(git rev-parse --short HEAD)")
+    git push origin "$commit:refs/heads/site" ;;
   web|check|serve|pack|selftest) env_ready; exec blood run tools -- "$cmd" "$@" ;;
-  *) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac

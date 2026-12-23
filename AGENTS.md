@@ -16,7 +16,7 @@ The whole game is written in **Blood**. The plan is `docs/PLAN.md`: read section
 1. **Blood only.** The exceptions are `web/loader.js`, `web/index.html`, `web/style.css`, the shader text inside Blood files, `./mc`, and the CI file. No other language, no packages from outside Blood's own repository without OrcDev's approval.
 2. **The loader knows nothing about the game.** It stays under 24 KB. Only thread A changes it.
 3. **Stay in your folder.** If you need something elsewhere, ask its owner.
-4. **Never merge to `main`.** Branch from `milestone-1`, open a pull request into `milestone-1`, and let the other model review it.
+4. **Small slices, straight to `main`.** See "The loop".
 5. **Do not change recipes, needs or the design.** Those are decided in `docs/PLAN.md`.
 
 | Folder | What | Owner |
@@ -132,13 +132,16 @@ Geometry comes from the package `math` (right-handed, column-major). Use `perspe
 2. Edit, then `./mc test`. It reruns only what your change can reach.
 3. Before a pull request: `./mc check`. It runs check, lint, tests in both builds, the web build and the size limits.
 4. Look at it: `./mc serve`. If it can be seen or felt, a passing test is not enough.
-5. In the pull request say what you built, what you checked, and what you did not.
+5. Open a pull request into `main` that says what you built, what you checked, and what you did not.
+6. When `./mc check` and GitHub's check both pass, merge it yourself with a merge commit (never squash, never force-push). Then bring `main` into your branch and start the next slice.
+
+A slice works on its own, leaves the game running, and is worth having even if the next one never comes. If it is bigger than a day's reading for someone else, split it. If `main` breaks, whoever broke it fixes or reverts it before anything else.
 
 Fix the first error first; later ones often follow from it. The compiler's hints are good: read them to the end.
 
 ## Three faults that give wrong answers without an error
 
-The pinned compiler gets these wrong, in tests and in the browser alike. `faults/faults_tests.blood` proves it. Reviewers look for them in every pull request.
+The pinned compiler gets these wrong, in tests and in the browser alike. `faults/faults_tests.blood` proves it. Search your own changes for them before you merge.
 
 | Never write | What really happens | Write instead |
 | --- | --- | --- |

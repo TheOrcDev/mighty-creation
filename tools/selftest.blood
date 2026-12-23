@@ -1,0 +1,57 @@
+/// Opens the self-test page in a real Chrome and reads its verdict.
+namespace tools
+
+const PORT: str = "8461"
+const FINISHED: str = "self-test finished"
+/// How long the page gets, in tenths of a second. It needs two or three seconds.
+const PATIENCE_TENTHS: u64 = 400
+const BROWSERS: [str; 4] = ["chromium", "google-chrome", "google-chrome-stable", "chromium-browser"]
+
+pub fn self_test() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Problem } {
+    let browser = find_browser()?
+    let profile = ".blood/chrome"
+    if std.sys.Fs.exists(profile)? { std.sys.Fs.remove_tree(profile)? }
+    if std.sys.Fs.exists(REPORT)? { std.sys.Fs.remove(REPORT)? }
+    let me = std.sys.command(std.sys.Process.self_path()?)
+    me.args = ["serve-only", PORT]
+    me.stderr = .Null
+    let server = std.sys.spawn_stdin(me)?
+    defer std.sys.PipeChild.abort(move server)
+    std.sys.Clock.sleep(std.time.millis(200))
+
+    // A machine without a graphics chip (GitHub's) draws in software; everything else is the same.
+    let software = std.sys.Env.var("CI").is_some()
+    let c = std.sys.command(browser)
+    c.args = ["--headless=new", "--user-data-dir=$profile", "--no-first-run", "--window-size=500,900"]
+    if software {
+        for a in ["--no-sandbox", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] { c.args.push(a.clone()) }
+    } else {
+        for a in ["--use-angle=vulkan", "--enable-features=Vulkan", "--enable-gpu", "--ignore-gpu-blocklist"] { c.args.push(a.clone()) }
+    }
+    c.args.push("http://localhost:$PORT/?selftest")
+    c.stdout = .Null
+    c.stderr = .Null
+    let page = std.sys.spawn_stdin(c)?
+    defer std.sys.PipeChild.abort(move page)
+
+    let report = ""
+    for _ in 0..PATIENCE_TENTHS {
+        std.sys.Clock.sleep(std.time.millis(100))
+        report = std.sys.Fs.read_text(REPORT) ?? ""
+        if report.contains(FINISHED) { break }
+    }
+    for line in report.lines() { say("  $line") }
+    if report.contains("FAIL") || !report.contains(FINISHED) {
+        fail Problem { why: "the self-test page did not pass in $browser" }
+    }
+}
+
+fn find_browser() -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Problem } {
+    let path = std.sys.Env.var("PATH") ?? ""
+    for name in BROWSERS {
+        for folder in path.split(":") {
+            if std.sys.Fs.exists("$folder/$name")? { return name.clone() }
+        }
+    }
+    fail Problem { why: "no Chrome or Chromium found for the self-test" }
+}
