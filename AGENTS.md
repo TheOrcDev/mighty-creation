@@ -74,7 +74,8 @@ pub fn draw.Scene.gaze(mut s: Scene, gaze: Option<stage.Gaze>)             // dr
 
 // E, sound and page
 pub fn sound.Sound.new(seed: u32) -> Sound
-pub fn sound.Sound.step(mut s: Sound, mut out: wire.Out, told: [stage.Happening], view: stage.View, seconds: f32)  // makes at most one sample a frame until all are sent; `view` gives left and right
+pub fn sound.Sound.step(mut s: Sound, mut out: wire.Out, told: [stage.Happening], view: stage.View, seconds: f32)  // `view` gives left and right
+pub fn sound.Sound.pace(mut s: Sound, frame_ms: f32)                       // how long the last frame really took: slower screens make more samples in each
 pub fn sound.Sound.ready(mut s: Sound)                                     // the browser allows sound from now on
 pub fn sound.Sound.mute(mut s: Sound, on: bool)
 pub fn page.Page.new(flags: u32) -> Page
@@ -108,6 +109,8 @@ Also:
 - **Write records only into the `wire.Out` you are handed.**
 - Freeze and slow motion belong to `hand`. The others get real seconds.
 - Tests run natively: feed it, then read `wire.records(out.words)`. See `app/app_tests.blood`.
+
+`app/opening.blood` holds the first minute and what steps back when nothing is touched: it decides `stage.Hush` for `page.hush`, `ring.sinks_to`, and `camera.free_goal`. A test that needs a new island without its opening starts with `past_opening()`.
 
 `app/game.blood` shows how all of it is joined, and `app/app_tests.blood` how to play the whole game in a test.
 

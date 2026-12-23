@@ -11,6 +11,14 @@ fn started(saves: str) -> Game {
     g
 }
 
+/// A new island whose opening is over, and that waits for nothing.
+fn past_opening() -> Game {
+    let g = started("")
+    g.opening = Opening {}
+    g.hand.ring.be_ready()
+    g
+}
+
 /// Plays quiet frames at 60 a second and returns the last thing written to a save slot, if any.
 fn play(mut g: Game, frames: u64) -> str fails { std.Malformed } {
     let saved = ""
@@ -130,7 +138,7 @@ test "a new island gets its own seed" {
 }
 
 test "a long pause does not make it jump" {
-    let g = started("")
+    let g = past_opening()
     g.hand.take(AIR)
     let _ = play(mut g, 60)?
     let before = g.things.len()
@@ -335,7 +343,7 @@ fn tap(mut g: Game, x: f32, y: f32, mut told: Vec<stage.Happening>) {
 
 /// Taps every family stone. Answers whether exactly the families with a discovery in them opened.
 fn only_filled_families_open(mut g: Game) -> bool {
-    let ring = hand.RingLayout.of(g.view)
+    let ring = g.hand.ring.layout(g.view)
     let told: Vec<stage.Happening> = []
     for stone in 0..12u32 {
         let at = ring.stone(stone)
@@ -354,7 +362,7 @@ fn only_filled_families_open(mut g: Game) -> bool {
 /// Taps the token in the middle of the Ring. Answers how many things were taken.
 fn tap_the_middle(mut g: Game) -> u64 {
     let told: Vec<stage.Happening> = []
-    let middle = hand.RingLayout.of(g.view).spot(g.view, 0.0, 0.0)
+    let middle = g.hand.ring.layout(g.view).spot(g.view, 0.0, 0.0)
     let .Some(token) = g.view.on_screen(g.view.hand_to_world(middle)) else { return 0 }
     tap(mut g, token.0, token.1, mut told)
     let taken: u64 = 0
@@ -362,14 +370,14 @@ fn tap_the_middle(mut g: Game) -> u64 {
     taken
 }
 
-test "in a new game only the families of the elements open" {
-    let g = started("")
+test "with only children of the elements found, only the families of the elements open" {
+    let g = returning(game.Found.initial().with(content.ITEM_MUD).with(content.ITEM_CLOUD).with(content.ITEM_STEAM))
     assert !g.island.found.has(139)
     assert only_filled_families_open(mut g)
 }
 
 test "after a finger took something, exactly the families with a discovery in them open" {
-    let g = started("")
+    let g = returning(game.Found.initial().with(content.ITEM_MUD).with(content.ITEM_CLOUD).with(content.ITEM_STEAM))
     let r = recipe_beyond_the_elements()
     let _ = g.island.found.insert(r.first)
     let _ = g.island.found.insert(r.second)
@@ -687,7 +695,7 @@ test "a tap on the Charm says how it is, and takes nothing from the Ring" {
     tap(mut g, at.0, at.1, mut told)
     for t in told { assert !(t is .Taken { .. }) }
     let _ = play(mut g, 5)?
-    assert g.page.line.starts_with("3 people. Food for\u{a0}3.")
+    assert g.page.line.starts_with("3 people. Food\u{a0}for\u{a0}3.")
 }
 
 test "playing with people and the Charm takes no memory, even while they ask" {
@@ -781,7 +789,7 @@ test "an answer brings a boat with new people ashore" {
 }
 
 test "wishes stand on the island, and a finger that taps one gets the line and then makes a token hop" {
-    let g = started("")
+    let g = past_opening()
     let _ = play(mut g, 420)?
     let wish = g.wishes.wishing().wishes[0]
     assert g.island.found.has(wish.hint)
@@ -810,7 +818,7 @@ test "wishes stand on the island, and a finger that taps one gets the line and t
 }
 
 test "a wish that comes true makes way when the real thing has landed" {
-    let g = started("")
+    let g = past_opening()
     let _ = play(mut g, 420)?
     let wish = g.wishes.wishing().wishes[0]
     let .Some(r) = game.first_open_recipe_for(g.island.found, wish.item) else { assert false; return }
@@ -893,18 +901,18 @@ test "a tap on the balloon rides along, and any other tap or a drag gets off" {
     state.era = content.ERA_STARS
     let g = started("${game.encode_save_text(state)}\n\n")
     let _ = play(mut g, 60)?
-    assert g.land.balloon_gaze().is_none()
+    assert g.land.gaze().is_none()
     let place = g.land.motion.balloon_place()
     assert g.land.tap_spot(place)
-    assert g.land.balloon_gaze().is_some()
+    assert g.land.gaze().is_some()
     assert g.flies_to().is_some()
     let told: Vec<stage.Happening> = []
     tap(mut g, 200.0, 60.0, mut told)
-    assert g.land.balloon_gaze().is_none()
+    assert g.land.gaze().is_none()
     g.land.motion.riding_balloon = true
     g.frame(wire.encode_events([wire.Event { kind: wire.IN_DOWN, id: 1, x: 200.0, y: 60.0 }]), g.now_ms + 16.0)
     g.frame(wire.encode_events([wire.Event { kind: wire.IN_MOVE, id: 1, x: 260.0, y: 60.0 }]), g.now_ms + 16.0)
-    assert g.land.balloon_gaze().is_none()
+    assert g.land.gaze().is_none()
 }
 
 test "a tap finds what moves where it was drawn" {
@@ -923,7 +931,27 @@ test "a tap finds what moves where it was drawn" {
     g.land.things(mut g.things)
     let .Some(at) = g.view.on_screen(place) else { assert false; return }
     g.island_tapped(at.0, at.1)
-    assert g.land.balloon_gaze().is_some()
+    assert g.land.gaze().is_some()
+}
+
+test "a tap during the New World ending frees the camera while the ending goes on" {
+    let state = game.SaveData.new_replacing(7, 1)
+    for i in 0..content.item_count() {
+        let item = i.to_u8()
+        if item != content.ITEM_NEW_WORLD { let _ = state.found.insert(item) }
+    }
+    state.era = content.ERA_STARS
+    let g = started("${game.encode_save_text(state)}\n\n")
+    let _ = play(mut g, 10)?
+    assert g.island.found.insert(content.ITEM_NEW_WORLD)
+    g.island_grows(content.ITEM_NEW_WORLD)
+    assert g.land.gaze().is_some()
+    assert g.flies_to().is_some()
+    // Tapping gives the camera back without cancelling the rocket or rising rock.
+    let told: Vec<stage.Happening> = []
+    tap(mut g, 200.0, 60.0, mut told)
+    assert g.land.gaze().is_none()
+    assert g.land.new_world.active && g.land.new_world.phase == 1u8
 }
 
 /// Finds things in some order, as a player who tries this and that, until there are `finds` of them.
@@ -959,4 +987,27 @@ test "a save with 25 finds opens with its people, and following them soon brings
             assert more <= 5
         }
     }
+}
+
+test "New World found last stays inside a phone's draw calls and triangles, through the whole ending" {
+    let state = game.SaveData.new_replacing(77, 1)
+    state.found = game.Found.all_core().without(content.ITEM_NEW_WORLD)
+    state.era = content.ERA_STARS
+    let g = Game.new(std.bytes.of_str("${game.encode_save_text(state)}\n\n"), wire.FLAG_TOUCH)
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: (3.0f32).to_bits(), b: (16.0f32).to_bits() }]), 1000.25)
+    let _ = play(mut g, 30)?
+    let .Some(r) = game.first_open_recipe_for(state.found, content.ITEM_NEW_WORLD) else { assert false; return }
+    g.hand.take(r.first)
+    let _ = play(mut g, 30)?
+    g.hand.take(r.second)
+    let calls: u32 = 0
+    let triangles: u32 = 0
+    for _ in 0..1200 {
+        let _ = play(mut g, 1)?
+        calls = std.num.max(calls, g.scene.drawn.calls)
+        triangles = std.num.max(triangles, g.scene.drawn.triangles)
+    }
+    assert g.island.found.has(content.ITEM_NEW_WORLD)
+    assert calls <= 120
+    assert triangles <= 350_000
 }
