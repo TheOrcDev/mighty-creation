@@ -335,9 +335,6 @@ pub fn push_railway_stills(
     // 1. Closed-loop track (`FORM_TRACK_SEG`) and open dark timber trestles (`FORM_VIADUCT_ARCH`)
     // stepping at fixed 2.40 u spacing from Works Slope so unchanged quarters stay at identical
     // coordinates (zero unnecessary re-baking or stirring when a new quarter rises!).
-    // Cobbled towns (`has_sea_wall(plate)`) also receive a matching stone sea-wall edge on the
-    // sea-facing side of the track where `world/seawall.blood` leaves a gap near `RAILS`.
-    let town_cobbled = plan.people > 0 && (has_bit(plan.terrains, TERRAIN_ROAD) || era_of_land(plan.plates) >= 3u8)
     let seg_count = std.num.clamp(std.f32.round(total / 2.40).to_u64(), 36u64, RAIL_SEG_COUNT)
     let d: f32 = 1.20
     for _ in 0..seg_count {
@@ -370,9 +367,6 @@ pub fn push_railway_stills(
             })
         }
         prop_count += 1
-        if town_cobbled {
-            push_rail_sea_wall(t, plate, p.0, p.1, p.2, u.stations_mask, mut still, mut prop_count)
-        }
     }
 
     // 2. Authored Stations (`content.STATIONS[0..5]`): placed only when their quarter has risen
@@ -554,84 +548,106 @@ pub fn push_railway_stills(
     }
 }
 
-/// Emits a baked low stone sea-wall edge (`STONE` below, `COPING` on top, ~0.44 u high) along the
-/// sea-facing side of a coastal track segment bordering a cobbled town quarter (`Bell Quarter`,
-/// `Brass Terraces`, `Uptown`, `Star Gardens`), so `world/seawall.blood` and the railway read as
-/// one continuous stone line around the town with 0 extra draw calls.
-fn push_rail_sea_wall(
-    t: Terrain,
-    plate: u8,
-    px: f32,
-    pz: f32,
-    yaw: f32,
-    stations_mask: u8,
-    mut still: Vec<stage.Still>,
-    mut prop_count: u64,
-) {
-    // Keep station platforms clear of stone wall curbs.
-    for si in 0..5u64 {
-        if ((stations_mask >> si.to_u8()) & 1u8) == 0u8 { continue }
-        let sx_st = content.STATIONS[si].x_centi.to_f32() / 100.0
-        let sz_st = content.STATIONS[si].z_centi.to_f32() / 100.0
-        if std.f32.hypot(px - sx_st, pz - sz_st) < 2.2 { return }
+/// One sampled coastal railway post for `rail_sea_wall`.
+@derive(Copy, Eq)
+priv struct RailWallPost {
+    on_sea: bool = false
+    owner: u8 = 0u8
+    x: f32 = 0.0
+    z: f32 = 0.0
+    sx: f32 = 0.0
+    sz: f32 = 0.0
+    foot: f32 = 0.0
+}
+
+/// Adds a continuous low stone sea-wall edge (`STONE` below, `COPING` on top, ~0.44 u high and
+/// grounded smoothly into the beach sand) directly into `plate`'s land mesh along coastal railway
+/// stretches bordering cobbled town quarters (`Bell Quarter`, `Brass Terraces`, `Uptown`,
+/// `Star Gardens`), where `world/seawall.blood` leaves a gap near `RAILS`. Costs 0 draw calls even
+/// during Turnings and ~6 triangles per mitered coastal segment.
+fn rail_sea_wall(t: Terrain, plate: u8, mut out: Vec<wire.Vertex>) {
+    if t.bare || !has_sea_wall(plate) { return }
+    let pts: [(f32, f32); 153] = [(0.0, 0.0); 153]
+    let cum: [f32; 154] = [0.0; 154]
+    let total = build_active_rail_loop(t, mut pts, mut cum)
+    if total < 10.0 { return }
+
+    let n = std.num.clamp(std.f32.round(total / 2.40).to_u64(), 36u64, RAIL_SEG_COUNT)
+    let step_d = total / n.to_f32()
+    let posts: [RailWallPost; 128] = [RailWallPost {}; 128]
+
+    for k in 0..n {
+        let p = sample_loop_at(pts, cum, total, (k.to_f32() + 0.5) * step_d)
+        let px = p.0
+        let pz = p.1
+        let yaw = p.2
+
+        // Keep active station platforms clear of sea-wall stone curbs.
+        let near_station = false
+        for si in 0..5u64 {
+            if t.plates[RAIL_STATION_PLATES[si].to_u64()] <= 0.001 { continue }
+            let sx_st = content.STATIONS[si].x_centi.to_f32() / 100.0
+            let sz_st = content.STATIONS[si].z_centi.to_f32() / 100.0
+            if std.f32.hypot(px - sx_st, pz - sz_st) < 2.1 { near_station = true; break }
+        }
+        if near_station { continue }
+
+        let fx = std.f32.sin(yaw)
+        let fz = std.f32.cos(yaw)
+        let rx = fz
+        let rz = -fx
+        let shore_r = t.shore(px + rx * 2.2, pz + rz * 2.2)
+        let far_r = t.shore(px + rx * 4.6, pz + rz * 4.6)
+        let shore_l = t.shore(px - rx * 2.2, pz - rz * 2.2)
+        let far_l = t.shore(px - rx * 4.6, pz - rz * 4.6)
+        let use_right = (shore_r + far_r) >= (shore_l + far_l)
+        let sx = if use_right { rx } else { -rx }
+        let sz = if use_right { rz } else { -rz }
+        let sea_near = if use_right { shore_r } else { shore_l }
+        let sea_far = if use_right { far_r } else { far_l }
+        let inland_shore = t.shore(px - sx * 1.6, pz - sz * 1.6)
+
+        let pl = t.nearest_plate(px, pz)
+        let in_pl = t.nearest_plate(px - sx * 1.4, pz - sz * 1.4)
+        if !has_sea_wall(pl) && !has_sea_wall(in_pl) { continue }
+        if sea_near <= -1.6 || sea_far <= -0.25 || inland_shore >= -0.5 || sea_near <= inland_shore + 0.35 { continue }
+
+        let owner = if has_sea_wall(pl) { pl } else { in_pl }
+        let foot = std.f32.max(-0.55, std.f32.min(RAIL_Y - 0.46, t.height(px + sx * 0.70, pz + sz * 0.70) - 0.12))
+        posts[k] = RailWallPost { on_sea: true, owner, x: px, z: pz, sx, sz, foot }
     }
 
-    let fx = std.f32.sin(yaw)
-    let fz = std.f32.cos(yaw)
-    let rx = fz
-    let rz = -fx
-    let shore_r = t.shore(px + rx * 2.2, pz + rz * 2.2)
-    let far_r = t.shore(px + rx * 4.6, pz + rz * 4.6)
-    let shore_l = t.shore(px - rx * 2.2, pz - rz * 2.2)
-    let far_l = t.shore(px - rx * 4.6, pz - rz * 4.6)
-    let use_right = (shore_r + far_r) >= (shore_l + far_l)
-    let sx = if use_right { rx } else { -rx }
-    let sz = if use_right { rz } else { -rz }
-    let sea_near = if use_right { shore_r } else { shore_l }
-    let sea_far = if use_right { far_r } else { far_l }
-    let inland_shore = t.shore(px - sx * 1.6, pz - sz * 1.6)
+    let top = RAIL_Y - 0.015
+    let lip = RAIL_Y - 0.10
+    for k in 0..n {
+        let a = posts[k]
+        let b = posts[(k + 1) % n]
+        if !a.on_sea || !b.on_sea || a.owner != plate { continue }
+        if std.f32.hypot(b.x - a.x, b.z - a.z) > 3.6 { continue }
 
-    // Only on sea-facing edges of cobbled town quarters (`has_sea_wall`), with dry town ground
-    // behind and open beach/sea in front (matching `world/seawall.blood`).
-    let in_plate = t.nearest_plate(px - sx * 1.4, pz - sz * 1.4)
-    if !has_sea_wall(plate) && !has_sea_wall(in_plate) { return }
-    if sea_near <= -1.6 || sea_far <= -0.25 || inland_shore >= -0.5 || sea_near <= inland_shore + 0.35 { return }
+        let in_a = math.Vec3 { x: a.x + a.sx * 0.36, y: top, z: a.z + a.sz * 0.36 }
+        let in_b = math.Vec3 { x: b.x + b.sx * 0.36, y: top, z: b.z + b.sz * 0.36 }
+        let out_a = math.Vec3 { x: a.x + a.sx * 0.72, y: top, z: a.z + a.sz * 0.72 }
+        let out_b = math.Vec3 { x: b.x + b.sx * 0.72, y: top, z: b.z + b.sz * 0.72 }
+        let lip_a = math.Vec3 { x: a.x + a.sx * 0.72, y: lip, z: a.z + a.sz * 0.72 }
+        let lip_b = math.Vec3 { x: b.x + b.sx * 0.72, y: lip, z: b.z + b.sz * 0.72 }
+        let st_a = math.Vec3 { x: a.x + a.sx * 0.70, y: lip, z: a.z + a.sz * 0.70 }
+        let st_b = math.Vec3 { x: b.x + b.sx * 0.70, y: lip, z: b.z + b.sz * 0.70 }
+        let ft_a = math.Vec3 { x: a.x + a.sx * 0.70, y: a.foot, z: a.z + a.sz * 0.70 }
+        let ft_b = math.Vec3 { x: b.x + b.sx * 0.70, y: b.foot, z: b.z + b.sz * 0.70 }
 
-    let wall_plate = if has_sea_wall(plate) { plate } else { in_plate }
-    let turn = math.Quat.from_rotation_y(yaw)
-
-    // Warm stone retaining wall (`~0.36 u` tall on flat ground, grounded smoothly into the sand
-    // where the beach slopes down) — single 12-triangle `FORM_RAIL_CURB` scaled in vertical Y!
-    let wall_top = RAIL_Y - 0.10
-    let foot = std.f32.min(wall_top - 0.36, t.height(px + sx * 0.68, pz + sz * 0.68) - 0.12)
-    let wall_h = std.f32.clamp(wall_top - foot, 0.36, 1.45)
-    still.push(stage.Still {
-        plate: wall_plate
-        fine: false
-        thing: stage.Thing {
-            form: forms.FORM_RAIL_CURB
-            place: math.Vec3 { x: px + sx * 0.52, y: wall_top - wall_h, z: pz + sz * 0.52 }
-            turn
-            wide: 1.0, tall: wall_h
-            r: RAIL_WALL_STONE.0, g: RAIL_WALL_STONE.1, b: RAIL_WALL_STONE.2
-            shadow: false
+        // Keep normals strictly upward on coping top and strictly seaward on stone/lip faces.
+        let orient = (b.z - a.z) * (a.sx + b.sx) - (b.x - a.x) * (a.sz + b.sz)
+        if orient >= 0.0 {
+            flat(in_a, out_a, out_b, in_b, RAIL_WALL_COPING, mut out)
+            flat(out_a, lip_a, lip_b, out_b, RAIL_WALL_COPING, mut out)
+            flat(st_a, ft_a, ft_b, st_b, RAIL_WALL_STONE, mut out)
+        } else {
+            flat(in_b, out_b, out_a, in_a, RAIL_WALL_COPING, mut out)
+            flat(out_b, lip_b, lip_a, out_a, RAIL_WALL_COPING, mut out)
+            flat(st_b, ft_b, ft_a, st_a, RAIL_WALL_STONE, mut out)
         }
-    })
-
-    // Crisp pale stone coping cap on top (`0.085 u` thick, slight `0.027 u` seaward overhang).
-    still.push(stage.Still {
-        plate: wall_plate
-        fine: false
-        thing: stage.Thing {
-            form: forms.FORM_RAIL_CURB
-            place: math.Vec3 { x: px + sx * 0.54, y: wall_top, z: pz + sz * 0.54 }
-            turn
-            wide: 1.04, tall: 0.085
-            r: RAIL_WALL_COPING.0, g: RAIL_WALL_COPING.1, b: RAIL_WALL_COPING.2
-            shadow: false
-        }
-    })
-    prop_count += 2
+    }
 }
 
 /// Appends the moving locomotive, passenger coach, two loaded goods flatcars, and waiting
