@@ -15,6 +15,8 @@ const CROSSES_AT: f32 = 0.95
 const PAVEMENT_ROOM: f32 = 0.12
 /// So near a point is reached, in units.
 const REACHED: f32 = 0.12
+/// The next pavement is this near, in units, when it is only round the corner.
+const SAME_SIDE: f32 = 0.85
 
 /// Where somebody is on their way. It is worked out anew when their goal changes.
 @derive(Copy, Eq)
@@ -31,6 +33,9 @@ pub struct Way {
     last: u8 = 255
     /// On a pavement; before that they cross to it.
     along: bool = false
+    /// They have to cross a road to get to the next pavement, and have stepped off the kerb.
+    crosses: bool = false
+    off_kerb: bool = false
 }
 
 pub struct Pavements {
@@ -41,6 +46,8 @@ pub struct Pavements {
     /// With only one free, everybody walks there: by the lake the other one is under water.
     there: [bool; 256] = [false; 256]
     back: [bool; 256] = [false; 256]
+    /// Nothing stands on the carriageway, so it can be driven on.
+    pub clear: [bool; 256] = [false; 256]
     next: Vec<u8>
     /// Corners that belong to an open street.
     used: Vec<bool>
@@ -88,6 +95,20 @@ fn is_free(grid: HeightGrid, obs: ObstacleGrid, from: u8, to: u8, kind: content.
     true
 }
 
+/// Whether both lanes of a street are free over their whole length.
+fn is_drivable(grid: HeightGrid, obs: ObstacleGrid, s: content.Street) -> bool {
+    let a = corner_at(s.from)
+    let b = corner_at(s.to)
+    let steps = std.num.max(2u32, std.f32.ceil(std.f32.hypot(b.0 - a.0, b.1 - a.1) / 0.5).to_u32())
+    for i in 0..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        let x = a.0 + (b.0 - a.0) * t
+        let z = a.1 + (b.1 - a.1) * t
+        if !grid.walkable_ground(x, z) || obs.hits(x, z, street_carriageway(s.kind) * 0.4) { return false }
+    }
+    true
+}
+
 /// Hears which land is there and what stands on it.
 pub fn Pavements.know(mut v: Pavements, plates: u32, grid: HeightGrid, obs: ObstacleGrid) {
     let sig: u64 = 0xcbf29ce484222325
@@ -97,6 +118,7 @@ pub fn Pavements.know(mut v: Pavements, plates: u32, grid: HeightGrid, obs: Obst
         v.there[i] = risen && is_free(grid, obs, s.from, s.to, s.kind)
         v.back[i] = risen && is_free(grid, obs, s.to, s.from, s.kind)
         v.open[i] = v.there[i] || v.back[i]
+        v.clear[i] = risen && is_drivable(grid, obs, s)
         sig = mix_open(sig, v.there[i])
         sig = mix_open(sig, v.back[i])
     }
@@ -197,22 +219,25 @@ fn Pavements.lead(v: Pavements, mut way: Way, x: f32, z: f32, gx: f32, gz: f32) 
         let a = corner_at(first.0)
         let b = corner_at(last.0)
         if first.1 + last.1 + std.f32.hypot(b.0 - a.0, b.1 - a.1) > direct * WORTH { return }
-        way.to = first.0
+        // From the grass straight to the pavement of the first street, not to the middle of its corner.
+        way.from = first.0
+        way.to = v.next[last.0.to_u64() * v.used.len() + first.0.to_u64()]
         way.last = last.0
-        way.x = a.0
-        way.z = a.1
+        let p = v.beside(way.from, way.to)
+        way.x = p.0
+        way.z = p.1
         return
     }
     if way.to == NO_CORNER { return }
-    // The first corner is reached from the grass, so nobody has to stand in its very middle.
-    let near = if way.from == NO_CORNER { CROSSES_AT } else { REACHED }
-    if (way.x - x) * (way.x - x) + (way.z - z) * (way.z - z) > near * near { return }
-    if way.from != NO_CORNER && !way.along {
+    if (way.x - x) * (way.x - x) + (way.z - z) * (way.z - z) > REACHED * REACHED { return }
+    if !way.along {
         // Over the street: now along it.
         let p = v.beside(way.from, way.to)
         way.x = p.2
         way.z = p.3
         way.along = true
+        way.crosses = false
+        way.off_kerb = false
         return
     }
     if way.to == way.last {
@@ -236,4 +261,40 @@ fn Pavements.lead(v: Pavements, mut way: Way, x: f32, z: f32, gx: f32, gz: f32) 
     let p = v.beside(way.from, way.to)
     way.x = p.0
     way.z = p.1
+    // Round the corner on the same side there is no road to cross.
+    way.crosses = std.f32.hypot(p.0 - x, p.1 - z) > SAME_SIDE
+    way.off_kerb = false
+}
+
+/// A spot on a carriageway, or so near it that wheels would touch whoever stands there, moved over
+/// to the pavement beside it. Any other spot stays where it is.
+fn Pavements.off_road(v: Pavements, grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32) -> (f32, f32) {
+    for i in 0..content.STREETS.len() {
+        if !v.open[i] { continue }
+        let s = content.STREETS[i]
+        let a = corner_at(s.from)
+        let b = corner_at(s.to)
+        let long = std.f32.max(0.001, std.f32.hypot(b.0 - a.0, b.1 - a.1))
+        let ux = (b.0 - a.0) / long
+        let uz = (b.1 - a.1) / long
+        let along = std.f32.clamp((x - a.0) * ux + (z - a.1) * uz, 0.0, long)
+        // Beside the middle line, positive to the right.
+        let aside = (z - a.1) * ux - (x - a.0) * uz
+        let far = std.f32.hypot(x - a.0 - ux * along, z - a.1 - uz * along)
+        if far > street_carriageway(s.kind) * 0.5 + 0.1 { continue }
+        // Not in the middle of a corner either.
+        let at = std.f32.clamp(along, std.f32.min(CROSSES_AT, long * 0.4), std.f32.max(long * 0.6, long - CROSSES_AT))
+        for turn in 0..2u32 {
+            let side = walks_at(s.kind) * (if (aside >= 0.0) == (turn == 0) { 1.0 } else { -1.0 })
+            let px = a.0 + ux * at - uz * side
+            let pz = a.1 + uz * at + ux * side
+            if grid.walkable_ground(px, pz) && !obs.hits(px, pz, PAVEMENT_ROOM) { return (px, pz) }
+        }
+    }
+    (x, z)
+}
+
+fn Pavements.on_carriageway(v: Pavements, grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32) -> bool {
+    let p = v.off_road(grid, obs, x, z)
+    p.0 != x || p.1 != z
 }

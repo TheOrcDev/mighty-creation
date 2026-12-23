@@ -1,0 +1,132 @@
+/// Where a town meets the sea (docs/PLAN.md, "The town"): a low wall along the beach with a walk on
+/// top of it, and steps down to the sand now and then. It comes with cobbled streets.
+namespace world
+
+/// How far in from the water's edge the wall stands, and how wide the walk behind it is, in units.
+const WALL_FROM_SEA: f32 = 1.55
+const WALK_WIDE: f32 = 0.62
+/// How high the walk lies over the ground behind it, and the least the wall shows, in units.
+const WALK_LIFT: f32 = 0.05
+const WALL_SHOWS: f32 = 0.42
+/// Nearer to the railway than this there is no wall: the track has a bed of its own.
+const WALL_FROM_RAILS: f32 = 0.95
+/// Every so many pieces there are steps.
+const STEPS_EVERY: u64 = 9
+const STONE: (u8, u8, u8) = (178, 168, 160)
+const COPING: (u8, u8, u8) = (248, 240, 224)
+const WALK: (u8, u8, u8) = (206, 192, 170)
+
+/// The quarters that are towns down to the beach.
+fn has_sea_wall(plate: u8) -> bool { has_plots(plate) || plate == content.PLATE_STAR_GARDENS }
+
+/// One place on the line of the wall: on the line itself, and behind the walk.
+@derive(Copy, Eq)
+struct WallPost {
+    there: bool = false
+    out_x: f32 = 0.0
+    out_z: f32 = 0.0
+    in_x: f32 = 0.0
+    in_z: f32 = 0.0
+    top: f32 = 0.0
+    foot: f32 = 0.0
+}
+
+/// Where the ray from the middle of a plate, `turn` around it, meets the line of the wall.
+fn wall_post(t: Terrain, plate: u8, turn: f32) -> WallPost {
+    let none = WallPost {}
+    let ux = std.f32.cos(turn)
+    let uz = std.f32.sin(turn)
+    let cx = plate_cx(plate.to_u64())
+    let cz = plate_cz(plate.to_u64())
+    let far = plate_radius(plate.to_u64()) + 2.4
+    if t.shore(cx + ux * far, cz + uz * far) < 0.0 { return none }
+    let r = far
+    let before = t.shore(cx + ux * r, cz + uz * r)
+    while r > 3.0 {
+        r -= 0.4
+        let now = t.shore(cx + ux * r, cz + uz * r)
+        if now <= -WALL_FROM_SEA {
+            r += 0.4 * std.f32.clamp((-WALL_FROM_SEA - now) / std.f32.max(0.01, before - now), 0.0, 1.0)
+            break
+        }
+        before = now
+    }
+    let out_x = cx + ux * r
+    let out_z = cz + uz * r
+    if r <= 3.0 || t.nearest_plate(out_x, out_z) != plate || content.from_rails(out_x, out_z) < WALL_FROM_RAILS { return none }
+    let in_x = out_x - ux * WALK_WIDE
+    let in_z = out_z - uz * WALK_WIDE
+    let foot = t.height(out_x + ux * 0.12, out_z + uz * 0.12)
+    let top = std.f32.max(t.height(in_x, in_z) + WALK_LIFT, foot + WALL_SHOWS)
+    WallPost { there: true, out_x, out_z, in_x, in_z, top, foot }
+}
+
+/// Adds the wall of a plate to its land.
+fn sea_wall(t: Terrain, plate: u8, rich: bool, mut out: Vec<wire.Vertex>) {
+    let count: u64 = if rich { 60 } else { 36 }
+    let posts: [WallPost; 60] = [WallPost {}; 60]
+    for k in 0..count { posts[k] = wall_post(t, plate, k.to_f32() * std.f32.TAU / count.to_f32()) }
+    for k in 0..count {
+        if !joined(posts, count, k) { continue }
+        // A wall of two or three pieces would look like a ruin.
+        let run: u64 = 1
+        for n in 1..SHORTEST_RUN { if joined(posts, count, (k + n) % count) { run += 1 } else { break } }
+        for n in 1..SHORTEST_RUN { if joined(posts, count, (k + count - n) % count) { run += 1 } else { break } }
+        if run < SHORTEST_RUN { continue }
+        wall_piece(posts[k], posts[(k + 1) % count], rich && k % STEPS_EVERY == 4, mut out)
+    }
+}
+const SHORTEST_RUN: u64 = 5
+
+/// Whether the wall goes on from post `k` to the next one.
+fn joined(posts: [WallPost; 60], count: u64, k: u64) -> bool {
+    let a = posts[k]
+    let b = posts[(k + 1) % count]
+    a.there && b.there && std.f32.hypot(a.out_x - b.out_x, a.out_z - b.out_z) < 3.2
+}
+
+/// The spot between two posts at height `y`: `along` 0 to 1, and `outward` units toward the sea.
+fn beside(a: WallPost, b: WallPost, along: f32, outward: f32, y: f32) -> math.Vec3 {
+    let x = a.out_x + (b.out_x - a.out_x) * along
+    let z = a.out_z + (b.out_z - a.out_z) * along
+    let nx = (a.out_x - a.in_x) / WALK_WIDE
+    let nz = (a.out_z - a.in_z) / WALK_WIDE
+    math.Vec3 { x: x + nx * outward, y, z: z + nz * outward }
+}
+
+fn wall_piece(a: WallPost, b: WallPost, steps: bool, mut out: Vec<wire.Vertex>) {
+    let top = (a.top + b.top) * 0.5
+    let foot = std.f32.min(a.foot, b.foot) - 0.08
+    let in_a = math.Vec3 { x: a.in_x, y: a.top, z: a.in_z }
+    let in_b = math.Vec3 { x: b.in_x, y: b.top, z: b.in_z }
+    let out_a = math.Vec3 { x: a.out_x, y: a.top, z: a.out_z }
+    let out_b = math.Vec3 { x: b.out_x, y: b.top, z: b.out_z }
+    // The walk, its light edge, and the wall itself.
+    let edge_a = in_a.lerp(out_a, 0.74)
+    let edge_b = in_b.lerp(out_b, 0.74)
+    flat(in_a, edge_a, edge_b, in_b, WALK, mut out)
+    flat(edge_a, out_a, out_b, edge_b, COPING, mut out)
+    flat(out_a, math.Vec3 { x: out_a.x, y: foot, z: out_a.z }, math.Vec3 { x: out_b.x, y: foot, z: out_b.z }, out_b, STONE, mut out)
+    if !steps { return }
+    let rise = (top - foot) / 3.0
+    for k in 0..2u64 {
+        let kf = k.to_f32()
+        let y = top - rise * (kf + 1.0)
+        let near = kf * 0.24
+        flat(beside(a, b, 0.25, near, y), beside(a, b, 0.25, near + 0.24, y), beside(a, b, 0.75, near + 0.24, y), beside(a, b, 0.75, near, y), COPING, mut out)
+        flat(beside(a, b, 0.25, near + 0.24, y), beside(a, b, 0.25, near + 0.24, foot), beside(a, b, 0.75, near + 0.24, foot), beside(a, b, 0.75, near + 0.24, y), STONE, mut out)
+        for side in [0.25f32, 0.75] {
+            let p = beside(a, b, side, near, y)
+            let q = beside(a, b, side, near + 0.24, y)
+            let r = beside(a, b, side, near + 0.24, foot)
+            let s = beside(a, b, side, near, foot)
+            if side < 0.5 { flat(p, s, r, q, STONE, mut out) } else { flat(q, r, s, p, STONE, mut out) }
+        }
+    }
+}
+
+/// A piece with four corners, given clockwise as seen from outside.
+fn flat(a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, color: (u8, u8, u8), mut out: Vec<wire.Vertex>) {
+    let n = d.sub(a).cross(b.sub(a)).normalize_or_zero()
+    for p in [a, c, b, a, d, c] { out.push(wire.Vertex { x: p.x, y: p.y, z: p.z, nx: n.x, ny: n.y, nz: n.z, r: color.0, g: color.1, b: color.2 }) }
+}
