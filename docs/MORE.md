@@ -632,6 +632,7 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 6 | Vineyard | East fields | 49.0, 10.2 | 1.7 | 152 | |
 | 6 | Aquarium | Promenade | -1.6, 38.2 | 1.4 | 144 | |
 
+- Oasis and Canyon are not in the table, because they change the land itself: Oasis at 34.0, -13.4 with radius 1.7, Canyon at 39.5, -10.1, 4 wide and 2.1 deep. Nothing stands there. At 32.5, -2.7 houses hid the Canyon.
 - Station is a slab of 3.4 along the rails by 1.4 deep. Tunnel and Dam stand on the slope of the mountain.
 - **No find stands on Sandy bay, Fisher shore, South sands or Cape.** Each of these is the one land its era surely brings. A find there raises it early, and then that Turning brings no new land. From batch 3 on, a test in `content/` watches over it.
 - The front left shore of the Promenade stays free in all batches, 4 units round -4.6, 46.6, with open water before it: people bathe there once the Promenade has filled the cove of Sandy bay.
