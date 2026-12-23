@@ -1,6 +1,5 @@
-// The only JavaScript here. It starts the Blood program, tells it what happened and carries out
-// the records it answers with, without knowing what they mean. `./mc check` enforces that and
-// the size. The contract is wire/ops.blood.
+// Starts the Blood program, forwards browser events and replays its outbox.
+// Contract: wire/ops.blood. `./mc check` enforces size and neutrality.
 
 /* wire:begin (written by ./mc pack, do not edit) */
 const W = { OUT_MESH: 1, OUT_MESH_FREE: 2, OUT_BATCH: 3, OUT_BATCH_FREE: 4, OUT_PROGRAM: 5, OUT_UNIFORMS: 6, OUT_PASS: 7, OUT_STATE: 8, OUT_DRAW: 9, OUT_SHARPNESS: 10, PASS_SCREEN: 0, PASS_CLEAR_COLOR: 1, PASS_CLEAR_DEPTH: 2, DRAW_DEPTH_TEST: 1, DRAW_DEPTH_WRITE: 2, DRAW_BLEND: 4, DRAW_ADD: 8, DRAW_CULL: 16, OUT_SAMPLE: 20, OUT_PLAY: 21, OUT_STOP: 22, OUT_LOUDNESS: 23, OUT_REGION: 40, OUT_LABEL_TEXT: 41, OUT_LABEL_AT: 42, OUT_FOCUS: 43, OUT_COPY: 44, OUT_SHARE: 45, OUT_VIBRATE: 46, OUT_CANVAS: 47, OUT_SAVE: 60, OUT_FORGET: 61, OUT_REPORT: 62, OUT_LOSE_GRAPHICS: 63, EVENT_WORDS: 8, IN_DOWN: 1, IN_MOVE: 2, IN_UP: 3, IN_CANCEL: 4, IN_WHEEL: 5, IN_KEY: 6, IN_CLICK: 7, IN_SIZE: 8, IN_HIDDEN: 9, IN_SHOWN: 10, IN_GRAPHICS_LOST: 11, IN_FLAGS: 12, IN_SOUND_READY: 13, IN_SAVE_FAILED: 14, IN_TIMING: 16, IN_EDGES: 17, KEY_ENTER: 0x110001, KEY_ESCAPE: 0x110002, KEY_BACKSPACE: 0x110003, KEY_LEFT: 0x110004, KEY_RIGHT: 0x110005, KEY_UP: 0x110006, KEY_DOWN: 0x110007, KEY_HOME: 0x110008, KEY_TAB: 0x110009, FLAG_REDUCED_MOTION: 1, FLAG_HIGH_CONTRAST: 2, FLAG_NO_GRAPHICS: 4, FLAG_TOUCH: 8, FLAG_SELF_TEST: 16, FLAG_BENCH: 32, FLAG_RECOVERED: 64, FLAG_NAMES_TEST: 128, VERTEX_WORDS: 4, INSTANCE_WORDS: 8, UNIFORM_FLOATS: 128, };
@@ -15,13 +14,10 @@ const decoder = new TextDecoder();
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const contrast = matchMedia('(prefers-contrast: more)');
 
-let program; // the compiled game, kept so a crash can start it again
-let game; // exports of the running copy
-let state = 0n;
-const ROOM = 1 << 18; // words the game may answer with; it grows when needed
+let program, game, state = 0n, packBytes = null;
+const ROOM = 1 << 18;
 let inbox = 0, outbox = 0, room = ROOM;
-let words, floats, bytes, viewed; // views over the game's memory, remade when it grows
-let stopped = false;
+let words, floats, bytes, viewed, stopped = false;
 
 // ---- What happened ----
 const INBOX_EVENTS = 256;
@@ -69,7 +65,6 @@ function listen() {
   view.addEventListener('pointercancel', pointer(W.IN_CANCEL));
   view.addEventListener('lostpointercapture', (e) => down.delete(e.pointerId) && tell(W.IN_CANCEL, e.pointerId));
   view.addEventListener('contextmenu', (e) => e.preventDefault());
-  // iPhone: no going back a page when a finger slides in from the edge, and sound when it leaves.
   view.addEventListener('touchstart', (e) => e.cancelable && e.preventDefault(), { passive: false });
   view.addEventListener('touchend', wakeSound);
   view.addEventListener('wheel', (e) => {
@@ -111,13 +106,12 @@ function listen() {
 }
 
 let sharpness = Math.min(devicePixelRatio || 1, 2), wide = 1, high = 1;
-function fit() { // setting a canvas size wipes it, so only when it changes, and only between frames
+function fit() {
   const [w, h] = [wide, high].map((n) => Math.max(1, Math.round(n * sharpness)));
   if (view.width !== w) view.width = w;
   if (view.height !== h) view.height = h;
 }
 function measure() {
-  // The labels lie exactly over the view, and their padding is what a notch and a home bar cover.
   const e = $('labels'), style = getComputedStyle(e), edge = (side) => parseFloat(style['padding' + side]) || 0;
   wide = e.offsetWidth; high = e.offsetHeight;
   tell(W.IN_SIZE, 0, wide, high, bits(devicePixelRatio || 1), bits(parseFloat(getComputedStyle(document.documentElement).fontSize) || 16));
@@ -130,7 +124,7 @@ let gl, meshes = [], batches = [], programs = [], uniforms, shadows = [];
 function graphics(anew) {
   gl ??= view.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' });
   if (!gl) return;
-  if (!anew && !gl.isContextLost()) { // after a crash the old things are still there
+  if (!anew && !gl.isContextLost()) {
     for (const m of meshes) gl.deleteBuffer(m?.buffer ?? null);
     for (const b of batches) { gl.deleteBuffer(b?.buffer ?? null); gl.deleteVertexArray(b?.array ?? null); }
     for (const p of programs) gl.deleteProgram(p ?? null);
@@ -138,7 +132,7 @@ function graphics(anew) {
     gl.deleteBuffer(uniforms ?? null);
   }
   meshes = []; batches = []; programs = []; shadows = [];
-  for (const unit of [0, 1]) { // one lit point, so shaders can always look
+  for (const unit of [0, 1]) {
     shadows[unit] = { size: 0, unit, texture: gl.createTexture(), target: gl.createFramebuffer() };
     shadowPass(shadows[unit], 1);
     gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -245,8 +239,7 @@ function wakeSound() {
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
     audio = new Context();
     master = audio.createGain();
-    master.gain.value = volume; // perhaps turned down before the first touch
-    // Two hard knocks at once would crackle on a phone's speaker.
+    master.gain.value = volume;
     master.connect(audio.createDynamicsCompressor()).connect(audio.destination);
     audio.onstatechange = soundReady;
     soundReady();
@@ -435,11 +428,20 @@ function lend(size) { // memory from the game, in bytes
   return at;
 }
 
+function givePack() {
+  if (!packBytes || !state) return;
+  const at = lend(packBytes.length);
+  look();
+  bytes.set(packBytes, at);
+  game.mc_pack(state, at, packBytes.length);
+  game.blood_free(at, packBytes.length);
+}
+
 function start(extra) {
   game = new WebAssembly.Instance(program, {}).exports;
   game.__wasm_call_ctors?.();
   const saves = encoder.encode([stored(0), stored(1), location.hash.slice(1)].join('\n'));
-  if (location.hash) history.replaceState(0, '', location.search || '.'); // reload goes home
+  if (location.hash) history.replaceState(0, '', location.search || '.');
   const at = lend(saves.length);
   inbox = lend(INBOX_EVENTS * W.EVENT_WORDS * 4);
   outbox = lend((room = ROOM) * 4);
@@ -448,6 +450,7 @@ function start(extra) {
   waiting.length = 0;
   state = game.mc_boot(at, saves.length, flags() | extra);
   game.blood_free(at, saves.length);
+  givePack();
   for (const e of Object.values(regions)) e.innerHTML = '';
   for (const l of labels) if (l) l.style.opacity = 0;
   view.hidden = false;
@@ -532,9 +535,16 @@ function loop(now) {
 
 (async () => {
   try {
-    // Only this way do Safari, Firefox and Chrome all use the preloaded copy.
-    const answer = await fetch(document.querySelector('script[data-game]').dataset.game, { mode: 'no-cors', credentials: 'include' });
+    const tag = document.querySelector('script[data-game]');
+    const extraUrl = tag.dataset.extra;
+    const fetchPack = () => extraUrl
+      ? fetch(extraUrl).then((r) => (r.ok ? r.arrayBuffer() : null)).then((b) => (b ? new Uint8Array(b) : null)).catch(() => null)
+      : Promise.resolve(null);
+    const eager = !!(stored(0) || stored(1) || location.hash || query.has('bench') || query.has('names'));
+    const gameReq = fetch(tag.dataset.game, { mode: 'no-cors', credentials: 'include' });
+    const [answer, loadedPack] = eager ? await Promise.all([gameReq, fetchPack()]) : [await gameReq, null];
     if (!answer.ok) throw Error('download ' + answer.status);
+    packBytes = loadedPack;
     program = await WebAssembly.compile(await answer.arrayBuffer());
     graphics();
     view.addEventListener('webglcontextlost', (e) => { e.preventDefault(); revive(); });
@@ -543,6 +553,7 @@ function loop(now) {
     listen();
     $('wait').hidden = true;
     requestAnimationFrame(loop);
+    if (!eager && extraUrl) fetchPack().then((b) => { if (!b) return; packBytes = b; if (!stopped) try { givePack(); } catch {} });
   } catch (error) {
     report = String(error?.stack || error);
     console.error(report);

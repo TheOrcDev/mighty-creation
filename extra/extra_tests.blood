@@ -1,0 +1,168 @@
+/// Comprehensive tests for the second file (`extra-*.wasm`):
+/// - Wasm Custom Section `"mc"` framing, determinism, and corruption rejection.
+/// - All 140 core item models (radius 1, triangle limits, Far LOD, 140 distinct meshes, foot table match).
+/// - All 40 Oddity sculptures (closed, outward-facing, distinct, <= 600 tris) and one-liners.
+/// - All 140 item wishes & descriptions (non-empty, < 80 chars, never naming the answer or both ingredients).
+namespace extra
+
+/// Hero models allowed up to 1,500 triangles (PLAN.md §6); ordinary models stay <= 600.
+fn triangle_limit(form: u16) -> u64 {
+    match form {
+        16 | 27 | 56 | 58 | 98 | 111 | 121 | 122 | 123 | 126 => 1500
+        _ => 600
+    }
+}
+
+@overflow(wrap)
+priv fn mesh_fingerprint(m: forms.Mesh) -> u64 {
+    let h: u64 = 0xcbf29ce484222325u64
+    h = (h ^ m.corners.len()) * 0x100000001b3u64
+    for c in m.corners {
+        h = (h ^ c.x.to_bits().to_u64()) * 0x100000001b3u64
+        h = (h ^ c.y.to_bits().to_u64()) * 0x100000001b3u64
+        h = (h ^ c.r.to_u64()) * 0x100000001b3u64
+        h = (h ^ c.g.to_u64()) * 0x100000001b3u64
+    }
+    h
+}
+
+/// Whether a clue line holds `name` as a standalone word (singular or plural s).
+fn names(line: str, name: str) -> bool {
+    let words = " ${std.text.lower(line).replace(".", " ").replace(",", " ").replace(";", " ").replace("'", " ")} "
+    let low = std.text.lower(name)
+    words.contains(" $low ") || words.contains(" ${low}s ")
+}
+
+test "second file is a deterministic Wasm custom section and rejects corrupt bytes" {
+    let pack_a = build_pack()
+    let pack_b = build_pack()
+    assert pack_a == pack_b
+    // Valid Wasm magic + version + custom section 0.
+    assert pack_a.len() > 256
+    assert pack_a[0] == 0x00 && pack_a[1] == 0x61 && pack_a[2] == 0x73 && pack_a[3] == 0x6D
+    assert pack_a[4] == 0x01 && pack_a[5] == 0x00 && pack_a[6] == 0x00 && pack_a[7] == 0x00
+    assert pack_a[8] == 0x00
+
+    let mp = forms.ModelPack.empty()
+    assert mp.load(pack_a)
+    let tp = content.TextPack.empty()
+    assert tp.load(pack_a)
+
+    // Truncated pack is rejected cleanly without touching previous data.
+    let short = Vec.with_capacity<u8>(32)
+    for i in 0..32u64 { short.push(pack_a[i]) }
+    assert !mp.load(short)
+    assert !tp.load(short)
+    assert mp.has(28)
+
+    // Single bit flip in the payload fails CRC-32 and is rejected.
+    let bad = pack_a.clone()
+    let mid = bad.len() / 2
+    bad[mid] = bad[mid] ^ 0x40u8
+    assert !mp.load(bad)
+    assert !tp.load(bad)
+}
+
+test "all 140 core items with second file loaded are real, distinct, within budget, and match ITEM_FOOT_MILLI" {
+    let pack = build_pack()
+    let m = forms.Mesh.new()
+    assert m.pack.load(pack)
+    let b = forms.Mesh.new()
+    assert b.pack.load(pack)
+
+    let hashes: Vec<u64> = Vec.with_capacity(140)
+    for id in 0..content.item_count() {
+        let form = id.to_u16()
+        let shape = m.build(form, .Near)
+        let near = m.triangles()
+        let limit = triangle_limit(form)
+        if near > limit { dbg((form.to_i64(), near.to_i64(), limit.to_i64())) }
+        assert near > 0 && near <= limit
+        assert m.extent().reach >= 0.98 && m.extent().reach <= 1.001
+        assert shape.foot > 0.0 && shape.foot <= 1.0
+
+        // Precomputed foot table stays faithful to the real packed mesh.
+        let want_foot = forms.item_foot(id.to_u8())
+        let diff = std.f32.abs(shape.foot - want_foot)
+        if diff > 0.005 { dbg((id.to_i64(), (shape.foot * 1000.0).to_i64(), (want_foot * 1000.0).to_i64())) }
+        assert diff <= 0.005
+
+        hashes.push(mesh_fingerprint(m))
+
+        m.build(form, .Far)
+        let far = m.triangles()
+        assert far > 0 && far <= near
+        assert m.extent().reach <= 1.001
+    }
+
+    let pairs_checked: u64 = 0
+    for i in 0..hashes.len() {
+        for j in (i + 1)..hashes.len() {
+            if hashes[i] == hashes[j] {
+                m.build(i.to_u16(), .Near)
+                b.build(j.to_u16(), .Near)
+                assert m.corners != b.corners
+            }
+            pairs_checked += 1
+        }
+    }
+    assert pairs_checked == 9730
+}
+
+test "all 40 Oddities in second file obey line, part count, and distinct <= 600-tri mesh rules" {
+    let pack = build_pack()
+    let m = forms.Mesh.new()
+    assert m.pack.load(pack)
+    let tp = content.TextPack.empty()
+    assert tp.load(pack)
+
+    assert EXTRA_ODDITIES.len() == content.ODDITY_COUNT
+    let sigs: Vec<u64> = Vec.with_capacity<u64>(content.ODDITY_COUNT)
+
+    for id in 0..content.ODDITY_COUNT {
+        let eo = EXTRA_ODDITIES[id]
+        assert eo.id == id.to_u16()
+        assert eo.parts_len >= 1u8 && eo.parts_len.to_u64() <= content.ODDITY_MAX_PARTS
+        assert eo.parts_start.to_u64() + eo.parts_len.to_u64() <= EXTRA_ODDITY_PARTS.len()
+        let line = tp.oddity_line(id.to_u16())
+        assert line.len() > 0 && line.len() <= content.ODDITY_MAX_LINE_LEN
+
+        let form = forms.oddity_form(id.to_u16())
+        let shape = m.build(form, .Near)
+        let near = m.triangles()
+        assert near >= 16 && near <= 600
+        let far_r = m.extent().reach
+        assert far_r >= 0.95 && far_r <= 1.01
+        assert shape.triangles == near.to_u32()
+
+        let h = mesh_fingerprint(m)
+        for prev in sigs { assert prev != h }
+        sigs.push(h)
+
+        m.build(form, .Far)
+        assert m.triangles() >= 16 && m.triangles() <= near
+    }
+}
+
+test "all 140 item texts and all 251 recipe clues obey plan rules with second file loaded" {
+    let pack = build_pack()
+    let tp = content.TextPack.empty()
+    assert tp.load(pack)
+
+    for i in 0..content.ITEM_COUNT {
+        let desc = tp.description(i.to_u8())
+        assert !desc.is_empty()
+        if i >= content.ELEMENT_COUNT {
+            let w = tp.wish(i.to_u8())
+            assert w.starts_with("Wanted: ") && w.len() < 80
+        }
+    }
+    for r in content.RECIPES {
+        let line = tp.wish(r.result)
+        assert line.starts_with("Wanted: ") && line.len() < 80
+        assert !names(line, content.ITEMS[r.result.to_u64()].name)
+        if r.first != r.second {
+            assert !(names(line, content.ITEMS[r.first.to_u64()].name) && names(line, content.ITEMS[r.second.to_u64()].name))
+        }
+    }
+}

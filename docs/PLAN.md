@@ -791,8 +791,8 @@ Phone means a mid-range one from about 2023 (Samsung Galaxy A54 or similar) and 
 | Sharpness (pixel ratio) | 1.5, may drop to 1 | 2, may drop to 1 | Quality log in `?bench` |
 | Memory, whole WebAssembly instance | 96 MB | 160 MB | Reported by the game after 20 minutes; it may grow only at start-up and on a rising |
 | Memory taken from the heap per frame | None | None | Test over 600 frames |
-| Download before first clash, font included | 500 KB | 500 KB | Size check on every push. Raised from 400 KB on 2026-12-23 for the town goal; the coordinator set 500 KB (512,000 bytes, the whole-game budget so nothing else comes on top of it for now) and OrcDev has not named a number. Previously raised from 250 KB to 400 KB on 2026-12-23 (with the living island, animals, weather and Turnings) and from 150 KB earlier; 500 KB adds about a tenth of a second at 10 Mbps |
-| Whole game, Oddities included | 500 KB | 500 KB | Same |
+| Download before first clash, font included | 500 KB | 500 KB | Size check on every push. Raised from 400 KB on 2026-12-23 for the town goal; the coordinator set 500 KB (512,000 bytes) and OrcDev has not named a number. Post-start item models, Oddities and long texts live in `extra-<hash>.wasm` so the first download stays well below 500 KB (under 420 KB before the 64 new finds) |
+| Whole game, Oddities included | 700 KB | 700 KB | Size check on every push (`first download + extra-<hash>.wasm`). Raised from 500 KB to 700 KB (716,800 bytes) on 2026-12-23 by the coordinator for the bigger island, pastimes and approved 64+ new finds (`docs/MORE.md`); OrcDev has not named a number |
 | Loader | 24 KB before compression | - | Same |
 | First frame / first grab | 2 s / 3 s | 1 s / 2 s | Chrome slowed to 10 Mbps; then by hand on the phone |
 | Heat | No more than 15% fps loss after 15 minutes | Same | `?bench=long` |
@@ -809,13 +809,13 @@ Two earlier scratch renders in JavaScript set the scale: the full island with 74
 
 When milestone 3 is over budget, the order of cuts is: people drawn, trees per plate, props per home. The number of people living there is never cut.
 
-### Second file after the start (not built)
+### Second file after the start
 
-Not built while the whole game fits comfortably inside the 500 KB budget. If future models or combinations push past the size check, keep the first download fast by moving non-startup data into one static binary pack `extra-<hash>.pack` loaded right after the first frame:
+Post-opening data lives in one deterministic static pack `dist/extra-<hash>.wasm` (a valid WebAssembly module holding one Custom Section `"mc"` with an `"MCPK"` payload and trailing CRC-32, built in Blood by `extra/pack.blood` during `./mc pack` and published to `site` with immutable caching and `application/wasm` compression):
 
-- **What moves (~45–65 KB compressed):** Oddities table (~5–7 KB), later-era/town building and traffic tables (~25–35 KB), and long plain-list descriptions/wish texts (~10–15 KB). First-minute meshes, core UI, Embers/Clay content and sounds stay inside `game.wasm`.
-- **How it arrives (100% Blood, ~180 B in `web/loader.js`):** Build `extra-<hash>.pack` during `./mc pack` with a Blood tool, export a fixed scratch slice from `game.wasm`, and let `loader.js` `fetch` it asynchronously after the first frame and deliver one `IN_PACK` event (byte offset + length). All parsing stays in Blood.
-- **No late pop-in & safe fallback:** The pack finishes within ~150 ms on 10 Mbps — long before a new player leaves Embers or opens Oddities. For a returning late-game save, `loader.js` fetches `extra` in parallel with `game.wasm` before frame 0. If the fetch fails or the player is offline, Blood detects `pack_loaded == false`, renders core fallback geometry/short names, and suppresses Oddities cleanly with no crash or missing items.
+- **What lives in it:** Post-opening core item `[Part]` models (`27..139`, excluding the 7 procedural landmarks), all 40 Oddity sculptures (`140..179`), post-opening item wishes and plain-list descriptions, all 40 Oddity one-liners, and future finds (`docs/MORE.md`, forms `480..579`). First-minute meshes (`0..26`), core UI, terrain, buildings, sounds, and precomputed foot heights stay in `game.wasm`.
+- **How it arrives (100% Blood, `mc_pack`):** For a fresh player, `web/loader.js` fetches `game-<hash>.wasm` alone (preloaded), starts frame 0 immediately, and fetches `extra-<hash>.wasm` asynchronously afterward, passing its bytes to `mc_pack` (zero extra network wait on first frame). For returning saves, `#link` visits, `?bench`, and `?names`, `loader.js` fetches `game` and `extra` in parallel before frame 0 so nothing ever pops in late. On a crash recovery, the already-fetched bytes are handed straight back to the fresh instance.
+- **Safe offline / failure fallback:** If `extra-<hash>.wasm` fails to download or arrives damaged (CRC-32 mismatch), `mc_pack` ignores it cleanly; `forms.Mesh` draws material-coloured faceted gems with exact precomputed foot heights, `content.TextPack` falls back to short built-in text, and the game stays fully playable with no errors or lost saves.
 
 ## 11. Saves
 
