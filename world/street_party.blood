@@ -1,5 +1,6 @@
 /// The street party of Festival: whoever is out stops where they are and dances, first where the
-/// player looks and then all over the island, until the party is over. Nobody dances on a road.
+/// player looks and then all over the island, until the party is over. Near there some come together in
+/// rings, go round, and rush in with their arms up. Nobody dances on a road.
 namespace world
 
 /// How fast the news of it runs over the island, in units a second.
@@ -13,7 +14,36 @@ const CHEERS_FOR: f32 = 1.68
 const SWAYS: f32 = 0.55
 const SWAY_TAKES: f32 = 1.68
 
+/// Rings of dancers. A big one has ten people so far from its middle, in units; between houses there is a small one of seven.
+const RINGS: u64 = 3
+const IN_A_RING: u64 = 10
+const RING_WIDE: f32 = 1.5
+const IN_A_SMALL_RING: u64 = 7
+const SMALL_RING_WIDE: f32 = 1.05
+/// Room everybody in a ring has to the nearest wall.
+const RING_ROOM: f32 = 0.2
+/// Two rings have so much room between their middles, and no ring is farther from where it began.
+const RINGS_APART: f32 = 4.6
+const RINGS_NEAR: f32 = 13.0
+/// Nobody comes to a ring from farther away, and whoever is not there by then dances where they are.
+const RINGS_CALL: f32 = 16.0
+const COMES_LATE: f32 = 17.0
+/// Until then a free place in a ring is given to somebody once a second.
+const RINGS_FILL: f32 = 12.0
+/// How fast a ring goes round, in radians a second, and how fast somebody steps into their place.
+const RING_TURNS: f32 = 0.42
+const STEPS_IN: f32 = 1.9
+/// In no ring.
+const NO_PLACE: u8 = 255
+
 pub struct StreetParty {
+    /// Middles of the rings that found room.
+    ring_x: [f32; 3] = [0.0; 3]
+    ring_z: [f32; 3] = [0.0; 3]
+    ring_wide: [f32; 3] = [0.0; 3]
+    rings: u64 = 0
+    /// Who has which place in which ring.
+    place: [u8; 256] = [255; 256]
     /// Seconds since it began, while it goes on.
     age: f32 = -1.0
     /// Where it began.
@@ -30,7 +60,7 @@ pub fn StreetParty.is_on(p: StreetParty) -> bool { p.age >= 0.0 }
 fn StreetParty.cheers(p: StreetParty) -> bool { p.age >= 0.0 && std.f32.rem_euclid(p.age, CHEERS_EVERY) < CHEERS_FOR }
 
 /// Begins the party, keeps it going and ends it. `left`: how many seconds it still lasts.
-fn Crowd.step_party(mut c: Crowd, left: f32, seconds: f32) {
+fn Crowd.step_party(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, left: f32, seconds: f32) {
     if left <= 0.0 {
         if c.party.age >= 0.0 { c.end_party() }
         return
@@ -40,13 +70,21 @@ fn Crowd.step_party(mut c: Crowd, left: f32, seconds: f32) {
         let at = c.fun.look.unwrap_or((0.0, 0.0))
         c.party.x = at.0
         c.party.z = at.1
+        for i in 0..256u64 { c.party.place[i] = NO_PLACE }
+        c.find_rings(grid, obs)
+        c.call_to_rings()
     } else {
+        let was = c.party.age
         c.party.age += seconds
+        if c.party.age < RINGS_FILL && std.f32.floor(was) != std.f32.floor(c.party.age) { c.call_to_rings() }
     }
+    c.play_later()
+    let turn = (c.party.age * 20.0).to_u64() % 16
     let news = c.party.age * NEWS_RUNS
     let cheers = c.party.cheers()
     for i in 0..c.walkers.len() {
         if i >= 256 { break }
+        if c.party.place[i] != NO_PLACE && c.step_ring(i, cheers, seconds) { continue }
         let w = c.walkers[i]
         if !c.party.dances[i] {
             if std.f32.hypot(w.x - c.party.x, w.z - c.party.z) > news || !c.may_dance(i) { continue }
@@ -56,6 +94,10 @@ fn Crowd.step_party(mut c: Crowd, left: f32, seconds: f32) {
             c.at_kerb[i] = false
         } else if w.seat != NO_SEAT || w.fun != NO_FUN || c.errands[i].stop != NO_STOP {
             // The evening or a game has called them away.
+            c.party.dances[i] = false
+            continue
+        } else if i % 16 == turn && c.pavements.on_carriageway(w.x, w.z) {
+            // Pushed onto the road by a cart that swung round: off it first.
             c.party.dances[i] = false
             continue
         }
@@ -75,6 +117,7 @@ fn Crowd.end_party(mut c: Crowd) {
     c.party.age = -1.0
     for i in 0..c.walkers.len() {
         if i >= 256 { break }
+        c.party.place[i] = NO_PLACE
         if !c.party.dances[i] { continue }
         c.party.dances[i] = false
         c.walkers[i].wait = 0.1 + (i % 11).to_f32() * 0.25
@@ -101,4 +144,131 @@ fn Crowd.partner_of(c: Crowd, i: u64) -> f32 {
         if far < nearest { nearest = far; to_x = c.walkers[k].x; to_z = c.walkers[k].z }
     }
     std.f32.atan2(to_x - w.x, to_z - w.z)
+}
+
+/// Looks for open ground for the rings, the nearest to where the party begins first.
+fn Crowd.find_rings(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid) {
+    c.party.rings = 0
+    for k in 0..200u32 {
+        if c.party.rings >= RINGS { break }
+        // Outward in a spiral that covers the ground evenly.
+        let far = RINGS_NEAR * std.f32.sqrt(k.to_f32() / 200.0)
+        let ang = k.to_f32() * 2.39996
+        let x = c.party.x + std.f32.cos(ang) * far
+        let z = c.party.z + std.f32.sin(ang) * far
+        if !c.is_open_ground(grid, obs, x, z, SMALL_RING_WIDE) { continue }
+        c.party.ring_wide[c.party.rings] = if c.is_open_ground(grid, obs, x, z, RING_WIDE) { RING_WIDE } else { SMALL_RING_WIDE }
+        c.party.ring_x[c.party.rings] = x
+        c.party.ring_z[c.party.rings] = z
+        c.party.rings += 1
+    }
+}
+
+/// Whether a whole ring has room round (x, z): nothing stands there, nothing drives there, and no other ring is near.
+fn Crowd.is_open_ground(c: Crowd, grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32, wide: f32) -> bool {
+    for r in 0..c.party.rings {
+        if std.f32.hypot(c.party.ring_x[r] - x, c.party.ring_z[r] - z) < RINGS_APART { return false }
+    }
+    if !grid.walkable_ground(x, z) || obs.hits(x, z, RING_ROOM) { return false }
+    for k in 0..12u32 {
+        let ang = k.to_f32() / 12.0 * std.f32.TAU
+        for share in 1..=2u32 {
+            let at_x = x + std.f32.cos(ang) * wide * share.to_f32() * 0.5
+            let at_z = z + std.f32.sin(ang) * wide * share.to_f32() * 0.5
+            if !grid.walkable_ground(at_x, at_z) || obs.hits(at_x, at_z, RING_ROOM) || c.pavements.on_carriageway(at_x, at_z) { return false }
+        }
+    }
+    true
+}
+
+/// Whoever plays on land near the rings comes along. Those in the water and in boats stay there.
+fn Crowd.play_later(mut c: Crowd) {
+    for i in 0..ROWS {
+        let p = c.fun.row(i)
+        match p.doing { .Swim | .Splash | .WaterBall | .Angle | .Row | .Dance => continue, _ => {} }
+        if std.f32.hypot(p.x - c.party.x, p.z - c.party.z) < RINGS_NEAR { c.fun.parties[i].blocked = true }
+    }
+}
+
+/// Gives every free place in the rings to whoever is nearest.
+fn Crowd.call_to_rings(mut c: Crowd) {
+    let taken: [bool; 30] = [false; 30]
+    for p in c.party.place { if p != NO_PLACE { taken[p.to_u64()] = true } }
+    for seat in 0..c.party.rings * IN_A_RING {
+        if taken[seat] || seat % IN_A_RING >= c.party.in_ring(seat / IN_A_RING) { continue }
+        let at = c.party.ring_place(seat, 1.0)
+        let nearest = RINGS_CALL
+        let who: u64 = 256
+        for i in 0..c.walkers.len() {
+            if i >= 256 { break }
+            if c.party.place[i] != NO_PLACE { continue }
+            let w = c.walkers[i]
+            let far = std.f32.hypot(w.x - at.0, w.z - at.1)
+            if far >= nearest || w.seat != NO_SEAT || w.fun != NO_FUN || w.indoors || c.errands[i].busy || w.welcome_hops != 0u8 { continue }
+            nearest = far
+            who = i
+        }
+        if who >= 256 { continue }
+        c.end_errand(who)
+        c.party.place[who] = seat.to_u8()
+        c.party.dances[who] = false
+        c.walkers[who].tx = at.0
+        c.walkers[who].tz = at.1
+        c.walkers[who].wait = 0.0
+        c.walkers[who].tool = false
+    }
+}
+
+fn StreetParty.in_ring(p: StreetParty, ring: u64) -> u64 { if p.ring_wide[ring] == RING_WIDE { IN_A_RING } else { IN_A_SMALL_RING } }
+
+/// Where a place in a ring is now. `share`: how far out they stand, 1 for all the way.
+fn StreetParty.ring_place(p: StreetParty, seat: u64, share: f32) -> (f32, f32) {
+    let r = seat / IN_A_RING
+    // One goes round this way, the next the other.
+    let ways: f32 = if r % 2 == 0 { 1.0 } else { -1.0 }
+    let ang = (seat % IN_A_RING).to_f32() / p.in_ring(r).to_f32() * std.f32.TAU + ways * p.age * RING_TURNS
+    let wide = p.ring_wide[r] * share
+    (p.ring_x[r] + std.f32.cos(ang) * wide, p.ring_z[r] + std.f32.sin(ang) * wide)
+}
+
+/// Somebody with a place in a ring: on the way there they walk as ever, and in it they go round with the others.
+/// Answers false once they have given it up.
+fn Crowd.step_ring(mut c: Crowd, i: u64, cheers: bool, seconds: f32) -> bool {
+    let w = c.walkers[i]
+    let seat = c.party.place[i].to_u64()
+    let r = seat / IN_A_RING
+    let from_middle = std.f32.hypot(w.x - c.party.ring_x[r], w.z - c.party.ring_z[r])
+    let called_away = w.seat != NO_SEAT || w.fun != NO_FUN || c.errands[i].stop != NO_STOP
+    if !c.party.dances[i] && !called_away && from_middle > c.party.ring_wide[r] + 0.3 {
+        if c.party.age > COMES_LATE { c.party.place[i] = NO_PLACE; return false }
+        // Heading for the middle, which stays where it is.
+        w.tx = c.party.ring_x[r]
+        w.tz = c.party.ring_z[r]
+        w.wait = 0.0
+        c.walkers[i] = w
+        return true
+    }
+    if called_away {
+        c.party.place[i] = NO_PLACE
+        c.party.dances[i] = false
+        return false
+    }
+    c.party.dances[i] = true
+    c.party.toward[i] = std.f32.atan2(c.party.ring_x[r] - w.x, c.party.ring_z[r] - w.z)
+    // In, and out again.
+    let since = std.f32.rem_euclid(c.party.age, CHEERS_EVERY)
+    let share: f32 = if cheers { 1.0 - 0.42 * std.f32.sin(since / CHEERS_FOR * std.f32.PI) } else { 1.0 }
+    let at = c.party.ring_place(seat, share)
+    let far = std.f32.hypot(at.0 - w.x, at.1 - w.z)
+    let step = std.f32.min(far, STEPS_IN * seconds)
+    if far > 0.001 {
+        w.x += (at.0 - w.x) / far * step
+        w.z += (at.1 - w.z) / far * step
+    }
+    w.facing = c.party.toward[i]
+    w.tool = false
+    w.act = stage.pose(if cheers || seat % 2 == 0 { stage.CHEER } else { stage.HANG }, stage.DANCE)
+    w.wait = 0.2
+    c.walkers[i] = w
+    true
 }
