@@ -1,0 +1,710 @@
+/// The closed-loop island Railway (find: `Train`), built directly on `content/railway.blood`:
+/// gravel ballast, wooden sleepers, and twin steel rails closing the full 300-unit loop at
+/// `RAIL_HEIGHT_CENTI` (1.58 u), stone viaduct arches wherever it crosses water or low shores,
+/// up to five authored stations (`content.STATIONS`) with platforms and waiting passengers
+/// (`world/people.blood` 7000..7009, counted inside the Charm population cap), level crossings
+/// with striped gates where rails meet streets, railway signals, a Factory goods siding with
+/// buffer stop (`content.SIDING`), and a train that slows, stops at stations, blows its whistle,
+/// and pulls wagons loaded with what the island actually makes.
+///
+/// Zero heap allocations per frame.
+namespace world
+
+// ---- Tunable railway constants (world units, seconds, radians) ------------------------------
+const RAIL_MAX_STEP_S: f32 = 0.05
+const RAIL_TAP_REACH: f32 = 4.6
+/// Track surface height in world units (`content.RAIL_HEIGHT_CENTI / 100.0`).
+pub const RAIL_Y: f32 = 1.58
+const RAIL_SEG_COUNT: u64 = 125
+const RAIL_VIADUCT_GAP: f32 = 0.32
+const RAIL_CRUISE_SPEED: f32 = 6.8
+const RAIL_BOOST_SPEED: f32 = 11.4
+const RAIL_BRAKE_ZONE: f32 = 8.5
+const RAIL_STOP_WAIT_S: f32 = 2.6
+const RAIL_PASSENGER_ID_BASE: u32 = 7000
+const RAIL_CARGO_CANDIDATES: [u8; 8] = [
+    content.ITEM_GRAIN, content.ITEM_TIMBER, content.ITEM_COAL, content.ITEM_METAL
+    content.ITEM_BRICK, content.ITEM_BREAD, content.ITEM_POTTERY, content.ITEM_ORE
+]
+/// Home plate for each of the five authored stations in `content.STATIONS`.
+const RAIL_STATION_PLATES: [u8; 5] = [
+    content.PLATE_WORKS_SLOPE
+    content.PLATE_UPTOWN
+    content.PLATE_BRASS_TERRACES
+    content.PLATE_HARBOUR_POINT
+    content.PLATE_STAR_GARDENS
+]
+
+/// Single unlock gate deciding when each Railway feature appears from `game.Plan`.
+/// Kept in one place so future standalone finds (`Station`, etc. in `docs/MORE.md`) can be
+/// wired by editing only this function.
+@derive(Copy, Eq)
+pub struct RailwayUnlocks {
+    /// Main closed-loop track, stone viaducts, and moving train.
+    pub train: bool
+    /// Stations along the loop (bitmask over `content.STATIONS[0..5]` whose plate has risen).
+    pub stations_mask: u8
+    /// Goods siding behind Factory (`content.SIDING`).
+    pub siding: bool
+    /// Level crossings and signals where rails cross open streets.
+    pub crossings: bool
+    /// True when City is found (adds a second freight wagon / busier stations).
+    pub busy: bool
+}
+
+/// Evaluates all Railway unlocks strictly from `plan`.
+pub fn RailwayUnlocks.from_plan(plan: game.Plan) -> RailwayUnlocks {
+    let has_train = has_bit(plan.lives, LIFE_TRAIN)
+    if !has_train {
+        return RailwayUnlocks { train: false, stations_mask: 0u8, siding: false, crossings: false, busy: false }
+    }
+    let mask: u8 = 0u8
+    for i in 0..5u64 {
+        if plate_active(plan.plates, RAIL_STATION_PLATES[i]) {
+            mask = mask | (1u8 << i.to_u8())
+        }
+    }
+    // Always keep Works Slope station active once Train exists so the train has at least one stop.
+    if mask == 0u8 { mask = 1u8 }
+    RailwayUnlocks {
+        train: true
+        stations_mask: mask
+        siding: plate_active(plan.plates, content.PLATE_WORKS_SLOPE)
+        crossings: true
+        busy: (plan.evolves & 4u8) != 0u8
+    }
+}
+
+/// Complete moving Railway state: arc-length loop table, train motion & station stop signals
+/// (read by `world/heard.blood` and `sound/town.blood`), island cargo, and waiting passengers.
+pub struct RailwayWorld {
+    pub seed: u32
+    pub passenger_cap: u32
+    pub unlocks: RailwayUnlocks
+    pub time: f32
+    /// Total perimeter of `content.RAILS` in world units (~299.9 u).
+    pub loop_len: f32
+    /// Cumulative arc-length at each corner of `content.RAILS` (closing `152 -> 0`).
+    cum: [f32; 154]
+    /// Loop distance (in world units) of each of the 5 stations in `content.STATIONS`.
+    pub station_dists: [f32; 5]
+    /// Engine distance along `content.RAILS` (0.0 .. `loop_len`).
+    pub train_dist: f32
+    /// Current rolling speed in world units/s (0.0 while stopped at a station).
+    pub train_speed: f32
+    /// Seconds the train still stands at the current station (0.0 while rolling). Read by `sound`.
+    pub train_wait: f32
+    /// True while decelerating into a station until coming to a stop. Read by `sound`.
+    pub train_brakes: bool
+    /// Cheerful tap whistle & speed boost countdown in seconds.
+    pub train_boost_timer: f32
+    /// Index (`0..4`) of the station where the train is currently stopped, or `-1` while rolling.
+    pub active_station: i8
+    /// Most recently departed station index (`0..4`), so we never immediately re-stop at it.
+    last_station: i8
+    /// Two real discovered items carried in the trailing goods flatcars.
+    pub cargo_a: u8
+    pub cargo_b: u8
+    /// Pre-measured `forms.Shape.foot` for `ITEM_TRAIN`.
+    train_foot: f32
+    /// Cached engine position updated every `step` for zero-alloc `train_place()`.
+    engine_x: f32
+    engine_z: f32
+}
+
+/// Creates a new `RailwayWorld` with `passenger_cap` (6 on phone, 10 on laptop).
+pub fn RailwayWorld.new(seed: u32, passenger_cap: u32) -> RailwayWorld {
+    let cum: [f32; 154] = [0.0; 154]
+    let total = fill_rail_cum(mut cum)
+    let st_dists: [f32; 5] = [0.0; 5]
+    for i in 0..5u64 {
+        let sx = content.STATIONS[i].x_centi.to_f32() / 100.0
+        let sz = content.STATIONS[i].z_centi.to_f32() / 100.0
+        st_dists[i] = closest_rail_dist(cum, total, sx, sz)
+    }
+    let m = forms.Mesh.new()
+    let train_foot = m.build(content.ITEM_TRAIN.to_u16(), .Near).foot
+    let start_dist = if total > 180.0 { 168.0 } else { 0.0 }
+    let sp = sample_rail_at(cum, total, start_dist)
+    RailwayWorld {
+        seed
+        passenger_cap
+        unlocks: RailwayUnlocks { train: false, stations_mask: 0u8, siding: false, crossings: false, busy: false }
+        time: 0.0
+        loop_len: total
+        cum
+        station_dists: st_dists
+        train_dist: start_dist
+        train_speed: RAIL_CRUISE_SPEED
+        train_wait: 0.0
+        train_brakes: false
+        train_boost_timer: 0.0
+        active_station: -1i8
+        last_station: -1i8
+        cargo_a: content.ITEM_GRAIN
+        cargo_b: content.ITEM_TIMBER
+        train_foot
+        engine_x: sp.0
+        engine_z: sp.1
+    }
+}
+
+/// Reconciles active stations and real island cargo items from `plan`.
+pub fn RailwayWorld.apply(mut rw: RailwayWorld, plan: game.Plan) {
+    rw.unlocks = RailwayUnlocks.from_plan(plan)
+    let pair = pick_island_cargo(plan)
+    rw.cargo_a = pair.0
+    rw.cargo_b = pair.1
+}
+
+/// Updates cargo when a new production item is discovered and reconciles `plan`.
+pub fn RailwayWorld.reveal(mut rw: RailwayWorld, plan: game.Plan, item: u8) {
+    rw.apply(plan)
+    for c in RAIL_CARGO_CANDIDATES {
+        if c == item {
+            rw.cargo_b = rw.cargo_a
+            rw.cargo_a = item
+            break
+        }
+    }
+}
+
+/// World-space position of the locomotive engine when the railway is active (for `world/heard.blood`).
+pub fn RailwayWorld.train_place(rw: RailwayWorld) -> Option<math.Vec3> {
+    if !rw.unlocks.train { return .None }
+    .Some(math.Vec3 { x: rw.engine_x, y: RAIL_Y, z: rw.engine_z })
+}
+
+/// How many waiting station passengers the Railway would like to show right now.
+/// Capped by `World.things` against the remaining Charm population.
+pub fn RailwayWorld.desired_pegs(rw: RailwayWorld) -> u64 {
+    if !rw.unlocks.train || rw.passenger_cap == 0u32 { return 0u64 }
+    let active: u64 = 0
+    for i in 0..5u64 {
+        if ((rw.unlocks.stations_mask >> i.to_u8()) & 1u8) != 0u8 { active += 1 }
+    }
+    let per_station: u64 = if rw.unlocks.busy { 2u64 } else { 1u64 }
+    std.num.min(active * per_station, rw.passenger_cap.to_u64())
+}
+
+/// Triggers a cheerful train whistle and speed boost when the player taps near the locomotive.
+pub fn RailwayWorld.tap(mut rw: RailwayWorld, place: math.Vec3) -> bool {
+    if !rw.unlocks.train || !std.f32.is_finite(place.x) || !std.f32.is_finite(place.z) { return false }
+    if std.f32.hypot(place.x - rw.engine_x, place.z - rw.engine_z) <= RAIL_TAP_REACH {
+        rw.train_boost_timer = 3.5
+        if rw.train_wait > 0.3 { rw.train_wait = 0.25 }
+        return true
+    }
+    false
+}
+
+/// Advances the train smoothly along the closed `content.RAILS` loop, braking into active
+/// stations, pausing for passengers, and accelerating cleanly out. Zero heap allocations.
+pub fn RailwayWorld.step(mut rw: RailwayWorld, seconds: f32) {
+    if !rw.unlocks.train || !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
+    let dt = std.f32.clamp(seconds, 0.0, RAIL_MAX_STEP_S)
+    rw.time += dt
+    if rw.train_boost_timer > 0.0 { rw.train_boost_timer = std.f32.max(0.0, rw.train_boost_timer - dt) }
+
+    // Standing at a station: count down wait timer until departure.
+    if rw.train_wait > 0.0 {
+        rw.train_wait = std.f32.max(0.0, rw.train_wait - dt)
+        rw.train_speed = 0.0
+        rw.train_brakes = false
+        if rw.train_wait <= 0.0 {
+            rw.last_station = rw.active_station
+            rw.active_station = -1i8
+        }
+        return
+    }
+
+    // Find distance ahead along the closed loop to the nearest active station.
+    let best_ahead: f32 = rw.loop_len
+    let best_idx: i8 = -1i8
+    for i in 0..5u64 {
+        if ((rw.unlocks.stations_mask >> i.to_u8()) & 1u8) == 0u8 { continue }
+        let ahead = std.f32.rem_euclid(rw.station_dists[i] - rw.train_dist, rw.loop_len)
+        if i.to_i8() == rw.last_station && ahead > rw.loop_len - 12.0 { continue }
+        if i.to_i8() == rw.last_station && ahead < 4.0 { continue }
+        if ahead < best_ahead {
+            best_ahead = ahead
+            best_idx = i.to_i8()
+        }
+    }
+
+    let target_cruise: f32 = if rw.train_boost_timer > 0.0 { RAIL_BOOST_SPEED } else { RAIL_CRUISE_SPEED }
+    if best_idx >= 0i8 && best_ahead <= RAIL_BRAKE_ZONE {
+        rw.train_brakes = true
+        let desired = std.f32.max(0.9, (best_ahead / RAIL_BRAKE_ZONE) * target_cruise)
+        rw.train_speed = approach_f32(rw.train_speed, desired, dt * 8.5)
+        let step_d = rw.train_speed * dt
+        if step_d >= best_ahead - 0.12 {
+            // Arrived cleanly right beside the station platform!
+            rw.train_dist = rw.station_dists[best_idx.to_u64()]
+            rw.train_speed = 0.0
+            rw.train_brakes = false
+            rw.train_wait = RAIL_STOP_WAIT_S
+            rw.active_station = best_idx
+        } else {
+            rw.train_dist = std.f32.rem_euclid(rw.train_dist + step_d, rw.loop_len)
+        }
+    } else {
+        rw.train_brakes = false
+        rw.train_speed = approach_f32(rw.train_speed, target_cruise, dt * 5.2)
+        rw.train_dist = std.f32.rem_euclid(rw.train_dist + rw.train_speed * dt, rw.loop_len)
+        if best_ahead > 14.0 { rw.last_station = -1i8 }
+    }
+
+    let ep = sample_rail_at(rw.cum, rw.loop_len, rw.train_dist)
+    rw.engine_x = ep.0
+    rw.engine_z = ep.1
+}
+
+/// Appends the entire static Railway (closed-loop track & stone viaducts, authored stations with
+/// coastal plinths, level crossings, signals, and Factory goods siding with buffer stop) into
+/// `still` and `signs` so every static piece bakes into the island with 0 extra draw calls.
+pub fn push_railway_stills(
+    t: Terrain,
+    plan: game.Plan,
+    mut still: Vec<stage.Still>,
+    mut signs: Vec<stage.Sign>,
+    mut prop_count: u64,
+) {
+    if t.bare { return }
+    let u = RailwayUnlocks.from_plan(plan)
+    if !u.train { return }
+
+    let cum: [f32; 154] = [0.0; 154]
+    let total = fill_rail_cum(mut cum)
+    if total < 10.0 { return }
+
+    // 1. Closed-loop track (`FORM_TRACK_SEG`) and stone viaduct arches (`FORM_VIADUCT_ARCH`)
+    // stepping uniformly around all 300 units of `content.RAILS`.
+    let seg_len = total / RAIL_SEG_COUNT.to_f32()
+    for k in 0..RAIL_SEG_COUNT {
+        let d = (k.to_f32() + 0.5) * seg_len
+        let p = sample_rail_at(cum, total, d)
+        let gy = t.height(p.0, p.1)
+        let plate = t.nearest_plate(p.0, p.1)
+        if gy < RAIL_Y - RAIL_VIADUCT_GAP {
+            still.push(stage.Still {
+                plate
+                fine: false
+                thing: stage.Thing {
+                    form: forms.FORM_VIADUCT_ARCH
+                    place: math.Vec3 { x: p.0, y: RAIL_Y - 1.76, z: p.1 }
+                    turn: math.Quat.from_rotation_y(p.2)
+                    shadow: false
+                }
+            })
+        } else {
+            still.push(stage.Still {
+                plate
+                fine: false
+                thing: stage.Thing {
+                    form: forms.FORM_TRACK_SEG
+                    place: math.Vec3 { x: p.0, y: RAIL_Y - 0.14, z: p.1 }
+                    turn: math.Quat.from_rotation_y(p.2)
+                    shadow: false
+                }
+            })
+        }
+        prop_count += 1
+    }
+
+    // 2. Authored Stations (`content.STATIONS[0..5]`): stone platform flush with train doors,
+    // solid stone sub-plinth on low coastal rims, shelter lantern, and entrance railway signal.
+    for i in 0..5u64 {
+        if ((u.stations_mask >> i.to_u8()) & 1u8) == 0u8 { continue }
+        let st = content.STATIONS[i]
+        let sx = st.x_centi.to_f32() / 100.0
+        let sz = st.z_centi.to_f32() / 100.0
+        let yaw = st.yaw.to_f32() * (std.f32.PI / 180.0)
+        let plate = t.nearest_plate(sx, sz)
+        let platform_y = RAIL_Y - 0.22
+        let gy = t.height(sx, sz)
+
+        // Stone foundation plinth so coastal stations never float above sloped shoreline or sea.
+        if gy < platform_y - 0.12 {
+            let base_y = std.f32.min(gy, SEA_LEVEL - 0.08)
+            let plinth_tall = std.f32.max(0.5, (platform_y - base_y) / 0.90)
+            still.push(stage.Still {
+                plate
+                fine: false
+                thing: stage.Thing {
+                    form: forms.FORM_QUAY
+                    place: math.Vec3 { x: sx, y: base_y, z: sz }
+                    turn: math.Quat.from_rotation_y(yaw)
+                    wide: 0.92
+                    tall: plinth_tall
+                    shadow: false
+                }
+            })
+            prop_count += 1
+        }
+
+        still.push(stage.Still {
+            plate
+            fine: false
+            thing: stage.Thing {
+                form: forms.FORM_STATION
+                place: math.Vec3 { x: sx, y: platform_y, z: sz }
+                turn: math.Quat.from_rotation_y(yaw)
+                shadow: false
+            }
+        })
+        signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x: sx, y: platform_y + 1.25, z: sz }, size: 0.95 })
+
+        // Entrance railway signal beside the track slightly ahead of the station.
+        let fx = std.f32.sin(yaw)
+        let fz = std.f32.cos(yaw)
+        let rx = fz
+        let rz = -fx
+        let sig_x = sx + rx * 2.0 + fx * 0.45
+        let sig_z = sz + rz * 2.0 + fz * 0.45
+        still.push(stage.Still {
+            plate
+            fine: true
+            thing: stage.Thing {
+                form: forms.FORM_SIGNAL
+                place: math.Vec3 { x: sig_x, y: platform_y, z: sig_z }
+                turn: math.Quat.from_rotation_y(yaw)
+                shadow: false
+            }
+        })
+        prop_count += 2
+    }
+
+    // 3. Level crossings (`FORM_CROSSING`) and warning signals where `content.RAILS` crosses streets.
+    if u.crossings {
+        let placed: u64 = 0
+        for ri in 0..content.RAILS.len() {
+            if placed >= 4 { break }
+            let ra = content.RAILS[ri]
+            let rb = content.RAILS[(ri + 1) % content.RAILS.len()]
+            let rax = ra.x_centi.to_f32() / 100.0
+            let raz = ra.z_centi.to_f32() / 100.0
+            let rbx = rb.x_centi.to_f32() / 100.0
+            let rbz = rb.z_centi.to_f32() / 100.0
+            for st in content.STREETS {
+                if !plate_active(plan.plates, st.plate) || !plate_active(plan.plates, st.also) { continue }
+                let sa = content.CORNERS[st.from.to_u64()]
+                let sb = content.CORNERS[st.to.to_u64()]
+                let cross = seg_intersect(
+                    rax, raz, rbx, rbz,
+                    sa.x_centi.to_f32() / 100.0, sa.z_centi.to_f32() / 100.0,
+                    sb.x_centi.to_f32() / 100.0, sb.z_centi.to_f32() / 100.0,
+                )
+                if cross is .Some(pt) {
+                    let cy = t.height(pt.0, pt.1)
+                    if cy < RAIL_Y - 0.45 { continue }
+                    let r_yaw = std.f32.atan2(rbx - rax, rbz - raz)
+                    let perp_x = std.f32.cos(r_yaw)
+                    let perp_z = -std.f32.sin(r_yaw)
+                    let plate = t.nearest_plate(pt.0, pt.1)
+                    // Twin striped crossing barrier posts flanking the track!
+                    still.push(stage.Still {
+                        plate
+                        fine: true
+                        thing: stage.Thing {
+                            form: forms.FORM_CROSSING
+                            place: math.Vec3 { x: pt.0 + perp_x * 1.15, y: cy, z: pt.1 + perp_z * 1.15 }
+                            turn: math.Quat.from_rotation_y(r_yaw + 1.57)
+                            shadow: false
+                        }
+                    })
+                    still.push(stage.Still {
+                        plate
+                        fine: true
+                        thing: stage.Thing {
+                            form: forms.FORM_CROSSING
+                            place: math.Vec3 { x: pt.0 - perp_x * 1.15, y: cy, z: pt.1 - perp_z * 1.15 }
+                            turn: math.Quat.from_rotation_y(r_yaw - 1.57)
+                            shadow: false
+                        }
+                    })
+                    prop_count += 2
+                    placed += 1
+                    break
+                }
+            }
+        }
+    }
+
+    // 4. Factory goods siding (`content.SIDING`) with buffer stop, signal, and stacked cargo!
+    if u.siding {
+        let wp = content.PLATE_WORKS_SLOPE
+        let s0 = content.SIDING[0]
+        let s1 = content.SIDING[1]
+        let s2 = content.SIDING[2]
+        let s3 = content.SIDING[3]
+        let pts: [(f32, f32, f32, f32); 2] = [
+            (s0.x_centi.to_f32() / 100.0, s0.z_centi.to_f32() / 100.0, s2.x_centi.to_f32() / 100.0, s2.z_centi.to_f32() / 100.0)
+            (s1.x_centi.to_f32() / 100.0, s1.z_centi.to_f32() / 100.0, s3.x_centi.to_f32() / 100.0, s3.z_centi.to_f32() / 100.0)
+        ]
+        for seg in pts {
+            let mx = (seg.0 + seg.2) * 0.5
+            let mz = (seg.1 + seg.3) * 0.5
+            let yaw = std.f32.atan2(seg.2 - seg.0, seg.3 - seg.1)
+            let gy = t.height(mx, mz)
+            let form = if gy < RAIL_Y - RAIL_VIADUCT_GAP { forms.FORM_VIADUCT_ARCH } else { forms.FORM_TRACK_SEG }
+            let y = if gy < RAIL_Y - RAIL_VIADUCT_GAP { RAIL_Y - 1.76 } else { RAIL_Y - 0.14 }
+            still.push(stage.Still {
+                plate: wp
+                fine: false
+                thing: stage.Thing { form, place: math.Vec3 { x: mx, y, z: mz }, turn: math.Quat.from_rotation_y(yaw), shadow: false }
+            })
+            prop_count += 1
+        }
+        // Timber-and-iron buffer stop at the end of the Factory siding!
+        let ex = s3.x_centi.to_f32() / 100.0
+        let ez = s3.z_centi.to_f32() / 100.0
+        let end_yaw = std.f32.atan2(ex - s2.x_centi.to_f32() / 100.0, ez - s2.z_centi.to_f32() / 100.0)
+        still.push(stage.Still {
+            plate: wp
+            fine: true
+            thing: stage.Thing {
+                form: forms.FORM_BUFFER_STOP
+                place: math.Vec3 { x: ex, y: RAIL_Y - 0.06, z: ez }
+                turn: math.Quat.from_rotation_y(end_yaw)
+                shadow: false
+            }
+        })
+        // Stacked crates ready to load onto the Factory goods siding.
+        let cx = ex + 1.15
+        let cz = ez - 0.55
+        if t.is_dry_land(cx, cz) {
+            still.push(stage.Still {
+                plate: wp
+                fine: true
+                thing: stage.Thing {
+                    form: forms.FORM_CARGO_STACK
+                    place: math.Vec3 { x: cx, y: t.height(cx, cz), z: cz }
+                    turn: math.Quat.from_rotation_y(0.25)
+                    wide: 0.88, tall: 0.88
+                    shadow: false
+                }
+            })
+            prop_count += 1
+        }
+        prop_count += 1
+    }
+}
+
+/// Appends the moving locomotive, passenger coach, two loaded goods flatcars, and waiting
+/// station passengers (`world/people.blood`, strictly <= `peg_budget`). Zero heap allocations.
+pub fn RailwayWorld.push_things(
+    rw: RailwayWorld,
+    sky: stage.Sky,
+    era: u8,
+    peg_budget: u64,
+    mut things: Vec<stage.Thing>,
+) {
+    if !rw.unlocks.train { return }
+
+    let rolling = rw.train_speed > 0.25
+    let chug = if rolling { std.f32.abs(std.f32.sin(rw.time * 12.0)) * 0.05 } else { 0.0 }
+    let pitch = if rolling { std.f32.sin(rw.time * 12.0) * 0.03 } else { 0.0 }
+    let is_night = sky.hour < 0.25 || sky.hour > 0.74
+    let lamp_glow: u8 = if is_night { 55u8 } else { 0u8 }
+
+    // 1. Locomotive engine (`ITEM_TRAIN`, scale 0.84) on the rails at `RAIL_Y`.
+    let ep = sample_rail_at(rw.cum, rw.loop_len, rw.train_dist)
+    let eng_scale: f32 = 0.84
+    things.push(stage.Thing {
+        form: content.ITEM_TRAIN.to_u16()
+        place: math.Vec3 { x: ep.0, y: RAIL_Y + 0.04 + rw.train_foot * eng_scale + chug, z: ep.1 }
+        turn: creature_turn(ep.2, pitch, 0.0, false)
+        wide: eng_scale, tall: eng_scale * (1.0 + chug * 0.4)
+        glow: lamp_glow
+        shadow: false
+    })
+
+    // 2. Cheerful passenger coach (`FORM_TRAIN_CAR`) right behind the engine.
+    let cp = sample_rail_at(rw.cum, rw.loop_len, rw.train_dist - 1.65)
+    let car_chug = if rolling { std.f32.abs(std.f32.sin(rw.time * 12.0 - 0.9)) * 0.04 } else { 0.0 }
+    things.push(stage.Thing {
+        form: FORM_TRAIN_CAR
+        place: math.Vec3 { x: cp.0, y: RAIL_Y + 0.04 + car_chug, z: cp.1 }
+        turn: math.Quat.from_rotation_y(cp.2)
+        wide: 1.02, tall: 1.02
+        r: 108, g: 192, b: 252
+        glow: lamp_glow
+        shadow: false
+    })
+
+    // 3. Two wooden goods flatcars (`FORM_FLATCAR`, +1 moving draw call) loaded with what the island makes!
+    let wagons: [(f32, u8); 2] = [
+        (3.15, rw.cargo_a)
+        (4.65, rw.cargo_b)
+    ]
+    for w_idx in 0..2u64 {
+        let wg = wagons[w_idx]
+        let wp = sample_rail_at(rw.cum, rw.loop_len, rw.train_dist - wg.0)
+        let w_chug = if rolling { std.f32.abs(std.f32.sin(rw.time * 12.0 - (w_idx + 2).to_f32() * 0.9)) * 0.03 } else { 0.0 }
+        things.push(stage.Thing {
+            form: forms.FORM_FLATCAR
+            place: math.Vec3 { x: wp.0, y: RAIL_Y + 0.04 + w_chug, z: wp.1 }
+            turn: math.Quat.from_rotation_y(wp.2)
+            shadow: false
+        })
+        // Visible island cargo riding inside the open flatcar bed!
+        things.push(stage.Thing {
+            form: wg.1.to_u16()
+            place: math.Vec3 { x: wp.0, y: RAIL_Y + 0.54 + w_chug, z: wp.1 }
+            turn: math.Quat.from_rotation_y(wp.2)
+            wide: 0.34, tall: 0.34
+            shadow: false
+        })
+    }
+
+    // 4. Waiting passengers on active station platforms (`world/people.blood`, strictly <= `peg_budget`).
+    if peg_budget == 0u64 { return }
+    let emitted: u64 = 0
+    let per_station: u64 = if rw.unlocks.busy { 2u64 } else { 1u64 }
+    for si in 0..5u64 {
+        if emitted >= peg_budget { break }
+        if ((rw.unlocks.stations_mask >> si.to_u8()) & 1u8) == 0u8 { continue }
+        let st = content.STATIONS[si]
+        let sx = st.x_centi.to_f32() / 100.0
+        let sz = st.z_centi.to_f32() / 100.0
+        let yaw = st.yaw.to_f32() * (std.f32.PI / 180.0)
+        let fx = std.f32.sin(yaw)
+        let fz = std.f32.cos(yaw)
+        let rx = fz
+        let rz = -fx
+        let near_train = rw.active_station == si.to_i8() ||
+            std.f32.rem_euclid(rw.station_dists[si] - rw.train_dist, rw.loop_len) < 14.0
+
+        for slot in 0..per_station {
+            if emitted >= peg_budget { break }
+            let along: f32 = if slot == 0 { 0.65 } else { -0.55 }
+            let px = sx + fx * 0.62 + rx * along
+            let pz = sz + fz * 0.62 + rz * along
+            let id = RAIL_PASSENGER_ID_BASE + (si * 2 + slot).to_u32()
+            let act: u8 = if near_train {
+                stage.pose(stage.WAVE, stage.STAND)
+            } else {
+                match (si + slot) % 3 {
+                    0 => stage.pose(stage.HANG, stage.STAND)
+                    1 => stage.pose(stage.CHAT, stage.STAND)
+                    _ => stage.pose(stage.READ, stage.STAND)
+                }
+            }
+            let p_place = math.Vec3 { x: px, y: RAIL_Y + 0.02, z: pz }
+            things.push(person(id, era, false, p_place, math.Quat.from_rotation_y(yaw), act, rw.time * 2.2 + si.to_f32()))
+            emitted += 1
+        }
+    }
+}
+
+// ---- Closed-loop arc-length & geometry helpers (zero heap allocations) ----------------------
+
+/// Fills cumulative arc-length table for `content.RAILS` (closing `last -> 0`) and returns total length.
+pub fn fill_rail_cum(mut cum: [f32; 154]) -> f32 {
+    cum[0] = 0.0
+    let acc: f32 = 0.0
+    let n = content.RAILS.len()
+    for i in 0..n {
+        let a = content.RAILS[i]
+        let b = content.RAILS[(i + 1) % n]
+        acc += std.f32.hypot((b.x_centi - a.x_centi).to_f32(), (b.z_centi - a.z_centi).to_f32()) / 100.0
+        cum[i + 1] = acc
+    }
+    acc
+}
+
+/// Samples `(x, z, yaw)` at wrapped arc-length `dist` along the closed `content.RAILS` loop.
+pub fn sample_rail_at(cum: [f32; 154], total: f32, dist: f32) -> (f32, f32, f32) {
+    let n = content.RAILS.len()
+    if n == 0 || total <= 0.001 { return (0.0, 0.0, 0.0) }
+    let d = std.f32.rem_euclid(dist, total)
+    let lo: u64 = 0
+    let hi: u64 = n - 1
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if cum[mid + 1] < d { lo = mid + 1 } else { hi = mid }
+    }
+    let a = content.RAILS[lo]
+    let b = content.RAILS[(lo + 1) % n]
+    let seg_len = std.f32.max(0.0001, cum[lo + 1] - cum[lo])
+    let f = std.f32.clamp((d - cum[lo]) / seg_len, 0.0, 1.0)
+    let ax = a.x_centi.to_f32() / 100.0
+    let az = a.z_centi.to_f32() / 100.0
+    let bx = b.x_centi.to_f32() / 100.0
+    let bz = b.z_centi.to_f32() / 100.0
+    (std.f32.lerp(ax, bx, f), std.f32.lerp(az, bz, f), std.f32.atan2(bx - ax, bz - az))
+}
+
+priv fn closest_rail_dist(cum: [f32; 154], total: f32, x: f32, z: f32) -> f32 {
+    let best_d2: f32 = 1.0e9
+    let best_dist: f32 = 0.0
+    let n = content.RAILS.len()
+    for i in 0..n {
+        let a = content.RAILS[i]
+        let b = content.RAILS[(i + 1) % n]
+        let ax = a.x_centi.to_f32() / 100.0
+        let az = a.z_centi.to_f32() / 100.0
+        let dx = b.x_centi.to_f32() / 100.0 - ax
+        let dz = b.z_centi.to_f32() / 100.0 - az
+        let len2 = std.f32.max(0.0001, dx * dx + dz * dz)
+        let u = std.f32.clamp(((x - ax) * dx + (z - az) * dz) / len2, 0.0, 1.0)
+        let px = ax + dx * u
+        let pz = az + dz * u
+        let d2 = (x - px) * (x - px) + (z - pz) * (z - pz)
+        if d2 < best_d2 {
+            best_d2 = d2
+            best_dist = std.f32.lerp(cum[i], cum[i + 1], u)
+        }
+    }
+    std.f32.rem_euclid(best_dist, total)
+}
+
+/// Picks two real goods the island actually produces in `plan` for the train's freight flatcars.
+pub fn pick_island_cargo(plan: game.Plan) -> (u8, u8) {
+    let first: u8 = 255u8
+    let second: u8 = 255u8
+    for item in RAIL_CARGO_CANDIDATES {
+        let have = if item == content.ITEM_GRAIN {
+            has_bit(plan.dresses, DRESS_GRAIN)
+        } else if item == content.ITEM_POTTERY {
+            has_bit(plan.dresses, DRESS_POTTERY)
+        } else {
+            has_site_item(plan, item)
+        }
+        if !have { continue }
+        if first == 255u8 {
+            first = item
+        } else {
+            second = item
+            break
+        }
+    }
+    if first == 255u8 { first = content.ITEM_STONE }
+    if second == 255u8 { second = if first == content.ITEM_STONE { content.ITEM_TIMBER } else { first } }
+    (first, second)
+}
+
+priv fn approach_f32(cur: f32, target: f32, max_delta: f32) -> f32 {
+    if cur < target {
+        std.f32.min(target, cur + max_delta)
+    } else {
+        std.f32.max(target, cur - max_delta)
+    }
+}
+
+priv fn seg_intersect(ax: f32, az: f32, bx: f32, bz: f32, cx: f32, cz: f32, dx: f32, dz: f32) -> Option<(f32, f32)> {
+    let r_x = bx - ax
+    let r_z = bz - az
+    let s_x = dx - cx
+    let s_z = dz - cz
+    let den = r_x * s_z - r_z * s_x
+    if std.f32.abs(den) < 0.0001 { return .None }
+    let t = ((cx - ax) * s_z - (cz - az) * s_x) / den
+    let u = ((cx - ax) * r_z - (cz - az) * r_x) / den
+    if t >= 0.0 && t <= 1.0 && u >= 0.0 && u <= 1.0 {
+        .Some((ax + t * r_x, az + t * r_z))
+    } else {
+        .None
+    }
+}
