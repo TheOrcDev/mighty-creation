@@ -34,10 +34,10 @@ Four rules make this its own game. When a decision is unclear, choose what serve
 
 A new player sees, without a word to read: the bare rock in the dark sea, far off; the light coming up a little while the camera glides in; MIGHTY CREATION falling into place in stone letters, and crumbling; then the Ring, and Air, Earth, Fire and Water dropping onto it one after another. All four lie there 4.4 seconds after the first picture. **Any touch or key skips the rest and already counts:** a finger on a token takes it.
 
-- **The invitation.** Until something is found, and only while the hands are empty, pale likenesses of two neighbours on the Ring rise, meet in the air and fade, every 4.6 seconds. Each time it is another pair, so it shows what to do and is no hint at what to make.
-- **The first find.** The island goes darker while the two melt together, the camera comes closer, and where the new thing lands a wave of light runs over the whole rock. Only then does the counter appear, with its bump. The Hint button and the wishes wait for it too, or for 25 and 50 seconds without a find.
+- **The invitation.** Until something is found, and only while the hands are empty, two neighbours on the Ring hop together, twice in every 4.6 seconds. Each time it is another pair, so it shows what to do and is no hint at what to make. (Until 2026-12-23 pale likenesses of them met in the air.)
+- **The first find.** The island goes darker while the two melt together, the camera comes closer, and where the new thing lands a wave of light runs over the whole rock. Only then does the counter appear, with its bump. The Hint button waits for it too, or for 25 seconds without a find.
 - **It never plays again** for anyone with a save or a link. They see their island at once: the camera eases back a little, and the people turn round, wave and hop. A new island from the settings has the elements dropping in, without the title.
-- With reduced motion nothing flies or falls: the title fades in and out, and the likenesses stand still.
+- With reduced motion nothing flies or falls: and the title fades in and out.
 
 ### When nobody touches anything
 
@@ -247,7 +247,7 @@ Each quarter keeps the character of its time: Low cottages and the country lanes
 
 **The railway and the harbour** (`content/railway.blood`). One round track of 300 units runs along the outer edge of the towns, past Works slope, Meadow, Uptown, Brass terraces, Bell quarter, Harbour point and Star gardens. Its rails lie at one height: just above the ground on land, on a viaduct over water. It meets only two streets, on the level. Five stations stand beside it, a siding leads behind the Factory, and the quay with two piers lies on the front shore of Harbour point. Nothing grows or stands on its bed, `RoadNet.on_road` sees to that.
 
-**What nothing may stand on:** a street over its whole width plus 0.1, the wish spots, the Keystone and the place in front of it, and the three free places in front of the lake. Lots are kept low where something behind them must stay in view.
+**What nothing may stand on:** a street over its whole width plus 0.1, the three free circles of the Home ground, the Keystone and the place in front of it, and the three free places in front of the lake. Lots are kept low where something behind them must stay in view.
 
 **Who builds what**
 
@@ -282,7 +282,7 @@ New World sends a rocket over the horizon, and a small bare rock rises there und
 
 ## 4. What the island asks for
 
-Aimless guessing is this genre's main failure. In 600 simulated playthroughs, a random pair works 100% of the time at the start, 7% after 20 discoveries and under 2% after 60. Even with resting items out of the way it is only 3 to 5% for most of the game. So the island always gives you something to aim at: small wishes from the land, and shortages among its people. Both are free and need no AI.
+Aimless guessing is this genre's main failure. In 600 simulated playthroughs, a random pair works 100% of the time at the start, 7% after 20 discoveries and under 2% after 60. Even with resting items out of the way it is only 3 to 5% for most of the game. So there is always something to aim at: shortages among the people, and a clue from the Hint button. Both are free and need no AI.
 
 ### Shortages
 
@@ -377,7 +377,7 @@ Rejected: recipes, elements or items that only work once an era has begun. It wo
 
 | Worry | Rule | How it is checked |
 | --- | --- | --- |
-| Asking for the impossible | A shortage is acted out only when an answer is **three discoveries away or closer**. Otherwise only the Charm shows it, and one wish leads towards the answer | Every step of 2,800 simulated games. 2.0% of shortages were too far to act out; in the rest one step could always be made at once |
+| Asking for the impossible | A shortage is acted out only when an answer is **three discoveries away or closer**. Otherwise only the Charm shows it, and the Hint button leads towards the answer | Every step of 2,800 simulated games. 2.0% of shortages were too far to act out; in the rest one step could always be made at once |
 | Food must come first | Every answer to Food needs people somewhere in its recipe, and people plus earth makes a farm. So the first shortage is always food, and its answer is always one step away | Every one of those games, and by proof over the tree |
 | Being locked out | No recipe depends on a supply, an era or the number of people. Every need has at least five answers and its answers add up to at least 17% more than a full island needs | A player who avoids every answer still finds 62 discoveries before nothing else is left to make, and then finishes the game |
 | Ignoring a shortage | Nothing gets worse. The boats wait | The number of people never falls, in any game |
@@ -396,16 +396,14 @@ Rejected: recipes, elements or items that only work once an era has begun. It wo
 
 A person combining purely at random therefore meets people after 16 discoveries, on an island about 36 units wide, and still gets five eras. For most players the last Turning comes past discovery 80. Only someone who answers every shortage and tries nothing else gets there at about 60, and most of the tree is still ahead of them.
 
-### Wishes
+### Hints
 
-Shortages belong to people. Wishes belong to the land, and carry the game before people arrive and between shortages.
+**OrcDev took the wishes off the island on 2026-12-23: "don't show these helper things what needs to be built".** Until then up to three faint, see-through shapes stood where something was missing. Nothing that is not found yet is shown on the island any more, at no moment and in no form, and the plain list names no wishes either. A test looks for it.
 
-- Up to three spots on the island show something missing, as its own faint shape in pale light, breathing where the real thing will stand one day. What has no place near the middle of the home ground yet waits on one of three spots that are kept free for this. A wish stays until it comes true, and makes room for scenes of the people and for the Keystone. When a shortage is being acted out it takes one of the three places. Each wish is for something you can make right now.
-- **One wish always leads somewhere big:** towards the first people, then towards whatever is scarcest, then towards New World. The others are picked from anything open.
 - **A shortage says what is wrong.** Tap the Charm or the people: "Not enough water. The walk is long. Something that brings it closer would help." Once something was found for it, the words own up to that: "Well and Pottery are not enough now: water for 77. What else brings water?" An answer first says that it helped: "The River brings water for 23 more." Nothing that is still to find is ever named.
-- **Tap a wish** for one line of text. It begins with "Wanted:" and says plainly what is missing, so nobody takes it for a riddle or for a shortage. Tap again and one ingredient hops on the Ring. **That is the most help there is, anywhere in the game:** wishes, the Hint button, the Charm, the people and the plain list give a clue and at most one ingredient, never the second. Finding the partner is the game. No clue names what it is about, or both things that make it, and a test checks every line.
-- **The Hint button** sits beside sound and settings while anything is left to find. The first press gives a clue: what the island needs most, or else what opens up the most. A second press gives one ingredient, but only after the player has tried a pair or thought for 20 seconds; until then it repeats the clue. Then it rests for a minute, or until the next discovery, so that pressing it again and again leads nowhere.
-- **A gentle nudge.** After five duds in a row, or 90 seconds without a discovery, the nearest shortage or wish calls out by itself. Once you hold something, tokens in a family that still has a partner for it glimmer.
+- **The Hint button** sits beside sound and settings while anything is left to find. The first press gives a clue: what the island needs most, or else what opens up the most. A second press gives one ingredient, but only after the player has tried a pair or thought for 20 seconds; until then it repeats the clue. Then it rests for a minute, or until the next discovery, so that pressing it again and again leads nowhere. While something is short, the clue is always about that and says so: "For more to drink: ...", or "First, for more to drink: ..." for a step on the way. Of two answers equally near, it is about the one that is enough.
+- **A clue** begins with "Wanted:" and says plainly what is missing, so nobody takes it for a riddle. The ingredient hops on the Ring. **That is the most help there is, anywhere in the game:** the Hint button, the Charm, the people and the plain list give a clue and at most one ingredient, never the second. Finding the partner is the game. No clue names what it is about, or both things that make it, and a test checks every line.
+- **A gentle nudge.** After five duds in a row, or 90 seconds without a discovery, the people who are short of something call out by themselves. When nobody is, the Hint button jumps a few times. Once you hold something, tokens in a family that still has a partner for it glimmer.
 - **Common sense counts.** 86 results have more than one recipe, and everything that gates a large part of the tree has several or is a pair of basic things. Playtests from milestone 2 log every dud pair and every hint used. A pair three testers try should become a recipe; an item most testers needed a hint for gets another one.
 
 In simulation at least one hand-made discovery is always open until the last one is found, and usually ten to twenty-five are.
@@ -523,12 +521,12 @@ content/    tables: items, recipes, needs, plates, sites, words, forms, Oddities
 game/       pure rules: resolve, plan, needs, eras, wishes, save code. No floats, no clock
 forms/      parts kit: a part list becomes a mesh; palette; two levels of detail
 world/      terrain, scatter, laws, crowd, animals, and the director that animates plan changes
-wishes/     the wishes on the land and the Hint button
+wishes/     the Hint button
 hand/       gestures, the Ring, held objects, the solver, the clash timeline
 turning/    the Keystone, the beats and the camera of a Turning, the era's name in stone, the lantern night
 draw/       camera, visibility, shadows, particles, water, the draw list, shaders
 sound/      materials, notes, the score, the sound list
-page/       names, settings, list mode, wish text: builds HTML text, never touches a browser
+page/       names, settings, list mode, the sentence at the top: builds HTML text, never touches a browser
 app/        the four exports, the frame, saves, recovery. The only package allowed to talk to JavaScript
 tools/      native programs: check, serve, pack; later sheet, self-test and bench
 faults/     the compiler's known silent faults, kept as tests
@@ -671,7 +669,7 @@ The loader passes raw pointer, wheel and key records with their times. `hand` tu
 
 `page` keeps the interface as text. It has five regions: names, message, settings, list mode, and a live region that screen readers announce. When a region changes, the loader replaces that region's HTML, keeps the keyboard focus on the same button, and passes clicks back as numbers. All text comes from our own tables, so nothing a player types is ever put into the page.
 
-List mode is the same game state with real `<button>` elements: families, items, the two in hand, the result, supplies and open wishes. It works with no graphics at all, so it is also what players get when WebGL 2 is missing. Reduced motion, contrast and text size are read from the browser and passed to the game.
+List mode is the same game state with real `<button>` elements: families, items, the two in hand, the result and supplies. It works with no graphics at all, so it is also what players get when WebGL 2 is missing. Reduced motion, contrast and text size are read from the browser and passed to the game.
 
 ### When something goes wrong
 
@@ -937,7 +935,7 @@ Exit:
 
 Exit:
 - [ ] All 136 found, and all five eras reached, by a scripted player and by at least two people.
-- [ ] No tester is stuck for more than 3 minutes with shortages and wishes available.
+- [ ] No tester is stuck for more than 3 minutes with shortages and the Hint button available.
 - [ ] Two testers told to ignore the people still reach New World.
 - [ ] At least three of five testers name a Turning among their favourite moments.
 - [ ] OrcDev approves the contact sheet; anything rejected twice uses the CC0 fallback.
@@ -997,7 +995,7 @@ What a player following the shortages sees, with everything else already found:
 
 After Grain nothing in this build can answer the next shortage, so nobody asks. A slice pair is one whose two ingredients and result are all in this table; section 15 lists a few more pairs for the same results, which need later items.
 
-| # | Discovery | Pairs | Exactly what changes on the island | Its wish |
+| # | Discovery | Pairs | Exactly what changes on the island | Its clue |
 | --- | --- | --- | --- | --- |
 | 1 | Mud | Water + Earth | Bare rock within 6 units of the centre turns to glossy brown ground. Bubbles pop in it now and then | "Wanted: soft, wet ground. The rock is too hard to dig." |
 | 2 | Magma | Earth + Fire; Stone + Fire | Five glowing cracks open along the back ridge and light the rock around them. Embers rise | "Wanted: rock so hot that it flows. The ridge rumbles." |

@@ -190,19 +190,10 @@ test "the same news twice is read twice" {
     assert spoken_text(d) != first
 }
 
-test "wishes give one ingredient and never the other" {
-    let d = desk(wire.FLAG_NO_GRAPHICS)?
-    let wish = d.page.list.wishing.wishes[0]
-    assert list_text(d).contains(content.ITEMS[wish.item.to_u64()].wish)
-    d.press(BUTTON_WISH)?
-    assert list_text(d).contains("${name_of(wish.hint)} and what?")
-    let before = list_text(d)
-    d.press(BUTTON_WISH)?
-    assert list_text(d) == before
-    let .Some(r) = game.first_open_recipe_for(d.state.found, wish.item) else { assert false; return }
-    d.press(r.first.to_u32())?
-    d.press(r.second.to_u32())?
-    assert list_text(d).contains("New: <b>${name_of(wish.item)}</b>")
+test "the list says nothing of what could be built, only what is short" {
+    let d = settled(FIRST_VILLAGE)?
+    for item in game.open_discoveries(d.state.found) { assert !list_text(d).contains(content.ITEMS[item.to_u64()].wish) }
+    assert !list_text(d).contains("wishes for") && !list_text(d).contains("Wanted:")
 }
 
 test "supplies are shown as text once people live here" {
@@ -572,7 +563,7 @@ test "the Keystone can be smashed with a button, only when it is ready, and the 
 
 test "a line at the top is shown, read aloud, replaced by the next, and leaves" {
     let d = desk(0)?
-    let line = wire.REGION_WISH.to_u64()
+    let line = wire.REGION_LINE.to_u64()
     d.page.line("33 people. Food for 33. A boat is waiting.")
     d.frame([])?
     assert d.regions[line].contains("Food for 33")
@@ -612,25 +603,17 @@ test "quiet people is a switch that says whether it is on" {
     assert corner_text(d).contains("aria-pressed=\"false\"")
 }
 
-test "wishes come from the island once it tells them, and a press asks the island" {
-    let d = desk(wire.FLAG_NO_GRAPHICS)?
-    let told = stage.Wishing {}
-    told.wishes[1] = stage.Wish { item: content.ITEM_SPROUT, hint: content.ITEM_RAIN }
-    d.page.wishing(told)
+test "when the player is stuck the Hint button jumps for a moment, if it is there" {
+    let d = settled(FIRST_VILLAGE)?
+    d.page.hint_calls()
     d.frame([])?
-    assert !d.has_button(BUTTON_WISH) && d.has_button(BUTTON_WISH + 1)
-    assert list_text(d).contains(content.ITEMS[content.ITEM_SPROUT.to_u64()].wish)
-    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_WISH + 1 }, mut d.asked)
-    // Once for the sentence, which can already be read, and once for the ingredient.
-    assert d.asked.len() == 2 && d.asked[1] is .AskWish { place: 1 }
-    told.wishes[1].taps = 2
-    d.page.wishing(told)
+    assert !corner_text(d).contains("calls")
+    d.page.helping(true, false)
+    d.page.hint_calls()
     d.frame([])?
-    assert list_text(d).contains("Rain and what?")
-    d.asked.clear()
-    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_WISH + 1 }, mut d.asked)
-    // There is no more help than that.
-    assert d.asked.is_empty()
+    assert corner_text(d).contains("hint-button calls")
+    for _ in 0..(CALLS_FOR / FRAME).to_u64() + 5 { d.frame([])? }
+    assert !corner_text(d).contains("hint-button calls") && d.has_button(BUTTON_HINT)
 }
 
 test "the Hint button is there while something is left, says when it rests, and goes away" {
@@ -775,8 +758,6 @@ test "a clash that nobody answers does not stop the list" {
 
 test "what the island answers is said, and two of the same are told apart" {
     let d = settled(FIRST_VILLAGE)?
-    d.frame([.WishGranted { item: content.ITEM_TREE, place: NOWHERE }])?
-    assert spoken_text(d).contains("A wish came true: Tree.")
     // An answer comes as the sentence at the top, and still after the find.
     d.page.line("Room for 6 now.")
     d.frame([.Made { item: content.ITEM_TREE, first: true, place: NOWHERE }])?
@@ -800,38 +781,6 @@ test "an Oddity that the sentence at the top names already is not said twice" {
     d.frame([.Odd { id: 1, a: 6, b: 25, first: true, place: NOWHERE }])?
     for _ in 0..90 { d.frame([])? }
     assert !spoken_text(d).contains("An Oddity:")
-}
-
-test "a wish that came true is said after the find that did it" {
-    let d = settled(FIRST_VILLAGE)?
-    d.frame([.WishGranted { item: content.ITEM_TREE, place: NOWHERE }, .Made { item: content.ITEM_TREE, first: true, place: NOWHERE }])?
-    assert spoken_text(d).split("A wish came true: Tree.")[0].contains("New: Tree.")
-}
-
-test "a hint asked for in the list is said by its button, and not a second time" {
-    let d = settled(FIRST_VILLAGE)?
-    let id = BUTTON_WISH
-    while !d.has_button(id) { id += 1 }
-    d.page.touched(wire.Event { kind: wire.IN_CLICK, id }, mut d.asked)
-    d.page.line("Try something with Fire.")
-    d.frame([])?
-    assert !spoken_text(d).contains("Try something with Fire.")
-    d.page.line("Try something with Water.")
-    d.frame([])?
-    assert spoken_text(d).contains("Try something with Water.")
-}
-
-test "wishes are counted from one, and what is short is not wished for as well" {
-    let d = settled(FIRST_VILLAGE)?
-    let goal = d.page.list.need_goal
-    assert goal != stage.NO_ITEM && d.page.list.shows_need_hint()
-    let now = stage.Wishing {}
-    now.wishes[0] = stage.Wish { item: goal, hint: content.ITEM_FIRE }
-    now.wishes[2] = stage.Wish { item: content.ITEM_TREE, hint: content.ITEM_FIRE }
-    d.page.wishing(now)
-    d.frame([])?
-    assert !d.has_button(BUTTON_WISH) && d.has_button(BUTTON_WISH + 2)
-    assert list_text(d).contains(" for wish 1") && !list_text(d).contains(" for wish 2")
 }
 
 test "the first thing a keyboard finds is the way to the plain list, and it goes with the game" {
