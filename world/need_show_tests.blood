@@ -1,0 +1,215 @@
+/// Tests for section 4 island people, 9 shortage pantomime scenes, >= 40 px floating sign,
+/// offshore waiting/racing boats, 3 s door-to-door celebrations, Turning timeline, and zero allocs.
+namespace world
+
+fn phone_working_view() -> stage.View {
+    // 390 x 844 phone looking down ~36 degrees at Home plate (working view).
+    stage.View.looking(
+        math.Vec3 { x: 0.0, y: 15.0, z: 22.0 }
+        math.Vec3 { x: 1.5, y: 1.0, z: 4.5 }
+        0.72
+        9.0
+        390.0
+        844.0
+    )
+}
+
+fn laptop_working_view() -> stage.View {
+    stage.View.looking(
+        math.Vec3 { x: 0.0, y: 16.0, z: 24.0 }
+        math.Vec3 { x: 1.5, y: 1.0, z: 4.5 }
+        0.65
+        9.0
+        1344.0
+        756.0
+    )
+}
+
+test "all 9 shortage pantomime scenes emit finite actors and a >= 40 px phone floating sign" {
+    let w = World.test_island(PHONE_PEOPLE_CAP)
+    let phone = phone_working_view()
+    let laptop = laptop_working_view()
+    let told: Vec<stage.Happening> = Vec.with_capacity<stage.Happening>(16)
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(128)
+
+    for need in 0..content.NEED_COUNT {
+        let ask = stage.Asking {
+            era: 5
+            people: 180
+            full_at: 300
+            waiting: 24
+            need: need.to_u8()
+            serves: 180
+            acted: true
+            quiet: false
+            room: 0.0
+        }
+        w.asking(ask)
+        // Step across a full animation cycle so comic fall/puff/topple phases all run cleanly.
+        for step_i in 0..25u32 {
+            told.clear()
+            w.step_asking(0.05, phone, mut told)
+            things.clear()
+            w.needs.push_things(mut things)
+            assert things.len() >= 10
+            for th in things {
+                assert std.f32.is_finite(th.place.x) && std.f32.is_finite(th.place.y) && std.f32.is_finite(th.place.z)
+                assert std.f32.is_finite(th.wide) && th.wide > 0.0
+                assert std.f32.is_finite(th.tall) && th.tall > 0.0
+            }
+            let _ = step_i
+        }
+        // Floating sign over nearest group must be >= 40 px high on phone AND laptop!
+        let phone_px = w.needs.sign_screen_px(phone)
+        assert phone_px >= 40.0
+        w.step_asking(0.016, laptop, mut told)
+        let laptop_px = w.needs.sign_screen_px(laptop)
+        assert laptop_px >= 40.0
+    }
+}
+
+test "focus_spot picks nearest active group and tapped hits group pegs and floating sign" {
+    let w = World.test_island(PHONE_PEOPLE_CAP)
+    let view = phone_working_view()
+    let told: Vec<stage.Happening> = Vec.with_capacity<stage.Happening>(16)
+
+    w.asking(stage.Asking {
+        era: 2, people: 30, full_at: 60, waiting: 10
+        need: content.NEED_FOOD, serves: 30, acted: true
+    })
+    w.step_asking(0.02, view, mut told)
+
+    let spot = w.focus_spot(view)
+    assert spot is .Some(_)
+    if spot is .Some(p) {
+        let to_group = p.sub(view.eye).normalize_or_zero()
+        assert w.tapped(view.eye, to_group)
+    }
+    // Aiming directly at the big floating sign must also register as a tap.
+    let to_sign = w.needs.sign_place.sub(view.eye).normalize_or_zero()
+    assert w.tapped(view.eye, to_sign)
+    // Aiming off into empty sky must miss.
+    assert !w.tapped(view.eye, math.Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+
+    // When Quiet people is enabled, acting stops and tapping returns false.
+    w.asking(stage.Asking {
+        era: 2, people: 30, full_at: 60, waiting: 10
+        need: content.NEED_FOOD, serves: 30, acted: false, quiet: true
+    })
+    w.step_asking(0.02, view, mut told)
+    assert w.focus_spot(view) is .None
+    assert !w.tapped(view.eye, to_sign)
+}
+
+test "waiting boats scale 0 to 3, keep need flag when quiet, and race in on NeedAnswered" {
+    let w = World.test_island(PHONE_PEOPLE_CAP)
+    let view = phone_working_view()
+    let told: Vec<stage.Happening> = Vec.with_capacity<stage.Happening>(32)
+
+    assert boat_count_for_waiting(0, 10) == 0
+    assert boat_count_for_waiting(1, 0) == 0
+    assert boat_count_for_waiting(1, 5) == 1
+    assert boat_count_for_waiting(2, 25) == 2
+    assert boat_count_for_waiting(3, 60) == 3
+
+    // Quiet mode: acting stops, but 2 waiting boats still fly the missing need flag!
+    w.asking(stage.Asking {
+        era: 2, people: 30, full_at: 60, waiting: 30
+        need: content.NEED_WATER, serves: 30, acted: false, quiet: true
+    })
+    assert w.needs.fleet.boats[0].phase == .Waiting
+    assert w.needs.fleet.boats[1].phase == .Waiting
+    assert w.needs.fleet.boats[2].phase == .Hidden
+    assert w.needs.fleet.boats[0].flag_need == content.NEED_WATER
+
+    // NeedAnswered launches boats (BoatComes), runs 3 s celebration, and lands boats (BoatLands)!
+    let ev: [stage.Happening; 2] = [
+        stage.Happening.Landed { item: content.ITEM_WELL, place: math.Vec3 { x: 12.0, y: 1.2, z: 14.0 } }
+        stage.Happening.NeedAnswered { need: content.NEED_WATER, place: math.Vec3 { x: 12.0, y: 1.2, z: 14.0 } }
+    ]
+    w.told(ev, mut told)
+    assert w.needs.celebrating
+    assert w.needs.celebrate_form == content.ITEM_WELL.to_u16()
+    let saw_comes: u64 = 0
+    let saw_lands: u64 = 0
+    for h in told {
+        if h is .BoatComes { .. } { saw_comes += 1 }
+    }
+    assert saw_comes == 2
+
+    let saw_home_glow = false
+    for _ in 0..80u32 {
+        told.clear()
+        w.step_asking(0.05, view, mut told)
+        for h in told {
+            if h is .BoatLands { .. } { saw_lands += 1 }
+        }
+        for k in 0..w.needs.stop_count {
+            if w.needs.stops[k].glow_left > 0.0 { saw_home_glow = true }
+        }
+    }
+    assert saw_lands == 2
+    assert saw_home_glow
+    assert !w.needs.celebrating
+}
+
+test "Keystone ready gathers people and StoneSmashed rushes boats at 4s and cheers at 6.5s" {
+    let w = World.test_island(PHONE_PEOPLE_CAP)
+    let view = phone_working_view()
+    let told: Vec<stage.Happening> = Vec.with_capacity<stage.Happening>(32)
+
+    w.asking(stage.Asking {
+        era: 1, people: 15, full_at: 15, waiting: 0
+        need: stage.NO_NEED, serves: 15, acted: false, gems: 3, ready: true
+    })
+    assert w.focus_spot(view) is .Some(_)
+
+    let smash: [stage.Happening; 1] = [
+        stage.Happening.StoneSmashed { era: 2, place: math.Vec3 { x: KEYSTONE_X, y: 1.2, z: KEYSTONE_Z } }
+    ]
+    w.told(smash, mut told)
+    assert w.needs.turning
+
+    // Before 4.0 s, Turning boats have not launched yet.
+    for _ in 0..70u32 { w.step_asking(0.05, view, mut told) }
+    assert !w.needs.turning_boats_sent
+
+    // Past 4.0 s, boats launch and emit BoatComes, then BoatLands.
+    let saw_comes = false
+    let saw_lands = false
+    for _ in 0..120u32 {
+        told.clear()
+        w.step_asking(0.05, view, mut told)
+        for h in told {
+            if h is .BoatComes { .. } { saw_comes = true }
+            if h is .BoatLands { .. } { saw_lands = true }
+        }
+    }
+    assert saw_comes
+    assert saw_lands
+    assert !w.needs.turning
+}
+
+test "stepping NeedShow and emitting things allocates zero heap memory per frame" {
+    let w = World.test_island(PHONE_PEOPLE_CAP)
+    let view = phone_working_view()
+    let told: Vec<stage.Happening> = Vec.with_capacity<stage.Happening>(32)
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(512)
+
+    w.asking(stage.Asking {
+        era: 5, people: 210, full_at: 300, waiting: 50
+        need: content.NEED_CARRYING, serves: 210, acted: true
+    })
+    // Warm up one frame.
+    w.step_asking(0.016, view, mut told)
+    w.things(mut things)
+
+    let before = std.perf.heap_allocs()
+    for _ in 0..30u32 {
+        told.clear()
+        things.clear()
+        w.step_asking(0.016, view, mut told)
+        w.things(mut things)
+    }
+    assert std.perf.heap_allocs() == before
+}
