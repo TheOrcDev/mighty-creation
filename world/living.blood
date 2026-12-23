@@ -102,6 +102,8 @@ pub struct HomeAnchor {
     pub id: u8
     pub plate: u8
     pub kind: content.HomeKind
+    /// The model that stands there.
+    pub form: u16
     pub x: f32
     pub y: f32
     pub z: f32
@@ -214,7 +216,7 @@ pub fn build_living_layout(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads
         let y = t.height(x, z)
         let h = hash_u32(seed, 1000u32 + slot_id.to_u32())
         let yaw = front(slot.yaw)
-        let form = home_form_at(slot)
+        let form = living_home_form(slot.kind, slot.id)
         // In a dense quarter, homes that turn their back to us are lower, so that the street shows.
         let back = has_plots(slot.plate) && slot.plate != content.PLATE_CITY_SHELF && std.f32.cos(yaw) < -0.7
         let tall = living_home_tall_scale(slot.kind, h) * (if back { 0.78 } else { 1.0 })
@@ -233,7 +235,7 @@ pub fn build_living_layout(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads
             }
         })
         obstacles.push(Obstacle { x, z, radius: r, plate: slot.plate })
-        home_anchors.push(HomeAnchor { id: slot.id, plate: slot.plate, kind: slot.kind, x, y, z, yaw, tall })
+        home_anchors.push(HomeAnchor { id: slot.id, plate: slot.plate, kind: slot.kind, form, x, y, z, yaw, tall })
         home_spots.push((slot.plate, x, z))
         home_count += 1
 
@@ -933,7 +935,7 @@ pub fn build_living_layout(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads
     if home_mask.era > 0u8 && home_anchors.len() > 0 {
         let mounts: Vec<HomeMount> = Vec.with_capacity<HomeMount>(home_anchors.len())
         for a in home_anchors {
-            mounts.push(HomeMount { plate: a.plate, kind: a.kind, x: a.x, y: a.y, z: a.z, yaw: a.yaw, tall: a.tall })
+            mounts.push(HomeMount { plate: a.plate, form: a.form, x: a.x, y: a.y, z: a.z, yaw: a.yaw, tall: a.tall })
         }
         append_home_dress(mounts, home_mask, mut still)
     }
@@ -1067,7 +1069,7 @@ pub fn living_stand_for(t: Terrain, seed: u32, item: u8, mut feet: ItemFeet) -> 
         let x = slot.x_centi.to_f32() / 100.0
         let z = slot.z_centi.to_f32() / 100.0
         return stage.Thing {
-            form: living_home_form(slot.kind)
+            form: living_home_form(slot.kind, slot.id)
             place: math.Vec3 { x, y: std.f32.max(0.8, t.height(x, z)), z }
             turn: math.Quat.from_rotation_y(front(slot.yaw))
             wide: 1.0, tall: 1.05
@@ -1803,19 +1805,10 @@ priv fn site_glow(item: u8) -> u8 {
     0
 }
 
-/// The form of the home in a slot: neighbours differ.
-priv fn home_form_at(slot: content.HomeSlot) -> u16 {
-    let other = slot.id % 2 == 1
-    match slot.kind {
-        .Homestead | .VillageHome => if other { forms.FORM_COTTAGE } else { FORM_HOMESTEAD }
-        .BrickHome => if other { forms.FORM_BRICK_VILLA } else { FORM_BRICK_TERRACE }
-        .CityTower => if other { forms.FORM_CITY_HALL_TOWER } else { FORM_CITY_TOWER }
-        kind => living_home_form(kind)
-    }
-}
-
-priv fn living_home_form(kind: content.HomeKind) -> u16 {
-    match kind {
+/// The model of the home on `slot`. Slots beside each other get different ones; the first house and
+/// the skyscraper keep their own.
+priv fn living_home_form(kind: content.HomeKind, slot: u8) -> u16 {
+    let usual = match kind {
         .FirstHouse => FORM_HOMESTEAD
         .Homestead => FORM_HOMESTEAD
         .VillageHome => FORM_HOMESTEAD
@@ -1827,6 +1820,7 @@ priv fn living_home_form(kind: content.HomeKind) -> u16 {
         .BrickHome => FORM_BRICK_TERRACE
         .StarTower => FORM_STAR_TOWER
     }
+    if kind == .FirstHouse || kind == .Skyscraper { usual } else { forms.look_of(usual, slot.to_u32()) }
 }
 
 priv fn living_home_tall_scale(kind: content.HomeKind, h: u32) -> f32 {
@@ -1997,23 +1991,9 @@ priv fn push_home_material_dress(
         let fz = cos_y
         let rx = cos_y
         let rz = -sin_y
-        let roof_y: f32 = match a.kind {
-            .FirstHouse | .TownHome | .TimberHouse => 2.15 * a.tall
-            .Homestead | .VillageHome => 1.45 * a.tall
-            .ClayHut => 1.40 * a.tall
-            .BrickHome => 2.45 * a.tall
-            .StarTower => 4.10 * a.tall
-            .CityTower | .Skyscraper => 5.20 * a.tall
-        }
-        let depth: f32 = match a.kind {
-            .ClayHut | .StarTower => 0.98
-            .Homestead | .VillageHome => 0.78
-            _ => 0.88
-        }
-        let half_w: f32 = match a.kind {
-            .Homestead | .VillageHome => 0.76
-            _ => 0.92
-        }
+        let fit = forms.home_fit(a.form)
+        let depth = fit.front
+        let half_w = fit.half
 
         // Garden: flower bed tucked beside each house's front lawn.
         if has_garden {
@@ -2037,8 +2017,8 @@ priv fn push_home_material_dress(
 
         // Pottery: small planted terracotta pot by every front door.
         if has_pottery {
-            let px = a.x + fx * (depth + 0.24) - rx * 0.46
-            let pz = a.z + fz * (depth + 0.24) - rz * 0.46
+            let px = a.x + fx * (depth + 0.24) + rx * (fit.door - 0.42)
+            let pz = a.z + fz * (depth + 0.24) + rz * (fit.door - 0.42)
             still.push(stage.Still {
                 plate: a.plate
                 fine: true
@@ -2055,17 +2035,17 @@ priv fn push_home_material_dress(
 
         // Cloth: bright striped awning mounted above front doors (tinted from this island's palette).
         if has_cloth {
-            let ax = a.x + fx * (depth + 0.14)
-            let az = a.z + fz * (depth + 0.14)
+            let ax = a.x + fx * (fit.door_wall + 0.02) + rx * fit.door
+            let az = a.z + fz * (fit.door_wall + 0.02) + rz * fit.door
             let col = island_paint_vivid(pal % 4u8, (hi % 4).to_u8())
             still.push(stage.Still {
                 plate: a.plate
                 fine: true
                 thing: stage.Thing {
-                    form: forms.FORM_ERA_BANNER
-                    place: math.Vec3 { x: ax, y: a.y + 0.72, z: az }
+                    form: forms.FORM_AWNING
+                    place: math.Vec3 { x: ax, y: a.y + 0.9 * a.tall, z: az }
                     turn: math.Quat.from_rotation_y(a.yaw)
-                    wide: 0.85, tall: 0.55
+                    wide: 1.0, tall: 1.0
                     r: col.0, g: col.1, b: col.2
                     shadow: false
                 }
@@ -2075,13 +2055,13 @@ priv fn push_home_material_dress(
 
         // Timber: wooden front porch step & shutters on Homesteads and Village homes.
         if has_timber && (a.kind == .FirstHouse || a.kind == .Homestead || a.kind == .VillageHome) {
-            let tx = a.x + fx * (depth + 0.20)
-            let tz = a.z + fz * (depth + 0.20)
+            let tx = a.x + fx * (fit.door_wall + 0.20) + rx * fit.door
+            let tz = a.z + fz * (fit.door_wall + 0.20) + rz * fit.door
             still.push(stage.Still {
                 plate: a.plate
                 fine: true
                 thing: stage.Thing {
-                    form: forms.FORM_SCENE_STAGE
+                    form: forms.FORM_SLAB
                     place: math.Vec3 { x: tx, y: a.y + 0.04, z: tz }
                     turn: math.Quat.from_rotation_y(a.yaw)
                     wide: 0.48, tall: 0.36
@@ -2094,7 +2074,7 @@ priv fn push_home_material_dress(
                 fine: true
                 thing: stage.Thing {
                     form: forms.FORM_PROP_SHUTTERS
-                    place: math.Vec3 { x: a.x + fx * (depth + 0.04), y: a.y + 0.52, z: a.z + fz * (depth + 0.04) }
+                    place: math.Vec3 { x: a.x + fx * (fit.window_wall + 0.03) + rx * fit.window, y: a.y + 0.40 * a.tall, z: a.z + fz * (fit.window_wall + 0.03) + rz * fit.window }
                     turn: math.Quat.from_rotation_y(a.yaw)
                     wide: 0.90, tall: 0.85
                     r: 196, g: 148, b: 102
@@ -2106,14 +2086,15 @@ priv fn push_home_material_dress(
 
         // Gold: gleaming golden roof finials on later era homes and towers (12-tri low-poly prism).
         if has_gold && (a.kind == .TimberHouse || a.kind == .TownHome || a.kind == .BrickHome || a.kind == .StarTower || a.kind == .CityTower || a.kind == .Skyscraper) {
+            let tip = fit.top()
             still.push(stage.Still {
                 plate: a.plate
                 fine: true
                 thing: stage.Thing {
                     form: forms.FORM_SCENE_BLOCK
-                    place: math.Vec3 { x: a.x, y: a.y + roof_y + 0.04, z: a.z }
+                    place: math.Vec3 { x: a.x + fx * tip.z + rx * tip.x, y: a.y + tip.y * a.tall, z: a.z + fz * tip.z + rz * tip.x }
                     turn: math.Quat.from_rotation_y(a.yaw + 0.785)
-                    wide: 0.24, tall: 0.34
+                    wide: 0.13, tall: 0.36
                     r: 255, g: 228, b: 96
                     glow: 95
                     shadow: false
@@ -2244,7 +2225,7 @@ priv fn push_home_material_dress(
                 plate: content.PLATE_LONG_BEACH
                 fine: false
                 thing: stage.Thing {
-                    form: forms.FORM_SCENE_STAGE
+                    form: forms.FORM_SLAB
                     place: math.Vec3 { x: jx, y: SEA_LEVEL + 0.18, z: pz }
                     wide: 0.62, tall: 0.35
                     r: 204, g: 158, b: 112
