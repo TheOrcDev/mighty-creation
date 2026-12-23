@@ -30,9 +30,9 @@ const PIRATES_LAP: f32 = 260.0
 const PIRATES_OFF: f32 = 9.6
 const CRUISE_LAP: f32 = 380.0
 const CRUISE_OFF: f32 = 13.0
-/// Everything that sails round goes farther out at the lagoon, at the buoys, at the wreck, at the raft
+/// Everything that sails round goes farther out at the iceberg, at the lagoon, at the buoys, at the wreck, at the raft
 /// and at the shark: the direction, how wide in degrees, and how much farther.
-const DETOURS: [(f32, f32, f32); 5] = [(60.0, 24.0, 4.0), (339.0, 18.0, 2.6), (292.0, 20.0, 1.8), (16.0, 14.0, 1.0), (42.0, 18.0, 2.6)]
+const DETOURS: [(f32, f32, f32); 6] = [(180.0, 20.0, 2.6), (60.0, 24.0, 4.0), (339.0, 18.0, 2.6), (292.0, 20.0, 1.8), (16.0, 14.0, 1.0), (42.0, 18.0, 2.6)]
 /// So far the innermost sail stays outside the middle of a big ship's course, and of a small boat's, in units.
 const CLEAR_OF_SHIPS: f32 = 3.6
 const CLEAR_OF_BOATS: f32 = 2.4
@@ -88,6 +88,9 @@ pub struct OnTheWater {
     racing: bool = false
     raced: f32 = 0.0
     fired: f32 = 0.0
+    /// The Iceberg of `world/iceberg.blood`, and where it is between two faces, in seconds.
+    ice: Place = Place {}
+    ice_clock: f32 = 0.0
     on_phone: bool = false
 }
 
@@ -131,6 +134,7 @@ pub fn sea_place(t: Terrain, item: u8) -> Option<math.Vec3> {
         content.ITEM_LAGOON => off_coast(t, LAGOON_TURN, 4.0)
         content.ITEM_SHIPWRECK => off_coast(t, WRECK_TURN, 3.3)
         content.ITEM_BUOY => off_coast(t, BUOYS_TURN, 1.6)
+        content.ITEM_ICEBERG => off_coast(t, ICE_TURN, ICE_OFF)
         _ => return .None
     }
     .Some(math.Vec3 { x: p.x, y: SEA_LEVEL + 0.4, z: p.z })
@@ -145,6 +149,7 @@ pub fn OnTheWater.apply(mut f: OnTheWater, plan: game.Plan, t: Terrain, on_phone
         if !f.found[i] { continue }
         f.at[i] = if sea_place(t, item) is .Some(p) { Place { on: true, x: p.x, y: SEA_LEVEL, z: p.z } } else { place_of(plan, t, item) }
     }
+    f.ice = if is_found(plan, content.ITEM_ICEBERG) { off_coast(t, ICE_TURN, ICE_OFF) } else { Place {} }
     // The visitors look at the statue, or at the well.
     let sight = place_of(plan, t, content.ITEM_STATUE)
     f.at[nth(content.ITEM_CRUISE)] = if sight.on { sight } else { place_of(plan, t, content.ITEM_WELL) }
@@ -197,14 +202,15 @@ pub fn OnTheWater.stay_outside(mut f: OnTheWater, fleet: FleetWorld, harbour: Ha
 fn OnTheWater.has(f: OnTheWater, item: u8) -> bool { f.found[nth(item)] }
 
 /// Where the boats of others must not go: the place, with how far around it as its height.
-pub fn OnTheWater.keeps(f: OnTheWater) -> [math.Vec3; 4] {
-    let out: [math.Vec3; 4] = [math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 4]
+pub fn OnTheWater.keeps(f: OnTheWater) -> [math.Vec3; 5] {
+    let out: [math.Vec3; 5] = [math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 5]
     let k: u64 = 0
     for (item, r) in [(content.ITEM_SWIMMING, 2.6f32), (content.ITEM_LAGOON, 4.0), (content.ITEM_SHIPWRECK, 3.0), (content.ITEM_MARINA, 3.6)] {
         let p = f.at[nth(item)]
         if f.has(item) && p.on { out[k] = math.Vec3 { x: p.x, y: r, z: p.z } }
         k += 1
     }
+    if f.ice.on { out[k] = math.Vec3 { x: f.ice.x, y: 3.2, z: f.ice.z } }
     out
 }
 
@@ -302,6 +308,7 @@ pub fn OnTheWater.step(mut f: OnTheWater, sky: stage.Sky, boat: Option<(f32, f32
     let noon = f.hour < 0.5 && sky.hour >= 0.5
     f.hour = sky.hour
     f.fired = std.f32.max(0.0, f.fired - dt)
+    f.step_iceberg(dt)
     f.raced += dt
     // The canoe stays on the other side of the lake.
     let across = if boat is .Some(b) { std.f32.atan2(b.0 - f.lake.x, b.1 - f.lake.z) } else { 0.0 }
@@ -327,8 +334,9 @@ pub fn OnTheWater.desired_pegs(f: OnTheWater) -> u64 {
     n
 }
 
-/// A finger on the pirates: they fire at once.
+/// A finger on the pirates: they fire at once. On the iceberg: it turns over.
 pub fn OnTheWater.tap(mut f: OnTheWater, place: math.Vec3) -> bool {
+    if f.tap_iceberg(place) { return true }
     if !f.has(content.ITEM_PIRATES) { return false }
     let p = f.pirates().0
     if std.f32.hypot(place.x - p.x, place.z - p.z) > 2.6 { return false }
@@ -342,6 +350,7 @@ fn OnTheWater.pirates(f: OnTheWater) -> (math.Vec3, f32) { f.way(0.5 - f.time / 
 pub fn OnTheWater.push_things(f: OnTheWater, grid: HeightGrid, era: u8, pegs: u64, in_turning: bool, mut things: Vec<stage.Thing>) {
     let t = f.time
     let dark = f.hour < 0.25 || f.hour > 0.74
+    f.push_iceberg(mut things)
     if !(f.on_phone && in_turning) {
         if f.racing {
             let boats: u32 = if f.on_phone { 6 } else { 12 }
