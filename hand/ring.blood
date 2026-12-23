@@ -1,0 +1,623 @@
+/// The Ring: a groove of tokens along the bottom of the screen that spins under a thumb, and the
+/// twelve family stones below it.
+///
+/// Where a token *is* comes only from `Spinner`, so touching is exact. On top of that every token
+/// has a small spring of its own: it lags when the Ring starts, slides on when it stops, and
+/// bumps its neighbours. That part is for the eye, and never decides what a finger picks.
+namespace hand
+
+/// The most tokens the groove holds: all 140 items, and room for later ones.
+pub const MOST_TOKENS: u64 = 160
+const FINGERS: u64 = 2
+/// Things on their way back to the Ring.
+const MOST_RETURNING: u64 = 6
+
+// ---- Touch ---------------------------------------------------------------------------------
+/// A finger that moved less than this has not chosen yet, in CSS pixels.
+const SLOP: f32 = 8.0
+/// Pulling out is at least this much up for every pixel sideways.
+const UPWARD: f32 = 0.8
+/// A finger this far above the Ring takes the token along even after it began to spin, in CSS pixels.
+const PULLED_OUT: f32 = 60.0
+/// But not when it swipes past this fast, in CSS pixels a second.
+const SWIPING: f32 = 450.0
+/// A touch on a Ring that turns faster than this only stops it, in places a second.
+const CATCH_SPEED: f32 = 3.0
+/// The longest tap, in seconds.
+const LONGEST_TAP: f32 = 0.5
+
+// ---- The feel of a token -------------------------------------------------------------------
+/// The spring that holds a token in its place, and how quickly it calms down.
+const HOLD: f32 = 300.0
+const CALM: f32 = 13.0
+/// How strongly neighbours pull each other along.
+const NUDGE: f32 = 110.0
+/// How much of the Ring's change of speed a token feels.
+const LAG: f32 = 0.30
+/// The furthest a token slides from its place, and the closest two may come, in places.
+const MOST_SLIP: f32 = 0.24
+const CLOSEST: f32 = 0.86
+/// Two tokens closing faster than this are heard, in places a second.
+const HEARD: f32 = 1.2
+/// How far a token tips for each place it slides, in radians.
+const TIP: f32 = 1.6
+/// The spring behind a token's size.
+const GROW: f32 = 320.0
+const GROW_CALM: f32 = 24.0
+/// Size under a finger, and how far it rises for that, in CSS pixels, so the finger does not hide it.
+const PRESSED: f32 = 1.16
+const RISE: f32 = 80.0
+/// How long a place stays empty after its token was taken, in seconds.
+const EMPTY_FOR: f32 = 0.16
+/// A new family appears from the middle outward, this much later for each place.
+const RIPPLE: f32 = 0.018
+/// The push neighbours get when something lands back in its place, in places a second.
+const LANDING_PUSH: f32 = 2.6
+/// How fast returning things fly home, per second, and how close counts as there, in tokens.
+const HOMING: f32 = 13.0
+const HOME: f32 = 0.35
+/// The Ring's own tick, in seconds, and the longest step after a pause.
+const RING_TICK: f32 = 0.008333334
+const LONGEST_RING_STEP: f32 = 0.05
+
+/// How big the groove's block and the stones are at size 1, in units. `forms` builds them so.
+const BLOCK_WIDE: f32 = 1.9
+const BLOCK_HIGH: f32 = 0.5
+const STONE_FORM_WIDE: f32 = 1.6
+/// Names on the family stones: `stage.Label.item` is this plus the family.
+pub const STONE_LABEL: u8 = 200
+
+/// What the Ring did with a touch.
+@derive(Copy, Eq)
+pub enum RingAct {
+    /// Not the Ring's: carry on.
+    Pass
+    /// The Ring used it.
+    Mine
+    /// Tapped. `place` is where it was, in hand space, and `size` how big it was drawn.
+    Take { item: u8, place: math.Vec3, size: f32 }
+    /// Pulled out: from now on this finger holds the item.
+    Lift { item: u8, place: math.Vec3, size: f32 }
+}
+
+@derive(Copy, Eq)
+priv struct Token {
+    item: u8
+    /// How far it has slid from its place, in places, and how fast.
+    slip: f32 = 0.0
+    slip_speed: f32 = 0.0
+    /// 1 is its own size. It starts at nothing and grows.
+    size: f32 = 0.0
+    size_speed: f32 = 0.0
+    /// Seconds until it may grow.
+    wait: f32 = 0.0
+    pressed: bool = false
+}
+
+/// Something flying back into the Ring, in hand space.
+@derive(Copy, Eq)
+priv struct Returning {
+    item: u8 = 0
+    active: bool = false
+    place: math.Vec3 = math.Vec3.ZERO
+    speed: math.Vec3 = math.Vec3.ZERO
+    size: f32 = 1.0
+}
+
+pub struct Ring {
+    pub family: u8 = 0
+    tokens: Vec<Token>
+    /// The tokens before a change, so that those that stay keep their motion.
+    before: Vec<Token>
+    pub spinner: Spinner = Spinner {}
+    fingers: [RingFinger; 2]
+    returning: [Returning; 6] = [Returning {}; 6]
+    /// How many tokens fit on the screen.
+    fit: u32 = 5
+    /// How fast the Ring turns, smoothed, and where it was a frame ago. In places.
+    turning: f32 = 0.0
+    last_at: f32 = 0.0
+    /// The place that was last in the middle.
+    notch: u32 = 0
+    chosen: Option<u8> = .None
+}
+
+pub fn Ring.new() -> Ring {
+    Ring {
+        tokens: Vec.with_capacity(MOST_TOKENS)
+        before: Vec.with_capacity(MOST_TOKENS)
+        fingers: [RingFinger {}, RingFinger {}]
+    }
+}
+
+/// Puts a family on the Ring. The same family again keeps its place, whatever was added to it.
+pub fn Ring.set(mut r: Ring, family: u8, items: [u8]) {
+    let stays = family == r.family && r.tokens.len() > 0
+    if stays && r.shows(items) { return }
+    let middle = r.middle_token()
+    r.before.clear()
+    for t in r.tokens { r.before.push(t) }
+    r.tokens.clear()
+    let moved: f32 = 0.0
+    for i in 0..std.num.min(items.len(), MOST_TOKENS) {
+        let old = if stays { find(r.before, items[i]) } else { NO_TOKEN }
+        if old == NO_TOKEN {
+            r.tokens.push(Token { item: items[i] })
+        } else {
+            r.tokens.push(r.before[old.to_u64()])
+            if old == middle { moved = i.to_f32() - old.to_f32() }
+        }
+    }
+    r.family = family
+    let count = r.tokens.len().to_u32()
+    let loops = count > r.fit
+    if stays && loops == r.spinner.loops {
+        r.spinner.recount(count, moved)
+    } else {
+        // Always the same start, so that people learn where things are.
+        r.spinner.fill(count, loops, (r.fit - 1).to_f32() * 0.5)
+        for i in 0..r.tokens.len() {
+            if r.tokens[i].size == 0.0 { r.tokens[i].wait = RIPPLE * std.f32.abs(r.spinner.offset_of(i.to_u32())) }
+        }
+    }
+    r.last_at = r.spinner.at
+    r.notch = r.middle_token()
+    // Fingers that are down hold the Ring, but no longer a certain token.
+    for i in 0..FINGERS {
+        r.fingers[i].token = NO_TOKEN
+        if r.fingers[i].doing == .Pressing { r.fingers[i].doing = .Spinning }
+    }
+    for t in mut r.tokens { t.pressed = false }
+}
+
+fn find(tokens: [Token], item: u8) -> u32 {
+    for i in 0..tokens.len() {
+        if tokens[i].item == item { return i.to_u32() }
+    }
+    NO_TOKEN
+}
+
+fn Ring.shows(r: Ring, items: [u8]) -> bool {
+    if items.len() != r.tokens.len() { return false }
+    for i in 0..items.len() {
+        if r.tokens[i].item != items[i] { return false }
+    }
+    true
+}
+
+/// The token nearest the middle of the screen.
+fn Ring.middle_token(r: Ring) -> u32 { r.place_at(0.0) }
+
+/// The token `offset` places right of the middle, or NO_TOKEN.
+fn Ring.place_at(r: Ring, offset: f32) -> u32 {
+    if r.spinner.count == 0 { return NO_TOKEN }
+    let place = std.f32.round(r.spinner.at + offset)
+    if r.spinner.loops { return std.f32.rem_euclid(place, r.spinner.count.to_f32()).to_u32() % r.spinner.count }
+    if place < 0.0 || place >= r.spinner.count.to_f32() { NO_TOKEN } else { place.to_u32() }
+}
+
+/// The item in the middle of the screen, once there is one.
+pub fn Ring.middle(r: Ring) -> Option<u8> {
+    let i = r.middle_token()
+    if i == NO_TOKEN { .None } else { .Some(r.tokens[i.to_u64()].item) }
+}
+
+/// Spins to an item, for a name typed on a keyboard. Answers false when it is not on the Ring.
+pub fn Ring.show(mut r: Ring, item: u8) -> bool {
+    let i = find(r.tokens, item)
+    if i == NO_TOKEN { return false }
+    r.spinner.seek(i)
+    true
+}
+
+/// Is this spot on the Ring? In CSS pixels.
+pub fn Ring.covers(_r: Ring, _x: f32, y: f32, view: stage.View) -> bool { y >= RingLayout.of(view).top }
+
+// ---- Touch ---------------------------------------------------------------------------------
+
+/// Gives the Ring one event. It keeps a finger that came down on it until the finger lifts or
+/// pulls a token out.
+pub fn Ring.touched(mut r: Ring, e: wire.Event, view: stage.View) -> RingAct {
+    if e.kind == wire.IN_HIDDEN {
+        for i in 0..FINGERS { r.let_go(i, 0.0) }
+        return .Pass
+    }
+    if e.kind == wire.IN_KEY {
+        if e.id != wire.KEY_LEFT && e.id != wire.KEY_RIGHT { return .Pass }
+        r.spinner.nudge(if e.id == wire.KEY_LEFT { -1.0 } else { 1.0 })
+        return .Mine
+    }
+    if !std.f32.is_finite(e.x) || !std.f32.is_finite(e.y) { return .Pass }
+    let layout = RingLayout.of(view)
+    if e.kind == wire.IN_DOWN { return r.came_down(e, layout) }
+    let i = r.finger_of(e.id)
+    if i == FINGERS { return .Pass }
+    if e.kind == wire.IN_MOVE { return r.moved(i, e, layout, view) }
+    if e.kind == wire.IN_UP { return r.lifted_off(i, e, layout, view) }
+    if e.kind == wire.IN_CANCEL {
+        r.let_go(i, 0.0)
+        return .Mine
+    }
+    .Pass
+}
+
+fn Ring.finger_of(r: Ring, id: u32) -> u64 {
+    for i in 0..FINGERS {
+        if r.fingers[i].doing != .Nothing && r.fingers[i].id == id { return i }
+    }
+    FINGERS
+}
+
+fn Ring.came_down(mut r: Ring, e: wire.Event, layout: RingLayout) -> RingAct {
+    if e.y < layout.top { return .Pass }
+    let i: u64 = if r.fingers[0].doing == .Nothing { 0 } else { 1 }
+    if r.fingers[i].doing != .Nothing { return .Mine }
+    if layout.stone_at(e.x, e.y) is .Some(stone) {
+        r.fingers[i].down(e, .Choosing { stone })
+        return .Mine
+    }
+    if e.y >= layout.stones_top { return .Mine }
+    r.fingers[i].down(e, .Pressing)
+    let offset = layout.offset_at(e.x)
+    let token = r.place_at(offset)
+    r.fingers[i].token = token
+    r.fingers[i].caught = std.f32.abs(r.spinner.speed) > CATCH_SPEED
+    if !r.spinner.held {
+        r.fingers[i].steers = true
+        r.spinner.hold(offset)
+        r.last_at = r.spinner.at
+    }
+    if token != NO_TOKEN && !r.fingers[i].caught { r.tokens[token.to_u64()].pressed = true }
+    .Mine
+}
+
+fn Ring.moved(mut r: Ring, i: u64, e: wire.Event, layout: RingLayout, view: stage.View) -> RingAct {
+    r.fingers[i].moved(e)
+    if r.fingers[i].doing is .Choosing { .. } { return .Mine }
+    let right = e.x - r.fingers[i].start_x
+    let up = r.fingers[i].start_y - e.y
+    let holds = r.fingers[i].token != NO_TOKEN
+    if r.fingers[i].doing == .Pressing && std.f32.max(std.f32.abs(right), std.f32.abs(up)) >= SLOP {
+        if holds && !r.fingers[i].caught && up > std.f32.abs(right) * UPWARD { return r.pull_out(i, layout, view) }
+        r.fingers[i].doing = .Spinning
+        r.unpress(i)
+    }
+    if r.fingers[i].steers { r.spinner.drag(layout.offset_at(e.x)) }
+    if r.fingers[i].doing == .Spinning && holds && e.y < layout.top - PULLED_OUT
+        && std.f32.abs(r.fingers[i].speed(e.time)) < SWIPING {
+        return r.pull_out(i, layout, view)
+    }
+    .Mine
+}
+
+/// The token under this finger leaves the Ring, and a fresh one grows in its place.
+fn Ring.pull_out(mut r: Ring, i: u64, layout: RingLayout, view: stage.View) -> RingAct {
+    let token = r.fingers[i].token.to_u64()
+    let item = r.tokens[token].item
+    let place = r.token_place(token, layout, view)
+    let size = r.token_size(token, layout, view)
+    r.let_go(i, 0.0)
+    r.empty(token)
+    .Lift { item, place, size }
+}
+
+fn Ring.lifted_off(mut r: Ring, i: u64, e: wire.Event, layout: RingLayout, view: stage.View) -> RingAct {
+    r.fingers[i].moved(e)
+    if r.fingers[i].doing is .Choosing { stone } {
+        if (layout.stone_at(e.x, e.y) ?? FAMILY_STONES) == stone { r.chosen = .Some(STONE_FAMILIES[stone.to_u64()]) }
+        r.let_go(i, 0.0)
+        return .Mine
+    }
+    let held_for = e.time.wrapping_sub(r.fingers[i].since).to_f32() / 10000.0
+    let token = r.fingers[i].token
+    if r.fingers[i].doing == .Pressing && token != NO_TOKEN && !r.fingers[i].caught && held_for <= LONGEST_TAP {
+        let item = r.tokens[token.to_u64()].item
+        let place = r.token_place(token.to_u64(), layout, view)
+        let size = r.token_size(token.to_u64(), layout, view)
+        r.let_go(i, 0.0)
+        r.empty(token.to_u64())
+        return .Take { item, place, size }
+    }
+    let speed: f32 = if r.fingers[i].doing == .Spinning { -r.fingers[i].speed(e.time) / layout.place } else { 0.0 }
+    r.let_go(i, speed)
+    .Mine
+}
+
+/// This finger is done with the Ring, which turns on at `speed` places a second.
+fn Ring.let_go(mut r: Ring, i: u64, speed: f32) {
+    r.unpress(i)
+    if r.fingers[i].steers { r.spinner.release(speed) }
+    r.fingers[i].steers = false
+    r.fingers[i].doing = .Nothing
+}
+
+fn Ring.unpress(mut r: Ring, i: u64) {
+    let token = r.fingers[i].token
+    if token != NO_TOKEN { r.tokens[token.to_u64()].pressed = false }
+}
+
+fn Ring.empty(mut r: Ring, token: u64) {
+    r.tokens[token].size = 0.0
+    r.tokens[token].size_speed = 0.0
+    r.tokens[token].wait = EMPTY_FOR
+}
+
+/// Something held goes back. It flies from where it is, in hand space, into its own place.
+pub fn Ring.back(mut r: Ring, item: u8, place: math.Vec3, speed: math.Vec3, size: f32) {
+    for i in 0..MOST_RETURNING {
+        if !r.returning[i].active {
+            r.returning[i] = Returning { item, active: true, place, speed, size }
+            return
+        }
+    }
+}
+
+// ---- Time ----------------------------------------------------------------------------------
+
+pub fn Ring.step(mut r: Ring, seconds: f32, view: stage.View, mut told: Vec<stage.Happening>) {
+    let layout = RingLayout.of(view)
+    r.fits(layout.fit())
+    if r.chosen is .Some(family) {
+        if family != r.family { told.push(.Family { family }) }
+        r.chosen = .None
+    }
+    if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
+    let time = std.f32.min(seconds, LONGEST_RING_STEP)
+    let was = r.turning
+    r.spinner.step(time)
+    if r.spinner.held {
+        // Fingers report in bursts, so their speed is smoothed.
+        let speed = (r.spinner.at - r.last_at) / time
+        r.turning += (speed - r.turning) * (1.0 - std.f32.exp(-30.0 * time))
+    } else {
+        r.turning = r.spinner.speed
+    }
+    r.last_at = r.spinner.at
+    r.settle(time, r.turning - was, layout, view, mut told)
+    r.fly(time, layout, view)
+    let notch = r.middle_token()
+    if notch != r.notch && r.spinner.loops { told.push(.RingStep { way: if r.turning > 0.0 { -1 } else { 1 } }) }
+    r.notch = notch
+}
+
+/// The window changed: a row may have to go round now, or fit at last.
+fn Ring.fits(mut r: Ring, fit: u32) {
+    if fit == r.fit { return }
+    r.fit = std.num.max(1, fit)
+    let loops = r.spinner.count > r.fit
+    if loops != r.spinner.loops {
+        r.spinner.fill(r.spinner.count, loops, std.f32.round(r.spinner.at))
+        r.last_at = r.spinner.at
+    }
+}
+
+/// Moves every token's own spring. `push` is how much the Ring's speed changed.
+fn Ring.settle(mut r: Ring, time: f32, push: f32, layout: RingLayout, view: stage.View, mut told: Vec<stage.Happening>) {
+    let count = r.tokens.len()
+    if count == 0 { return }
+    let ticks = std.num.max(1, std.f32.ceil(time / RING_TICK - 0.01).to_u32())
+    let tick = time / ticks.to_f32()
+    let hardest: f32 = 0.0
+    let hardest_at: u64 = 0
+    for _ in 0..ticks {
+        for i in 0..count {
+            let t = r.tokens[i]
+            let left = r.neighbour_slip(i, false)
+            let right = r.neighbour_slip(i, true)
+            // Each token is a little looser or tighter than the next, or they would move as one.
+            let loose = 0.7 + 0.2 * (t.item % 4).to_f32()
+            let pull = -HOLD * t.slip - CALM * t.slip_speed - NUDGE * (2.0 * t.slip - left - right)
+            let speed = t.slip_speed + pull * tick - push / ticks.to_f32() * LAG * loose
+            let slip = t.slip + speed * tick
+            r.tokens[i].slip_speed = speed
+            r.tokens[i].slip = std.f32.clamp(slip, -MOST_SLIP, MOST_SLIP)
+            if t.wait > 0.0 {
+                r.tokens[i].wait = t.wait - tick
+                continue
+            }
+            let goal: f32 = if t.pressed { PRESSED } else { 1.0 }
+            let grow = t.size_speed + (GROW * (goal - t.size) - GROW_CALM * t.size_speed) * tick
+            r.tokens[i].size_speed = grow
+            r.tokens[i].size = std.f32.max(0.0, t.size + grow * tick)
+        }
+        let pairs = if r.spinner.loops { count } else { count - 1 }
+        for i in 0..pairs {
+            let closing = r.knock(i, (i + 1) % count)
+            if closing > hardest {
+                hardest = closing
+                hardest_at = i
+            }
+        }
+    }
+    // One knock a frame is plenty for the ear, and only what is on the screen is heard.
+    if hardest > HEARD && std.f32.abs(r.spinner.offset_of(hardest_at.to_u32())) < layout.reach() {
+        let place = view.hand_to_world(r.token_place(hardest_at, layout, view))
+        let other = r.tokens[(hardest_at + 1) % count].item
+        told.push(.Knock { a: r.tokens[hardest_at].item, b: other, speed: hardest * view.units(layout.place), place })
+    }
+}
+
+fn Ring.neighbour_slip(r: Ring, i: u64, right: bool) -> f32 {
+    let count = r.tokens.len()
+    if right {
+        if i + 1 < count { return r.tokens[i + 1].slip }
+        return if r.spinner.loops { r.tokens[0].slip } else { r.tokens[i].slip }
+    }
+    if i > 0 { return r.tokens[i - 1].slip }
+    if r.spinner.loops { r.tokens[count - 1].slip } else { r.tokens[i].slip }
+}
+
+/// Keeps two neighbours apart. Answers how fast they met, or 0.
+fn Ring.knock(mut r: Ring, a: u64, b: u64) -> f32 {
+    let deep = CLOSEST - (1.0 + r.tokens[b].slip - r.tokens[a].slip)
+    if deep <= 0.0 { return 0.0 }
+    r.tokens[a].slip -= deep * 0.5
+    r.tokens[b].slip += deep * 0.5
+    let left = r.tokens[a].slip_speed
+    let right = r.tokens[b].slip_speed
+    let closing = left - right
+    if closing <= 0.0 { return 0.0 }
+    // They swap most of their speed, like two pebbles.
+    r.tokens[a].slip_speed = left - closing * 0.8
+    r.tokens[b].slip_speed = right + closing * 0.8
+    closing
+}
+
+fn Ring.fly(mut r: Ring, time: f32, layout: RingLayout, view: stage.View) {
+    let full = view.units(layout.token)
+    for i in 0..MOST_RETURNING {
+        let f = r.returning[i]
+        if !f.active { continue }
+        let token = find(r.tokens, f.item)
+        let goal = r.home_of(f.item, layout, view)
+        let away = f.place.sub(goal)
+        let pull = f.speed.add(away.scale(HOMING))
+        let left = std.f32.exp(-HOMING * time)
+        let place = goal.add(away.add(pull.scale(time)).scale(left))
+        r.returning[i].place = place
+        r.returning[i].speed = f.speed.sub(pull.scale(HOMING * time)).scale(left)
+        r.returning[i].size = full + (f.size - full) * left
+        if place.distance(goal) < full * HOME {
+            r.returning[i].active = false
+            if token != NO_TOKEN { r.land(token.to_u64()) }
+        }
+    }
+}
+
+/// Where an item lives: its place in the groove, or the stone of its family when it is not in sight.
+fn Ring.home_of(r: Ring, item: u8, layout: RingLayout, view: stage.View) -> math.Vec3 {
+    let token = find(r.tokens, item)
+    if token != NO_TOKEN && std.f32.abs(r.spinner.offset_of(token)) < layout.reach() {
+        return r.token_place(token.to_u64(), layout, view)
+    }
+    let stone: u32 = 0
+    for i in 0..STONE_FAMILIES.len() {
+        if STONE_FAMILIES[i] == content.family(item) { stone = i.to_u32() }
+    }
+    let spot = layout.stone(stone)
+    view.on_plane(spot.0, spot.1)
+}
+
+/// Something dropped into this place: the token gives, and pushes its neighbours aside.
+fn Ring.land(mut r: Ring, token: u64) {
+    r.tokens[token].wait = 0.0
+    r.tokens[token].size = std.f32.max(1.0, r.tokens[token].size)
+    r.tokens[token].size_speed = -3.0
+    let count = r.tokens.len()
+    if count < 2 { return }
+    if r.spinner.loops || token + 1 < count { r.tokens[(token + 1) % count].slip_speed += LANDING_PUSH }
+    if r.spinner.loops || token > 0 { r.tokens[(token + count - 1) % count].slip_speed -= LANDING_PUSH }
+}
+
+// ---- What others see -----------------------------------------------------------------------
+
+/// Where a token is right now, in hand space.
+fn Ring.token_place(r: Ring, token: u64, layout: RingLayout, view: stage.View) -> math.Vec3 {
+    let t = r.tokens[token]
+    layout.spot(view, r.spinner.offset_of(token.to_u32()) + t.slip, std.f32.max(0.0, t.size - 1.0) * RISE)
+}
+
+/// How big a token is drawn: the size of a `Thing`.
+fn Ring.token_size(r: Ring, token: u64, layout: RingLayout, view: stage.View) -> f32 {
+    view.units(layout.token) * r.tokens[token].size * r.seam(token)
+}
+
+/// Where the Ring's two ends meet, behind the player's back, tokens shrink away instead of jumping.
+fn Ring.seam(r: Ring, token: u64) -> f32 {
+    if !r.spinner.loops { return 1.0 }
+    let left = r.spinner.count.to_f32() * 0.5 - std.f32.abs(r.spinner.offset_of(token.to_u32()))
+    std.f32.clamp(left * 3.0, 0.0, 1.0)
+}
+
+/// Where an item starts when it is taken by a key or by name, in hand space.
+pub fn Ring.place_of(r: Ring, item: u8, view: stage.View) -> math.Vec3 { r.home_of(item, RingLayout.of(view), view) }
+
+/// Adds the groove, the tokens and the family stones, in world space.
+pub fn Ring.things(r: Ring, view: stage.View, mut things: Vec<stage.Thing>) {
+    let layout = RingLayout.of(view)
+    let facing = view.hand_turn()
+    let block = view.units(layout.place) / BLOCK_WIDE
+    let sink = -layout.token * 0.72 - layout.place / BLOCK_WIDE * BLOCK_HIGH * 0.5
+    let blocks = std.f32.ceil(layout.reach()).to_i32()
+    let part = std.f32.round(r.spinner.at) - r.spinner.at
+    for i in -blocks..=blocks {
+        let offset = i.to_f32() + part
+        things.push(stage.Thing {
+            form: stage.FORM_RING
+            place: view.hand_to_world(layout.spot(view, offset, sink))
+            turn: facing.mul(layout.turn(offset, 1.0))
+            wide: block, tall: block
+            in_hand: true
+        })
+    }
+    for i in 0..r.tokens.len() {
+        let offset = r.spinner.offset_of(i.to_u32())
+        let size = r.token_size(i, layout, view)
+        if std.f32.abs(offset) > layout.reach() || size < 0.01 { continue }
+        let slip = r.tokens[i].slip
+        things.push(stage.Thing {
+            form: r.tokens[i].item.to_u16()
+            place: view.hand_to_world(r.token_place(i, layout, view))
+            turn: facing.mul(layout.turn(offset + slip, 0.4)).mul(math.Quat.from_rotation_z(-slip * TIP))
+            wide: size, tall: size
+            in_hand: true
+        })
+    }
+    for f in r.returning {
+        if !f.active { continue }
+        things.push(stage.Thing {
+            form: f.item.to_u16(), place: view.hand_to_world(f.place), turn: facing, wide: f.size, tall: f.size, in_hand: true
+        })
+    }
+    let stone_size = view.units(STONE_WIDTH) / STONE_FORM_WIDE
+    for i in 0..FAMILY_STONES {
+        let spot = layout.stone(i)
+        let family = STONE_FAMILIES[i.to_u64()]
+        let color = STONE_COLORS[i.to_u64()]
+        let size: f32 = if r.chooses(i) { stone_size * 0.92 } else { stone_size }
+        things.push(stage.Thing {
+            form: stage.FORM_FAMILY_STONE
+            place: view.hand_to_world(view.on_plane(spot.0, spot.1))
+            turn: facing
+            wide: size, tall: size
+            r: color[0], g: color[1], b: color[2]
+            glow: if family == r.family { 110 } else { 0 }
+            in_hand: true
+        })
+    }
+}
+
+/// One tint for each stone, in their order.
+const STONE_COLORS: [[u8; 3]; 12] = [
+    [236, 226, 200], [178, 140, 220], [96, 160, 224], [160, 152, 148], [158, 206, 236], [240, 132, 72]
+    [120, 184, 96], [226, 170, 120], [240, 196, 168], [206, 160, 96], [214, 178, 92], [214, 104, 92]
+]
+
+fn Ring.chooses(r: Ring, stone: u32) -> bool {
+    r.fingers[0].doing == .Choosing { stone } || r.fingers[1].doing == .Choosing { stone }
+}
+
+/// Tokens turning faster than this have no names, in places a second.
+const READABLE: f32 = 14.0
+/// Names fade over this many pixels at the edge of the window.
+const NAME_EDGE: f32 = 26.0
+
+/// Adds a name under each token that can be read, and one on each family stone.
+pub fn Ring.labels(r: Ring, view: stage.View, mut labels: Vec<stage.Label>) {
+    let layout = RingLayout.of(view)
+    let calm = std.f32.clamp(2.0 - std.f32.abs(r.spinner.speed) / READABLE, 0.0, 1.0)
+    for i in 0..r.tokens.len() {
+        let offset = r.spinner.offset_of(i.to_u32())
+        if std.f32.abs(offset) > layout.reach() { continue }
+        let under = layout.spot(view, offset, layout.token_y - layout.name_y)
+        let .Some(spot) = view.on_screen(view.hand_to_world(under)) else { continue }
+        let inside = std.f32.min(spot.0, view.width - spot.0) / NAME_EDGE
+        let opacity = std.f32.clamp(inside, 0.0, 1.0) * calm * std.f32.min(1.0, r.tokens[i].size) * r.seam(i)
+        if opacity < 0.02 { continue }
+        labels.push(stage.Label { item: r.tokens[i].item, x: spot.0, y: spot.1, room: layout.place, on_ring: true, opacity })
+    }
+    for i in 0..FAMILY_STONES {
+        let spot = layout.stone(i)
+        labels.push(stage.Label { item: STONE_LABEL + STONE_FAMILIES[i.to_u64()], x: spot.0, y: spot.1, room: STONE_WIDTH - 2.0, on_ring: true })
+    }
+}
