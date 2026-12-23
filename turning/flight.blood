@@ -1,0 +1,126 @@
+/// The camera's path through a Turning: back until the whole island is in view, close to the new
+/// quarter while its homes pop up, and back again for the era's name.
+namespace turning
+
+/// The camera looks down this far, in radians, and the Ring leaves this share of the height free.
+/// Both are the camera's own numbers in `draw`.
+const TILT: f32 = 0.63
+const FREE: f32 = 0.63
+/// Air round the island, for the boats and the sea.
+const ROOMY: f32 = 1.12
+const CLOSEST: f32 = 22.0
+const FARTHEST: f32 = 140.0
+/// How far it turns toward the new quarter, and how far it drifts all the while, in radians.
+const TURNS_MOST: f32 = 0.55
+const DRIFT: f32 = 0.05
+
+@derive(Copy, Eq)
+pub struct Flight {
+    /// Where the player was looking from.
+    begin: stage.Gaze = stage.Gaze { target: math.Vec3.ZERO, across: 24.0 }
+    wide: stage.Gaze = stage.Gaze { target: math.Vec3.ZERO, across: 40.0 }
+    near: stage.Gaze = stage.Gaze { target: math.Vec3.ZERO, across: 30.0 }
+    /// The plate that rises: its middle and how wide it is. 0 wide when none does.
+    pub shore: math.Vec3 = math.Vec3.ZERO
+    pub shore_reach: f32 = 0.0
+}
+
+/// The plate an era raises, or `.None`.
+pub fn quarter_of(era: u8) -> Option<u64> {
+    for p in 0..content.PLATE_COUNT { if era > 0 && content.PLATES[p].quarter_era == era { return .Some(p) } }
+    .None
+}
+
+fn centi(v: i32) -> f32 { v.to_f32() / 100.0 }
+
+/// Works the path out for the land of the new era.
+pub fn Flight.over(plates: u32, era: u8, aspect: f32, now: stage.Gaze) -> Flight {
+    let low = math.Vec2 { x: 1.0e6, y: 1.0e6 }
+    let high = math.Vec2 { x: -1.0e6, y: -1.0e6 }
+    for p in 0..content.PLATE_COUNT {
+        if (plates >> p.to_u32()) & 1 == 0 { continue }
+        let x = centi(content.PLATES[p].center_x_centi.to_i32())
+        let z = centi(content.PLATES[p].center_z_centi.to_i32())
+        let r = centi(content.PLATES[p].radius_centi.to_i32())
+        low = math.Vec2 { x: std.f32.min(low.x, x - r), y: std.f32.min(low.y, z - r) }
+        high = math.Vec2 { x: std.f32.max(high.x, x + r), y: std.f32.max(high.y, z + r) }
+    }
+    let f = Flight { begin: now }
+    f.wide = stage.Gaze {
+        target: math.Vec3 { x: (low.x + high.x) * 0.5, y: 0.0, z: (low.y + high.y) * 0.5 }
+        across: taking_in(high.x - low.x, high.y - low.y, aspect)
+        turn: now.turn * 0.3
+    }
+    f.near = f.wide
+    if quarter_of(era) is .Some(p) {
+        let x = centi(content.PLATES[p].center_x_centi.to_i32())
+        let z = centi(content.PLATES[p].center_z_centi.to_i32())
+        let r = centi(content.PLATES[p].radius_centi.to_i32())
+        f.shore = math.Vec3 { x, y: 0.0, z }
+        f.shore_reach = r
+        f.near = stage.Gaze {
+            // A little of the old island stays in view, so it is clear where this is.
+            target: math.Vec3 { x: x * 0.9, y: 0.6, z: z * 0.9 }
+            across: std.f32.min(f.wide.across, taking_in(r * 2.5, r * 2.7, aspect))
+            turn: std.f32.clamp(std.f32.atan2(x, std.f32.max(8.0, z + 20.0)) * 0.6, -TURNS_MOST, TURNS_MOST)
+        }
+    }
+    f
+}
+
+/// How much to take in, across, so that so much land fits both ways.
+fn taking_in(wide: f32, deep: f32, aspect: f32) -> f32 {
+    std.f32.clamp(std.f32.max(wide * ROOMY, deep * ROOMY * std.f32.sin(TILT) * aspect / FREE), CLOSEST, FARTHEST)
+}
+
+fn between(a: stage.Gaze, b: stage.Gaze, t: f32) -> stage.Gaze {
+    // The span goes by shares, not by units, so coming closer looks as even as going away.
+    stage.Gaze {
+        target: a.target.lerp(b.target, t)
+        across: a.across * std.f32.pow(b.across / a.across, t)
+        turn: std.f32.lerp(a.turn, b.turn, t)
+    }
+}
+
+/// Where the camera is at this beat.
+pub fn Flight.at(f: Flight, clock: f32, calm: bool) -> stage.Gaze {
+    if calm { return if clock < CALM_COVERED { f.begin } else { f.wide } }
+    let g = between(f.begin, f.wide, std.f32.smoothstep(stage.BEAT_CAMERA - 0.35, stage.BEAT_LAND - 0.1, clock))
+    g = between(g, f.near, std.f32.smoothstep(stage.BEAT_LAND + 0.5, stage.BEAT_HOMES + 0.3, clock))
+    g = between(g, f.wide, std.f32.smoothstep(stage.BEAT_CHEER - 0.6, stage.BEAT_CHEER + 0.5, clock))
+    let drift = DRIFT * std.f32.sin((clock - stage.BEAT_CAMERA) * 0.7) * std.f32.smoothstep(stage.BEAT_CAMERA, stage.BEAT_LAND, clock)
+    g.turn += drift
+    g
+}
+
+/// Where the camera should be, or `.None` while it is the player's.
+pub fn Keystone.gaze(k: Keystone) -> Option<stage.Gaze> {
+    if !k.on || k.clock < (if k.calm { CALM_COVERED } else { stage.BEAT_CAMERA - 0.35 }) { return .None }
+    if k.clock >= stage.BEAT_RETURN { return .None }
+    .Some(k.flight.at(k.clock, k.calm))
+}
+
+/// The middle of the rising plate, how wide it is, and how far the sea has drawn away, 0 to 1.
+pub fn Keystone.ebb(k: Keystone) -> (math.Vec3, f32, f32) {
+    let f = k.flight
+    if !k.on || k.calm || f.shore_reach <= 0.0 { return (math.Vec3.ZERO, 0.0, 0.0) }
+    let out = std.f32.smoothstep(stage.BEAT_CAMERA - 0.1, stage.BEAT_LAND, k.clock)
+    // It comes rushing back faster than it left.
+    let back = std.f32.smoothstep(stage.BEAT_LAND + 0.7, stage.BEAT_HOMES, k.clock)
+    (f.shore, f.shore_reach, out * (1.0 - back))
+}
+
+/// How much of the picture is covered, 0 to 1: with reduced motion the old island melts into the
+/// new one, and nothing moves.
+pub fn Keystone.cover(k: Keystone) -> f32 {
+    if !k.on || !k.calm { return 0.0 }
+    let first = std.f32.smoothstep(0.25, CALM_COVERED - 0.05, k.clock) * (1.0 - std.f32.smoothstep(CALM_RESUMES + 0.05, CALM_RESUMES + 0.6, k.clock))
+    let last = std.f32.smoothstep(stage.BEAT_RETURN - 0.5, stage.BEAT_RETURN - 0.05, k.clock) * (1.0 - std.f32.smoothstep(stage.BEAT_RETURN + 0.1, stage.BEAT_RETURN + 0.6, k.clock))
+    std.f32.max(first, last)
+}
+
+/// How much darker the light is, 0 to 1, while the stone is in the air.
+pub fn Keystone.dim(k: Keystone) -> f32 { k.dimmed }
+
+/// How far the picture is shaken now, in world units.
+pub fn Keystone.shake(k: Keystone) -> f32 { if k.calm { 0.0 } else { k.jolt / std.f32.max(1.0, k.pixels) } }
