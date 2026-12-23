@@ -13,23 +13,38 @@ pub const SPAN_PHONE: f32 = 45.0
 pub const SPAN_LAPTOP: f32 = 70.0
 /// An island that all but fits is shown whole, up to this much farther away.
 const STRETCH_PHONE: f32 = 1.2
-const STRETCH_LAPTOP: f32 = 1.4
+const STRETCH_LAPTOP: f32 = 1.6
 /// Sky left free above the island, in units, for the sun and the clouds.
 const ROOM_ABOVE: f32 = 3.0
-/// The island sits this much lower than the middle of the free part of the screen, for the same reason.
-const LOWERED: f32 = 0.5
+/// Where a small island sits between the Ring, 0, and the top of the picture, 1.
+const LOWERED: f32 = 0.35
 const SPAN_LEAST: f32 = 14.0
 const SPAN_MOST: f32 = 150.0
 /// Units of the crafting plane that always fit: across on a phone, up on a laptop.
 const PLANE_ACROSS: f32 = 7.0
 const PLANE_UP: f32 = 12.5
-/// The share of the screen's height above the Ring.
-const RING_LEAVES: f32 = 0.63
+/// How much of the picture stays free beside the coast and above the Ring, as a share of half of it.
+const SIDE_FREE: f32 = 0.05
+const RING_FREE: f32 = 0.03
+/// The coast is known by this many points around the island.
+pub const COAST: u64 = 32
 /// How quickly it follows its goal, per second.
 const FOLLOW: f32 = 5.5
 /// Where the middle of the island sits on the screen: this far above the middle, as a share of
 /// its height, because the Ring covers the bottom.
 const RAISED: f32 = 0.085
+
+/// What the Ring, the Charm and the buttons over it leave free: how far down the island may reach,
+/// as shares of the screen's height from the top. The Ring curves upward to the sides.
+@derive(Copy, Eq)
+pub struct Room {
+    /// Above the middle of the Ring, and above its ends.
+    pub middle: f32 = 0.65
+    pub ends: f32 = 0.61
+    /// Above the Charm on the left, and how wide it is, as a share of the width.
+    pub corner: f32 = 0.48
+    pub corner_wide: f32 = 0.18
+}
 
 @derive(Eq)
 pub struct Camera {
@@ -46,6 +61,12 @@ pub struct Camera {
     pub middle: math.Vec3 = math.Vec3.ZERO
     /// The top of its highest mountain.
     pub peak: math.Vec3 = math.Vec3.ZERO
+    /// Its coast, seen from the middle: the farthest dry spot in each direction. Empty: an oval.
+    pub coast: Vec<math.Vec3> = []
+    pub room: Room = Room {}
+    /// The view that has all of it above the Ring, and the shape of the screen that is for.
+    whole: stage.Gaze = stage.Gaze { target: math.Vec3.ZERO, across: 24.0 }
+    whole_for: f32 = 0.0
     /// Set while the camera flies a path of its own.
     pub gaze: Option<stage.Gaze> = .None
     /// Set while land rises: the whole island is in the picture until it stands.
@@ -73,6 +94,7 @@ pub fn Camera.grown(mut c: Camera, island: math.Vec2, middle: math.Vec3) {
     let at_home = std.f32.abs(c.span_goal - c.span_home) < 0.5
     c.island = island
     c.middle = middle
+    c.whole_for = 0.0
     if at_home { c.come_home(c.aspect) }
 }
 
@@ -90,74 +112,112 @@ pub fn Camera.go_to(mut c: Camera, focus: math.Vec3, span: f32) {
     c.span_goal = std.f32.clamp(span, SPAN_LEAST, SPAN_MOST)
 }
 
-/// The window has another shape: a phone was turned, or its address bar slid away. Whoever saw the
-/// whole island or had the working view has it again, and a turned phone always goes back to that.
-fn Camera.reshaped(mut c: Camera, aspect: f32) {
-    let was_whole = std.f32.abs(c.span_goal - c.whole_span(c.aspect)) < 0.5
-    let was_home = std.f32.abs(c.span_goal - c.span_home) < 0.5
-    let turned = (aspect < 1.0) != (c.aspect < 1.0)
-    let had = c.span_goal
-    let looked_at = c.focus_goal
-    c.aspect = aspect
-    c.come_home(aspect)
-    if was_home || turned && !was_whole { return }
-    if was_whole {
-        c.span_goal = c.whole_span(aspect)
-        c.focus_goal = c.whole_focus()
-    } else {
-        c.span_goal = had
-        c.focus_goal = looked_at
-    }
-}
-
 /// Does what the fingers asked: turn, zoom, and the whole island or back.
 pub fn Camera.follow(mut c: Camera, look: stage.Look, aspect: f32) {
-    if std.f32.abs(aspect - c.aspect) > 0.001 { c.reshaped(aspect) }
+    c.aspect = aspect
     if look.turn != 0.0 { c.turn_by(look.turn) }
     if look.zoom != 1.0 { c.zoom_by(look.zoom) }
     if look.whole {
         if c.span_goal > c.span_home * 1.2 {
             c.span_goal = c.span_home
         } else {
-            c.span_goal = c.whole_span(aspect)
-            c.focus_goal = c.whole_focus()
+            let whole = c.whole_view(aspect)
+            c.span_goal = whole.across
+            c.focus_goal = whole.target
         }
     }
 }
 
-/// How much to take in so the whole island fits: across, and up in the part of the screen that the
-/// Ring leaves free.
-pub fn Camera.whole_span(c: Camera, aspect: f32) -> f32 {
-    let ends = c.ends()
-    // What lies farther back looks smaller, so a little less is enough.
-    let up = (ends.1 - ends.0 + ROOM_ABOVE) * 0.9 * aspect / RING_LEAVES
-    std.f32.clamp(std.f32.max(c.island.x * 1.06, up), SPAN_LEAST, SPAN_MOST)
+/// The screen has another shape. Whoever had the working view keeps it, and a turned phone goes back to it.
+pub fn Camera.leave_room(mut c: Camera, room: Room, aspect: f32) {
+    if c.room == room && c.aspect == aspect { return }
+    let at_home = std.f32.abs(c.span_goal - c.span_home) < 0.5
+    let turned = (aspect < 1.0) != (c.aspect < 1.0)
+    c.room = room
+    c.aspect = aspect
+    c.whole_for = 0.0
+    if at_home || turned { c.come_home(aspect) }
 }
 
-/// Where to look so that the front beach and the mountains behind both fit.
-fn Camera.whole_focus(c: Camera) -> math.Vec3 {
-    let ends = c.ends()
-    let above = c.whole_span(c.aspect) / c.aspect * ((1.0 - RING_LEAVES) * 0.5 - RAISED) * LOWERED
-    math.Vec3 { x: c.middle.x, y: 0.0, z: (above - (ends.0 + ends.1) * 0.5) / std.f32.sin(TILT) }
+/// The view that has the whole island above the Ring, clear of the Charm and the buttons.
+pub fn Camera.whole_view(mut c: Camera, aspect: f32) -> stage.Gaze {
+    if c.whole_for == aspect { return c.whole }
+    let near = SPAN_LEAST
+    let far = SPAN_MOST
+    for _ in 0..12 {
+        let span = (near + far) * 0.5
+        if c.fits(span, aspect).1 { far = span } else { near = span }
+    }
+    c.whole = stage.Gaze { target: math.Vec3 { x: c.middle.x, y: 0.0, z: c.fits(far, aspect).0 }, across: far }
+    c.whole_for = aspect
+    c.whole
 }
 
-/// The lowest and the highest point of the island as seen on the screen, in units up and down from
-/// the origin: its front beach, and its back beach or the top of a mountain.
-fn Camera.ends(c: Camera) -> (f32, f32) {
-    let half = c.island.y * 0.5
-    let back = -(c.middle.z - half) * std.f32.sin(TILT)
-    let top = c.peak.y * std.f32.cos(TILT) - c.peak.z * std.f32.sin(TILT)
-    (-(c.middle.z + half) * std.f32.sin(TILT), std.f32.max(back, top))
+/// Where to look, front to back, with this much in view, and whether all of the island is free then.
+fn Camera.fits(c: Camera, span: f32, aspect: f32) -> (f32, bool) {
+    let half = span * 0.5 / aspect
+    let z = c.middle.z
+    let fits = false
+    // What is nearer looks bigger, so the second and third look are a little better than the first.
+    for _ in 0..3 {
+        let least: f32 = -9.0
+        let most: f32 = 9.0
+        let widest: f32 = 0.0
+        for i in 0..COAST + 1 {
+            let p = if i == COAST { c.peak } else { c.coast_at(i) }
+            let at = c.seen(p, z, span, aspect)
+            widest = std.f32.max(widest, std.f32.abs(at.0))
+            // What is out of the picture at the side is behind nothing.
+            if std.f32.abs(at.0) > 1.1 { continue }
+            let top = c.seen(p.add(math.Vec3 { x: 0.0, y: ROOM_ABOVE, z: 0.0 }), z, span, aspect)
+            least = std.f32.max(least, c.room.floor(at.0) - at.1)
+            most = std.f32.min(most, 1.0 - top.1)
+        }
+        fits = least <= most && widest <= 1.0 - SIDE_FREE
+        z += (least + (most - least) * LOWERED) * half / std.f32.sin(TILT)
+    }
+    (z, fits)
 }
 
-/// The working view: the plan's fixed size, or the whole island while it is smaller than that.
+/// One spot of the coast.
+fn Camera.coast_at(c: Camera, i: u64) -> math.Vec3 {
+    if i < c.coast.len() { return c.coast[i] }
+    let around = i.to_f32() / COAST.to_f32() * std.f32.TAU
+    c.middle.add(math.Vec3 { x: std.f32.cos(around) * c.island.x * 0.5, y: 0.0, z: std.f32.sin(around) * c.island.y * 0.5 })
+}
+
+/// Where a spot is on the screen, from -1 to 1 across and up, for a camera that looks from the front
+/// at `z`. The same sums as in `view`.
+fn Camera.seen(c: Camera, p: math.Vec3, z: f32, span: f32, aspect: f32) -> (f32, f32) {
+    let half = span * 0.5 / aspect
+    let away = half / std.f32.tan(LENS * 0.5)
+    let back = p.z - z
+    let up = p.y * std.f32.cos(TILT) - back * std.f32.sin(TILT) + half * 2.0 * RAISED
+    let near = away / std.f32.max(1.0, away - p.y * std.f32.sin(TILT) - back * std.f32.cos(TILT))
+    ((p.x - c.middle.x) * near / (half * aspect), up * near / half)
+}
+
+/// The lowest free height at a place across the screen, both from -1 to 1.
+fn Room.floor(r: Room, across: f32) -> f32 {
+    let side = std.f32.min(1.0, std.f32.abs(across))
+    let down = if across < r.corner_wide * 2.0 - 1.0 { r.corner } else { std.f32.lerp(r.middle, r.ends, side * side) }
+    1.0 - down * 2.0 + RING_FREE
+}
+
+/// The working view: the whole island while that is not too far away. On a wide screen a bigger
+/// island is seen from as far as that goes, on a phone from the plan's size, over its first lake.
 pub fn Camera.come_home(mut c: Camera, aspect: f32) {
-    let usual = if aspect < 1.0 { SPAN_PHONE } else { SPAN_LAPTOP }
-    let whole = c.whole_span(aspect)
-    c.span_home = if whole <= usual * (if aspect < 1.0 { STRETCH_PHONE } else { STRETCH_LAPTOP }) { whole } else { usual }
+    let whole = c.whole_view(aspect)
+    let phone = aspect < 1.0
+    let farthest = if phone { SPAN_PHONE * STRETCH_PHONE } else { SPAN_LAPTOP * STRETCH_LAPTOP }
+    if whole.across <= farthest {
+        c.span_home = whole.across
+        c.focus_goal = whole.target
+    } else {
+        c.span_home = if phone { SPAN_PHONE } else { farthest }
+        c.focus_goal = math.Vec3 { x: if phone { 0.0 } else { c.middle.x }, y: 0.0, z: c.fits(c.span_home, aspect).0 }
+    }
     c.span_goal = c.span_home
-    // An island that fits is seen whole, a bigger one from its first lake.
-    if c.span_home >= c.whole_span(aspect) - 0.5 { c.focus_goal = c.whole_focus() }
 }
 
 /// Goes there at once, for the first frame and for reduced motion.
@@ -188,8 +248,9 @@ pub fn Camera.step(mut c: Camera, seconds: f32) {
     c.free += (c.free_goal - c.free) * (1.0 - std.f32.exp(-SETTLES * seconds))
     if c.showing {
         let slow: f32 = 1.0 - std.f32.exp(-PULL_BACK * seconds)
-        c.span += (std.f32.max(c.span_goal, c.whole_span(c.aspect)) - c.span) * slow
-        c.focus = c.focus.lerp(c.whole_focus(), slow)
+        let whole = c.whole_view(c.aspect)
+        c.span += (std.f32.max(c.span_goal, whole.across) - c.span) * slow
+        c.focus = c.focus.lerp(whole.target, slow)
         return
     }
     c.span += (c.span_goal - c.span) * t
