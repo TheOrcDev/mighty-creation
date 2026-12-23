@@ -6,8 +6,8 @@
 namespace world
 
 // ---- Readable vehicle caps (keeping phone fast and uncluttered) ----------------------------
-pub const PHONE_TRAFFIC_CAP: u32 = 16
-pub const LAPTOP_TRAFFIC_CAP: u32 = 34
+pub const PHONE_TRAFFIC_CAP: u32 = 23
+pub const LAPTOP_TRAFFIC_CAP: u32 = 44
 
 // ---- Tunable feel constants (world units, seconds) -----------------------------------------
 const TRAFFIC_MAX_STEP_S: f32 = 0.05
@@ -36,6 +36,7 @@ priv fn length_of(kind: VehicleKind) -> f32 {
         .Tram => 0.72
         .Car => 0.48
         .Bus => 0.72
+        .Bike => 0.30
     }
 }
 
@@ -79,6 +80,8 @@ pub enum VehicleKind {
     Car
     /// Red-and-cream City avenue bus (Engine + Road in Stars era).
     Bus
+    /// Somebody on a bike (the find Bike).
+    Bike
 }
 
 /// One moving or parked vehicle on a street segment of `content.STREETS` (60 bytes, Copy).
@@ -126,6 +129,7 @@ pub struct TrafficWorld {
     /// Cached item foot heights for cart, horse, and tram/car base forms.
     cart_foot: f32
     horse_foot: f32
+    bike_foot: f32
     /// Active discovery signature so `sync` is idempotent.
     sig: u64
     /// True when Horse is found (so wagons draw a pulling horse in front).
@@ -140,6 +144,7 @@ pub fn TrafficWorld.new(seed: u32, cap: u32) -> TrafficWorld {
     let m = forms.Mesh.new()
     let cart_foot = m.build(content.ITEM_CART.to_u16(), .Near).foot
     let horse_foot = m.build(content.ITEM_HORSE.to_u16(), .Near).foot
+    let bike_foot = m.build(content.shape(content.ITEM_BIKE), .Near).foot
     let init_rng: u32 = if seed == 0u32 { 0x7a3d91c5u32 } else { seed ^ 0x517cc1b7u32 }
     TrafficWorld {
         vehicles: Vec.with_capacity<Vehicle>(clamped.to_u64() + 4)
@@ -150,6 +155,7 @@ pub fn TrafficWorld.new(seed: u32, cap: u32) -> TrafficWorld {
         clear: [true; 256]
         cart_foot
         horse_foot
+        bike_foot
         sig: 0u64
         has_horse: false
         is_night: false
@@ -182,6 +188,9 @@ pub struct TrafficUnlocks {
     pub trams: bool = false
     pub cars: bool = false
     pub buses: bool = false
+    /// The find Car: more of them in any era, and a taxi. The find Bike.
+    pub many_cars: bool = false
+    pub bikes: bool = false
 }
 
 /// Decides which street vehicle kinds are unlocked for `plan` right now.
@@ -194,13 +203,16 @@ pub fn traffic_unlocks(plan: game.Plan) -> TrafficUnlocks {
     let has_road = has_bit(plan.terrains, TERRAIN_ROAD)
     let has_engine = has_plan_site(plan, 31u8)
     let has_elec = has_plan_site(plan, 30u8)
+    let has_car = has_bit(plan.lives, ACTOR_CAR.to_u32())
     let has_town_or_city = era >= content.ERA_BELLS || plan.people >= 45
     TrafficUnlocks {
         carts: has_cart || has_wheel
         wagons: (has_cart || has_wheel) && has_horse
         riders: has_horse
         trams: has_elec && has_road && has_town_or_city
-        cars: has_engine && has_road && era >= content.ERA_BRASS
+        cars: has_car || (has_engine && has_road && era >= content.ERA_BRASS)
+        many_cars: has_car
+        bikes: has_bit(plan.lives, ACTOR_BIKE.to_u32())
         buses: has_engine && has_road && era >= content.ERA_STARS
     }
 }
@@ -221,6 +233,8 @@ pub fn TrafficWorld.apply(mut tw: TrafficWorld, plan: game.Plan, t: Terrain) {
         | ((if u.trams { 1u64 } else { 0u64 }) << 28u64)
         | ((if u.cars { 1u64 } else { 0u64 }) << 29u64)
         | ((if u.buses { 1u64 } else { 0u64 }) << 30u64)
+        | ((if u.many_cars { 1u64 } else { 0u64 }) << 48u64)
+        | ((if u.bikes { 1u64 } else { 0u64 }) << 49u64)
         | ((plan.seed.to_u64() & 0xFFFFu64) << 32u64)
     for i in 0..tw.clear.len() { next_sig = mix_open(next_sig, tw.clear[i]) }
     if next_sig == tw.sig { return }
@@ -261,6 +275,9 @@ pub fn TrafficWorld.apply(mut tw: TrafficWorld, plan: game.Plan, t: Terrain) {
         spawn_vehicles_of_kind(mut tw, .Bus, 2u32, false, t, mut rng)
     }
 
+    // Three cyclists, ringing their bells.
+    if u.bikes { spawn_vehicles_of_kind(mut tw, .Bike, if laptop { 4u32 } else { 3u32 }, false, t, mut rng) }
+
     // Town cars & delivery vans on Streets and Avenues.
     if u.cars {
         let want_cars: u32 = if laptop {
@@ -268,8 +285,12 @@ pub fn TrafficWorld.apply(mut tw: TrafficWorld, plan: game.Plan, t: Terrain) {
         } else {
             5u32
         }
+        if u.many_cars { want_cars += if laptop { 4u32 } else { 2u32 } }
+        let first_car = tw.vehicles.len()
         spawn_vehicles_of_kind(mut tw, .Car, want_cars, false, t, mut rng)
-        let want_parked_cars: u32 = if laptop { 6u32 } else { 2u32 }
+        // One of them is the yellow taxi.
+        if u.many_cars && first_car < tw.vehicles.len() { tw.vehicles[first_car].paint = 2u8 }
+        let want_parked_cars: u32 = (if laptop { 6u32 } else { 2u32 }) + (if u.many_cars { 2u32 } else { 0u32 })
         spawn_vehicles_of_kind(mut tw, .Car, want_parked_cars, true, t, mut rng)
     }
 
@@ -507,6 +528,16 @@ pub fn TrafficWorld.push_things(tw: TrafficWorld, t: Terrain, grid: HeightGrid, 
                     shadow: false
                 })
             }
+            .Bike => {
+                // Upright, with a little sway from one pedal to the other. `push_cyclists` adds who rides it.
+                things.push(stage.Thing {
+                    form: content.shape(content.ITEM_BIKE)
+                    place: math.Vec3 { x: v.x, y: gy + tw.bike_foot * BIKE_SIZE + hop, z: v.z }
+                    turn: math.Quat.from_rotation_y(v.facing + BIKE_FACES).mul(math.Quat.from_rotation_x(std.f32.sin(v.phase) * 0.05))
+                    wide: BIKE_SIZE, tall: BIKE_SIZE
+                    shadow: false
+                })
+            }
             .Bus => {
                 // Red-and-cream City avenue bus (FORM_TRAFFIC_BUS stands on y = 0, faces +Z).
                 let roll = if v.parked { 0.0 } else { std.f32.sin(v.phase * 1.4) * 0.02 }
@@ -521,6 +552,32 @@ pub fn TrafficWorld.push_things(tw: TrafficWorld, t: Terrain, grid: HeightGrid, 
                 })
             }
         }
+    }
+}
+
+/// The bike as the Ring has it, at the size of people, and which way its model looks.
+const BIKE_SIZE: f32 = 0.36
+const BIKE_FACES: f32 = -std.f32.HALF_PI
+const SADDLE: f32 = 0.26
+const CYCLIST_ID: u32 = 7440
+
+/// How many people are out on a bike.
+pub fn TrafficWorld.cyclists(tw: TrafficWorld) -> u64 {
+    let n: u64 = 0
+    for v in tw.vehicles { if v.kind == .Bike { n += 1 } }
+    n
+}
+
+/// Puts somebody on each bike, at most `pegs`.
+pub fn TrafficWorld.push_cyclists(tw: TrafficWorld, t: Terrain, grid: HeightGrid, era: u8, pegs: u64, mut things: Vec<stage.Thing>) {
+    let n: u64 = 0
+    for v in tw.vehicles {
+        if v.kind != .Bike { continue }
+        if n >= pegs { return }
+        let hop = if v.react > 0.0 { std.f32.sin(v.react * 16.0) * 0.18 } else { 0.0 }
+        let place = math.Vec3 { x: v.x, y: sample_traffic_ground_y(t, grid, v.x, v.z) + SADDLE + hop, z: v.z }
+        things.push(person(CYCLIST_ID + n.to_u32(), era, false, place, math.Quat.from_rotation_y(v.facing), stage.pose(stage.HOLD, stage.SIT), v.phase))
+        n += 1
     }
 }
 
@@ -579,7 +636,7 @@ priv fn street_allows_kind(st_kind: content.StreetKind, v_kind: VehicleKind) -> 
     match v_kind {
         .Tram => st_kind == .Avenue
         .Car | .Bus => st_kind == .Street || st_kind == .Avenue
-        .Cart | .Wagon | .Rider => true
+        .Cart | .Wagon | .Rider | .Bike => true
     }
 }
 
@@ -624,6 +681,7 @@ priv fn spawn_vehicles_of_kind(
             .Tram => 2.25
             .Bus => 2.35
             .Car => 2.75 + next_traffic_f32(mut rng) * 0.85
+            .Bike => 1.7 + next_traffic_f32(mut rng) * 0.4
         }
         let pose = compute_vehicle_pose(street, forward, parked, pos_t)
         let _ = t.height(pose.0, pose.1)
