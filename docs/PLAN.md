@@ -598,7 +598,7 @@ pub enum Outcome { New(u8), Known(u8), Oddity { id: u16, first: bool }, Nothing,
 
 Said plainly: Three.js, Rapier, React and Playwright would have given us a renderer, physics, interface parts and browser tests that have been used by millions of people. We now write the parts of them we need, in a language that had its first public release on 2026-12-22. By our estimate that is 6,000 to 9,000 extra lines of Blood. The design below keeps it down by building only what this game shows.
 
-What we get back: a much smaller download (the physics library alone was 836 KB; the whole first download now has a limit of 400 KB), one language for everything, and a game that can be tested whole without a browser.
+What we get back: a much smaller download (the physics library alone was 836 KB; the whole first download now has a limit of 500 KB), one language for everything, and a game that can be tested whole without a browser.
 
 ### The engine: this and nothing more
 
@@ -787,7 +787,7 @@ Phone means a mid-range one from about 2023 (Samsung Galaxy A54 or similar) and 
 | Sharpness (pixel ratio) | 1.5, may drop to 1 | 2, may drop to 1 | Quality log in `?bench` |
 | Memory, whole WebAssembly instance | 96 MB | 160 MB | Reported by the game after 20 minutes; it may grow only at start-up and on a rising |
 | Memory taken from the heap per frame | None | None | Test over 600 frames |
-| Download before first clash, font included | 400 KB | 400 KB | Size check on every push. Raised from 250 KB on 2026-12-23. The coordinator set 400 KB; OrcDev has not named a number. With the living island, animals, weather and the Turnings the game is 300 KB. Raised from 150 KB on 2026-12-23: the first joined game with 45 models is 150 KB, and it takes a fifth of a second at 10 Mbps |
+| Download before first clash, font included | 500 KB | 500 KB | Size check on every push. Raised from 400 KB on 2026-12-23 for the town goal; the coordinator set 500 KB (512,000 bytes, the whole-game budget so nothing else comes on top of it for now) and OrcDev has not named a number. Previously raised from 250 KB to 400 KB on 2026-12-23 (with the living island, animals, weather and Turnings) and from 150 KB earlier; 500 KB adds about a tenth of a second at 10 Mbps |
 | Whole game, Oddities included | 500 KB | 500 KB | Same |
 | Loader | 24 KB before compression | - | Same |
 | First frame / first grab | 2 s / 3 s | 1 s / 2 s | Chrome slowed to 10 Mbps; then by hand on the phone |
@@ -865,7 +865,7 @@ It is built in three steps, riskiest first. Each step ends with a link OrcDev ca
 - [ ] OrcDev plays it on a phone and wants to keep clashing things. If not, stay here.
 - [ ] Outcome never depends on speed or angle: 1,000 scripted clashes, no mismatch.
 - [ ] Every sound was made by our own code, and OrcDev accepts them or names the ones to replace.
-- [ ] Download before first clash is under 400 KB, the loader is under 24 KB, and phone frame-rate limits pass.
+- [ ] Download before first clash is under 500 KB, the loader is under 24 KB, and phone frame-rate limits pass.
 
 **Who builds what.** The first two threads start together; the rest start once the workspace exists, which is thread A's first pull request.
 
@@ -988,9 +988,9 @@ After Grain nothing in this build can answer the next shortage, so nobody asks. 
 | # | Discovery | Pairs | Exactly what changes on the island | Its wish |
 | --- | --- | --- | --- | --- |
 | 1 | Mud | Water + Earth | Bare rock within 6 units of the centre turns to glossy brown ground. Bubbles pop in it now and then | "Wanted: soft, wet ground. The rock is too hard to dig." |
-| 2 | Magma | Earth + Fire; Stone + Fire | Five glowing cracks open along the back ridge and light the rock around them. Embers rise | "Wanted: rock so hot that it flows. Something under the ridge wants out." |
+| 2 | Magma | Earth + Fire; Stone + Fire | Five glowing cracks open along the back ridge and light the rock around them. Embers rise | "Wanted: rock so hot that it flows. The ridge rumbles." |
 | 3 | Cloud | Air + Water; Steam + Air | Three fat clouds form over the ridge. After Sun they cast shadows; after Wind they drift | "Wanted: something white and fluffy up there. The sky is empty." |
-| 4 | Steam | Fire + Water; Lake + Fire | Four shore vents puff in turn, about every 5 s | "Wanted: hot white puffs. The shore is holding its breath." |
+| 4 | Steam | Fire + Water; Lake + Fire | Four shore vents puff in turn, about every 5 s | "Wanted: hot white puffs in the air. The shore is cold and still." |
 | 5 | Wind | Air + Air | Stillness ends: fog streams, clouds move, and all plants sway from now on | "Wanted: a good breeze. Nothing here ever moves." |
 | 6 | Spark | Fire + Air; Stone + Stone | Twenty small lights wander the island and gather round whatever you hold | "Wanted: a first tiny flash of light. It is very dark over here." |
 | 7 | Sand | Earth + Air; Stone + Wind | A pale beach 2 units wide forms along the front edge, with two dunes | "Wanted: a soft beach. The edge is all sharp corners." |

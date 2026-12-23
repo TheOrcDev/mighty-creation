@@ -485,6 +485,12 @@ priv fn push_contact(mut contacts: Vec<Contact>, c: Contact) {
     }
 }
 
+priv fn push_plane(mut contacts: Vec<Contact>, a: u64, point: math.Vec3, normal: math.Vec3, pen: f32) {
+    if pen > 0.0 {
+        push_contact(mut contacts, Contact { a, b: STATIC_BODY, point, normal, penetration: pen })
+    }
+}
+
 priv fn add_boundary_contacts(
     mut contacts: Vec<Contact>,
     idx: u64,
@@ -515,75 +521,21 @@ priv fn add_boundary_contacts(
                 })
             }
             if world_wall_half > 0.0 {
-                if wp.x + r > world_wall_half {
-                    push_contact(mut contacts, Contact {
-                        a: idx, b: STATIC_BODY
-                        point: math.Vec3 { x: world_wall_half, y: wp.y, z: wp.z }
-                        normal: math.Vec3.NEG_X
-                        penetration: wp.x + r - world_wall_half
-                    })
-                }
-                if wp.x - r < -world_wall_half {
-                    push_contact(mut contacts, Contact {
-                        a: idx, b: STATIC_BODY
-                        point: math.Vec3 { x: -world_wall_half, y: wp.y, z: wp.z }
-                        normal: math.Vec3.X
-                        penetration: -world_wall_half - (wp.x - r)
-                    })
-                }
-                if wp.z + r > world_wall_half {
-                    push_contact(mut contacts, Contact {
-                        a: idx, b: STATIC_BODY
-                        point: math.Vec3 { x: wp.x, y: wp.y, z: world_wall_half }
-                        normal: math.Vec3.NEG_Z
-                        penetration: wp.z + r - world_wall_half
-                    })
-                }
-                if wp.z - r < -world_wall_half {
-                    push_contact(mut contacts, Contact {
-                        a: idx, b: STATIC_BODY
-                        point: math.Vec3 { x: wp.x, y: wp.y, z: -world_wall_half }
-                        normal: math.Vec3.Z
-                        penetration: -world_wall_half - (wp.z - r)
-                    })
-                }
+                push_plane(mut contacts, idx, math.Vec3 { x: world_wall_half, y: wp.y, z: wp.z }, math.Vec3.NEG_X, wp.x + r - world_wall_half)
+                push_plane(mut contacts, idx, math.Vec3 { x: -world_wall_half, y: wp.y, z: wp.z }, math.Vec3.X, -world_wall_half - (wp.x - r))
+                push_plane(mut contacts, idx, math.Vec3 { x: wp.x, y: wp.y, z: world_wall_half }, math.Vec3.NEG_Z, wp.z + r - world_wall_half)
+                push_plane(mut contacts, idx, math.Vec3 { x: wp.x, y: wp.y, z: -world_wall_half }, math.Vec3.Z, -world_wall_half - (wp.z - r))
             }
         } else if mode == BodyMode.Hovering {
             // Soft crafting-screen walls keep thrown hovering objects in view.
             if hand_half_x > 0.0 {
-                if wp.x + r > hand_half_x {
-                    push_contact(mut contacts, Contact {
-                        a: idx, b: STATIC_BODY
-                        point: math.Vec3 { x: hand_half_x, y: wp.y, z: wp.z }
-                        normal: math.Vec3.NEG_X
-                        penetration: wp.x + r - hand_half_x
-                    })
-                }
-                if wp.x - r < -hand_half_x {
-                    push_contact(mut contacts, Contact {
-                        a: idx, b: STATIC_BODY
-                        point: math.Vec3 { x: -hand_half_x, y: wp.y, z: wp.z }
-                        normal: math.Vec3.X
-                        penetration: -hand_half_x - (wp.x - r)
-                    })
-                }
+                push_plane(mut contacts, idx, math.Vec3 { x: hand_half_x, y: wp.y, z: wp.z }, math.Vec3.NEG_X, wp.x + r - hand_half_x)
+                push_plane(mut contacts, idx, math.Vec3 { x: -hand_half_x, y: wp.y, z: wp.z }, math.Vec3.X, -hand_half_x - (wp.x - r))
             }
             if hand_max_y > hand_min_y {
-                if wp.y + r > hand_max_y {
-                    push_contact(mut contacts, Contact {
-                        a: idx, b: STATIC_BODY
-                        point: math.Vec3 { x: wp.x, y: hand_max_y, z: wp.z }
-                        normal: math.Vec3.NEG_Y
-                        penetration: wp.y + r - hand_max_y
-                    })
-                }
-                if wp.y - r < hand_min_y && (place.y >= hand_min_y || bodies_vel_y <= 0.0) {
-                    push_contact(mut contacts, Contact {
-                        a: idx, b: STATIC_BODY
-                        point: math.Vec3 { x: wp.x, y: hand_min_y, z: wp.z }
-                        normal: math.Vec3.Y
-                        penetration: hand_min_y - (wp.y - r)
-                    })
+                push_plane(mut contacts, idx, math.Vec3 { x: wp.x, y: hand_max_y, z: wp.z }, math.Vec3.NEG_Y, wp.y + r - hand_max_y)
+                if place.y >= hand_min_y || bodies_vel_y <= 0.0 {
+                    push_plane(mut contacts, idx, math.Vec3 { x: wp.x, y: hand_min_y, z: wp.z }, math.Vec3.Y, hand_min_y - (wp.y - r))
                 }
             }
         }
@@ -640,114 +592,100 @@ priv fn closing_speed(bodies: [Body], c: Contact) -> f32 {
 }
 
 /// Solves one contact using Erin Catto's split impulse (real velocity impulse + separate
-/// pseudo-velocity penetration fix) and Coulomb friction.
+/// pseudo-velocity penetration fix) and Coulomb friction. Static planes reuse the same solver
+/// with negated normal and zero inverse mass/inertia for B.
 priv fn solve_contact(mut bodies: Vec<Body>, c: Contact, dt: f32) {
+    let is_static = c.b == STATIC_BODY
+    let n = if is_static { c.normal.scale(-1.0) } else { c.normal }
     let ra = c.point.sub(bodies[c.a].place)
+    let a_vel = bodies[c.a].velocity
+    let a_spin = bodies[c.a].spin
+    let a_pvel = bodies[c.a].pvel
+    let a_pspin = bodies[c.a].pspin
 
-    if c.b == STATIC_BODY {
-        let ima = bodies[c.a].inv_mass
-        let iia = bodies[c.a].inv_inertia
-        let rcn = ra.cross(c.normal)
-        let kn = ima + iia * rcn.length_sq()
-        if kn < 1e-7 { return }
+    let rb = if is_static { math.Vec3.ZERO } else { c.point.sub(bodies[c.b].place) }
+    let b_vel = if is_static { math.Vec3.ZERO } else { bodies[c.b].velocity }
+    let b_spin = if is_static { math.Vec3.ZERO } else { bodies[c.b].spin }
+    let b_pvel = if is_static { math.Vec3.ZERO } else { bodies[c.b].pvel }
+    let b_pspin = if is_static { math.Vec3.ZERO } else { bodies[c.b].pspin }
 
-        // 1. Velocity impulse
-        let va = bodies[c.a].velocity.add(bodies[c.a].spin.cross(ra))
-        let vn = va.dot(c.normal)
-        let rest: f32 = if vn < -RESTITUTION_THRESHOLD { RESTITUTION } else { 0.0 }
-        let jn = std.f32.max(0.0, -(1.0 + rest) * vn / kn)
-        let imp = c.normal.scale(jn)
-        bodies[c.a].velocity = bodies[c.a].velocity.add(imp.scale(ima))
-        bodies[c.a].spin = bodies[c.a].spin.add(ra.cross(imp).scale(iia))
+    let va0 = a_vel.add(a_spin.cross(ra))
+    let vb0 = if is_static { math.Vec3.ZERO } else { b_vel.add(b_spin.cross(rb)) }
+    let vn = vb0.sub(va0).dot(n)
 
-        // 2. Pseudo-velocity penetration correction
-        let p_bias = std.f32.max(0.0, c.penetration - 0.001) * (0.35 / dt)
-        let pvn = bodies[c.a].pvel.add(bodies[c.a].pspin.cross(ra)).dot(c.normal)
-        let jp = std.f32.max(0.0, (p_bias - pvn) / kn)
-        let pimp = c.normal.scale(jp)
-        bodies[c.a].pvel = bodies[c.a].pvel.add(pimp.scale(ima))
-        bodies[c.a].pspin = bodies[c.a].pspin.add(ra.cross(pimp).scale(iia))
-
-        // 3. Coulomb friction (only on world-space ground/walls; invisible hand-space screen
-        // bumpers are frictionless so hovering or seeking bodies never get pinned in low windows).
-        if bodies[c.a].mode == BodyMode.Free {
-            let va2 = bodies[c.a].velocity.add(bodies[c.a].spin.cross(ra))
-            let vt = va2.sub(c.normal.scale(va2.dot(c.normal)))
-            let vtl = vt.length()
-            if vtl > 1e-5 {
-                let t_dir = vt.scale(1.0 / vtl)
-                let rct = ra.cross(t_dir)
-                let kt = ima + iia * rct.length_sq()
-                let max_f = (jn + jp) * FRICTION
-                let jt = std.f32.clamp(-vtl / kt, -max_f, max_f)
-                let fimp = t_dir.scale(jt)
-                bodies[c.a].velocity = bodies[c.a].velocity.add(fimp.scale(ima))
-                bodies[c.a].spin = bodies[c.a].spin.add(ra.cross(fimp).scale(iia))
-            }
-        }
-        return
-    }
-
-    let rb = c.point.sub(bodies[c.b].place)
-    let va0 = bodies[c.a].velocity.add(bodies[c.a].spin.cross(ra))
-    let vb0 = bodies[c.b].velocity.add(bodies[c.b].spin.cross(rb))
-    let vn = vb0.sub(va0).dot(c.normal)
-
-    // Wake a sleeping body only on a real impact; otherwise treat it as immovable so ghost
-    // velocity never accumulates inside a sleeping stack.
-    if vn < -0.35 {
+    // Wake a sleeping dynamic body only on a real impact so ghost velocity never accumulates.
+    if !is_static && vn < -0.35 {
         if bodies[c.a].sleeping { bodies[c.a].sleeping = false; bodies[c.a].sleep_timer = 0.0 }
         if bodies[c.b].sleeping { bodies[c.b].sleeping = false; bodies[c.b].sleep_timer = 0.0 }
     }
 
-    let ima: f32 = if bodies[c.a].sleeping { 0.0 } else { bodies[c.a].inv_mass }
-    let iia: f32 = if bodies[c.a].sleeping { 0.0 } else { bodies[c.a].inv_inertia }
-    let imb: f32 = if bodies[c.b].sleeping { 0.0 } else { bodies[c.b].inv_mass }
-    let iib: f32 = if bodies[c.b].sleeping { 0.0 } else { bodies[c.b].inv_inertia }
+    let ima: f32 = if !is_static && bodies[c.a].sleeping { 0.0 } else { bodies[c.a].inv_mass }
+    let iia: f32 = if !is_static && bodies[c.a].sleeping { 0.0 } else { bodies[c.a].inv_inertia }
+    let imb: f32 = if is_static || bodies[c.b].sleeping { 0.0 } else { bodies[c.b].inv_mass }
+    let iib: f32 = if is_static || bodies[c.b].sleeping { 0.0 } else { bodies[c.b].inv_inertia }
 
-    let rca = ra.cross(c.normal)
-    let rcb = rb.cross(c.normal)
+    let rca = ra.cross(n)
+    let rcb = rb.cross(n)
     let kn = ima + imb + iia * rca.length_sq() + iib * rcb.length_sq()
     if kn < 1e-7 { return }
 
     // 1. Velocity impulse
     let rest: f32 = if vn < -RESTITUTION_THRESHOLD { RESTITUTION } else { 0.0 }
     let jn = std.f32.max(0.0, -(1.0 + rest) * vn / kn)
-    let imp = c.normal.scale(jn)
-    bodies[c.a].velocity = bodies[c.a].velocity.sub(imp.scale(ima))
-    bodies[c.a].spin = bodies[c.a].spin.sub(ra.cross(imp).scale(iia))
-    bodies[c.b].velocity = bodies[c.b].velocity.add(imp.scale(imb))
-    bodies[c.b].spin = bodies[c.b].spin.add(rb.cross(imp).scale(iib))
+    let imp = n.scale(jn)
+    a_vel = a_vel.sub(imp.scale(ima))
+    a_spin = a_spin.sub(ra.cross(imp).scale(iia))
+    if !is_static {
+        b_vel = b_vel.add(imp.scale(imb))
+        b_spin = b_spin.add(rb.cross(imp).scale(iib))
+    }
 
     // 2. Pseudo-velocity penetration correction
     let p_bias = std.f32.max(0.0, c.penetration - 0.001) * (0.35 / dt)
-    let pva = bodies[c.a].pvel.add(bodies[c.a].pspin.cross(ra))
-    let pvb = bodies[c.b].pvel.add(bodies[c.b].pspin.cross(rb))
-    let jp = std.f32.max(0.0, (p_bias - pvb.sub(pva).dot(c.normal)) / kn)
-    let pimp = c.normal.scale(jp)
-    bodies[c.a].pvel = bodies[c.a].pvel.sub(pimp.scale(ima))
-    bodies[c.a].pspin = bodies[c.a].pspin.sub(ra.cross(pimp).scale(iia))
-    bodies[c.b].pvel = bodies[c.b].pvel.add(pimp.scale(imb))
-    bodies[c.b].pspin = bodies[c.b].pspin.add(rb.cross(pimp).scale(iib))
+    let pva = a_pvel.add(a_pspin.cross(ra))
+    let pvb = if is_static { math.Vec3.ZERO } else { b_pvel.add(b_pspin.cross(rb)) }
+    let jp = std.f32.max(0.0, (p_bias - pvb.sub(pva).dot(n)) / kn)
+    let pimp = n.scale(jp)
+    a_pvel = a_pvel.sub(pimp.scale(ima))
+    a_pspin = a_pspin.sub(ra.cross(pimp).scale(iia))
+    if !is_static {
+        b_pvel = b_pvel.add(pimp.scale(imb))
+        b_pspin = b_pspin.add(rb.cross(pimp).scale(iib))
+    }
 
-    // 3. Coulomb friction
-    let va2 = bodies[c.a].velocity.add(bodies[c.a].spin.cross(ra))
-    let vb2 = bodies[c.b].velocity.add(bodies[c.b].spin.cross(rb))
-    let rv2 = vb2.sub(va2)
-    let vt = rv2.sub(c.normal.scale(rv2.dot(c.normal)))
-    let vtl = vt.length()
-    if vtl > 1e-5 {
-        let t_dir = vt.scale(1.0 / vtl)
-        let rta = ra.cross(t_dir)
-        let rtb = rb.cross(t_dir)
-        let kt = ima + imb + iia * rta.length_sq() + iib * rtb.length_sq()
-        let max_f = (jn + jp) * FRICTION
-        let jt = std.f32.clamp(-vtl / kt, -max_f, max_f)
-        let fimp = t_dir.scale(jt)
-        bodies[c.a].velocity = bodies[c.a].velocity.sub(fimp.scale(ima))
-        bodies[c.a].spin = bodies[c.a].spin.sub(ra.cross(fimp).scale(iia))
-        bodies[c.b].velocity = bodies[c.b].velocity.add(fimp.scale(imb))
-        bodies[c.b].spin = bodies[c.b].spin.add(rb.cross(fimp).scale(iib))
+    // 3. Coulomb friction (skip on invisible hand-space screen bumpers so hovering/seeking bodies never pin).
+    if !is_static || bodies[c.a].mode == BodyMode.Free {
+        let va2 = a_vel.add(a_spin.cross(ra))
+        let vb2 = if is_static { math.Vec3.ZERO } else { b_vel.add(b_spin.cross(rb)) }
+        let rv2 = vb2.sub(va2)
+        let vt = rv2.sub(n.scale(rv2.dot(n)))
+        let vtl = vt.length()
+        if vtl > 1e-5 {
+            let t_dir = vt.scale(1.0 / vtl)
+            let rta = ra.cross(t_dir)
+            let rtb = rb.cross(t_dir)
+            let kt = ima + imb + iia * rta.length_sq() + iib * rtb.length_sq()
+            let max_f = (jn + jp) * FRICTION
+            let jt = std.f32.clamp(-vtl / kt, -max_f, max_f)
+            let fimp = t_dir.scale(jt)
+            a_vel = a_vel.sub(fimp.scale(ima))
+            a_spin = a_spin.sub(ra.cross(fimp).scale(iia))
+            if !is_static {
+                b_vel = b_vel.add(fimp.scale(imb))
+                b_spin = b_spin.add(rb.cross(fimp).scale(iib))
+            }
+        }
+    }
+
+    bodies[c.a].velocity = a_vel
+    bodies[c.a].spin = a_spin
+    bodies[c.a].pvel = a_pvel
+    bodies[c.a].pspin = a_pspin
+    if !is_static {
+        bodies[c.b].velocity = b_vel
+        bodies[c.b].spin = b_spin
+        bodies[c.b].pvel = b_pvel
+        bodies[c.b].pspin = b_pspin
     }
 }
 
