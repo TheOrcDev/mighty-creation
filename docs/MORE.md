@@ -22,7 +22,7 @@ This adds to section 15 of `docs/PLAN.md`. `content/` is the truth for whatever 
 
 ## 2. The first 64 finds
 
-Nothing in this section changed since the approval, except that the map now has names for the new land, and Fishing and Sandcastle stand on Fisher shore and Sandy bay, because Long beach is nearly full.
+Nothing in this section changed since the approval, except that the map now has names for the new land, and Fishing stands on Harbour point, because Long beach is nearly full.
 
 - **Goes with** is the need whose scene and thinking it belongs to. **Helps** is how many more people that need can serve (section 8).
 - **Possible / made**: the middle of 200 simulated games with all 100 finds, by a player who follows about half the shortages. "Possible" is the find after which both ingredients are there, with its era. "Made" is when half of the simulated players had it. They pick blindly among everything possible; a person tries what looks sensible, so expect the truth between the two.
@@ -76,9 +76,9 @@ Nothing in this section changed since the approval, except that the map now has 
 | 173 | **Funfair** | Festival + Wheel; Festival + Balloon | Folk and Ideas, metal | Promenade | site, tall | A big wheel with coloured cabins turns over the sea front, all lit up at night. | Culture, 15 | 72, Brass / 140 | 3 |
 | 174 | **Race** | Turtle + Rabbit; Horse + Horse | Folk and Ideas, wood | Dunes | site | The animals tread an oval track into the sand and set off at noon, and the slowest one sometimes wins. Once people live here they add flags and a small stand. | Culture | 139, Stars / 179 | 3 |
 | 144 | **Band** | Music + Music | Folk and Ideas, metal | Village green | site | Five players with a drum and a tuba set up on the green and play along with the melody you hear. | Culture | 30, Bells / 89 | 1 |
-| 176 | **Fishing** | Fish + Folk | Folk and Ideas, wood | Fisher shore | site | People sit on the rocks with long rods; now and then one pulls out an old boot, or a big one. | Food, 10 | 36, Bells / 82 | 3 |
+| 176 | **Fishing** | Fish + Folk | Folk and Ideas, wood | Harbour point | site | People sit on the rocks with long rods; now and then one pulls out an old boot, or a big one. | Food, 10 | 36, Bells / 82 | 3 |
 | 177 | **Pier** | Bridge + Ocean | Water, wood | Promenade | site | A long wooden walkway on poles reaches out over the waves, with lights and gulls at the end. | Culture | 78, Brass / 142 | 3 |
-| 178 | **Sandcastle** | Sand + Family | Stone, soft | Sandy bay | site | Children build a big one with shells and a flag on the beach; the tide rounds it off and they start again. | - | 52, Bells / 140 | 3 |
+| 178 | **Sandcastle** | Sand + Family | Stone, soft | Long beach | site | Children build a big one with shells and a flag on the beach; the tide rounds it off and they start again. | - | 52, Bells / 140 | 3 |
 | 154 | **Toy** | Family + Timber; Timber + Paint | Materials, wood | Village green | site | A rocking horse, blocks and a spinning top stand by the square, and children take turns. | Culture | 127, Stars / 168 | 1 |
 | 179 | **Treehouse** | House + Tree | Green, wood | Grove | site | A small hut with a rope ladder sits in the biggest tree, and somebody waves from the window. | Homes | 105, Stars / 148 | 3 |
 
@@ -226,9 +226,9 @@ Each begins with "Wanted: ", has under 80 characters, and never names the find o
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 204 | **Swimming** | Folk + Ocean; Folk + Pool; Bath + Ocean | Water, water | Sea | site | A raft with a diving board floats off the beach behind a line of floats, and once a day everybody races to it. | Cleanliness, 8 | 27, Clay / 46 | 5 |
 | 207 | **Diver** | Folk + Reef; Swimming + Reef | Water, metal | Sea | life | Somebody with a round helmet walks over the coral in a stream of bubbles and brings up a shell. | Learning, 5 | 132, Stars / 168 | 5 |
-| 206 | **Volleyball** | Toy + Sand | Folk and Ideas, soft | Sandy bay | site | A net goes up on the beach, two teams jump and dive, and the ball sometimes flies into the sea. | Culture, 5 | 168, Stars / 200 | 5 |
+| 206 | **Volleyball** | Toy + Sand | Folk and Ideas, soft | Green shore | site | A net goes up on the beach, two teams jump and dive, and the ball sometimes flies into the sea. | Culture, 5 | 168, Stars / 200 | 5 |
 | 208 | **Seaweed** | Ocean + Sprout; Moss + Ocean | Green, soft | Sea | scatter | A tall green forest sways under the clear water near the shore, and fish hide in it. | - | 91, Stars / 141 | 5 |
-| 205 | **Starfish** | Ocean + Stars; Fish + Stars | Creatures, soft | Sandy bay | scatter | Orange and purple ones lie along the edge of the sea and glow softly at night, like a sky below. | - | 96, Stars / 149 | 5 |
+| 205 | **Starfish** | Ocean + Stars; Fish + Stars | Creatures, soft | Long beach | scatter | Orange and purple ones lie along the edge of the sea and glow softly at night, like a sky below. | - | 96, Stars / 149 | 5 |
 | 209 | **Lagoon** | Volcano + Ocean; Reef + Sand | Water, water | Sea | terrain | A tiny ring of white sand rises offshore, with bright turquoise water in its middle. | Wonder, 8 | 86, Stars / 107 | 5 |
 
 ### Boats and ships (8 finds, 17 pairs)
@@ -236,8 +236,8 @@ Each begins with "Wanted: ", has under 80 characters, and never names the find o
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 210 | **Regatta** | Boat + Boat; Boat + Race; Ship + Ship | Machines, wood | Sea | law | Once a day a dozen little sails in every colour race around the island, and people cheer from the shore. | Culture, 8 | 139, Stars / 181 | 5 |
-| 212 | **Marina** | Harbour + Boat; Boat + Town | Town, wood | South sands | site | White jetties full of small yachts, which rock and clink; owners polish them or fall in. | Culture, 5 | 139, Stars / 181 | 5 |
-| 213 | **Shipyard** | Harbour + Tools; Harbour + Timber | Town, wood | Fisher shore | site | A hull grows plank by plank on a slipway. Every few days it slides into the water with a great splash. | Carrying, 10 | 76, Brass / 132 | 5 |
+| 212 | **Marina** | Harbour + Boat; Boat + Town | Town, wood | Promenade | site | White jetties full of small yachts, which rock and clink; owners polish them or fall in. | Culture, 5 | 139, Stars / 181 | 5 |
+| 213 | **Shipyard** | Harbour + Tools; Harbour + Timber | Town, wood | Harbour point | site | A hull grows plank by plank on a slipway. Every few days it slides into the water with a great splash. | Carrying, 10 | 76, Brass / 132 | 5 |
 | 214 | **Cruise** | Ship + Hotel; Ship + Town | Machines, metal | Sea | life | A tall white liner with rows of lit windows calls at the island, and visitors with cameras stroll through the streets. | Culture, 8 | 173, Stars / 201 | 5 |
 | 215 | **Pirates** | Ship + Treasure; Ship + Gold | Folk and Ideas, wood | Sea | life | A black sail with a grinning skull circles the island and fires confetti. The crew waves back. | - | 208, Stars / 225 | 5 |
 | 216 | **Shipwreck** | Ship + Storm; Ship + Reef | Water, wood | Sea | site | An old broken hull leans on the rocks offshore; fish swim through it, and at night a faint light goes round inside. | Wonder, 5 | 178, Stars / 201 | 5 |
@@ -252,7 +252,7 @@ Each begins with "Wanted: ", has under 80 characters, and never names the find o
 | 223 | **Climbing** | Folk + Mountain | Stone, stone | High meadow | site | Somebody on a rope works up the cliff with small red flags, waves from the top and slides down. | - | 53, Bells / 134 | 6 |
 | 224 | **Glider** | Kite + Mountain; Folk + Kite | Sky, soft | High meadow | life | Somebody runs off the crag under a bright wing and circles slowly down over the roofs. | Culture | 54, Bells / 129 | 6 |
 | 227 | **Tent** | Cloth + House; Cloth + Hearth | Materials, soft | Quiet lake | site | Three bright tents stand at the edge of the wood, glow from inside at night, and somebody always snores. | Homes | 27, Clay / 95 | 6 |
-| 229 | **Circus** | Festival + Cloth; Festival + Horse | Folk and Ideas, soft | Green shore | site, tall | A huge striped tent goes up: jugglers, a tightrope and a brass band, with a show every evening. | Culture, 10 | 72, Brass / 134 | 6 |
+| 229 | **Circus** | Festival + Cloth; Festival + Horse | Folk and Ideas, soft | Green shore | site | A low, wide striped tent goes up: jugglers, a tightrope and a brass band, with a show every evening. | Culture, 10 | 72, Brass / 134 | 6 |
 | 230 | **Maze** | Garden + Garden; Garden + Road | Green, soft | East fields | site | Tall hedges form a round puzzle with a flag in its middle; you can watch people take the wrong turn. | Culture, 5 | 183, Stars / 204 | 6 |
 | 239 | **New Year** | Clock + Fireworks; Fireworks + Time | Fire, fire | Everywhere | law | Every twelfth night everybody counts down together, then the whole shore lights up and people hug. | Culture, 8 | 147, Stars / 180 | 6 |
 
@@ -260,9 +260,9 @@ Each begins with "Wanted: ", has under 80 characters, and never names the find o
 
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 220 | **Barbecue** | Feast + Fire; Feast + Garden | Fire, fire | Sandy bay | site | A long grill smokes on the beach at dusk; people queue with plates, and the dog waits for its chance. | Food, 6 | 57, Brass / 89 | 5 |
+| 220 | **Barbecue** | Feast + Fire; Feast + Garden | Fire, fire | Green shore | site | A long grill smokes on the beach at dusk; people queue with plates, and the dog waits for its chance. | Food, 6 | 57, Brass / 89 | 5 |
 | 228 | **Popcorn** | Cinema + Grain; Grain + Spark | Materials, soft | Promenade | site | A glass cart on the sea front pops all evening until its lid jumps, and white puffs roll down the street. | Food, 4 | 29, Clay / 71 | 6 |
-| 221 | **Sushi** | Fish + Rice; Fish + Grain | Materials, soft | Fisher shore | site | A tiny place by the water with paper lamps; plates travel round the counter on little boats. | Food, 6 | 40, Bells / 94 | 5 |
+| 221 | **Sushi** | Fish + Rice; Fish + Grain | Materials, soft | Harbour point | site | A tiny place by the water with paper lamps; plates travel round the counter on little boats. | Food, 6 | 40, Bells / 94 | 5 |
 | 232 | **Rice** | Grain + Water; Grain + Marsh | Green, water | Quiet lake | terrain | Green steps full of water climb the hillside and mirror the sky; people with wide hats wade in them. | Food, 12 | 19, Clay / 66 | 6 |
 | 233 | **Vineyard** | Hill + Orchard | Green, wood | East fields | site | Rows of vines run up a sunny slope to a small stone house; at dusk people stamp grapes in a tub. | Food, 6 | 110, Stars / 132 | 6 |
 | 234 | **Tractor** | Engine + Farm; Car + Farm; Farm + Robot | Machines, metal | East fields | life | A little red tractor pulls a plough across the plots, with birds behind it, and rests by the barn. | Food, 12 | 75, Brass / 109 | 6 |
@@ -580,7 +580,7 @@ Each batch works by itself, feels like a small update, and leaves the counter ho
 | 6. Hills, fields and holidays | Numbers 222 to 239: Skiing, Climbing, Glider, Cable car, Iceberg, Tent, Popcorn, Circus, Maze, Rose, Rice, Vineyard, Tractor, Camel, Flamingo, Umbrella, Aquarium, New Year | 240 | 421 |
 
 - Item numbers are given in this order and never change after that.
-- Land that rises: Station side and Power hill with batch 1, Airfield and Promenade with batch 2. The 36 bring no new land; they stand on the open country of the bigger map (Sandy bay, Fisher shore, Quiet lake, High meadow, East fields, Green shore, South sands). A find whose land has not risen yet raises it.
+- Land that rises: Station side and Power hill with batch 1, Airfield and Promenade with batch 2. The 36 bring no new land; they stand on the open country of the bigger map (Quiet lake, High meadow, East fields, Green shore). A find whose land has not risen yet raises it.
 - Batch 5 uses Toy, Pool, Race, Hotel and Treasure from the first four batches in some pairs; only Volleyball cannot be made without one of them (Toy, batch 1). Batch 6 does not need batch 5.
 - After each batch: size check, calls and triangles, the simulated games, and a contact sheet of the models for OrcDev.
 
@@ -606,9 +606,9 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 3 | Funfair | Promenade | 6.2, 40.4 | 2.0 | 0 | |
 | 3 | Race | Dunes | 33.1, -12.8 | 2.2 | 0 | |
 | 3 | Stadium | Airfield | -35.7, 20.6 | 2.6 | 0 | |
-| 3 | Fishing | Fisher shore | -14.5, 49.2 | 1.5 | 0 | |
+| 3 | Fishing | Harbour point | -28.9, 22.3 | 1.0 | 0 | |
 | 3 | Pier | Promenade | 1.6, 48.0 | 1.8 | 0 | |
-| 3 | Sandcastle | Sandy bay | -7.6, 30.1 | 0.8 | 0 | |
+| 3 | Sandcastle | Long beach | -9.3, 16.9 | 0.8 | 0 | |
 | 3 | Treehouse | Grove | -18.2, 3.1 | 1.1 | 183 | Lot 12 |
 | 3 | Pie | Village green | 10.1, 12.4 | 0.8 | 103 | Lot 21 |
 | 3 | Ice cream | Promenade | 3.6, 46.0 | 0.8 | 0 | |
@@ -616,11 +616,11 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 4 | Seal | Harbour point | -31.3, 19.1 | 1.1 | 0 | |
 | 4 | Snowman | High crag | -24.5, -18.3 | 0.8 | 0 | |
 | 4 | Treasure | Crag | -7.3, -19.9 | 0.9 | 0 | |
-| 5 | Volleyball | Sandy bay | -11.6, 30.1 | 1.2 | 0 | |
-| 5 | Marina | South sands | 42.5, 48.0 | 1.8 | 0 | |
-| 5 | Shipyard | Fisher shore | -17.7, 47.8 | 1.8 | 0 | |
-| 5 | Barbecue | Sandy bay | -12.2, 27.9 | 0.9 | 0 | |
-| 5 | Sushi | Fisher shore | -11.7, 40.8 | 0.8 | 298 | |
+| 5 | Volleyball | Green shore | 18.7, 45.9 | 1.2 | 0 | |
+| 5 | Marina | Promenade | 6.4, 47.0 | 1.8 | 0 | |
+| 5 | Shipyard | Harbour point | -20.5, 10.5 | 1.8 | 0 | |
+| 5 | Barbecue | Green shore | 15.7, 43.3 | 0.9 | 0 | |
+| 5 | Sushi | Harbour point | -26.7, 22.3 | 0.8 | 0 | |
 | 6 | Skiing | High meadow | -14.0, -38.3 | 2.2 | 68 | |
 | 6 | Climbing | High meadow | -17.4, -39.1 | 1.0 | 7 | |
 | 6 | Cable car | High meadow | -18.6, -37.5 | 0.8 | 86 | |
@@ -633,8 +633,18 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 6 | Aquarium | Promenade | -1.6, 38.2 | 1.4 | 144 | |
 
 - Station is a slab of 3.4 along the rails by 1.4 deep. Tunnel and Dam stand on the slope of the mountain.
-- The front left shore of the Promenade stays free in all batches, 4 units round -4.6, 46.6: people bathe there once the Promenade has filled the cove of Sandy bay.
-- Not chosen yet: the four in open water (Swimming, Lagoon, Shipwreck, Iceberg). Circus is tall, and nothing tall may stand on Green shore: batch 6 needs a low tent or another plate.
+- **No find stands on Sandy bay, Fisher shore, South sands or Cape.** Each of these is the one land its era surely brings. A find there raises it early, and then that Turning brings no new land. From batch 3 on, a test in `content/` watches over it.
+- The front left shore of the Promenade stays free in all batches, from x -9 to -0.4 and from z 45 to the water: people bathe there once the Promenade has filled the cove of Sandy bay.
+- Circus is a low, wide striped tent, because nothing tall may stand on Green shore.
+
+**On open water.** A fixed place would lie far out while the island is small. So each of these four keeps one direction from the middle of Home and lies just off the coast as it is now, like the waiting boats. When land rises there, it moves out. Calculated on six stages of the island, clear of all boats, the islet of the oddities, the turbines and New world. Proposed on 2026-12-23, open to change until batch 5 is built.
+
+| Batch | Find | Radius | Direction (0 front, 90 right) | Water to the coast | On the first island (x, z) | On the whole island (x, z) |
+| --- | --- | --- | --- | --- | --- | --- |
+| 5 | Swimming | 1.0 | 16 | 1.5 | 3.3, 11.5 | 13.4, 46.6 |
+| 5 | Lagoon | 2.5 | 60 | 1.5 | 12.6, 7.3 | 58.0, 33.5 |
+| 5 | Shipwreck | 1.3 | 292 | 2.0 | -11.9, 4.8 | -51.7, 20.9 |
+| 6 | Iceberg | 1.2 | 180 | 3.0 | 0.0, -13.2 | 0.0, -51.7 |
 
 ## 11. Decisions and weak spots
 
