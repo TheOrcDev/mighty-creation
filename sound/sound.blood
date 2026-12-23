@@ -1,4 +1,5 @@
-/// Turns what happened into sounds. Every sound is made here, in the first second after start.
+/// Turns what happened into sounds. Every sound is made here, in the first seconds after start: what
+/// is needed now at once, the rest a little in every frame.
 namespace sound
 
 /// A contact slower than this makes no sound, in units a second. Things that rest or roll stay quiet.
@@ -33,9 +34,26 @@ const NOTE_GAP: f32 = 0.095
 /// How loud the sound is that belongs to one discovery alone.
 const BIRTH_LOUDNESS: f32 = 0.6
 
+/// What making samples may cost in a second of play, as `Work` counts it. All of them together are
+/// about 37 million. On a phone four times slower than a laptop this is a twelfth of every frame.
+const WORK_PER_SECOND: f32 = 14000000.0
+/// Longer frames than this, in seconds, give no more room.
+const LONGEST_FRAME: f32 = 0.5
+/// What the very first frame may cost, while the island is not in sight yet.
+const FIRST_WORK: u64 = 4000000
+/// So many numbers may go to the browser in one frame; the last sample may go over it.
+const MOST_SENT: u64 = 300000
+
 pub struct Sound {
-    /// How many samples have been made and sent.
+    /// Which samples have been made and sent, and how many.
+    have: [bool; 95] = [false; 95]
     made: u64 = 0
+    work: Work
+    /// How long the last two frames really took, in seconds.
+    frame: f32 = 0.0
+    frame_before: f32 = 0.0
+    /// The materials of everything found, one bit each.
+    materials: u32 = 0
     /// The browser allows sound, and the player wants it.
     allowed: bool = false
     muted: bool = false
@@ -60,8 +78,6 @@ pub struct Sound {
     in_hand: bool = false
     /// The master volume has to be sent again.
     volume_stale: bool = false
-    /// Where one sample is made. As long as the longest.
-    bench: Vec<f32>
 }
 
 @derive(Copy, Eq)
@@ -76,13 +92,18 @@ priv struct Frozen {
 
 /// `seed` only decides small differences between strikes.
 pub fn Sound.new(seed: u32) -> Sound {
-    let longest: u64 = 0
-    for id in 0..SAMPLES { longest = std.num.max(longest, room_for(id)) }
-    Sound { dice: Dice.new(seed), found: game.Found.initial(), bench: Vec.filled(longest, 0.0f32) }
+    Sound { dice: Dice.new(seed), found: game.Found.initial(), work: Work.new() }
 }
 
 /// Every sample has been made and sent.
 pub fn Sound.is_complete(s: Sound) -> bool { s.made == ORDER.len() }
+
+/// How long the last frame really took, in milliseconds. A slow picture leaves more time between two
+/// frames, so more samples are made in each. One slow frame alone changes nothing.
+pub fn Sound.pace(mut s: Sound, frame_ms: f32) {
+    s.frame_before = s.frame
+    s.frame = if std.f32.is_finite(frame_ms) { std.f32.clamp(frame_ms / 1000.0, 0.0, LONGEST_FRAME) } else { 0.0 }
+}
 
 /// The browser allows sound from now on.
 pub fn Sound.ready(mut s: Sound) { s.allowed = true }
@@ -102,15 +123,16 @@ pub fn Sound.know(mut s: Sound, state: game.SaveData) {
     s.found = state.found
     s.people = game.people(state.found, state.era)
     s.hums = game.can_turn(state.found, state.era, state.era_started_at)
+    s.materials = 0
+    for item in 0..content.ITEM_COUNT { if state.found.has(item.to_u8()) { s.materials = s.materials | 1u32 << material_of(item.to_u8()).index() } }
     s.score.earn(voices_of(state.found, state.era), is_same)
     if !is_same { s.moments = Moments {} }
 }
 
-/// Call once a frame. Makes at most one sample a frame until all are sent, and plays what
-/// happened. `view` says where on the screen it was, so it is heard from there.
+/// Call once a frame. Goes on making samples until all are sent, and plays what happened. `view` says where on the screen it was, so it is heard from there.
 pub fn Sound.step(mut s: Sound, mut out: wire.Out, told: [stage.Happening], view: stage.View, seconds: f32) {
     s.rest = std.f32.max(0.0, s.rest - seconds)
-    if !s.is_complete() { s.make_next(mut out) }
+    if !s.is_complete() { s.make_some(seconds, mut out) }
     if s.volume_stale {
         s.volume_stale = false
         out.record(wire.OUT_LOUDNESS, [0, (if s.muted { 0.0f32 } else { 1.0 }).to_bits(), (0.1f32).to_bits()])
@@ -143,19 +165,62 @@ pub fn Sound.step(mut s: Sound, mut out: wire.Out, told: [stage.Happening], view
     s.play_score(seconds, mut out)
 }
 
-priv fn Sound.make_next(mut s: Sound, mut out: wire.Out) {
-    let id = ORDER[s.made]
-    let length = length_of(id)
-    let room = room_for(id)
-    let to = s.bench.items.slice_mut(0, room)
-    for i in 0..room { to[i] = 0.0 }
-    render(id, mut to)
+/// Makes as much as this frame has time for.
+priv fn Sound.make_some(mut s: Sound, seconds: f32, mut out: wire.Out) {
+    let spare = std.f32.max(seconds, std.f32.min(s.frame, s.frame_before))
+    let left = if s.made == 0 && s.work.sample == NO_SAMPLE { FIRST_WORK } else { (spare * WORK_PER_SECOND).to_u64() }
+    let sent: u64 = 0
+    while left > 0 && sent < MOST_SENT && !s.is_complete() {
+        if s.work.sample == NO_SAMPLE {
+            let next = s.next_sample()
+            let cost = s.work.begin(next)
+            left -= std.num.min(left, cost)
+        }
+        let cost = s.work.go_on(std.num.max(left, 1))
+        left -= std.num.min(left, cost)
+        if s.work.is_done() { sent += s.send(mut out) }
+    }
+}
+
+/// What to make next: what every game needs, then what is heard on this island, then the rest.
+fn Sound.next_sample(s: Sound) -> u32 {
+    for i in 0..ALWAYS_FIRST { if !s.have[ORDER[i].to_u64()] { return ORDER[i] } }
+    for id in ORDER { if !s.have[id.to_u64()] && s.is_here(id) { return id } }
+    for id in ORDER { if !s.have[id.to_u64()] { return id } }
+    NO_SAMPLE
+}
+
+/// Whether this island, as it is, makes this sound.
+fn Sound.is_here(s: Sound, id: u32) -> bool {
+    if id < FIRST_THUMP { return s.materials & (1u32 << (id / PER_MATERIAL)) != 0 }
+    if id < FIRST_BIRTH { return true }
+    // The ones that are still to be found may come at any moment.
+    if id < FIRST_NATURE { return !s.found.has(BORN[(id - FIRST_BIRTH).to_u64()]) }
+    s.is_around(id) || s.score.needs(id)
+}
+
+/// Hands the finished sample to the browser. Returns how many numbers it has.
+priv fn Sound.send(mut s: Sound, mut out: wire.Out) -> u64 {
+    let id = s.work.sample
+    let length = s.work.length
+    let gain = s.work.gain()
     out.begin(wire.OUT_SAMPLE)
     out.word(id)
     out.word(rate_of(id))
-    for i in 0..length { out.float(to[i]) }
+    for i in 0..length { out.float(s.work.to[i] * gain) }
     out.end()
+    s.have[id.to_u64()] = true
     s.made += 1
+    s.work.sample = NO_SAMPLE
+    length
+}
+
+/// Something is about to be heard: if its sample is not there yet, it is made now, all of it.
+fn Sound.need(mut s: Sound, id: u32, mut out: wire.Out) {
+    if id >= SAMPLES || s.have[id.to_u64()] { return }
+    if s.work.sample != id { let _ = s.work.begin(id) }
+    while !s.work.is_done() { let _ = s.work.go_on(1000000000) }
+    let _ = s.send(mut out)
 }
 
 /// Two things knocked together, or one hit the ground. The faint ones, and those crowding the
@@ -187,6 +252,7 @@ priv fn Sound.thaw(mut s: Sound, delay: f32, mut out: wire.Out) {
     }
     s.hit(first, second, clash.force, clash.side, delay, mut out)
     if s.is_heard() {
+        s.need(SAMPLE_GATHER, mut out)
         out.hold(SAMPLE_GATHER, VOICE_GATHER, 1.0, 0.45, clash.side, delay + GATHER_AFTER - CLASH_FREEZE, false)
     }
 }
@@ -270,8 +336,16 @@ priv fn Sound.pitch(mut s: Sound, force: f32) -> f32 {
 
 fn Sound.is_heard(s: Sound) -> bool { s.allowed && !s.muted }
 
-fn Sound.play(s: Sound, sample: u32, pitch: f32, loudness: f32, side: f32, delay: f32, mut out: wire.Out) {
-    if s.is_heard() { out.play(sample, pitch, loudness, side, delay) }
+/// Something the player did or should notice. It is always heard, even in the first second.
+fn Sound.play(mut s: Sound, sample: u32, pitch: f32, loudness: f32, side: f32, delay: f32, mut out: wire.Out) {
+    if !s.is_heard() { return }
+    s.need(sample, mut out)
+    out.play(sample, pitch, loudness, side, delay)
+}
+
+/// Something in the background. While its sample is not there yet, it is left out.
+fn Sound.play_behind(s: Sound, sample: u32, pitch: f32, loudness: f32, side: f32, delay: f32, mut out: wire.Out) {
+    if s.is_heard() && s.have[sample.to_u64()] { out.play(sample, pitch, loudness, side, delay) }
 }
 
 /// Any variant but the last one.
