@@ -238,9 +238,7 @@ pub fn Hand.touched(mut h: Hand, e: wire.Event, view: stage.View) {
             if bi < h.bodies.len() && h.bodies[bi].active {
                 let lifted = lifted_pixels(e.x, e.y, h.tracker.fingers[slot].touch)
                 let spot = view.on_plane(lifted.0, lifted.1)
-                h.bodies[bi].target = clamp_to_hand_view(spot, view)
-                h.bodies[bi].mode = BodyMode.Held
-                h.bodies[bi].sleeping = false
+                h.bodies[bi].held_at(clamp_to_hand_view(spot, view))
             }
         } else {
             // Finger on empty space moves the camera (`stage.Look`): drag orbits, two-finger pinch zooms.
@@ -310,9 +308,7 @@ pub fn Hand.touched(mut h: Hand, e: wire.Event, view: stage.View) {
                         h.ring.back(item, place, throw_vel, sc)
                         h.queue_happening(stage.Happening.PutBack { item })
                     } else {
-                        h.bodies[bi].mode = BodyMode.Hovering
-                        h.bodies[bi].velocity = throw_vel
-                        h.bodies[bi].magnet_seeking = false
+                        h.bodies[bi].let_go(throw_vel, false)
                         h.queue_happening(stage.Happening.LetGo { item, place: view.hand_to_world(h.bodies[bi].place) })
                     }
                 }
@@ -450,18 +446,10 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
             let spiral_b = math.Vec3 { x: mid.x - std.f32.cos(angle) * orbit_radius, y: mid.y - std.f32.sin(angle) * orbit_radius * 0.65, z: mid.z }
             let pull_rate = std.f32.min(1.0, dt * (10.0 + 18.0 * progress))
             if ia < h.bodies.len() && h.bodies[ia].active {
-                h.bodies[ia].place = h.bodies[ia].place.lerp(spiral_a, pull_rate)
-                h.bodies[ia].velocity = math.Vec3.ZERO
-                h.bodies[ia].scale = shrink
-                h.bodies[ia].squash = 1.0 - 0.22 * progress
-                h.bodies[ia].spin = math.Vec3 { x: 2.0, y: 12.0 + 10.0 * progress, z: 5.0 }
+                h.bodies[ia].drawn_in(spiral_a, pull_rate, shrink, 1.0 - 0.22 * progress, math.Vec3 { x: 2.0, y: 12.0 + 10.0 * progress, z: 5.0 })
             }
             if ib < h.bodies.len() && h.bodies[ib].active {
-                h.bodies[ib].place = h.bodies[ib].place.lerp(spiral_b, pull_rate)
-                h.bodies[ib].velocity = math.Vec3.ZERO
-                h.bodies[ib].scale = shrink
-                h.bodies[ib].squash = 1.0 - 0.22 * progress
-                h.bodies[ib].spin = math.Vec3 { x: -2.0, y: -12.0 - 10.0 * progress, z: -5.0 }
+                h.bodies[ib].drawn_in(spiral_b, pull_rate, shrink, 1.0 - 0.22 * progress, math.Vec3 { x: -2.0, y: -12.0 - 10.0 * progress, z: -5.0 })
             }
         }
         if h.clash.made.is_some() && !h.clash.made_emitted && h.clash.elapsed >= made_delay {
@@ -502,22 +490,12 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
             let sep = h.bodies[ib].place.sub(h.bodies[ia].place)
             let dir = if sep.length_sq() > 1e-6 { sep.normalize_or_zero() } else { math.Vec3.X }
             if ia < h.bodies.len() && h.bodies[ia].active {
-                h.bodies[ia].mode = BodyMode.Hovering
                 h.bodies[ia].scale = 1.0
-                h.bodies[ia].velocity = dir.scale(-3.8)
-                h.bodies[ia].squash = 0.70
-                h.bodies[ia].squash_speed = -3.8
-                h.bodies[ia].spin = math.Vec3 { x: 1.4, y: -4.2, z: 1.8 }
-                h.bodies[ia].clash_cooldown = DUD_COOLDOWN_SECONDS
+                h.bodies[ia].spring_away(dir.scale(-3.8), math.Vec3 { x: 1.4, y: -4.2, z: 1.8 }, 0.70, -3.8)
             }
             if ib < h.bodies.len() && h.bodies[ib].active {
-                h.bodies[ib].mode = BodyMode.Hovering
                 h.bodies[ib].scale = 1.0
-                h.bodies[ib].velocity = dir.scale(3.8)
-                h.bodies[ib].squash = 0.70
-                h.bodies[ib].squash_speed = -3.8
-                h.bodies[ib].spin = math.Vec3 { x: -1.4, y: 4.2, z: -1.8 }
-                h.bodies[ib].clash_cooldown = DUD_COOLDOWN_SECONDS
+                h.bodies[ib].spring_away(dir.scale(3.8), math.Vec3 { x: -1.4, y: 4.2, z: -1.8 }, 0.70, -3.8)
             }
             if !h.reduced_motion {
                 h.shake_amount = std.f32.max(h.shake_amount, DUD_SHAKE_AMOUNT)
@@ -601,12 +579,8 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
         let force = std.f32.clamp(pair.speed / CLASH_HARD_SPEED, 0.0, 1.0)
         let impact_squash = std.f32.lerp(0.72, 0.52, force)
         let impact_squash_v = std.f32.lerp(-2.2, -9.5, force)
-        h.bodies[ia].squash = impact_squash
-        h.bodies[ib].squash = impact_squash
-        h.bodies[ia].squash_speed = impact_squash_v
-        h.bodies[ib].squash_speed = impact_squash_v
-        h.bodies[ia].magnet_seeking = false
-        h.bodies[ib].magnet_seeking = false
+        h.bodies[ia].struck(impact_squash, impact_squash_v)
+        h.bodies[ib].struck(impact_squash, impact_squash_v)
         h.clash = ClashState {
             active: true
             answered: false
@@ -647,18 +621,8 @@ pub fn Hand.answer(mut h: Hand, made: Option<u8>, first: bool) {
         let force = std.f32.clamp(h.clash.speed / CLASH_HARD_SPEED, 0.0, 1.0)
         let bounce = std.f32.lerp(3.4, 5.4, force)
         let spin_boost = std.f32.lerp(1.0, 1.5, force)
-        h.bodies[ia].mode = BodyMode.Hovering
-        h.bodies[ib].mode = BodyMode.Hovering
-        h.bodies[ia].velocity = dir.scale(-bounce)
-        h.bodies[ib].velocity = dir.scale(bounce)
-        h.bodies[ia].squash = 0.68
-        h.bodies[ib].squash = 0.68
-        h.bodies[ia].squash_speed = -3.5
-        h.bodies[ib].squash_speed = -3.5
-        h.bodies[ia].spin = math.Vec3 { x: 1.5 * spin_boost, y: -3.2 * spin_boost, z: 2.0 * spin_boost }
-        h.bodies[ib].spin = math.Vec3 { x: -1.5 * spin_boost, y: 3.2 * spin_boost, z: -2.0 * spin_boost }
-        h.bodies[ia].clash_cooldown = DUD_COOLDOWN_SECONDS
-        h.bodies[ib].clash_cooldown = DUD_COOLDOWN_SECONDS
+        h.bodies[ia].spring_away(dir.scale(-bounce), math.Vec3 { x: 1.5 * spin_boost, y: -3.2 * spin_boost, z: 2.0 * spin_boost }, 0.68, -3.5)
+        h.bodies[ib].spring_away(dir.scale(bounce), math.Vec3 { x: -1.5 * spin_boost, y: 3.2 * spin_boost, z: -2.0 * spin_boost }, 0.68, -3.5)
         h.freeze_left = 0.0
         if !h.reduced_motion {
             h.shake_amount = std.f32.max(h.shake_amount, DUD_SHAKE_AMOUNT)
@@ -976,9 +940,7 @@ priv fn Hand.attach_finger_to_body(mut h: Hand, slot: u64, bi: u64, target: math
     cancel_landing_for_body(mut h.landings, bi)
     h.tracker.fingers[slot].grabbed_body = bi.to_i32()
     h.bodies[bi].finger_slot = slot.to_i32()
-    h.bodies[bi].mode = BodyMode.Held
-    h.bodies[bi].target = target
-    h.bodies[bi].sleeping = false
+    h.bodies[bi].held_at(target)
     h.bodies[bi].magnet_seeking = false
     h.bodies[bi].squash_speed -= 2.2
     h.sync_ring_know()
@@ -1044,13 +1006,7 @@ priv fn Hand.step_landings(mut h: Hand, dt: f32, view: stage.View, ground: stage
                     let vx = (aim.x - world_pos.x) / flight
                     let vz = (aim.z - world_pos.z) / flight
                     let vy = (target_y - world_pos.y + 0.5 * GRAVITY * flight * flight) / flight
-                    h.bodies[bi].mode = BodyMode.Free
-                    h.bodies[bi].place = world_pos
-                    h.bodies[bi].turn = world_rot
-                    h.bodies[bi].velocity = clamp_speed(math.Vec3 { x: vx, y: vy, z: vz }, MAX_THROW_SPEED)
-                    h.bodies[bi].spin = math.Vec3 { x: 1.4, y: 3.5, z: -1.1 }
-                    h.bodies[bi].sleeping = false
-                    h.bodies[bi].sleep_timer = 0.0
+                    h.bodies[bi].launched(world_pos, world_rot, clamp_speed(math.Vec3 { x: vx, y: vy, z: vz }, MAX_THROW_SPEED), math.Vec3 { x: 1.4, y: 3.5, z: -1.1 })
                     h.landings[i].phase = LandingPhase.Falling
                     h.landings[i].flight = flight
                     h.landings[i].elapsed = 0.0
@@ -1111,11 +1067,9 @@ priv fn Hand.release_body_gently(mut h: Hand, bi: u64, view: stage.View) {
     if bi >= h.bodies.len() || !h.bodies[bi].active { return }
     let item = h.bodies[bi].item
     h.bodies[bi].finger_slot = -1
-    h.bodies[bi].mode = BodyMode.Hovering
     let damped = h.bodies[bi].velocity.scale(CANCEL_VELOCITY_KEEP)
-    h.bodies[bi].velocity = clamp_speed(damped, CANCEL_MAX_SPEED)
+    h.bodies[bi].let_go(clamp_speed(damped, CANCEL_MAX_SPEED), false)
     h.bodies[bi].spin = h.bodies[bi].spin.scale(0.1)
-    h.bodies[bi].magnet_seeking = false
     h.queue_happening(stage.Happening.LetGo { item, place: view.hand_to_world(h.bodies[bi].place) })
     h.sync_ring_know()
 }
