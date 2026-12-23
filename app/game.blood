@@ -27,13 +27,25 @@ pub struct Game {
     scene: draw.Scene
     sound: sound.Sound
     page: page.Page
+    asks: asks.Asks
+    /// Seconds until the island hears of the last discovery, if it does not land before.
+    unheard: f32 = 0.0
+    /// Where the people who are short stand, and the finger that may be tapping them.
+    people_at: math.Vec3 = math.Vec3.ZERO
+    tap: Option<Tap> = .None
+    /// A new era is beginning, and the Charm still shows the old one.
+    turning: bool = false
+    /// People are coming on a raft of their own, and nobody has seen them yet.
+    raft: bool = false
     view: stage.View
 
     /// Lists handed around within a frame, kept so playing takes no memory.
     told: Vec<stage.Happening>
+    also_told: Vec<stage.Happening>
     asked: Vec<stage.Command>
     things: Vec<stage.Thing>
     labels: Vec<stage.Label>
+    selected: Vec<u8>
     trial: SelfTest
     bench: Bench
     names: NamesTest
@@ -56,17 +68,20 @@ pub fn Game.new(saves: [u8], flags: u32) -> Game {
         slot: start.slot, fresh: start.fresh, island: move start.island
         keeps: flags & (wire.FLAG_BENCH | wire.FLAG_NAMES_TEST) == 0
         recent: Vec.with_capacity<u8>(RECENT_ITEMS + 1)
-        land: world.World.dark_island(7), hand: hand.Hand.new(flags + 7), scene: draw.Scene.new(flags), sound: sound.Sound.new(flags + 11), page: page.Page.new(flags)
+        land: world.World.dark_island(7), hand: hand.Hand.new(flags + 7), scene: draw.Scene.new(flags), sound: sound.Sound.new(flags + 11), page: page.Page.new(flags), asks: asks.Asks.new(flags)
         view: stage.View.looking(math.Vec3 { x: 0.0, y: 10.0, z: 14.0 }, math.Vec3.ZERO, 0.6, 9.0, 800.0, 600.0)
-        told: Vec.with_capacity<stage.Happening>(64), asked: Vec.with_capacity<stage.Command>(16)
+        told: Vec.with_capacity<stage.Happening>(64), also_told: Vec.with_capacity<stage.Happening>(16), asked: Vec.with_capacity<stage.Command>(16)
         things: Vec.with_capacity<stage.Thing>(256), labels: Vec.with_capacity<stage.Label>(32)
+        selected: Vec.with_capacity<u8>(8)
         trial: SelfTest.new(saves, flags), bench: Bench.new(flags), names: NamesTest.new(flags)
     }
+    wake_people(mut g.island)
     if flags & wire.FLAG_NAMES_TEST != 0 { g.island.found = game.Found.all_core() }
     g.first_ring()
     g.sound.mute(g.island.settings.muted)
     if start.warning is .Some(what) { g.page.warn(what) }
     g.tell_what_is_known()
+    g.island_hears()
     g
 }
 
@@ -89,9 +104,11 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     for i in 0..wire.event_count(events) { g.happened(wire.event_at(events, i)) }
     for i in 0..g.asked.len() { g.carry_out(g.asked[i]) }
 
+    if !g.bench.on { g.scene.gaze(g.asks.gaze(g.people_at, g.width / g.height)) }
     g.view = g.scene.look(step, g.width, g.height, g.hand.looked(), g.hand.shake())
     g.land.step(step)
     g.hand.step(step, g.view, g.land.ground(), mut g.told)
+    g.step_asking(step)
     // `told` grows no more in this loop: answers are told in a later frame.
     for i in 0..g.told.len() {
         match g.told[i] {
@@ -102,7 +119,12 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
                 if first { g.show_new(item) }
             }
             .Taken { item, .. } => g.remember(item)
-            .Landed { item, .. } => g.land.place(item)
+            .Landed { item, .. } => {
+                g.land.place(item)
+                g.island_sees()
+            }
+            .StoneSmashed { .. } => g.island_holds()
+            .BoatLands { .. } => if g.turning { g.island_hears() }
             .Family { family } => g.show_family(family)
             .Hinted { item } => g.hint(item)
             _ => {}
@@ -113,6 +135,7 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
         g.scene.told(g.told)
         g.things.clear()
         g.hand.things(g.view, mut g.things)
+        if !g.bench.on { g.asks.things(g.view, mut g.things) }
         if g.bench.on {
             g.bench.island[0].things(mut g.things)
         } else {
@@ -123,6 +146,9 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     }
     g.labels.clear()
     g.hand.labels(g.view, mut g.labels)
+    g.selected.clear()
+    g.hand.selected(mut g.selected)
+    g.page.selected(g.selected)
     g.sound.step(mut g.out, g.told, g.view, step)
     g.page.step(mut g.out, g.told, g.labels, step)
     if g.trial.on { g.trial.step(mut g.out) }
@@ -147,8 +173,12 @@ fn Game.happened(mut g: Game, e: wire.Event) {
     } else if e.kind == wire.IN_CRASH {
         assert false
     }
-    if g.names.on { g.names.touched(e) }
-    g.hand.touched(e, g.view)
+    // A finger on the Charm is nobody else's.
+    if !g.asks.touched(e) {
+        g.people_touched(e)
+        if g.names.on { g.names.touched(e) }
+        if !(e.kind == wire.IN_KEY && e.id == wire.KEY_ESCAPE) { g.hand.touched(e, g.view) }
+    }
     g.page.touched(e, mut g.asked)
 }
 
@@ -169,10 +199,13 @@ fn Game.carry_out(mut g: Game, c: stage.Command) {
             g.tell_what_is_known()
         }
         .PutBack => g.empty_hands()
+        // The island's wishes answer it, once they are here.
+        .AskWish { .. } => {}
         .QuietPeople { on } => {
             g.island.settings.quiet_people = on
             g.save()
             g.tell_what_is_known()
+            g.island_hears()
         }
         .SmashKeystone => {
             let step = game.apply_turning(g.island)
@@ -189,14 +222,14 @@ fn Game.carry_out(mut g: Game, c: stage.Command) {
             g.first_ring()
             g.land.sync(g.island.found)
             g.tell_what_is_known()
+            g.island_hears()
         }
     }
 }
 
-/// Everything in the air flies back to the Ring. For `hand`, Escape puts one thing back.
+/// Everything held or hovering flies back to the Ring; active clashes and landing results stay safe.
 fn Game.empty_hands(mut g: Game) {
-    let most = g.hand.active_body_count()
-    for _ in 0..most { g.hand.touched(wire.Event { kind: wire.IN_KEY, id: wire.KEY_ESCAPE }, g.view) }
+    g.hand.put_back_all(g.view)
 }
 
 /// Two held items met. The rules say what that makes; it is kept before anyone sees it.
@@ -204,6 +237,7 @@ fn Game.clashed(mut g: Game, a: u8, b: u8) {
     let was = g.island.generation
     let next = game.apply_clash(g.island, a, b)
     let outcome = next.outcome
+    if next.raft_arrived { g.raft = true }
     g.island = move next.state
     match outcome {
         .New(item) => {
@@ -219,12 +253,14 @@ fn Game.clashed(mut g: Game, a: u8, b: u8) {
     if g.island.generation != was {
         g.save()
         g.tell_what_is_known()
+        if !g.turning { g.unheard = COUNTS_AFTER }
     }
 }
 
 /// The page and the Ring both need to hear what is found and what was tried.
 fn Game.tell_what_is_known(mut g: Game) {
     g.page.know(g.island)
+    g.sound.know(g.island)
     g.hand.know(g.island.found, g.island.tried)
 }
 

@@ -1,0 +1,323 @@
+/// The island's great and small moments: green running over the land, things dropping into place,
+/// homes popping up as a tune, land rising, boats, people asking and being answered, and the
+/// Turning. Nothing here waits for a fixed time after the smash: it follows what it is told.
+namespace sound
+
+const VOICE_RUMBLE: u32 = 2
+
+const GREEN_LOUDNESS: f32 = 0.3
+const SPROUT_LOUDNESS: f32 = 0.2
+/// Seconds between two sprouts that are heard. A whole forest is a patter, not a roar.
+const SPROUT_REST: f32 = 0.05
+const BUILT_LOUDNESS: f32 = 0.3
+/// After this long without a home, in seconds, the tune starts again from its beginning.
+const TUNE_ENDS: f32 = 2.5
+const RUMBLE_LOUDNESS: f32 = 0.55
+const BELL_LOUDNESS: f32 = 0.66
+const CHEER_LOUDNESS: f32 = 0.13
+
+/// What an era's homes play as they pop up, in half tones from D: 7 clay huts, 9 timber houses,
+/// 11 brick homes, 9 white towers. Each ends at home, an octave up.
+const TUNE_CLAY: [i32; 7] = [0, 4, 7, 4, 9, 7, 12]
+const TUNE_BELLS: [i32; 9] = [0, 7, 4, 9, 7, 2, 4, 7, 12]
+const TUNE_BRASS: [i32; 11] = [-5, 0, 0, 4, 2, 0, 4, 7, 9, 7, 12]
+const TUNE_STARS: [i32; 9] = [0, 4, 7, 12, 9, 7, 9, 14, 12]
+/// For homes that come with a discovery.
+const TUNE_ANY: [i32; 6] = [0, 4, 7, 9, 7, 12]
+
+fn tune_note(era: u8, at: u64) -> i32 {
+    match era {
+        content.ERA_CLAY => TUNE_CLAY[at % 7]
+        content.ERA_BELLS => TUNE_BELLS[at % 9]
+        content.ERA_BRASS => TUNE_BRASS[at % 11]
+        content.ERA_STARS => TUNE_STARS[at % 9]
+        _ => TUNE_ANY[at % 6]
+    }
+}
+
+/// How far each running moment has come.
+@derive(Copy, Eq)
+pub struct Moments {
+    sprout_rest: f32 = 0.0
+    /// How many sprouted lately; the more, the quieter each.
+    sprouts: f32 = 0.0
+    /// The next note of the homes' tune, and seconds since the last.
+    tune_at: u64 = 0
+    tune_age: f32 = 99.0
+    /// The era whose Turning is going on, 0 for none, and how long it has.
+    turning: u8 = 0
+    since_smash: f32 = 0.0
+    /// Seconds until the era's stone letters fall to pieces; below zero when none stand.
+    crumble: f32 = -1.0
+    rises: f32 = 0.0
+}
+
+fn Sound.step_moments(mut s: Sound, seconds: f32, mut out: wire.Out) {
+    s.moments.sprout_rest = std.f32.max(0.0, s.moments.sprout_rest - seconds)
+    s.moments.sprouts = std.f32.max(0.0, s.moments.sprouts - seconds * 8.0)
+    s.moments.tune_age += seconds
+    s.moments.rises = std.f32.max(0.0, s.moments.rises - seconds)
+    if s.moments.turning != 0 {
+        s.moments.since_smash += seconds
+        // Whatever goes missing, the music comes back.
+        if s.moments.since_smash > 14.0 { s.end_turning() }
+    }
+    if s.moments.crumble > 0.0 {
+        s.moments.crumble -= seconds
+        if s.moments.crumble <= 0.0 {
+            s.moments.crumble = -1.0
+            s.play(SAMPLE_CRUMBLE, 0.95, 0.34, 0.0, 0.0, mut out)
+        }
+    }
+}
+
+fn Sound.end_turning(mut s: Sound) {
+    s.moments.turning = 0
+    s.score.aim = 1.0
+}
+
+/// One of the happenings of a growing island.
+fn Sound.tell(mut s: Sound, h: stage.Happening, view: stage.View, mut out: wire.Out) {
+    match h {
+        .GreenWave { place, seconds, .. } => s.green(side_of(view, place), seconds, mut out)
+        .Sprouted { place, size } => s.sprouted(size, side_of(view, place), mut out)
+        .Built { place, size } => s.built(size, side_of(view, place), mut out)
+        .LandRises { place, seconds, .. } => {
+            // Plates that rise together make one sound.
+            if s.moments.rises > 0.0 || !s.is_heard() { return }
+            let long = std.f32.clamp(seconds, 0.5, 6.0)
+            s.moments.rises = long * 0.6
+            let side = side_of(view, place) * 0.5
+            out.hold(SAMPLE_RUMBLE, VOICE_RUMBLE, std.f32.clamp(3.8 / long, 0.75, 1.6), RUMBLE_LOUDNESS, side, 0.0, false)
+            s.play(SAMPLE_POUR, 0.9, 0.24, side, long * 0.42, mut out)
+        }
+        .LandStands { place, .. } => {
+            if s.is_heard() { out.record(wire.OUT_STOP, [VOICE_RUMBLE, (0.7f32).to_bits()]) }
+            let side = side_of(view, place) * 0.5
+            s.play(thump_id(0), 0.8, 0.5, side, 0.0, mut out)
+            s.play(SAMPLE_SPLASH, 0.7, 0.24, side, 0.03, mut out)
+            s.play(SAMPLE_WAVE, 1.05, 0.2, side, 0.1, mut out)
+        }
+        .BoatComes { place } => {
+            let side = side_of(view, place)
+            s.play(SAMPLE_HORN, 1.0, 0.17, side, 0.0, mut out)
+            s.play(SAMPLE_CREAK, 0.8, 0.09, side, 0.5, mut out)
+        }
+        .BoatLands { people, place } => s.landed_people(people, side_of(view, place), mut out)
+        .NeedAsked { need, place } => s.asked(need, side_of(view, place), mut out)
+        .NeedAnswered { place, .. } => {
+            let side = side_of(view, place)
+            for i in 0..4u32 {
+                let note = [0i32, 4, 7, 12][i.to_u64()]
+                s.play(SAMPLE_BAR, instrument_pitch(SAMPLE_BAR, note), 0.26, side, i.to_f32() * 0.11, mut out)
+            }
+            s.play(SAMPLE_CHIME, instrument_pitch(SAMPLE_CHIME, 12), 0.16, side, 0.36, mut out)
+            s.cheer(5, side, 0.35, 0.5, mut out)
+        }
+        .Hinted { item } => {
+            let notes = notes_of(item)
+            for i in 0..2u32 {
+                let when = i.to_f32() * 0.24
+                s.play(SAMPLE_SPROUT, 1.15 + 0.2 * i.to_f32(), 0.22, 0.0, when, mut out)
+                s.play(SAMPLE_NOTE, note_pitch(notes[(i * 2).to_u64()]), 0.16, 0.0, when, mut out)
+            }
+        }
+        // Something missing glimmers: two far, glassy notes that do not settle.
+        .WishShows { place, .. } => {
+            let side = side_of(view, place)
+            s.play(SAMPLE_TINE, instrument_pitch(SAMPLE_TINE, 9), 0.1, side, 0.0, mut out)
+            s.play(SAMPLE_TINE, instrument_pitch(SAMPLE_TINE, 14), 0.08, side, 0.19, mut out)
+            s.play(SAMPLE_SHIMMER, 1.35, 0.06, side, 0.05, mut out)
+        }
+        // It calls: up, and up again, and waits for an answer.
+        .WishCalls { place, .. } => {
+            let side = side_of(view, place)
+            for i in 0..4u32 {
+                let note = [2i32, 7, 2, 9][i.to_u64()]
+                let when = [0.0f32, 0.24, 0.8, 1.04][i.to_u64()]
+                s.play(SAMPLE_OCARINA, instrument_pitch(SAMPLE_OCARINA, note), 0.17, side, when, mut out)
+            }
+        }
+        // And here is the answer: the same call, come home.
+        .WishGranted { place, .. } => {
+            let side = side_of(view, place)
+            for i in 0..4u32 {
+                let note = [2i32, 7, 9, 12][i.to_u64()]
+                s.play(SAMPLE_BAR, instrument_pitch(SAMPLE_BAR, note - 12), 0.24, side, i.to_f32() * 0.13, mut out)
+                s.play(SAMPLE_TINE, instrument_pitch(SAMPLE_TINE, note), 0.1, side, i.to_f32() * 0.13 + 0.02, mut out)
+            }
+            s.play(SAMPLE_HUMMED, instrument_pitch(SAMPLE_HUMMED, 0), 0.14, side, 0.4, mut out)
+        }
+        .GemLit { gem, place } => {
+            let side = side_of(view, place)
+            let note = [0i32, 4, 7][(std.num.max(1, std.num.min(gem, 3)) - 1).to_u64()]
+            s.play(SAMPLE_TINE, instrument_pitch(SAMPLE_TINE, note), 0.3, side, 0.0, mut out)
+            s.play(SAMPLE_CHIME, instrument_pitch(SAMPLE_CHIME, note + 7), 0.2, side, 0.09, mut out)
+            if gem >= 3 { s.play(SAMPLE_SHIMMER, 0.8, 0.22, side, 0.15, mut out) }
+        }
+        .StoneLifted { place } => {
+            s.in_hand = true
+            s.score.aim = 0.4
+            let side = side_of(view, place)
+            s.play(SAMPLE_CRUMBLE, 0.75, 0.24, side, 0.0, mut out)
+            s.strike(.Stone, 0.3, 0.6, side, 0.0, mut out)
+            s.around.look = 0.0
+        }
+        .StoneLowered { place } => {
+            s.in_hand = false
+            s.score.aim = 1.0
+            s.hit(.Stone, .Soft, 0.6, side_of(view, place), 0.0, mut out)
+        }
+        .StoneSmashed { era, place } => s.smashed(era, side_of(view, place), mut out)
+        .EraNamed { era, .. } => s.named(era, mut out)
+        .StoneReturned { place } => {
+            let side = side_of(view, place)
+            s.hit(.Stone, .Stone, 0.75, side, 0.0, mut out)
+            s.play(SAMPLE_LOW_BELL, instrument_pitch(SAMPLE_LOW_BELL, -24), 0.3, side, 0.02, mut out)
+            s.moments.crumble = -1.0
+            s.end_turning()
+        }
+        _ => {}
+    }
+}
+
+/// Leaves run outward, and over them a harp of drops climbs as far as the green goes.
+fn Sound.green(mut s: Sound, side: f32, seconds: f32, mut out: wire.Out) {
+    let long = std.f32.clamp(seconds, 0.6, 5.0)
+    s.play(SAMPLE_GREEN, std.f32.clamp(2.4 / long, 0.7, 1.5), GREEN_LOUDNESS, side * 0.5, 0.0, mut out)
+    for i in 0..9u32 {
+        let x = i.to_f32() / 9.0
+        let away = if i % 2 == 0 { x } else { -x }
+        s.play(SAMPLE_DROP, instrument_pitch(SAMPLE_DROP, SCALE[(i + 2).to_u64()]), 0.13, std.f32.clamp(side + away * 0.5, -WIDEST, WIDEST), 0.12 + x * long * 0.85, mut out)
+    }
+}
+
+fn Sound.sprouted(mut s: Sound, size: f32, side: f32, mut out: wire.Out) {
+    if s.moments.sprout_rest > 0.0 { return }
+    s.moments.sprout_rest = SPROUT_REST * s.dice.between(0.8, 1.7)
+    s.moments.sprouts = std.f32.min(24.0, s.moments.sprouts + 1.0)
+    let big = if std.f32.is_finite(size) { std.f32.clamp(size, 0.0, 4.0) } else { 1.0 }
+    let pitch = (1.55 - 0.22 * big) * s.dice.between(0.9, 1.12)
+    s.play(SAMPLE_SPROUT, pitch, SPROUT_LOUDNESS / (1.0 + 0.12 * s.moments.sprouts), side, 0.0, mut out)
+    // The bigger ones also come down with some weight.
+    if big > 1.4 { s.strike(.Wood, 0.1, 0.2, side, 0.09, mut out) }
+}
+
+/// A home pops up on the next note of the tune.
+fn Sound.built(mut s: Sound, size: f32, side: f32, mut out: wire.Out) {
+    if s.moments.tune_age > TUNE_ENDS { s.moments.tune_at = 0 }
+    s.moments.tune_age = 0.0
+    let era = s.moments.turning
+    let note = tune_note(era, s.moments.tune_at)
+    s.moments.tune_at += 1
+    let big = if std.f32.is_finite(size) { std.f32.clamp(size, 0.5, 5.0) } else { 1.5 }
+    s.play(SAMPLE_POP, 1.25 - 0.1 * big, 0.2, side, 0.0, mut out)
+    s.strike(if era >= content.ERA_BRASS { .Stone } else { .Wood }, 0.2, 0.3, side, 0.01, mut out)
+    s.play(SAMPLE_NOTE, note_pitch(note), BUILT_LOUDNESS, side, 0.02, mut out)
+    s.play(SAMPLE_BAR, instrument_pitch(SAMPLE_BAR, note - 12), BUILT_LOUDNESS * 0.8, side, 0.02, mut out)
+    // The later eras add their own ring to the tune.
+    if era == content.ERA_BELLS || era == content.ERA_BRASS { s.play(SAMPLE_CHIME, instrument_pitch(SAMPLE_CHIME, note), BUILT_LOUDNESS * 0.35, side, 0.02, mut out) }
+    if era == content.ERA_STARS { s.play(SAMPLE_TINE, instrument_pitch(SAMPLE_TINE, note + 12), BUILT_LOUDNESS * 0.35, side, 0.02, mut out) }
+}
+
+/// The boat runs up the sand; feet and small voices follow it.
+fn Sound.landed_people(mut s: Sound, people: u32, side: f32, mut out: wire.Out) {
+    s.play(SAMPLE_SPLASH, 0.95, 0.26, side, 0.0, mut out)
+    s.strike(.Wood, 0.4, 0.5, side, 0.05, mut out)
+    let heard = std.num.min(people, 7)
+    for i in 0..heard {
+        let when = 0.18 + i.to_f32() * 0.12
+        let pitch = s.dice.between(0.9, 1.3)
+        s.play(SAMPLE_SPROUT, pitch * 1.1, 0.1, side, when, mut out)
+        s.play(SAMPLE_STEP, pitch, 0.16, side, when + 0.13, mut out)
+        s.play(SAMPLE_STEP, pitch * 1.05, 0.13, side, when + 0.3, mut out)
+    }
+    s.cheer(heard, side, 0.3, 0.2 + 0.12 * heard.to_f32(), mut out)
+}
+
+/// Many small voices, each a moment after another. `long` is over how many seconds they spread.
+fn Sound.cheer(mut s: Sound, voices: u32, side: f32, start: f32, long: f32, mut out: wire.Out) {
+    let loud = CHEER_LOUDNESS / std.f32.sqrt(1.0 + voices.to_f32() * 0.15)
+    for i in 0..voices {
+        let when = start + long * i.to_f32() / voices.to_f32() * s.dice.between(0.8, 1.2)
+        let pitch = s.dice.between(0.85, 1.45)
+        let where = std.f32.clamp(side + s.dice.between(-0.35, 0.35), -WIDEST, WIDEST)
+        let sample = SAMPLE_VOICE + 2 * (s.dice.next() % 2)
+        s.play(sample, pitch, loud, where, when, mut out)
+        // And once more, higher: "hey-hey".
+        if i % 2 == 0 { s.play(SAMPLE_VOICE, pitch * 1.18, loud, where, when + 0.17, mut out) }
+    }
+}
+
+/// People begin to act out what is short: two notes that hang in the air, and the thing itself.
+fn Sound.asked(mut s: Sound, need: u8, side: f32, mut out: wire.Out) {
+    s.play(SAMPLE_OCARINA, instrument_pitch(SAMPLE_OCARINA, 7), 0.15, side, 0.0, mut out)
+    s.play(SAMPLE_OCARINA, instrument_pitch(SAMPLE_OCARINA, 2), 0.17, side, 0.32, mut out)
+    let from: f32 = 0.75
+    match need {
+        // An empty bowl, rocking.
+        content.NEED_FOOD => for i in 0..4u32 { s.play(strike_id(.Wood, i % 2), 1.35 - 0.12 * (i % 2).to_f32(), 0.2 - 0.035 * i.to_f32(), side, from + i.to_f32() * 0.24, mut out) }
+        // Yawns on the grass.
+        content.NEED_HOMES => for i in 0..2u32 { s.play(SAMPLE_VOICE + 1, 0.62 + 0.1 * i.to_f32(), 0.13, side, from + i.to_f32() * 0.5, mut out) }
+        // Teeth.
+        content.NEED_WARMTH => for i in 0..12u32 { s.play(edge_id(.Wood), 1.5, 0.07, side, from + i.to_f32() * 0.055, mut out) }
+        // Three drops, further and further apart.
+        content.NEED_WATER => for i in 0..3u32 { s.play(SAMPLE_DROP, 0.75, 0.2, side, from + i.to_f32() * i.to_f32() * 0.2 + i.to_f32() * 0.15, mut out) }
+        content.NEED_CLEANLINESS => s.play(SAMPLE_BEE, 1.5, 0.13, side, from, mut out)
+        // A drum that stumbles and stops.
+        content.NEED_CULTURE => for when in [0.0f32, 0.26, 0.6] { s.play(SAMPLE_SKIN, 1.1, 0.24, side, from + when, mut out) }
+        content.NEED_CARRYING => {
+            s.play(SAMPLE_CREAK, 0.7, 0.16, side, from, mut out)
+            s.play(thump_id(1), 0.9, 0.3, side, from + 0.65, mut out)
+        }
+        // Blocks go up, and come down.
+        content.NEED_LEARNING => for i in 0..8u32 { s.play(strike_id(.Wood, i % 3), if i < 3 { 1.1 + 0.15 * i.to_f32() } else { 1.5 - 0.1 * i.to_f32() }, 0.13, side, from + (if i < 3 { i.to_f32() * 0.22 } else { 0.55 + i.to_f32() * 0.06 }), mut out) }
+        // Nothing but one far point of light.
+        content.NEED_WONDER => s.play(SAMPLE_TINE, instrument_pitch(SAMPLE_TINE, 19), 0.15, side, from, mut out)
+        _ => {}
+    }
+}
+
+/// Second 0 of the Turning. The bell rings through the freeze and everything after it.
+fn Sound.smashed(mut s: Sound, era: u8, side: f32, mut out: wire.Out) {
+    s.in_hand = false
+    s.hums = false
+    s.around.look = 0.0
+    s.moments.turning = std.num.max(era, 1)
+    s.moments.since_smash = 0.0
+    s.moments.tune_at = 0
+    s.moments.tune_age = 0.0
+    s.moments.crumble = -1.0
+    s.score.aim = 0.0
+    s.play(SAMPLE_GREAT_BELL, 1.0, BELL_LOUDNESS, 0.0, 0.0, mut out)
+    s.hit(.Stone, .Stone, 0.75, side, 0.0, mut out)
+    s.play(SAMPLE_CRUMBLE, 0.7, 0.22, side, 0.02, mut out)
+    // The ring of light, right behind the freeze.
+    s.play(SAMPLE_SHIMMER, 1.0, 0.36, side, 0.2, mut out)
+}
+
+/// Everybody cheers, the era's name stands there, and its own voice joins the music for good.
+fn Sound.named(mut s: Sound, era: u8, mut out: wire.Out) {
+    // Nobody tells when the letters crumble, so it is as far off as the player's hurry says.
+    let hurry = if s.moments.turning != 0 { std.f32.clamp(s.moments.since_smash / stage.BEAT_CHEER, 0.3, 1.0) } else { 1.0f32 }
+    s.moments.crumble = (stage.BEAT_CRUMBLE - stage.BEAT_CHEER) * hurry
+    s.cheer(14, 0.0, 0.0, 0.8, mut out)
+    for i in 0..5u32 {
+        let note = [0i32, 7, 12, 16, 19][i.to_u64()]
+        s.play(SAMPLE_CHIME, instrument_pitch(SAMPLE_CHIME, note), 0.15, 0.12 * i.to_f32() - 0.24, 0.02 + i.to_f32() * 0.07, mut out)
+    }
+    let own = match era {
+        content.ERA_EMBERS => SAMPLE_SKIN
+        content.ERA_CLAY => SAMPLE_POT
+        content.ERA_BELLS => SAMPLE_LOW_BELL
+        content.ERA_BRASS => SAMPLE_BRASS
+        _ => SAMPLE_DEEP
+    }
+    s.play(own, instrument_pitch(own, -24), 0.42, 0.0, 0.0, mut out)
+    s.play(SAMPLE_HUMMED, instrument_pitch(SAMPLE_HUMMED, -5), 0.24, 0.2, 0.05, mut out)
+    s.play(SAMPLE_HUMMED, instrument_pitch(SAMPLE_HUMMED, 0), 0.24, -0.2, 0.05, mut out)
+    s.score.aim = 1.0
+    s.score.level = 0.7
+    s.score.let_in()
+    s.score.begin_phrase_soon(1.7 * hurry)
+}

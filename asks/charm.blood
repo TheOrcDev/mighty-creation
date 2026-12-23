@@ -1,0 +1,239 @@
+/// The Charm: one small object on the Ring's left shoulder that always shows the scarcest thing, with
+/// the number of people carved under it. Heaped, there is room to grow; bare, it rocks.
+namespace asks
+
+/// Half the Charm's width on the screen, in CSS pixels.
+const CHARM_HALF: f32 = 27.0
+/// The stone under it, in CSS pixels, and how far its middle is under the Charm's.
+const PLINTH_WIDE: f32 = 58.0
+const PLINTH_HIGH: f32 = 23.0
+const PLINTH_DOWN: f32 = 36.0
+/// One block of a number, in CSS pixels.
+const DIGIT: f32 = 3.3
+/// A finger this close to the middle takes it, in CSS pixels.
+const TOUCH: f32 = 40.0
+/// How far it tips toward the player, so one can look into the bowl.
+const TIP: f32 = 0.42
+/// A bare Charm rocks this far, this fast, for a part of every beat of this many seconds.
+const ROCK: f32 = 0.2
+const ROCK_SPEED: f32 = 8.5
+const ROCK_BEAT: f32 = 3.2
+/// The spring its size rides on: stiffness and damping, per second.
+const SPRING: f32 = 260.0
+const DAMP: f32 = 15.0
+/// How quickly its fill follows, per second.
+const FILLS: f32 = 4.0
+/// How long a filled Charm stays after an answer, in seconds, while newcomers come ashore.
+pub const REJOICES: f32 = 3.4
+/// It shows this when nothing is short.
+const KEYSTONE: u8 = 9
+const NOTHING: u8 = 255
+
+pub struct Charm {
+    /// What it shows: a need, KEYSTONE, or NOTHING before there are people.
+    face: u8 = NOTHING
+    next: u8 = NOTHING
+    /// Its size now and how fast that changes. 0 is gone, 1 is right.
+    size: f32 = 0.0
+    speed: f32 = 0.0
+    fill: f32 = 0.0
+    /// Seconds left of the joy after an answer, and what was answered.
+    rejoices: f32 = 0.0
+    answered: u8 = NOTHING
+    time: f32 = 0.0
+    turn: f32 = 0.0
+    turn_speed: f32 = 0.0
+    /// The number hops when it changes.
+    number: u32 = 0
+    hop: f32 = 0.0
+    /// The finger on it.
+    finger: Option<u32> = .None
+}
+
+/// An answer came: the thing that was short fills up before the next one shows.
+pub fn Charm.rejoice(mut c: Charm, need: u8) {
+    c.rejoices = REJOICES
+    c.answered = need
+    c.turn_speed = 9.0
+    c.speed += 5.0
+}
+
+/// It makes itself noticed.
+pub fn Charm.jump(mut c: Charm) {
+    c.speed += 9.0
+    c.turn_speed = 9.0
+}
+
+/// Answers 0 when the finger is not on it, 1 when it is, and 2 when it was tapped.
+pub fn Charm.touched(mut c: Charm, e: wire.Event, at: (f32, f32)) -> u8 {
+    if c.face == NOTHING { return 0 }
+    let near = std.f32.hypot(e.x - at.0, e.y - at.1 - 8.0) < TOUCH
+    if e.kind == wire.IN_DOWN && near && c.finger.is_none() {
+        c.finger = .Some(e.id)
+        c.speed -= 3.0
+        return 1
+    }
+    let .Some(finger) = c.finger else { return 0 }
+    if e.kind == wire.IN_HIDDEN {
+        c.finger = .None
+        return 0
+    }
+    if e.id != finger || e.kind == wire.IN_DOWN { return 0 }
+    if e.kind == wire.IN_CANCEL {
+        c.finger = .None
+        return 1
+    }
+    if e.kind == wire.IN_UP {
+        c.finger = .None
+        if near {
+            c.speed += 6.0
+            return 2
+        }
+    }
+    if e.kind == wire.IN_UP || e.kind == wire.IN_MOVE { 1 } else { 0 }
+}
+
+pub fn Charm.step(mut c: Charm, seconds: f32, asking: stage.Asking, shown: u32, calm: bool) {
+    c.time = std.f32.rem_euclid(c.time + seconds, 1000.0)
+    c.rejoices = std.f32.max(0.0, c.rejoices - seconds)
+    c.next = if asking.people == 0 {
+        NOTHING
+    } else if c.rejoices > 0.0 && c.answered != NOTHING {
+        c.answered
+    } else if asking.need == stage.NO_NEED {
+        KEYSTONE
+    } else {
+        asking.need
+    }
+    let goal: f32 = if c.next == c.face && c.face != NOTHING { 1.0 } else { 0.0 }
+    let left = std.f32.min(seconds, 0.05)
+    while left > 0.0 {
+        let dt = std.f32.min(left, 1.0 / 120.0)
+        left -= dt
+        c.speed += ((goal - c.size) * SPRING - c.speed * DAMP) * dt
+        c.size += c.speed * dt
+        c.turn_speed -= c.turn_speed * 2.6 * dt
+        c.turn += c.turn_speed * dt
+    }
+    // Small enough to change behind the player's back.
+    if c.next != c.face && c.size < 0.12 {
+        c.face = c.next
+        c.size = 0.05
+        c.speed = 7.0
+        c.turn = -1.4
+        c.turn_speed = 6.0
+        c.fill = asking.room
+    }
+    // Come round to facing the player.
+    let round = std.f32.round(c.turn / std.f32.TAU) * std.f32.TAU
+    c.turn += (round - c.turn) * std.f32.min(1.0, seconds * 3.0)
+    let wanted: f32 = if c.rejoices > 0.0 { 1.0 } else { asking.room }
+    c.fill += (wanted - c.fill) * std.f32.min(1.0, seconds * FILLS)
+    if shown != c.number {
+        c.number = shown
+        c.hop = 1.0
+    }
+    c.hop = std.f32.max(0.0, c.hop - seconds * 5.0)
+    if calm {
+        c.size = goal
+        c.speed = 0.0
+        c.turn = 0.0
+    }
+}
+
+/// How bright and what colour a face is, cold at 0 and full at 1.
+fn mix(cold: [f32; 3], warm: [f32; 3], t: f32) -> [u8; 3] {
+    let made: [u8; 3] = [0, 0, 0]
+    for i in 0..3u64 { made[i] = std.f32.clamp(cold[i] + (warm[i] - cold[i]) * t, 0.0, 255.0).to_u8() }
+    made
+}
+
+pub fn Charm.things(c: Charm, view: stage.View, at: (f32, f32), asking: stage.Asking, calm: bool, mut things: Vec<stage.Thing>) {
+    if c.face == NOTHING && c.size < 0.02 { return }
+    let pixel = view.units(1.0)
+    // It stands behind the plane, so its front is what is `at` that place: near the edge of a wide
+    // window, whatever is closer slides out of sight.
+    let spot = view.on_plane(at.0, at.1)
+    spot.z -= PLINTH_WIDE * pixel * 0.5
+    let hand = view.hand_turn()
+    let tipped = hand.mul(math.Quat.from_rotation_x(TIP))
+
+    // The stone it stands on, and the number carved in it.
+    let bed = math.Vec3 { x: spot.x, y: spot.y - PLINTH_DOWN * pixel, z: spot.z }
+    things.push(stage.Thing {
+        form: forms.FORM_BLOCK, place: view.hand_to_world(bed), turn: hand
+        wide: PLINTH_WIDE * pixel, tall: PLINTH_HIGH * pixel, r: 122, g: 116, b: 134, in_hand: true
+    })
+    let digits = forms.digits_of(c.number)
+    let count = digits.1
+    let word: [u8] = digits.0[0..count]
+    let cell = DIGIT * pixel * (1.0 + 0.22 * c.hop)
+    let x = bed.x - forms.word_wide(word).to_f32() * cell * 0.5
+    let top = bed.y + forms.LETTER_HIGH.to_f32() * cell * 0.5
+    let front = bed.z + PLINTH_WIDE * pixel * 0.5 + cell * 0.25
+    let hopped = c.hop * 2.0 * pixel
+    for letter in word {
+        for down in 0..forms.LETTER_HIGH {
+            for across in 0..forms.letter_wide(letter) {
+                if !forms.has_block(letter, across, down) { continue }
+                let p = math.Vec3 { x: x + (across.to_f32() + 0.5) * cell, y: top - (down.to_f32() + 0.5) * cell + hopped, z: front }
+                things.push(stage.Thing { form: forms.FORM_BLOCK, place: view.hand_to_world(p), turn: hand, wide: cell, tall: cell, r: 255, g: 238, b: 206, glow: 60, in_hand: true })
+            }
+        }
+        x += (forms.letter_wide(letter) + 1).to_f32() * cell
+    }
+    if c.size < 0.02 || c.face == NOTHING { return }
+
+    // The object. Bare, it rocks for a moment, then rests.
+    let bare = std.f32.clamp(1.0 - c.fill * 3.0, 0.0, 1.0)
+    let beat = std.f32.rem_euclid(c.time, ROCK_BEAT) / ROCK_BEAT
+    let swell: f32 = if beat < 0.45 { std.f32.sin(beat / 0.45 * std.f32.PI) } else { 0.0 }
+    let rock = if calm { 0.0 } else { ROCK * bare * swell * std.f32.sin(c.time * ROCK_SPEED) }
+    let bob = if calm { 0.0 } else { std.f32.sin(c.time * 1.7) * 1.2 }
+    let turn = tipped.mul(math.Quat.from_rotation_z(rock)).mul(math.Quat.from_rotation_y(c.turn))
+    let half = CHARM_HALF * pixel
+    let wide = half * c.size / std.f32.sqrt(std.f32.clamp(c.size, 0.6, 1.6))
+    let tall = half * c.size
+    let place = math.Vec3 { x: spot.x, y: spot.y + bob * pixel, z: spot.z }
+    let full = std.f32.clamp(c.fill, 0.0, 1.0)
+
+    if c.face == KEYSTONE {
+        // The island is full: a small Keystone, which beats like a heart once it can be smashed.
+        let beats: f32 = if asking.ready { 0.5 + 0.5 * std.f32.sin(c.time * 4.2) } else { 0.0 }
+        let color = mix([150.0, 146.0, 170.0], [255.0, 226.0, 150.0], beats)
+        things.push(stage.Thing {
+            form: stage.FORM_KEYSTONE, place: view.hand_to_world(place), turn
+            wide: wide * (1.0 + 0.07 * beats), tall: tall * (1.0 + 0.07 * beats)
+            r: color[0], g: color[1], b: color[2], glow: (beats * 120.0).to_u8(), in_hand: true
+        })
+        return
+    }
+    let warm: [f32; 3] = if c.face == content.NEED_WARMTH {
+        [255.0, 132.0, 44.0]
+    } else if c.face == content.NEED_WONDER {
+        [255.0, 214.0, 70.0]
+    } else {
+        [255.0, 255.0, 255.0]
+    }
+    let cold: [f32; 3] = if c.face == content.NEED_WARMTH || c.face == content.NEED_WONDER { [112.0, 112.0, 132.0] } else { [214.0, 210.0, 222.0] }
+    let color = mix(cold, warm, full)
+    let shines = c.face == content.NEED_WARMTH || c.face == content.NEED_WONDER
+    let tidy = view.hand_to_world(place)
+    things.push(stage.Thing {
+        form: forms.FORM_NEED_SIGN + c.face.to_u16(), place: tidy, turn
+        wide, tall, r: color[0], g: color[1], b: color[2]
+        glow: if shines { (full * 190.0).to_u8() } else { 0 }, in_hand: true
+    })
+    if full < 0.04 { return }
+    if c.face == content.NEED_FOOD || c.face == content.NEED_WATER {
+        let food = c.face == content.NEED_FOOD
+        // Where the bottom of the bowl or the bucket is, in the sign's own units.
+        let foot = turn.mul_vec3(math.Vec3 { x: 0.0, y: (if food { -0.38 } else { -0.55 }) * tall, z: 0.0 })
+        things.push(stage.Thing {
+            form: if food { forms.FORM_BERRIES } else { forms.FORM_BUCKET_WATER }
+            place: tidy.add(foot)
+            turn
+            wide: wide * (if food { 0.45 + 0.6 * full } else { 0.98 }), tall: tall * (0.1 + 0.95 * full), in_hand: true
+        })
+    }
+}
