@@ -21,23 +21,77 @@ The whole game is written in **Blood**. The plan is `docs/PLAN.md`: read section
 
 | Folder | What | Owner |
 | --- | --- | --- |
-| `wire/`, `app/`, `tools/`, `web/`, `faults/`, `mc`, `.github/` | Contract with the loader, the joined game, checks, loader | A, Ground |
+| `wire/`, `stage/`, `app/`, `tools/`, `web/`, `faults/`, `mc`, `.github/` | Contract with the loader, shared words, the joined game, checks, loader | A, Ground |
 | `content/`, `game/` | Tables and pure rules | B, Rules |
 | `forms/`, `draw/` | Parts kit, meshes, light, camera, picking | C, Engine |
 | `hand/` | Gestures, held objects, physics, the Ring, the clash | D, Hand |
-| `sound/`, `page/` | Sounds and score; labels and plain list mode | E, Sound and page |
+| `sound/`, `page/`, `web/page.css` | Sounds and score; labels, settings and plain list mode | E, Sound and page |
 | `world/` | Terrain, crowd, director | Milestone 2 |
 
 ## How the game talks to the browser
 
 Read `wire/ops.blood`; it is the whole contract. Every frame the loader calls `mc_frame` with what happened, and the game answers with one list of records: draw this, play that, show this text, save these bytes. The game never calls JavaScript.
 
-So your package should look like this:
+## How the packages meet
 
-- It keeps a value (`hand.Hand`, `draw.Scene` …) that `app` stores and passes to you.
-- It takes events or facts in, and **writes records into a `wire.Out` it is handed**.
-- It knows nothing about the other packages that do the same. `app` joins them.
-- Its tests run natively: feed it events, then read `wire.records(out.words)`. See `app/app_tests.blood`.
+They never call each other. Each keeps one value, `app` holds them all, and once a frame `app` calls them in this order. **These are the calls to build. Keep the names and the order of arguments;** ask thread A before changing one.
+
+```blood
+// D, hand: everything the fingers touch
+pub fn hand.Hand.new(seed: u32) -> Hand
+pub fn hand.Hand.set_ring(mut h: Hand, family: u8, items: [u8])            // what the Ring shows; app calls it when that changes. Before the Ring exists they rest along the bottom of hand space
+pub fn hand.Hand.touched(mut h: Hand, e: wire.Event, view: stage.View)     // pointers and wheel
+pub fn hand.Hand.take(mut h: Hand, item: u8)                               // from a key or plain list mode
+pub fn hand.Hand.rest(mut h: Hand, item: u8, place: math.Vec3)             // let an item hover at a spot in hand space (first light, tests)
+pub fn hand.Hand.looked(h: Hand) -> stage.Look                             // how fingers on empty space moved the view this frame
+pub fn hand.Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Ground, mut told: Vec<stage.Happening>)
+pub fn hand.Hand.answer(mut h: Hand, made: Option<u8>, first: bool)        // right after a Clash: what the rules said
+pub fn hand.Hand.things(h: Hand, view: stage.View, mut things: Vec<stage.Thing>)
+pub fn hand.Hand.labels(h: Hand, view: stage.View, mut labels: Vec<stage.Label>)
+pub fn hand.Hand.shake(h: Hand) -> f32                                     // camera shake now, in units
+
+// C, draw: the picture
+pub fn draw.Scene.new(flags: u32) -> Scene                                 // wire.FLAG_*
+pub fn draw.Scene.look(mut s: Scene, seconds: f32, width: f32, height: f32, look: stage.Look, shake: f32) -> stage.View
+pub fn draw.Scene.told(mut s: Scene, told: [stage.Happening])              // sparks, dust, light
+pub fn draw.Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [stage.Thing], seconds: f32)
+pub fn draw.Scene.lost(mut s: Scene)                                       // send every program, mesh and batch again
+pub fn draw.Scene.pace(mut s: Scene, frame_ms: f32)                        // lower or raise the quality
+
+// E, sound and page
+pub fn sound.Sound.new(seed: u32) -> Sound
+pub fn sound.Sound.step(mut s: Sound, mut out: wire.Out, told: [stage.Happening], view: stage.View, seconds: f32)  // makes at most one sample a frame until all are sent; `view` gives left and right
+pub fn sound.Sound.ready(mut s: Sound)                                     // the browser allows sound from now on
+pub fn sound.Sound.mute(mut s: Sound, on: bool)
+pub fn page.Page.new(flags: u32) -> Page
+pub fn page.Page.touched(mut p: Page, e: wire.Event, mut asked: Vec<stage.Command>)              // clicks and keys
+pub fn page.Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels: [stage.Label], seconds: f32)
+
+// B, content and game: used by everyone, know nobody
+pub fn content.item_count() -> u64
+pub fn content.name(item: u8) -> str
+pub fn content.family(item: u8) -> u8              pub fn content.family_name(family: u8) -> str
+pub fn content.material(item: u8) -> u8            // 0 stone, 1 wood, 2 water, 3 metal, 4 glass, 5 soft, 6 fire, 7 air, 8 spirit
+pub fn game.resolve(a: u8, b: u8) -> Option<u8>
+```
+
+One frame in `app`:
+
+1. Every event, of every kind, goes to `hand.touched` and `page.touched`; each takes what it needs (flags, hidden, size too). Commands from the page are carried out.
+2. `view = draw.look(..)` with what `hand.looked` says, then `hand.step(..)`, which adds to the list `told`.
+3. For each `Clash`, `app` asks `game.resolve`, remembers the discovery, saves it, and calls `hand.answer`.
+4. `draw.told`, then `hand.things` and `draw.draw`.
+5. `sound.step` and `page.step`, with the same list.
+
+Shared words live in `stage/`: `View` (where we look from, and **hand space**, which is fixed to the camera and is where held things live), `Thing` (what to draw), `Label`, `Ground`, `Happening`, `Command`. Read its three short files first. If a word is missing, ask for it.
+
+Until the others are in, test against the words: `hand` can be tested with a made-up `View.looking(..)`, `draw` with made-up things, `sound` and `page` with made-up happenings.
+
+Also:
+
+- **Write records only into the `wire.Out` you are handed.**
+- Freeze and slow motion belong to `hand`. The others get real seconds.
+- Tests run natively: feed it, then read `wire.records(out.words)`. See `app/app_tests.blood`.
 
 `app/toy.blood` is a small complete example: a mesh, a shadow, a label, a sound, touch. It goes away when the real packages arrive.
 
@@ -50,7 +104,7 @@ So your package should look like this:
 | Words on screen | `OUT_LABEL_TEXT` when they change, `out.label_at(..)` when they move |
 | Page text | `OUT_REGION` with HTML made from our own tables, never from a player |
 
-Ids are yours to number, inside your range, so packages never collide: meshes, batches and programs belong to `draw`; samples and voices to `sound`; label slots 0 to 7 to the Ring's names and 8 to 11 to everything else, all through `page`.
+Ids are yours to number, so packages never collide: meshes, batches and programs belong to `draw`; samples 0 to 127 and voices 1 to 15 to `sound`; label slots 0 to 7 (the Ring's names) and 8 to 11 (names in the air) to `page`. Plain list mode later gets a `page.Facts` value from `app`; thread E defines it.
 
 Send meshes and programs once. Send them again when `app` tells you the graphics were lost.
 
@@ -102,6 +156,9 @@ If something looks impossible, suspect the compiler: cut it down to the smallest
 - No `;` between struct fields. No `/* */`. No `+` on text: write `"$a$b"` or `"${n + 1}"`.
 - A block of text starts with `"""` and a new line. `$` inserts a value there too.
 - Closures cannot be stored in a variable or a field. Write a small `fn`.
+- A name bound by a pattern (`.Some(x)`) is a copy. To change what is inside, use a plain field, or put the value back.
+- `./mc blood check` does not see everything the builder sees. `./mc check` builds too.
+- `test` and `region` are keywords; do not use them as names.
 - A `mut` argument must be a place: put `out[0..n]` in a variable first.
 - `loop` needs a `break`. For ever is `while true`.
 - Numbers do not convert by themselves: `x.to_f32()`, `i.to_u64()`. Lengths and indexes are `u64`.
