@@ -28,6 +28,9 @@ const STRIDE: f32 = 5.6
 const TALKS_WITHIN: f32 = 2.4
 /// How long somebody who made way for a vehicle stays aside, in seconds.
 const LETS_PASS: f32 = 1.1
+/// How long it counts as the same vehicle that honks again, and how long somebody then goes on.
+const BOTHERED: f32 = 4.0
+const INSISTS: f32 = 2.5
 /// Maximum step delta clamped per update, in seconds.
 const MAX_STEP_S: f32 = 0.05
 
@@ -585,7 +588,16 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
         if c.errands[i].busy { continue }
         // Whoever is at play is moved by `step_pastimes`.
         if w.there { continue }
-        if c.crossings.honk_count > 0 && !c.at_kerb[i] && !c.ways[i].off_kerb && c.crossings.is_in_the_way(w.x, w.z) {
+        c.ways[i].bothered = std.f32.max(0.0, c.ways[i].bothered - dt)
+        c.ways[i].insists = std.f32.max(0.0, c.ways[i].insists - dt)
+        let is_asked = c.crossings.honk_count > 0 && !c.at_kerb[i] && !c.ways[i].off_kerb && c.crossings.is_in_the_way(w.x, w.z)
+        if is_asked && w.wait <= 0.0 && c.ways[i].insists <= 0.0 {
+            if c.ways[i].bothered > 0.0 { c.ways[i].insists = INSISTS }
+            c.ways[i].bothered = BOTHERED
+        }
+        // Whoever stepped aside and is in the way again wants to be on the other side: the vehicle
+        // stands anyway, so they go on.
+        if is_asked && c.ways[i].insists <= 0.0 {
             // Out of the way: onto the pavement, or else just away from the wheels.
             let aside = c.pavements.off_road(grid, obs, w.x, w.z)
             let gx = aside.0 - w.x
@@ -658,11 +670,13 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
             let cand_z = w.z + nz * move_dist
 
             // Nobody walks into a cart: they let it pass, or go round it when it stands.
+            let goes_round = false
             if c.crossings.car_at(cand_x, cand_z) is .Some(car) && c.crossings.car_at(w.x, w.z).is_none() {
                 if c.crossings.car_still[car] {
-                    let round = c.crossings.round(car, w.x, w.z, way.x, way.z)
+                    let round = c.crossings.round(obs, car, w.x, w.z, way.x, way.z)
                     cand_x = w.x + round.0 * move_dist
                     cand_z = w.z + round.1 * move_dist
+                    goes_round = !obs.hits(cand_x, cand_z, PAVEMENT_ROOM)
                 } else {
                     c.at_kerb[i] = true
                     c.walkers[i] = w
@@ -676,7 +690,7 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
             // Beside a wall already, as on a pavement: out again without being pushed about.
             let close_by = obs.hits(w.x, w.z, WALKER_RADIUS) && !obs.hits(cand_x, cand_z, PAVEMENT_ROOM)
             let in_line = is_last && c.errands[i].stop != NO_STOP && dx * dx + dz * dz < 4.0 && !obs.hits(cand_x, cand_z, PAVEMENT_ROOM)
-            let on_street = way.along || way.crosses || near_street || close_by || in_line
+            let on_street = way.along || way.crosses || near_street || close_by || in_line || goes_round
             let adj = if on_street { (cand_x, cand_z, false) } else { obs.push_out(cand_x, cand_z, WALKER_RADIUS) }
             // Head-on against a house a step leads nowhere, and never would.
             let headway = std.f32.hypot(adj.0 - w.x, adj.1 - w.z)
