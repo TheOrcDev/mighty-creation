@@ -1,0 +1,186 @@
+/// What is worth looking up for: stars that join into pictures, fireworks over the harbour, and the
+/// big burp of the volcano. All of it is sprites, so none of it costs a draw call.
+namespace draw
+
+// ---- Pictures in the stars ----------------------------------------------------------------------------
+
+/// One picture is drawn, stays, goes, and leaves the sky empty for a while, in seconds.
+const PICTURE_DRAWN: f32 = 5.0
+const PICTURE_STAYS: f32 = 15.0
+const PICTURE_GOES: f32 = 3.0
+const PICTURE_EVERY: f32 = 32.0
+/// Half its size, as a share of half the smaller side of the screen.
+const PICTURE_SIZE: f32 = 0.17
+const PICTURE_COLOR: [u8; 3] = [176, 204, 255]
+
+/// Lines from star to star: x, y, x, y, each from -1 to 1.
+const BOAT: [[f32; 4]; 9] = [
+    [-0.9, -0.3, -0.5, -0.75], [-0.5, -0.75, 0.5, -0.75], [0.5, -0.75, 0.9, -0.3], [0.9, -0.3, 0.0, -0.3], [0.0, -0.3, -0.9, -0.3]
+    [0.0, -0.3, 0.0, 0.0], [0.0, 0.0, 0.0, 0.95], [0.0, 0.95, 0.72, 0.0], [0.72, 0.0, 0.0, 0.0]
+]
+const WHALE: [[f32; 4]; 9] = [
+    [-0.95, -0.05, -0.6, 0.38], [-0.6, 0.38, 0.1, 0.36], [0.1, 0.36, 0.6, -0.02], [0.6, -0.02, 0.8, 0.36], [0.8, 0.36, 0.48, 0.70]
+    [0.8, 0.36, 1.08, 0.66], [0.6, -0.02, 0.2, -0.42], [0.2, -0.42, -0.6, -0.42], [-0.6, -0.42, -0.95, -0.05]
+]
+/// Its two short lines are the eyes.
+const CAT: [[f32; 4]; 9] = [
+    [-0.62, 0.9, -0.3, 0.46], [-0.3, 0.46, 0.3, 0.46], [0.3, 0.46, 0.62, 0.9], [0.62, 0.9, 0.68, -0.15], [0.68, -0.15, 0.0, -0.72]
+    [0.0, -0.72, -0.68, -0.15], [-0.68, -0.15, -0.62, 0.9], [-0.28, 0.06, -0.27, 0.06], [0.28, 0.06, 0.27, 0.06]
+]
+/// Where they stand on the screen, on a wide one and on a tall one, clear of the moon and the storm.
+const PICTURES_WIDE: [(f32, f32); 3] = [(-0.80, 0.80), (0.86, 0.80), (-0.52, 0.82)]
+const PICTURES_TALL: [(f32, f32); 3] = [(-0.62, 0.89), (0.02, 0.90), (0.06, 0.71)]
+
+/// Draws the picture whose turn it is, line by line, or all of them where an Observatory looks for them. Only a
+/// dark sky has them. Answers how many sprites that took.
+fn Scene.star_picture(s: Scene, mut out: wire.Out, view: stage.View, dark: f32) -> u32 {
+    let clear = s.air.sky.stars * std.f32.clamp((dark - 0.55) / 0.4, 0.0, 1.0) * (1.0 - s.air.sky.rain)
+    if clear < 0.02 { return 0 }
+    let turn = std.f32.floor(s.air.clock / PICTURE_EVERY)
+    let t = s.air.clock - turn * PICTURE_EVERY
+    let fades = 1.0 - rises(t, PICTURE_DRAWN + PICTURE_STAYS, PICTURE_DRAWN + PICTURE_STAYS + PICTURE_GOES)
+    if fades <= 0.0 { return 0 }
+    let n: u32 = 0
+    let watched = for k in s.kept.things { if k.thing.form == content.shape(content.ITEM_OBSERVATORY) { break true } } else { false }
+    for k in 0..(if watched { 3u64 } else { 1u64 }) { n += s.one_picture(mut out, view, (turn.to_u64() + k) % 3, t, clear * fades) }
+    n
+}
+
+fn Scene.one_picture(s: Scene, mut out: wire.Out, view: stage.View, which: u64, t: f32, strength: f32) -> u32 {
+    let spot = if view.width > view.height { PICTURES_WIDE[which] } else { PICTURES_TALL[which] }
+    let far = far_spot(view, spot.0, spot.1, 1.0e5)
+    let half = far.1 * 0.5 * PICTURE_SIZE * (if view.width > view.height { 1.0 } else { 1.35 })
+    let lines = match which { 0 => BOAT, 1 => WHALE, _ => CAT }
+    let n: u32 = 0
+    for i in 0..lines.len() {
+        // With less motion the whole picture comes at once, slowly.
+        let step = PICTURE_DRAWN / lines.len().to_f32()
+        let come = if s.calm() { rises(t, 0.0, PICTURE_DRAWN) } else { std.f32.clamp((t - i.to_f32() * step) / step, 0.0, 1.0) }
+        if come <= 0.0 { continue }
+        let l = lines[i]
+        let from = far.0.add(view.right.scale(l[0] * half)).add(view.up.scale(l[1] * half))
+        let to = far.0.add(view.right.scale(l[2] * half)).add(view.up.scale(l[3] * half))
+        let shown = strength * std.f32.min(s.over_sea(view, from), s.over_sea(view, to)) * (if s.calm() { come } else { 1.0 })
+        if shown < 0.02 { continue }
+        let blink = 0.85 + 0.15 * std.f32.sin(s.air.clock * 1.3 + i.to_f32() * 2.1)
+        // Two lines meet in most stars, so each gives half of the light.
+        still_sprite(mut out, .Flash, from, half * 0.21, WHITE, (135.0 * shown * blink).to_u8())
+        n += 1
+        if come >= 1.0 || s.calm() {
+            still_sprite(mut out, .Flash, to, half * 0.21, WHITE, (135.0 * shown * blink).to_u8())
+            n += 1
+        }
+        let way = to.sub(from).scale(if s.calm() { 1.0 } else { come })
+        let long = way.length() * 0.5
+        if long > half * 0.02 {
+            line_sprite(mut out, from.add(way.scale(0.5)), way.normalize_or_zero(), long, half * 0.022, PICTURE_COLOR, (150.0 * shown).to_u8())
+            n += 1
+        }
+    }
+    n
+}
+
+// ---- Fireworks ----------------------------------------------------------------------------------------
+
+/// How long a rocket climbs, in seconds, and how high, in units.
+const CLIMBS: f32 = 1.1
+const CLIMB: f32 = 7.0
+/// A rocket every so many seconds, and with less motion.
+const ROCKET_EVERY: f32 = 0.85
+const ROCKET_CALM: f32 = 2.6
+/// What the air leaves of a way: the speed that carries something one unit in `CLIMBS`.
+const CARRIES: f32 = 2.35
+const SHOW_COLORS: [[u8; 3]; 6] = [[255, 208, 92], [255, 104, 140], [120, 214, 255], [170, 255, 130], [206, 150, 255], [255, 146, 64]]
+
+/// The water of the harbour, once it is there; otherwise the shore in front. Never so far from where the
+/// player looks that it is missed.
+fn Scene.over_harbour(s: Scene) -> math.Vec3 {
+    let home = math.Vec3 { x: s.middle.x, y: 0.0, z: s.middle.z + s.reach * 0.3 }
+    for land in s.kept.lands {
+        if land.plate != content.PLATE_HARBOUR_POINT { continue }
+        let p = content.PLATES[land.plate.to_u64()]
+        home = math.Vec3 { x: p.center_x_centi.to_f32() / 100.0 + 3.0, y: 0.0, z: p.center_z_centi.to_f32() / 100.0 + 26.0 }
+    }
+    let aim = s.camera.aim()
+    let way = home.sub(aim)
+    let far = std.f32.hypot(way.x, way.z)
+    let most = s.camera.now().across * 0.30
+    if far > most { aim.add(way.scale(most / far)) } else { home }
+}
+
+/// One rocket: it climbs with a tail of sparks and opens into a ball, a ring, a willow or a heart.
+fn Scene.firework(mut s: Scene) {
+    let calm = s.calm()
+    // From far away everything is larger, or a phone would show dots.
+    let big = std.f32.clamp(s.camera.now().across / 24.0, 0.9, 2.2)
+    let from = s.over_harbour().add(math.Vec3 { x: (s.sprites.chance() - 0.5) * 9.0 * big, y: 0.6, z: (s.sprites.chance() - 0.5) * 3.0 })
+    let climb = CLIMB * (0.75 + 0.45 * s.sprites.chance()) * std.f32.min(big, 1.6)
+    let lean = (s.sprites.chance() - 0.5) * 1.6
+    let top = from.add(math.Vec3 { x: lean, y: climb, z: 0.0 })
+    let color = SHOW_COLORS[(s.sprites.chance() * 5.99).to_u64()]
+    let other = SHOW_COLORS[(s.sprites.chance() * 5.99).to_u64()]
+    s.sprites.add(Sprite { look: .Spark, place: from, speed: top.sub(from).scale(CARRIES), life: CLIMBS, size: 0.24 * big, grown: 0.12 * big, color: GOLD, in_hand: false })
+    for k in 1..8u32 {
+        // Where it is by then, so the tail hangs in its way.
+        let u = k.to_f32() / 8.0
+        let there = from.lerp(top, (1.0 - std.f32.pow(AIR, u * CLIMBS)) / (1.0 - std.f32.pow(AIR, CLIMBS)))
+        s.sprites.add(Sprite { look: .Glow, place: there, age: -u * CLIMBS, life: 0.55, size: 0.22 * big, grown: 0.05, color: GOLD, strength: 0.7, in_hand: false })
+    }
+    // It opens in a soft light, never in a white flash.
+    s.sprites.add(Sprite { look: .Glow, place: top, age: -CLIMBS, life: 0.9, size: 1.4 * big, grown: 4.6 * big, color, strength: if calm { 0.2 } else { 0.42 }, in_hand: false })
+    let kind = (s.sprites.chance() * 3.99).to_u32()
+    let sparks: u32 = if calm { 18 } else { 36 }
+    let around = s.camera.now().turn
+    let right = math.Vec3 { x: std.f32.cos(around), y: 0.0, z: -std.f32.sin(around) }
+    let tilt = (s.sprites.chance() - 0.5) * 1.2
+    for k in 0..sparks {
+        let a = k.to_f32() / sparks.to_f32() * std.f32.TAU
+        let way = match kind {
+            // A ring round a small ball.
+            0 => if k % 4 == 3 { s.sprites.any_way().scale(0.4) } else { right.scale(std.f32.cos(a)).add(math.Vec3 { x: 0.0, y: std.f32.sin(a), z: 0.0 }).add(math.Vec3 { x: 0.0, y: tilt * std.f32.cos(a) * 0.5, z: 0.0 }) }
+            // A heart that looks at the player.
+            1 => {
+                let c = std.f32.sin(a)
+                right.scale(c * c * c * 0.95).add(math.Vec3 { x: 0.0, y: 0.8 * std.f32.cos(a) - 0.31 * std.f32.cos(2.0 * a) - 0.12 * std.f32.cos(3.0 * a) - 0.06 * std.f32.cos(4.0 * a), z: 0.0 })
+            }
+            // A willow, and a ball.
+            _ => s.sprites.any_way().scale(0.82 + 0.3 * s.sprites.chance())
+        }
+        let tint = if kind == 1 { PINK } else if kind == 2 { GOLD } else if k % 4 == 3 { other } else { color }
+        let hangs = kind == 2
+        // Small and already apart when it opens: thirty lights in one spot would be a white flash.
+        s.sprites.add(Sprite {
+            look: .Glow, place: top.add(way.scale(0.7 * big)), speed: way.scale(4.6 * big), fall: if hangs { 3.6 } else { 1.1 }, age: -CLIMBS - (if calm { 0.0 } else { 0.03 * s.sprites.chance() })
+            life: (if hangs { 2.3 } else { 1.35 }) + 0.3 * s.sprites.chance(), strength: 0.95, size: 0.16 * big, grown: (if hangs { 0.4 } else { 0.62 }) * big, color: tint, in_hand: false
+        })
+    }
+}
+
+// ---- The volcano's burp ---------------------------------------------------------------------------------
+
+/// The volcano burps about once a minute, in seconds.
+const BURP_EVERY: f32 = 50.0
+
+/// A smoke ring that widens as it rises, a fat cloud behind it, and sparks that fall back on the slopes.
+fn Scene.burp(mut s: Scene, crater: math.Vec3, size: f32) {
+    let calm = s.calm()
+    let ring: u32 = if calm { 8 } else { 14 }
+    for k in 0..ring {
+        let a = k.to_f32() / ring.to_f32() * std.f32.TAU
+        let out = math.Vec3 { x: std.f32.cos(a), y: 0.0, z: std.f32.sin(a) }
+        s.sprites.add(Sprite {
+            look: .Dust, place: crater.add(out.scale(0.4 * size)), speed: out.scale(3.4 * size).add(math.Vec3 { x: s.wind * 0.6, y: 9.0, z: 0.0 }), fall: -0.7
+            life: 4.6, size: 0.3 * size, grown: 0.62 * size, color: STEAM, strength: 0.9, in_hand: false
+        })
+    }
+    let clouds: u32 = if calm { 5 } else { 11 }
+    for k in 0..clouds {
+        let u = k.to_f32() / clouds.to_f32()
+        let way = math.Vec3 { x: (s.sprites.chance() - 0.5) * 1.6 + s.wind * 0.8, y: 4.4 - 2.4 * u, z: (s.sprites.chance() - 0.5) * 1.3 }
+        s.sprites.add(Sprite {
+            look: .Dust, place: crater, speed: way, fall: -1.0, age: -0.35 - 0.9 * u, life: 4.2 + s.sprites.chance()
+            size: 0.55 * size, grown: 2.1 * size, color: if k % 3 == 0 { SOOT } else { SMOKE }, strength: 0.72, in_hand: false
+        })
+    }
+    if !calm { s.sprites.burst(22, crater, [255, 130, 40], 8.5 * size, 0.0, false) }
+}
