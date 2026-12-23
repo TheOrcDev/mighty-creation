@@ -1,0 +1,91 @@
+/// The stone, put together from its pieces for this frame.
+namespace turning
+
+/// Lowest first, as in the approved picture: gold, blue, red.
+const GEM_LIT: [forms.Paint; 3] = [.Flame, .Water, .Red]
+/// How much of its colour an unlit gem still shows.
+const GEM_DARK: f32 = 0.34
+/// Its cracks are drawn a hair larger than the slab, so they never flicker through it.
+const PROUD: f32 = 1.004
+
+fn Keystone.turn_now(k: Keystone) -> math.Quat {
+    math.Quat.from_rotation_z(k.lean_z).mul(math.Quat.from_rotation_x(k.lean_x)).mul(math.Quat.from_rotation_y(k.around))
+}
+
+/// Carries a spot on the standing slab, from its foot, to where it is now.
+fn Keystone.on_slab(k: Keystone, spot: math.Vec3) -> math.Vec3 {
+    let local = math.Vec3 { x: spot.x * k.wide(), y: (spot.y - forms.SLAB_TALL * 0.5) * k.tall(), z: spot.z * k.wide() }
+    k.place.add(k.turn_now().mul_vec3(local))
+}
+
+/// Squashed things grow wider by as much as they lose in height.
+fn Keystone.wide(k: Keystone) -> f32 { k.size * (1.0 + (1.0 - k.squash) * 0.5) }
+fn Keystone.tall(k: Keystone) -> f32 { k.size * k.squash }
+
+/// The middle of a gem in the world. 0 is the lowest.
+pub fn Keystone.gem_place(k: Keystone, gem: u64) -> math.Vec3 {
+    k.on_slab(math.Vec3 { x: 0.0, y: forms.GEM_HEIGHTS[gem], z: forms.GEM_OUT })
+}
+
+fn shine(v: f32) -> u8 { std.f32.round(std.f32.clamp(v, 0.0, 1.0) * 255.0).to_u8() }
+
+fn mix(dark: [u8; 3], share: f32, white: f32) -> [u8; 3] {
+    let out: [u8; 3] = [0, 0, 0]
+    for i in 0..3u64 {
+        let v = dark[i].to_f32() / 255.0 * share
+        out[i] = shine(v + (1.0 - v) * white)
+    }
+    out
+}
+
+/// Adds everything of the stone to the picture: what stands, what is held, what flies.
+pub fn Keystone.things(k: Keystone, view: stage.View, mut things: Vec<stage.Thing>) {
+    if k.stage == .Hidden { return }
+    let turn = k.turn_now()
+    let out_of_ground: f32 = if k.stage == .Rising { std.f32.smoothstep(0.0, RISES * 0.8, k.since) } else { 1.0 }
+    things.push(stage.Thing {
+        form: forms.FORM_KEYSTONE_BASE, place: up(k.spot, -0.5 * (1.0 - out_of_ground))
+        wide: STANDS * (0.7 + 0.3 * out_of_ground), tall: STANDS * (0.4 + 0.6 * out_of_ground)
+    })
+    let slab = stage.Thing {
+        form: forms.FORM_KEYSTONE_SLAB, place: k.on_slab(math.Vec3.ZERO), turn
+        wide: k.wide(), tall: k.tall(), shadow: true, glow: shine(k.flash * 0.8)
+    }
+    things.push(slab)
+    if k.hum > 0.03 {
+        let beat: f32 = if k.calm { 0.85 } else { 0.72 + 0.28 * std.f32.sin(k.time * 5.2) }
+        let warm = k.hum * beat
+        things.push(stage.Thing {
+            glow: shine(warm), shadow: false
+            r: shine(0.35 + 0.65 * warm), g: shine(0.3 + 0.7 * warm), b: shine(0.3 + 0.7 * warm)
+            wide: slab.wide * PROUD, tall: slab.tall, form: forms.FORM_KEYSTONE_CRACKS, ..slab
+        })
+    }
+    for i in 0..3u64 {
+        let lit = k.gems[i]
+        let paint = GEM_LIT[i].rgb()
+        // It jumps out of its socket a little as it lights.
+        let jump: f32 = if lit > 0.0 && lit < 1.0 && k.stage != .Struck { std.f32.sin(lit * std.f32.PI) } else { 0.0 }
+        let pulse: f32 = if k.calm { 0.0 } else { std.f32.sin(k.time * 3.1 - i.to_f32() * 1.1) * 0.12 }
+        let color = mix(paint, GEM_DARK + (1.0 - GEM_DARK) * lit, std.f32.max(jump * 0.5, k.flash))
+        let gem = math.Vec3 { x: 0.0, y: forms.GEM_HEIGHTS[i], z: forms.GEM_OUT + jump * 0.12 }
+        let big = 1.0 + 0.45 * jump
+        things.push(stage.Thing {
+            form: forms.FORM_KEYSTONE_GEM, place: k.on_slab(gem), turn
+            wide: k.wide() * big, tall: k.tall() * big
+            r: color[0], g: color[1], b: color[2]
+            glow: shine(lit * (0.5 + pulse + 0.35 * k.hum) + jump * 0.4 + k.flash)
+        })
+    }
+    for b in 0..k.bands.to_u32() {
+        let newest = b + 1 == k.bands.to_u32()
+        let falls: f32 = if newest { k.band_falls * k.band_falls } else { 0.0 }
+        let height = forms.BAND_LOWEST + forms.BAND_NEXT * b.to_f32() + falls * 3.4
+        things.push(stage.Thing {
+            form: forms.FORM_KEYSTONE_BAND, place: k.on_slab(math.Vec3 { x: 0.0, y: height, z: 0.0 }), turn
+            wide: k.wide() * (1.0 + falls * 0.5), tall: k.tall(), glow: shine(falls * 0.8 + k.hum * 0.1)
+        })
+    }
+    k.chips.things(mut things)
+    if k.on { name_things(k.era, k.clock, view, k.calm, mut things) }
+}
