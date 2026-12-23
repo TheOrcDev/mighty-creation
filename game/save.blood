@@ -1,15 +1,34 @@
 /// Binary save encoding/decoding, two-slot recovery, legacy migration, and island links.
 /// Never trusts input bytes: damaged, truncated, oversized, or hostile data returns an error,
 /// never traps (PLAN.md section 11).
+///
+/// Two forms of the save and two of the link are read. The first has room for the items 0 to 159
+/// and for tried pairs of the items 0 to 139, the second for every item there can ever be. An
+/// island is written in the first form for as long as nothing of it would be lost, because a
+/// version of the game from before 2026-12-24 takes the second for no save at all.
 namespace game
 
 pub const SAVE_MAGIC_0: u8 = 0x4Du8 // 'M'
 pub const SAVE_MAGIC_1: u8 = 0x43u8 // 'C'
 pub const MAX_SAVE_BYTES: u64 = 10240
 pub const MAX_ODDITIES_IN_SAVE: u64 = 1024
+/// The second form of the save. The first is `CURRENT_SAVE_VERSION`.
+pub const WIDE_SAVE_VERSION: u8 = 2u8
+/// How many words of finds the oldest saves have. Never change it: it is what lies in browsers.
+priv const V0_FOUND_WORDS: u64 = 5
+priv const V1_FOUND_WORDS: u64 = 5
+/// Tried pairs in the first form: 9,870 bits, the pairs of the items 0 to 139.
+priv const V1_PAIR_BITS: u64 = 9870
+priv const V1_PAIR_BYTES: u64 = 1234
 pub const LINK_VERSION: u8 = 1u8
-pub const LINK_CORE_PAYLOAD_BYTES: u64 = 24
-pub const LINK_CORE_RAW_BYTES: u64 = 28 // 24 payload + 4 CRC-32 -> 38 base64url chars
+/// The second form of the link: the finds are one byte with their length, then so many bytes.
+pub const WIDE_LINK_VERSION: u8 = 2u8
+/// The first item the first form of the link has no room for.
+priv const LINK_V1_ITEMS: u8 = 140u8
+priv const LINK_V1_FIND_BYTES: u64 = 17
+/// All a link can hold: the items 4 to 255.
+priv const LINK_MAX_FIND_BYTES: u64 = 32
+priv const LINK_HEAD_BYTES: u64 = 7
 
 @derive(Copy, Eq)
 pub enum SaveError {
@@ -106,20 +125,38 @@ priv fn trimmed_tried_len(tried: TriedPairs) -> u64 {
     last_nonzero
 }
 
+/// The first form would lose something of this island.
+priv fn needs_wide_save(state: SaveData, tried_len: u64) -> bool {
+    for w in V1_FOUND_WORDS..FOUND_WORD_COUNT {
+        if state.found.bits[w] != 0u32 {
+            return true
+        }
+    }
+    if tried_len < V1_PAIR_BYTES {
+        return false
+    }
+    // The last byte of the first form has room for six pairs.
+    tried_len > V1_PAIR_BYTES
+        || (state.tried.bytes[V1_PAIR_BYTES - 1] >> (V1_PAIR_BITS % 8).to_u8()) != 0u8
+}
+
 /// Encodes a full SaveData into versioned, CRC-32 protected bytes (always under 10 KB).
 pub fn encode_save(state: SaveData) -> Vec<u8> {
     let tried_len = trimmed_tried_len(state.tried)
+    let wide = needs_wide_save(state, tried_len)
+    let version = if wide { WIDE_SAVE_VERSION } else { CURRENT_SAVE_VERSION }
+    let word_count = if wide { FOUND_WORD_COUNT } else { V1_FOUND_WORDS }
     let oddity_len = if state.oddities.len() < MAX_ODDITIES_IN_SAVE {
         state.oddities.len()
     } else {
         MAX_ODDITIES_IN_SAVE
     }
-    let total_len = 18 + (FOUND_WORD_COUNT * 4) + 2 + tried_len + 2 + (oddity_len * 2) + 4
+    let total_len = 18 + (word_count * 4) + 2 + tried_len + 2 + (oddity_len * 2) + 4
     let out: Vec<u8> = Vec.with_capacity(total_len)
 
     out.push(SAVE_MAGIC_0)
     out.push(SAVE_MAGIC_1)
-    out.push(CURRENT_SAVE_VERSION)
+    out.push(version)
     let flags: u8 = if state.final_era_celebrated { 1u8 } else { 0u8 }
     out.push(flags)
     push_u32_le(mut out, state.generation)
@@ -132,8 +169,8 @@ pub fn encode_save(state: SaveData) -> Vec<u8> {
     }
     push_u16_le(mut out, started_u16)
     push_u16_le(mut out, state.settings.to_bits())
-    out.push(FOUND_WORD_COUNT.to_u8())
-    for w in 0..FOUND_WORD_COUNT {
+    out.push(word_count.to_u8())
+    for w in 0..word_count {
         push_u32_le(mut out, state.found.bits[w])
     }
     push_u16_le(mut out, tried_len.to_u16())
@@ -160,9 +197,9 @@ priv fn decode_save_v0(raw: [u8]) -> Result<SaveData, SaveError> {
         return .Err(.CorruptPayload)
     }
     let era_started_at = raw[8].to_u32()
-    let bits: [u32; 5] = [0u32; 5]
-    for w in 0..FOUND_WORD_COUNT {
-        bits[w] = read_u32_le(raw, 9 + w * 4)
+    let found = Found.empty()
+    for w in 0..V0_FOUND_WORDS {
+        found.bits[w] = read_u32_le(raw, 9 + w * 4)
     }
     let state = SaveData {
         version: CURRENT_SAVE_VERSION
@@ -171,7 +208,7 @@ priv fn decode_save_v0(raw: [u8]) -> Result<SaveData, SaveError> {
         era
         era_started_at
         final_era_celebrated: false
-        found: Found { bits }
+        found
         tried: TriedPairs.empty()
         oddities: []
         settings: Settings.default()
@@ -179,7 +216,8 @@ priv fn decode_save_v0(raw: [u8]) -> Result<SaveData, SaveError> {
     .Ok(sanitize_loaded(move state))
 }
 
-/// Decodes a v1 save after magic and CRC-32 have already been verified.
+/// Decodes a save of either form (they differ only in how much fits) after magic and CRC-32 have
+/// already been verified.
 priv fn decode_save_v1(raw: [u8]) -> Result<SaveData, SaveError> {
     // Minimum v1 payload: 18 header + 4 found (1 word) + 2 tried_len + 2 oddity_len + 4 crc = 30
     if raw.len() < 30 {
@@ -206,18 +244,19 @@ priv fn decode_save_v1(raw: [u8]) -> Result<SaveData, SaveError> {
     if pos + word_count * 4 + 2 > payload_end {
         return .Err(.CorruptPayload)
     }
-    let bits: [u32; 5] = [0u32; 5]
+    let found = Found.empty()
     for w in 0..word_count {
         let val = read_u32_le(raw, pos + w * 4)
         if w < FOUND_WORD_COUNT {
-            bits[w] = val
+            found.bits[w] = val
         }
     }
     pos += word_count * 4
 
     let tried_len = read_u16_le(raw, pos).to_u64()
     pos += 2
-    if tried_len > PAIR_STORAGE_BYTES || pos + tried_len + 2 > payload_end {
+    let tried_limit = if raw[2] == WIDE_SAVE_VERSION { PAIR_STORAGE_BYTES } else { V1_PAIR_BYTES }
+    if tried_len > tried_limit || pos + tried_len + 2 > payload_end {
         return .Err(.CorruptPayload)
     }
     let tried = TriedPairs.from_bytes(raw[pos..(pos + tried_len)])
@@ -240,7 +279,7 @@ priv fn decode_save_v1(raw: [u8]) -> Result<SaveData, SaveError> {
         era
         era_started_at
         final_era_celebrated: (flags & 1u8) != 0u8
-        found: Found { bits }
+        found
         tried
         oddities
         settings
@@ -248,7 +287,7 @@ priv fn decode_save_v1(raw: [u8]) -> Result<SaveData, SaveError> {
     .Ok(sanitize_loaded(move state))
 }
 
-/// Decodes raw bytes from storage into SaveData. Supports v0 (migrated) and v1.
+/// Decodes raw bytes from storage into SaveData. Supports v0 (migrated), v1 and v2.
 pub fn decode_save(raw: [u8]) -> Result<SaveData, SaveError> {
     if raw.len() < 7 {
         return .Err(.TooShort)
@@ -267,7 +306,7 @@ pub fn decode_save(raw: [u8]) -> Result<SaveData, SaveError> {
     let ver = raw[2]
     if ver == 0u8 {
         decode_save_v0(raw)
-    } else if ver == CURRENT_SAVE_VERSION {
+    } else if ver == CURRENT_SAVE_VERSION || ver == WIDE_SAVE_VERSION {
         decode_save_v1(raw)
     } else {
         .Err(.UnsupportedVersion(ver))
@@ -475,8 +514,17 @@ priv fn base64url_decode(src: [u8]) -> Result<Vec<u8>, SaveError> {
     .Ok(move out)
 }
 
-/// Encodes an island into a shareable URL fragment token (38 base64url chars without Oddities:
-/// 24-byte core payload + 4-byte CRC-32).
+/// How many bytes of finds hold the last one of them.
+priv fn wide_find_bytes(found: Found) -> u64 {
+    let bytes: u64 = 0
+    for i in content.ELEMENT_COUNT..FOUND_MAX_BITS {
+        if found.has(i.to_u8()) { bytes = (i - content.ELEMENT_COUNT) / 8 + 1 }
+    }
+    bytes
+}
+
+/// Encodes an island into a shareable URL fragment token: 38 base64url chars without Oddities for
+/// the items 0 to 139 (24 bytes and a CRC-32), and a few more when a later item is found.
 pub fn encode_link(state: SaveData) -> str {
     let oddity_len = if state.oddities.len() < MAX_ODDITIES_IN_SAVE {
         state.oddities.len()
@@ -484,14 +532,11 @@ pub fn encode_link(state: SaveData) -> str {
         MAX_ODDITIES_IN_SAVE
     }
     let has_oddities = oddity_len > 0
-    let cap = if has_oddities {
-        LINK_CORE_RAW_BYTES + 2 + oddity_len * 2
-    } else {
-        LINK_CORE_RAW_BYTES
-    }
-    let raw: Vec<u8> = Vec.with_capacity(cap)
+    let wide = state.found.reaches(LINK_V1_ITEMS)
+    let find_bytes = if wide { wide_find_bytes(state.found) } else { LINK_V1_FIND_BYTES }
+    let raw: Vec<u8> = Vec.with_capacity(LINK_HEAD_BYTES + 1 + find_bytes + 2 + oddity_len * 2 + 4)
 
-    let header = LINK_VERSION
+    let header = (if wide { WIDE_LINK_VERSION } else { LINK_VERSION })
         | (if state.final_era_celebrated { 0x10u8 } else { 0u8 })
         | (if has_oddities { 0x20u8 } else { 0u8 })
     raw.push(header)
@@ -500,12 +545,13 @@ pub fn encode_link(state: SaveData) -> str {
     let started = if state.era_started_at > 255u32 { 255u8 } else { state.era_started_at.to_u8() }
     raw.push(started)
 
-    // Pack the 136 discovery bits (items 4..139) into 17 bytes.
-    for b in 0..17u64 {
+    // One bit for each item from 4 on.
+    if wide { raw.push(find_bytes.to_u8()) }
+    for b in 0..find_bytes {
         let byte_val: u8 = 0u8
         for bit in 0..8u64 {
-            let item = (content.ELEMENT_COUNT + b * 8 + bit).to_u8()
-            if state.found.has(item) {
+            let item = content.ELEMENT_COUNT + b * 8 + bit
+            if item < FOUND_MAX_BITS && state.found.has(item.to_u8()) {
                 byte_val = byte_val | (1u8 << bit.to_u8())
             }
         }
@@ -536,7 +582,8 @@ pub fn decode_link(link: str) -> Result<SaveData, SaveError> {
         return .Err(.TooLong)
     }
     let raw = base64url_decode(bytes.view_of()[start..bytes.len()])?
-    if raw.len() < LINK_CORE_RAW_BYTES {
+    // A head, one byte of finds and the CRC-32 are the least there can be.
+    if raw.len() < LINK_HEAD_BYTES + 5 {
         return .Err(.TooShort)
     }
     let payload_end = raw.len() - 4
@@ -548,7 +595,7 @@ pub fn decode_link(link: str) -> Result<SaveData, SaveError> {
 
     let header = raw[0]
     let ver = header & 0x0Fu8
-    if ver != LINK_VERSION {
+    if ver != LINK_VERSION && ver != WIDE_LINK_VERSION {
         return .Err(.UnsupportedVersion(ver))
     }
     if (header & 0xC0u8) != 0u8 {
@@ -564,34 +611,40 @@ pub fn decode_link(link: str) -> Result<SaveData, SaveError> {
     }
     let era_started_at = raw[6].to_u32()
 
+    let finds_at = if ver == WIDE_LINK_VERSION { LINK_HEAD_BYTES + 1 } else { LINK_HEAD_BYTES }
+    let find_bytes = if ver == WIDE_LINK_VERSION { raw[LINK_HEAD_BYTES].to_u64() } else { LINK_V1_FIND_BYTES }
+    let finds_end = finds_at + find_bytes
+    if find_bytes == 0 || find_bytes > LINK_MAX_FIND_BYTES || finds_end > payload_end {
+        return .Err(.CorruptPayload)
+    }
     let found = Found.initial()
-    for b in 0..17u64 {
-        let byte_val = raw[7 + b]
+    for b in 0..find_bytes {
+        let byte_val = raw[finds_at + b]
         for bit in 0..8u64 {
-            if ((byte_val >> bit.to_u8()) & 1u8) == 1u8 {
-                let item = (content.ELEMENT_COUNT + b * 8 + bit).to_u8()
-                found.insert(item)
+            let item = content.ELEMENT_COUNT + b * 8 + bit
+            if ((byte_val >> bit.to_u8()) & 1u8) == 1u8 && item < FOUND_MAX_BITS {
+                found.insert(item.to_u8())
             }
         }
     }
 
     let oddities: Vec<u16> = []
     if has_oddities {
-        if LINK_CORE_PAYLOAD_BYTES + 2 > payload_end {
+        if finds_end + 2 > payload_end {
             return .Err(.CorruptPayload)
         }
-        let oddity_len = read_u16_le(raw.view_of(), LINK_CORE_PAYLOAD_BYTES).to_u64()
+        let oddity_len = read_u16_le(raw.view_of(), finds_end).to_u64()
         if oddity_len == 0
             || oddity_len > MAX_ODDITIES_IN_SAVE
-            || LINK_CORE_PAYLOAD_BYTES + 2 + oddity_len * 2 != payload_end
+            || finds_end + 2 + oddity_len * 2 != payload_end
         {
             return .Err(.CorruptPayload)
         }
         oddities.reserve(oddity_len)
         for i in 0..oddity_len {
-            oddities.push(read_u16_le(raw.view_of(), LINK_CORE_PAYLOAD_BYTES + 2 + i * 2))
+            oddities.push(read_u16_le(raw.view_of(), finds_end + 2 + i * 2))
         }
-    } else if payload_end != LINK_CORE_PAYLOAD_BYTES {
+    } else if payload_end != finds_end {
         return .Err(.CorruptPayload)
     }
 
