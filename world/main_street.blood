@@ -9,8 +9,15 @@ namespace world
 /// How many corners have a light, a letter box and bins, on a phone and on a laptop.
 const PHONE_CORNERS: u64 = 8
 const LAPTOP_CORNERS: u64 = 14
-/// A post stands this far off the edge of the road, in units.
-const OFF_ROAD: f32 = 0.16
+/// So much room somebody needs who walks along a pavement, and each thing at a corner for itself: from
+/// its middle to its edge, in units.
+const SHOULDER: f32 = 0.20
+const LIGHT_ROOM: f32 = 0.15
+const BOX_ROOM: f32 = 0.25
+const BINS_ROOM: f32 = 0.60
+const PHONE_ROOM: f32 = 0.27
+/// No further from the middle of the crossing than this.
+const CORNER_REACH: f32 = 2.4
 /// The carrier's pace, in units a second, and how long they stand at a letter box.
 const CARRIER_PACE: f32 = 0.62
 const CARRIER_STOPS: f32 = 2.6
@@ -238,10 +245,10 @@ pub fn MainStreet.apply(mut m: MainStreet, plan: game.Plan, t: Terrain, grid: He
             let ways = ways_from(c.to_u8(), open)
             if ways.count < 3 { continue }
             let nth: u32 = 0
-            if lit && m.lights.len() < most { if ways.post(t, grid, obs, c.to_u8(), nth) is .Some(p) { m.lights.push(p); nth += 1 } }
-            if post && m.boxes.len() < most && (!sorts || c % 2 == 0) { if ways.post(t, grid, obs, c.to_u8(), nth) is .Some(p) { m.boxes.push(p); nth += 1 } }
-            if sorts && m.bins.len() < most && (!post || c % 2 == 1) { if ways.post(t, grid, obs, c.to_u8(), nth) is .Some(p) { m.bins.push(p); nth += 1 } }
-            if calls && m.phones.len() < most && c % 3 != 0 { if ways.post(t, grid, obs, c.to_u8(), nth) is .Some(p) { m.phones.push(p) } }
+            if lit && m.lights.len() < most { if ways.post(t, grid, obs, open, c.to_u8(), LIGHT_ROOM, nth) is .Some(p) { m.lights.push(p); nth += 1 } }
+            if post && m.boxes.len() < most && (!sorts || c % 2 == 0) { if ways.post(t, grid, obs, open, c.to_u8(), BOX_ROOM, nth) is .Some(p) { m.boxes.push(p); nth += 1 } }
+            if sorts && m.bins.len() < most && (!post || c % 2 == 1) { if ways.post(t, grid, obs, open, c.to_u8(), BINS_ROOM, nth) is .Some(p) { m.bins.push(p); nth += 1 } }
+            if calls && m.phones.len() < most && c % 3 != 0 { if ways.post(t, grid, obs, open, c.to_u8(), PHONE_ROOM, nth) is .Some(p) { m.phones.push(p) } }
         }
     }
     let had = m.carrier
@@ -254,22 +261,29 @@ pub fn MainStreet.apply(mut m: MainStreet, plan: game.Plan, t: Terrain, grid: He
     }
 }
 
-/// The open streets that meet at a corner, by their direction, and the wider half of the road there.
+/// The open streets that meet at a corner, by their direction, and how far out people walk on the widest.
+/// A track into open country makes no crossing.
 struct Ways {
     angles: [f32; 6]
     count: u64
-    half: f32
+    walks: f32
     x: f32
     z: f32
     plate: u8
 }
 
+fn is_track(s: content.Street) -> bool {
+    let era = content.PLATES[s.plate.to_u64()].country_era
+    let also = content.PLATES[s.also.to_u64()].country_era
+    (era != 0 && era != content.ONLY_BY_A_FIND) || (also != 0 && also != content.ONLY_BY_A_FIND)
+}
+
 fn ways_from(corner: u8, open: [bool; 256]) -> Ways {
     let at = content.CORNERS[corner.to_u64()]
-    let w = Ways { angles: [0.0; 6], count: 0, half: 0.0, x: at.x_centi.to_f32() / 100.0, z: at.z_centi.to_f32() / 100.0, plate: 0 }
+    let w = Ways { angles: [0.0; 6], count: 0, walks: 0.0, x: at.x_centi.to_f32() / 100.0, z: at.z_centi.to_f32() / 100.0, plate: 0 }
     for i in 0..content.STREETS.len() {
         let s = content.STREETS[i]
-        if !open[i] || (s.from != corner && s.to != corner) || w.count >= 6 { continue }
+        if !open[i] || (s.from != corner && s.to != corner) || w.count >= 6 || is_track(s) { continue }
         let o = content.CORNERS[(if s.from == corner { s.to } else { s.from }).to_u64()]
         let angle = std.f32.atan2(o.x_centi.to_f32() / 100.0 - w.x, o.z_centi.to_f32() / 100.0 - w.z)
         // Kept in order, so that neighbours stand side by side.
@@ -280,7 +294,7 @@ fn ways_from(corner: u8, open: [bool; 256]) -> Ways {
         }
         w.angles[k] = angle
         w.count += 1
-        w.half = std.f32.max(w.half, half_of(s.kind))
+        w.walks = std.f32.max(w.walks, walks_at(s.kind))
         w.plate = s.plate
     }
     w
@@ -289,8 +303,25 @@ fn ways_from(corner: u8, open: [bool; 256]) -> Ways {
 /// Half of a street with its pavements, in units.
 fn half_of(kind: content.StreetKind) -> f32 { if kind == .Avenue { 1.0 } else if kind == .Street { 0.8 } else { 0.5 } }
 
-/// The `nth` free place at the edge of the pavement, between two streets, or none.
-fn Ways.post(w: Ways, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, corner: u8, nth: u32) -> Option<Post> {
+/// Whether something at (x, z) leaves everybody room who walks along any open street.
+fn is_beside_streets(open: [bool; 256], x: f32, z: f32, room: f32) -> bool {
+    for i in 0..content.STREETS.len() {
+        if !open[i] { continue }
+        let s = content.STREETS[i]
+        let a = content.CORNERS[s.from.to_u64()]
+        let b = content.CORNERS[s.to.to_u64()]
+        let ax = a.x_centi.to_f32() / 100.0
+        let az = a.z_centi.to_f32() / 100.0
+        let dx = b.x_centi.to_f32() / 100.0 - ax
+        let dz = b.z_centi.to_f32() / 100.0 - az
+        let u = std.f32.clamp(((x - ax) * dx + (z - az) * dz) / std.f32.max(0.01, dx * dx + dz * dz), 0.0, 1.0)
+        if std.f32.hypot(x - ax - dx * u, z - az - dz * u) < walks_at(s.kind) + SHOULDER + room { return false }
+    }
+    true
+}
+
+/// The `nth` free place beside the pavements, between two streets, or none.
+fn Ways.post(w: Ways, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, open: [bool; 256], corner: u8, room: f32, nth: u32) -> Option<Post> {
     let left = nth
     for k in 0..w.count {
         let a = w.angles[k]
@@ -298,10 +329,11 @@ fn Ways.post(w: Ways, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, corner: u
         let between = b - a
         if between < 0.9 { continue }
         let way = a + between * 0.5
-        let away = std.f32.min((w.half - OFF_ROAD) / std.f32.max(0.45, std.f32.sin(std.f32.min(between, std.f32.PI) * 0.5)), 1.9)
+        let away = (w.walks + SHOULDER + room + 0.01) / std.f32.max(0.3, std.f32.sin(std.f32.min(between, std.f32.PI) * 0.5))
+        if away > CORNER_REACH { continue }
         let x = w.x + std.f32.sin(way) * away
         let z = w.z + std.f32.cos(way) * away
-        if !grid.walkable_ground(x, z) || obs.hits(x, z, 0.12) { continue }
+        if !grid.walkable_ground(x, z) || obs.hits(x, z, room) || !is_beside_streets(open, x, z, room) { continue }
         if left > 0 {
             left -= 1
             continue
