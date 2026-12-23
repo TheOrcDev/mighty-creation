@@ -56,6 +56,10 @@ pub struct Walker {
     pub indoors: bool = false
     /// Their seat this evening, or NO_SEAT.
     pub seat: u8 = 255
+    /// Their place in `PASTIMES`, or NO_FUN; whether they have come to it, and how far in they are, 0 to 1.
+    pub fun: u8 = 255
+    pub there: bool = false
+    pub into: f32 = 0.0
     /// True when heading to a civic place, false when heading back home.
     pub going_out: bool
     /// True for half-size children unlocked by Family.
@@ -123,7 +127,7 @@ pub fn Crowd.sync_living(
     for i in 0..c.walkers.len() {
         let w = c.walkers[i]
         if has_family && (i % 4 == 3) { w.child = true }
-        if !grid.walkable_ground(w.x, w.z) || obs.hits(w.x, w.z, WALKER_RADIUS) {
+        if !w.there && (!grid.walkable_ground(w.x, w.z) || obs.hits(w.x, w.z, WALKER_RADIUS)) {
             let safe = find_walkable_near_grid(grid, obs, w.x, w.z, 0.4, 4.5, mut c.rng)
                 ?? (if home_doors.len() > 0 { (home_doors[i % home_doors.len()].x, home_doors[i % home_doors.len()].z) } else { (3.5, 2.5) })
             w.x = safe.0
@@ -143,7 +147,7 @@ pub fn Crowd.sync_living(
                 let w = c.walkers[i]
                 let w_parent = content.PLATES[w.home_plate.to_u64()].parent
                 let near_plate = w.home_plate == v_plate || w.home_plate == v_parent || w_parent == v_plate
-                if near_plate {
+                if near_plate && w.fun == NO_FUN {
                     w.tx = goal.0
                     w.tz = goal.1
                     w.going_out = true
@@ -244,6 +248,7 @@ pub fn Crowd.step_living(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, sky:
     c.music = sky.music > 0.25
     c.step(grid, obs, dt)
     c.step_gatherings(sky.hour, has_time, dt)
+    c.step_pastimes(sky.hour, has_time, dt)
     c.keep_hours(grid, obs, sky.hour, has_time)
 }
 
@@ -339,6 +344,8 @@ pub struct Crowd {
     pub met: Option<math.Vec3> = .None
     called: u64 = 0
     calls_in: f32 = 0.0
+    /// Who bathes, fishes and plays where.
+    pub fun: Pastimes = Pastimes {}
     /// Who goes first at the corners.
     pub crossings: Crossings = Crossings {}
     /// Who stands at a kerb and waits to cross.
@@ -576,6 +583,8 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
         }
         // Whoever is on the ice is moved by `step_gatherings`.
         if c.errands[i].busy { continue }
+        // Whoever is at play is moved by `step_pastimes`.
+        if w.there { continue }
         if c.crossings.honk_count > 0 && !c.at_kerb[i] && !c.ways[i].off_kerb && c.crossings.is_in_the_way(w.x, w.z) {
             // Out of the way: onto the pavement, or else just away from the wheels.
             let aside = c.pavements.off_road(grid, obs, w.x, w.z)
@@ -700,6 +709,7 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
                     w.phase += dt * w.speed * STRIDE
                 } else {
                     c.end_errand(i)
+                    w.fun = NO_FUN
                     w.going_out = !w.going_out
                     let goal = pick_goal(c.waypoints, w.home_plate, w.home_x, w.home_z, w.going_out, mut c.rng)
                     w.tx = goal.0
@@ -708,6 +718,11 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
                 }
             }
         } else {
+            if w.fun != NO_FUN {
+                w.there = true
+                c.walkers[i] = w
+                continue
+            }
             if c.run_errand(i) { continue }
             w = c.walkers[i]
             // Arrived: pause briefly, then head to another spot or back home.
@@ -756,7 +771,7 @@ pub fn Crowd.know_streets(mut c: Crowd, plates: u32, grid: HeightGrid, obs: Obst
         w.tz = goal.1
         c.walkers[i] = w
         // The day is on its way already.
-        if w.seat == NO_SEAT && !w.indoors { c.send_on_errand(i) }
+        if w.seat == NO_SEAT && !w.indoors && w.fun == NO_FUN { c.send_on_errand(i) }
     }
 }
 
@@ -880,6 +895,10 @@ pub fn Crowd.push_things_limited(c: Crowd, grid: HeightGrid, max_walkers: u64, h
     for idx in 0..limit {
         let w = c.walkers[idx]
         if w.indoors { continue }
+        if w.there && w.fun != NO_FUN {
+            things.push(c.fun.person_at(idx, w, c.era, c.time, grid, joy))
+            continue
+        }
         let hop: f32 = 0.0
         let tilt: f32 = 0.0
         let act = w.act
@@ -915,6 +934,7 @@ pub fn Crowd.push_things_limited(c: Crowd, grid: HeightGrid, max_walkers: u64, h
         let who = person(idx.to_u32(), c.era, w.child, math.Vec3 { x: w.x, y, z: w.z }, turn, act, w.phase)
         things.push(if w.tool { with_tool(who) } else { who })
     }
+    if limit > 0 { c.fun.push_props(c.time, grid, mut things) }
     for b in c.boats {
         let bob = std.f32.sin(c.time * 1.8 + b.phase) * 0.08
         let rock = std.f32.sin(c.time * 1.3 + b.phase) * 0.06
