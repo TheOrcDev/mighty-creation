@@ -1,5 +1,5 @@
-/// The island world: 19-plate terrain, authored homes/sites, seeded scatter, and moving crowd.
-/// Implements the `world` package contract in AGENTS.md for `?bench` and milestone 2 growth.
+/// The island world: both the milestone 1 dark rock before sunrise (with ten first-result props)
+/// and the full-size 19-plate test island for `?bench` and milestone 2 growth.
 namespace world
 
 pub const READY: bool = true
@@ -13,13 +13,48 @@ pub const BENCH_DURATION_S: f32 = 60.0
 /// Complete island world state owned by `app`.
 pub struct World {
     pub terrain: Terrain
+    /// True for the milestone 1 dark rock; false for the full-size 19-plate test island.
+    pub dark: bool = false
+    pub seed: u32 = DEFAULT_SEED
     scenery_data: stage.Scenery
+    height_grid: HeightGrid
     pub obstacles: ObstacleGrid
     pub crowd: Crowd
-    pub home_count: u64
-    pub site_count: u64
-    pub tree_count: u64
-    pub prop_count: u64
+    /// Bitmask of placed first-ten items (bits 0..9 for items 4..13) on the dark island.
+    placed_mask: u32 = 0
+    /// Pre-measured `forms.Shape.foot` for items 4..13 so placed props stand cleanly on the rock.
+    first_ten_feet: [f32; 10]
+    pub home_count: u64 = 0
+    pub site_count: u64 = 0
+    pub tree_count: u64 = 0
+    pub prop_count: u64 = 0
+}
+
+/// Builds the milestone 1 starting island: the small dark rock before sunrise, with glowing
+/// ember cracks, perimeter boulders, and room for the first ten discoveries to land as props.
+/// Leaves `scenery.sea` empty so `draw` generates exact shore foam from the rock mesh.
+pub fn World.dark_island(seed: u32) -> World {
+    let terrain = Terrain.start_island(seed)
+    let rock = build_dark_rock(seed)
+    let feet = measure_first_ten_feet()
+    let things = build_dark_things(seed, 0u32, feet)
+    let scenery_data = stage.Scenery {
+        version: 1
+        lands: [move rock]
+        sea: []
+        things: move things
+    }
+    World {
+        terrain
+        dark: true
+        seed
+        scenery_data: move scenery_data
+        height_grid: HeightGrid.empty()
+        obstacles: ObstacleGrid.build([])
+        crowd: Crowd.empty()
+        placed_mask: 0
+        first_ten_feet: feet
+    }
 }
 
 /// Builds the full-size 19-plate test island (140 items' worth) with `people` walkers
@@ -33,6 +68,7 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
     let terrain = Terrain.full_island(seed)
     let lands = terrain.build_all_plates()
     let sea = terrain.build_sea()
+    let height_grid = HeightGrid.build(terrain, WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
     let layout = build_full_layout(terrain, seed)
     let crowd = Crowd.new(terrain, layout, seed, people)
     let home_count = layout.home_count
@@ -48,9 +84,14 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
     }
     World {
         terrain
+        dark: false
+        seed
         scenery_data: move scenery_data
+        height_grid: move height_grid
         obstacles: move obstacles
         crowd: move crowd
+        placed_mask: 0
+        first_ten_feet: [0.5; 10]
         home_count
         site_count
         tree_count
@@ -58,9 +99,39 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
     }
 }
 
+/// Reconciles placed props on the dark island with `found` (at boot from a save or on New Island).
+/// Bumps `scenery.version` only when the placed set changes.
+pub fn World.sync(mut w: World, found: game.Found) {
+    if !w.dark { return }
+    let next_mask = first_ten_mask(found)
+    if next_mask == w.placed_mask { return }
+    w.placed_mask = next_mask
+    w.scenery_data.things = build_dark_things(w.seed, w.placed_mask, w.first_ten_feet)
+    w.scenery_data.version += 1
+}
+
+/// Places a newly landed discovery (`4..13`) on its reserved dry spot on the dark rock.
+/// Idempotent; bumps `scenery.version` only when the prop was not already placed.
+pub fn World.place(mut w: World, item: u8) {
+    if !w.dark || item < FIRST_TEN_START || item > FIRST_TEN_END { return }
+    let idx = (item - FIRST_TEN_START).to_u64()
+    let bit = 1u32 << idx.to_u32()
+    if w.placed_mask & bit != 0u32 { return }
+    w.placed_mask = w.placed_mask | bit
+    w.scenery_data.things.push(first_ten_prop(idx, w.first_ten_feet[idx]))
+    w.scenery_data.version += 1
+}
+
+/// World-space spot where `item` will land and stand on the island.
+pub fn World.spot(w: World, item: u8) -> math.Vec3 {
+    if w.dark { return dark_spot_for(item, w.first_ten_feet) }
+    math.Vec3 { x: 0.0, y: w.terrain.height(0.0, 4.0) + 0.6, z: 4.0 }
+}
+
 /// Steps all moving island actors (walkers, boats, clouds) by `seconds`. Takes zero heap memory.
 pub fn World.step(mut w: World, seconds: f32) {
-    w.crowd.step(w.terrain, w.obstacles, seconds)
+    if w.dark { return }
+    w.crowd.step(w.height_grid, w.obstacles, seconds)
 }
 
 /// Read-only view of the land plates, sea sheet, and stationary objects for `draw.Scene.scenery`.
@@ -68,16 +139,23 @@ pub fn World.scenery(w: World) -> view stage.Scenery { w.scenery_data }
 
 /// Appends moving people, boats, and clouds into `things` for `draw`. Takes zero heap memory.
 pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
-    w.crowd.push_things(w.terrain, mut things)
+    if w.dark { return }
+    w.crowd.push_things(w.height_grid, mut things)
 }
 
 /// Flat `stage.Ground` height snapshot for `hand`.
 pub fn World.ground(w: World) -> stage.Ground {
+    if w.dark {
+        return stage.Ground { height: dark_height(0.0, 2.0) }
+    }
     stage.Ground { height: w.terrain.height(0.0, 4.0) }
 }
 
 /// Ground height at (x, z) in world units.
-pub fn World.height(w: World, x: f32, z: f32) -> f32 { w.terrain.height(x, z) }
+pub fn World.height(w: World, x: f32, z: f32) -> f32 {
+    if w.dark { return dark_height(x, z) }
+    w.terrain.height(x, z)
+}
 
 /// Fixed 60-second camera flight for `?bench`, covering both working view and whole-island view
 /// across all 19 plates (PLAN.md section 10).
