@@ -93,6 +93,9 @@ pub struct Hand {
     clash: ClashState
     /// World-space midpoint of the active clash (cached for `Dud` reporting in `answer`).
     clash_world_place: math.Vec3 = math.Vec3.ZERO
+    /// Cached hand-space height and half-width for `Hand.take` (updated each `step` from `view`).
+    craft_y: f32 = 0.15
+    craft_half_x: f32 = 2.5
 }
 
 /// Creates a fresh `Hand` with all pools pre-sized so steady play allocates no memory.
@@ -357,12 +360,15 @@ pub fn Hand.looked(h: Hand) -> stage.Look { h.look }
 /// Takes an item into hand (from a key, plain list mode, or quick-clash tap). With one already
 /// hovering, launches the new one toward it so they clash.
 pub fn Hand.take(mut h: Hand, item: u8) {
+    let lim_x = std.f32.max(0.25, h.craft_half_x - 0.45)
     let partner = h.find_any_crafting_body()
     if partner.is_some() {
         let .Some(pi) = partner else { return }
         let p_pos = h.bodies[pi].place
         let side: f32 = if p_pos.x >= 0.0 { -1.15 } else { 1.15 }
-        let start = math.Vec3 { x: p_pos.x + side, y: p_pos.y, z: 0.0 }
+        let raw_x = std.f32.clamp(p_pos.x + side, -lim_x, lim_x)
+        let start_x = if std.f32.abs(raw_x - p_pos.x) < 0.25 { p_pos.x + side * 0.5 } else { raw_x }
+        let start = math.Vec3 { x: start_x, y: p_pos.y, z: 0.0 }
         let toward = p_pos.sub(start).normalize_or_zero().scale(5.5)
         let spawned = h.spawn_crafting_body(item, start, toward, BodyMode.Hovering)
         if spawned.is_some() {
@@ -372,7 +378,7 @@ pub fn Hand.take(mut h: Hand, item: u8) {
             h.sync_ring_know()
         }
     } else {
-        let start = math.Vec3 { x: -0.45, y: 0.15, z: 0.0 }
+        let start = math.Vec3 { x: std.f32.clamp(-0.45, -lim_x, lim_x), y: h.craft_y, z: 0.0 }
         let spawned = h.spawn_crafting_body(item, start, math.Vec3.ZERO, BodyMode.Hovering)
         if spawned.is_some() {
             h.queue_happening(stage.Happening.Taken { item, place: start })
@@ -505,7 +511,12 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
     let hand_max_y = std.f32.clamp(top_bar_y, 0.5, raw_max_y)
     let lay = h.ring.layout(view)
     let ring_floor_y = view.on_plane(view.width * 0.5, lay.high_y() - HOVER_CLEARANCE_PIXELS).y
-    let hand_min_y = std.f32.clamp(ring_floor_y, -raw_max_y, hand_max_y - 0.6)
+    let max_floor_y = std.f32.max(-raw_max_y, hand_max_y - 1.35)
+    let hand_min_y = std.f32.clamp(ring_floor_y, -raw_max_y, max_floor_y)
+    h.craft_half_x = hand_half_x
+    let lo_take = hand_min_y + 0.45
+    let hi_take = hand_max_y - 0.45
+    h.craft_y = if hi_take >= lo_take { std.f32.clamp(TAKE_HOVER_Y, lo_take, hi_take) } else { (hand_min_y + hand_max_y) * 0.5 }
     h.knocks.clear()
     let met: Option<MetPair> = .None
     let steps_run: u32 = 0
@@ -570,7 +581,7 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
             speed: pair.speed
             place: pair.place
         }
-        h.freeze_left = if h.reduced_motion { 0.0 } else { CLASH_FREEZE_SECONDS + CLASH_FREEZE_HARD_EXTRA * force }
+        h.freeze_left = if h.reduced_motion { 0.0 } else { freeze_seconds(pair.speed) }
         let world_mid = view.hand_to_world(pair.place)
         h.clash_world_place = world_mid
         told.push(stage.Happening.Clash { a: item_a, b: item_b, speed: pair.speed, place: world_mid })
