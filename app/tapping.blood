@@ -1,0 +1,68 @@
+/// Taps on the island: the people say what they lack, animals and machines do something of their own,
+/// and the night sky may burst into fireworks.
+namespace app
+
+/// A tap stays this close to where it began, in CSS pixels, and is over this soon, in milliseconds.
+const TAP_SLACK: f32 = 12.0
+const TAP_MS: f64 = 450.0
+/// How finely and how far a tap looks for the land, in units.
+const LOOKS_BY: f32 = 0.5
+const LOOKS_STEPS: u32 = 400
+
+/// A finger that may turn out to be a tap on the island.
+@derive(Copy)
+struct Tap {
+    finger: u32
+    x: f32
+    y: f32
+    at_ms: f64
+}
+
+/// Listens for a finger that comes and goes on the spot. It never keeps the finger, so the same one
+/// may turn into a drag. Things in the air and on the Ring go first.
+fn Game.island_touched(mut g: Game, e: wire.Event) {
+    if g.bench.on || g.names.on || g.page.is_list() { return }
+    if e.kind == wire.IN_WHEEL { g.land.leave_balloon() }
+    if e.kind == wire.IN_DOWN {
+        let alone = g.tap.is_none() && !g.hand.is_over(e, g.view) && !g.hand.ring.covers(e.x, e.y, g.view)
+        g.tap = if alone { .Some(Tap { finger: e.id, x: e.x, y: e.y, at_ms: g.now_ms }) } else { .None }
+        return
+    }
+    if e.kind == wire.IN_CANCEL || e.kind == wire.IN_HIDDEN { g.tap = .None }
+    let .Some(tap) = g.tap else { return }
+    if e.id != tap.finger || (e.kind != wire.IN_MOVE && e.kind != wire.IN_UP) { return }
+    if std.f32.hypot(e.x - tap.x, e.y - tap.y) > TAP_SLACK {
+        // A drag looks around, and so it ends a ride.
+        g.tap = .None
+        g.land.leave_balloon()
+    }
+    if e.kind != wire.IN_UP || g.tap.is_none() { return }
+    g.tap = .None
+    if g.now_ms - tap.at_ms < TAP_MS { g.island_tapped(tap.x, tap.y) }
+}
+
+fn Game.island_tapped(mut g: Game, x: f32, y: f32) {
+    if g.land.balloon_gaze().is_some() { return g.land.leave_balloon() }
+    let ray = g.view.ray(x, y)
+    if g.land.tapped(ray.0, ray.1) { return g.asks.help(true) }
+    // What moves is where it was drawn last, high above the land it seems to touch.
+    if draw.pick(g.view, g.things, x, y) is .Some(at) {
+        let place = g.things[at].place
+        if !g.things[at].in_hand && g.land.tap_spot(place) { return }
+    }
+    if g.land_under(ray.0, ray.1) is .Some(place) {
+        if g.land.tap_spot(place) || g.land.height(place.x, place.z) > 0.0 { return }
+    }
+    // The camera looks down, so what a player takes for the sky is mostly open sea.
+    let _ = g.land.tap_sky()
+}
+
+/// Where a ray meets the land or the sea, or `.None` in the sky.
+fn Game.land_under(g: Game, from: math.Vec3, toward: math.Vec3) -> Option<math.Vec3> {
+    let at = from
+    for _ in 0..LOOKS_STEPS {
+        at = at.add(toward.scale(LOOKS_BY))
+        if at.y <= std.f32.max(0.0, g.land.height(at.x, at.z)) { return .Some(at) }
+    }
+    .None
+}
