@@ -1,0 +1,279 @@
+/// The picture without a graphics chip: numbers worked out by hand, and the lists `draw` writes.
+namespace draw
+
+fn close(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.001 }
+fn near(a: math.Vec3, b: math.Vec3) -> bool { a.distance(b) < 0.002 }
+fn at(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+const PHONE_W: f32 = 390.0
+const PHONE_H: f32 = 844.0
+
+fn look(mut s: Scene) -> stage.View { s.look(0.016, PHONE_W, PHONE_H, stage.Look {}, 0.0) }
+
+/// The four elements in the hand on a row of Ring stones, and one thing standing on the island.
+fn hand_full(view: stage.View) -> Vec<stage.Thing> {
+    let things: Vec<stage.Thing> = []
+    for i in 0..5u32 {
+        let x = i.to_f32() * 1.3 - 2.6
+        things.push(stage.Thing { form: i.to_u16(), place: view.hand_to_world(at(x, -5.0, 0.0)), wide: 0.6, tall: 0.6, in_hand: true })
+        things.push(stage.Thing { form: stage.FORM_RING, place: view.hand_to_world(at(x, -5.8, 0.0)), wide: 0.7, tall: 0.7, in_hand: true })
+    }
+    things
+}
+
+// ---- Camera -----------------------------------------------------------------------------------
+
+test "a plain camera agrees with numbers worked out by hand" {
+    // Looking along -z from 10 away with a 90 degree lens: half the height is as far as the distance.
+    let view = stage.View.looking(at(0.0, 0.0, 10.0), math.Vec3.ZERO, std.f32.HALF_PI, 4.0, 200.0, 100.0)
+    let .Some(middle) = view.on_screen(math.Vec3.ZERO) else { assert false; return }
+    assert close(middle.0, 100.0) && close(middle.1, 50.0)
+    let .Some(top) = view.on_screen(at(0.0, 10.0, 0.0)) else { assert false; return }
+    assert close(top.1, 0.0)
+    let .Some(right) = view.on_screen(at(5.0, 0.0, 0.0)) else { assert false; return }
+    // 5 of the 20 units to the right edge: a quarter of the way.
+    assert close(right.0, 125.0)
+}
+
+test "the working view shows as many units across as it says" {
+    let c = Camera { span: 45.0, turn: 0.4 }
+    let view = c.view(PHONE_W, PHONE_H, 0.0, 0.0)
+    let half = view.right.scale(22.5)
+    // The focus is raised a little on the screen, but not moved sideways.
+    let .Some(left) = view.on_screen(half.neg()) else { assert false; return }
+    let .Some(right) = view.on_screen(half) else { assert false; return }
+    assert std.f32.abs(left.0) < 6.0
+    assert std.f32.abs(right.0 - PHONE_W) < 6.0
+}
+
+test "the crafting plane is 7 units across a phone and does not change with zoom or turn" {
+    for c in [Camera { span: 20.0 }, Camera { span: 120.0, turn: 1.1 }] {
+        let view = c.view(PHONE_W, PHONE_H, 0.0, 0.0)
+        assert close(view.plane_width, 7.0)
+        let p = at(1.5, -3.0, 0.5)
+        assert near(view.world_to_hand(view.hand_to_world(p)), p)
+    }
+    // A laptop keeps 12.5 units from top to bottom.
+    assert close(Camera {}.view(1344.0, 756.0, 0.0, 0.0).plane_height, 12.5)
+}
+
+test "the camera turns 70 degrees each way and no more" {
+    let c = Camera {}
+    c.turn_by(9.0)
+    assert close(c.turn_goal, 1.2217)
+    c.turn_by(-20.0)
+    assert close(c.turn_goal, -1.2217)
+}
+
+test "a double tap shows the whole island, another comes back" {
+    let c = Camera { island: math.Vec2 { x: 97.0, y: 77.0 } }
+    c.come_home(0.462)
+    assert close(c.span_goal, 45.0)
+    c.follow(stage.Look { whole: true }, 0.462)
+    assert c.span_goal > 97.0
+    c.follow(stage.Look { whole: true }, 0.462)
+    assert close(c.span_goal, 45.0)
+}
+
+test "reduced motion goes there at once and never shakes" {
+    let s = Scene.new(wire.FLAG_REDUCED_MOTION)
+    let before = look(mut s)
+    let shaken = s.look(0.016, PHONE_W, PHONE_H, stage.Look {}, 3.0)
+    assert near(before.eye, shaken.eye)
+    s.look(0.016, PHONE_W, PHONE_H, stage.Look { turn: 0.5 }, 0.0)
+    assert close(s.camera.turn, 0.5)
+}
+
+// ---- Picking ----------------------------------------------------------------------------------
+
+test "a ray meets a ball where it should" {
+    let ahead = at(0.0, 0.0, -1.0)
+    let .Some(far) = ray_ball(at(0.0, 0.0, 10.0), ahead, math.Vec3.ZERO, 2.0) else { assert false; return }
+    assert close(far, 8.0)
+    // 1.2 off the middle of a ball of radius 2 enters 1.6 before its middle.
+    let .Some(side) = ray_ball(at(1.2, 0.0, 10.0), ahead, math.Vec3.ZERO, 2.0) else { assert false; return }
+    assert close(side, 8.4)
+    assert ray_ball(at(2.1, 0.0, 10.0), ahead, math.Vec3.ZERO, 2.0).is_none()
+    assert ray_ball(at(0.0, 0.0, -10.0), ahead, math.Vec3.ZERO, 2.0).is_none()
+}
+
+test "a ray meets the ground where it should" {
+    let down = at(3.0, -4.0, 0.0).normalize_or_zero()
+    let .Some(p) = ray_ground(at(0.0, 9.0, 1.0), down, 1.0) else { assert false; return }
+    assert near(p, at(6.0, 1.0, 1.0))
+    assert ray_ground(at(0.0, 9.0, 1.0), math.Vec3.Y, 1.0).is_none()
+}
+
+test "a finger picks what it is on, and held things win over the island" {
+    let s = Scene.new(0)
+    let view = look(mut s)
+    let held = view.hand_to_world(at(-1.0, 5.0, 0.0))
+    let things = [
+        stage.Thing { form: 15, place: at(4.0, 1.5, 2.0) }
+        stage.Thing { form: 3, place: held, in_hand: true }
+    ]
+    for i in 0..2u64 {
+        let .Some(spot) = view.on_screen(things[i].place) else { assert false; return }
+        assert pick(view, things, spot.0, spot.1) == Option.Some(i)
+    }
+    assert pick(view, things, 10.0, 830.0).is_none()
+    // Something on the island right behind the held one: the held one is still picked.
+    let .Some(spot) = view.on_screen(held) else { assert false; return }
+    let ray = view.ray(spot.0, spot.1)
+    let behind = [stage.Thing { form: 15, place: ray.0.add(ray.1.scale(60.0)) }, things[1]]
+    assert pick(view, behind, spot.0, spot.1) == Option.Some(1u64)
+}
+
+// ---- Shore ------------------------------------------------------------------------------------
+
+test "the waterline runs where the ground crosses the water" {
+    // The ground drops from 1 above to 1 below between x = 0 and x = 2, so the shore is at x = 1.
+    let .Some(s) = waterline(at(0.0, 1.0, 0.0), at(0.0, 1.0, 4.0), at(2.0, -1.0, 0.0)) else { assert false; return }
+    assert close(s.ax, 1.0) && close(s.bx, 1.0)
+    assert close(s.distance(3.0, s.az), 2.0)
+    assert close(s.distance(0.5, s.az), -0.5)
+    assert waterline(at(0.0, 1.0, 0.0), at(0.0, 1.0, 4.0), at(2.0, 0.5, 0.0)).is_none()
+}
+
+// ---- The list ---------------------------------------------------------------------------------
+
+/// Floats of the uniform block as GLSL sees them: 3 matrices and 12 rows.
+const FRAME_FLOATS: u64 = 3 * 16 + 12 * 4
+
+test "the uniform block is as long as the shaders say" {
+    let s = Scene.new(0)
+    let out = wire.Out.new()
+    let view = look(mut s)
+    s.draw(mut out, view, [], 0.016)
+    let floats: u64 = 0
+    for r in wire.records(out.words) { if r.op == wire.OUT_UNIFORMS { floats += r.size } }
+    assert floats == FRAME_FLOATS
+    assert FRAME_FLOATS <= wire.UNIFORM_FLOATS.to_u64()
+}
+
+/// Draws one frame and answers how many records of a kind it wrote.
+fn count_after(mut s: Scene, mut out: wire.Out, op: u32) -> u64 {
+    let view = look(mut s)
+    let things = hand_full(view)
+    out.clear()
+    s.draw(mut out, view, things, 0.016)
+    wire.count_op(out.words, op)
+}
+
+test "meshes and programs are sent once, and again after a lost graphics context" {
+    let s = Scene.new(wire.FLAG_TOUCH)
+    let out = wire.Out.new()
+    let first = count_after(mut s, mut out, wire.OUT_MESH)
+    let programs = wire.count_op(out.words, wire.OUT_PROGRAM)
+    let size = out.words.len()
+    // Land, near sea, far sea, the boulder near and far, and six forms in the hand.
+    assert first == 3 + 2 + 6
+    assert programs == 5
+    assert count_after(mut s, mut out, wire.OUT_MESH) == 0
+    assert wire.count_op(out.words, wire.OUT_PROGRAM) == 0
+    assert out.words.len() < 1200
+    s.lost()
+    assert count_after(mut s, mut out, wire.OUT_MESH) == first
+    assert wire.count_op(out.words, wire.OUT_PROGRAM) == programs
+    assert wire.count_op(out.words, wire.OUT_PASS) == 4
+    assert out.words.len() + 20 > size
+}
+
+test "everything drawn was sent before, and nothing is sent in the middle of a pass" {
+    let s = Scene.new(wire.FLAG_TOUCH)
+    let out = wire.Out.new()
+    count_after(mut s, mut out, wire.OUT_DRAW)
+    let sent: Set<u32> = Set.new()
+    let programs: Set<u32> = Set.new()
+    let drawing = false
+    let wrong: u32 = 0
+    for r in wire.records(out.words) {
+        if r.op == wire.OUT_PROGRAM { programs.insert(out.words[r.at]) }
+        if r.op == wire.OUT_BATCH {
+            if drawing || r.size <= 2 { wrong += 1 }
+            sent.insert(out.words[r.at])
+        }
+        if r.op == wire.OUT_PASS { drawing = true }
+        if r.op == wire.OUT_DRAW && !(programs.contains(out.words[r.at]) && sent.contains(out.words[r.at + 1])) { wrong += 1 }
+    }
+    assert out.draws > 10
+    assert wrong == 0
+}
+
+test "the island's shadows are drawn once, the hand's every frame, and anew when the sun moves" {
+    let s = Scene.new(0)
+    let out = wire.Out.new()
+    assert count_after(mut s, mut out, wire.OUT_PASS) == 4
+    assert count_after(mut s, mut out, wire.OUT_PASS) == 3
+    s.mood = DAY
+    assert count_after(mut s, mut out, wire.OUT_PASS) == 4
+    assert count_after(mut s, mut out, wire.OUT_PASS) == 3
+}
+
+test "the first island with a full hand stays far inside the budget" {
+    let s = Scene.new(wire.FLAG_TOUCH)
+    let out = wire.Out.new()
+    count_after(mut s, mut out, wire.OUT_DRAW)
+    // Section 10 allows a phone 120 calls and 350,000 triangles.
+    assert out.draws == s.drawn.calls
+    assert s.drawn.calls <= 30
+    assert s.drawn.triangles <= 20_000
+}
+
+test "playing takes no memory" {
+    let s = Scene.new(wire.FLAG_TOUCH)
+    let out = wire.Out.new()
+    let view = look(mut s)
+    let things = hand_full(view)
+    for _ in 0..3 {
+        out.clear()
+        let here = look(mut s)
+        s.draw(mut out, here, things, 0.016)
+    }
+    let before = std.perf.heap_allocs()
+    for _ in 0..600 {
+        out.clear()
+        let here = look(mut s)
+        s.draw(mut out, here, things, 0.016)
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+test "without graphics nothing is written" {
+    let s = Scene.new(wire.FLAG_NO_GRAPHICS)
+    let out = wire.Out.new()
+    let view = look(mut s)
+    s.draw(mut out, view, hand_full(view), 0.016)
+    assert out.words.len() == 0
+}
+
+test "sharpness fits the screen and drops when frames run long, but not for one slow frame" {
+    let s = Scene.new(wire.FLAG_TOUCH)
+    s.screen(3.0)
+    assert close(s.sharpness(), 1.5)
+    s.pace(80.0)
+    assert close(s.sharpness(), 1.5)
+    for _ in 0..200 { s.pace(24.0) }
+    assert close(s.sharpness(), 1.0)
+    let laptop = Scene.new(0)
+    laptop.screen(1.0)
+    assert close(laptop.sharpness(), 1.0)
+}
+
+test "lands out of view are skipped" {
+    let s = Scene.new(0)
+    let corner = wire.Vertex { x: 0.0, y: 1.0, z: 0.0, nx: 0.0, ny: 1.0, nz: 0.0, r: 9, g: 9, b: 9 }
+    let lands: Vec<stage.Land> = []
+    lands.push(stage.Land { plate: 0, middle: math.Vec3.ZERO, reach: 8.0, corners: [corner, corner, corner] })
+    lands.push(stage.Land { plate: 4, middle: at(100.0, 0.0, 0.0), reach: 8.0, corners: [corner, corner, corner] })
+    s.scenery(stage.Scenery { version: 7, lands, sea: [], things: [stage.Still { plate: 4, thing: stage.Thing { form: 15, place: at(100.0, 1.0, 0.0) } }] })
+    s.camera.go_to(math.Vec3.ZERO, 30.0)
+    let out = wire.Out.new()
+    let view = look(mut s)
+    s.camera.settle()
+    let there = look(mut s)
+    s.draw(mut out, there, [], 0.016)
+    assert view.width == there.width
+    // Shadows of both lands; on the screen one land and two pieces of sea.
+    assert s.drawn.calls == 2 + 1 + 2
+}

@@ -1,0 +1,456 @@
+/// The picture. `app` calls `look` for the view, then `told`, then `draw`, once a frame.
+///
+/// Meshes are built from their tables the first time they are needed and sent once. When the
+/// graphics context is lost everything is forgotten here too, so the same path sends it again.
+namespace draw
+
+// ---- Numbers on the graphics chip. All meshes, batches and programs belong to `draw`. ------------
+const PROGRAM_SOLID: u32 = 0
+const PROGRAM_HAND: u32 = 1
+const PROGRAM_SHADOW: u32 = 2
+const PROGRAM_SHADOW_HAND: u32 = 3
+const PROGRAM_SEA: u32 = 4
+
+/// A form's mesh has the form's own number. Its batches are `layer * FORMS + form`.
+const FORMS: u32 = 256
+const LAYER_WORLD: u32 = 0
+const LAYER_HAND: u32 = 1
+/// The same two, see-through.
+const LAYER_WORLD_CLEAR: u32 = 2
+const LAYER_HAND_CLEAR: u32 = 3
+/// Things that stand still: the ones in view, and all that cast a shadow.
+const LAYER_STILL: u32 = 4
+const LAYER_STILL_SHADOW: u32 = 5
+const LAYERS: u32 = 6
+const LANDS: u32 = 32
+const MESH_LAND: u32 = 300
+/// The simpler mesh of a form, for the whole-island view, is this much further on.
+const MESH_FAR: u32 = 512
+const MESH_SEA: u32 = 340
+const MESH_RIM: u32 = 341
+const BATCH_LAND: u32 = 2000
+const BATCH_SEA: u32 = 2040
+const BATCH_RIM: u32 = 2041
+
+const SHADOW_PHONE: u32 = 1024
+const SHADOW_LAPTOP: u32 = 2048
+const SHADOW_HAND: u32 = 1024
+/// The sun over things in the hand, in hand space: from the upper left, a little toward the player.
+const HAND_SUN: math.Vec3 = math.Vec3 { x: -0.50, y: 0.56, z: 0.66 }
+/// The island's shadows are drawn anew once the sun has moved half a degree: the cosine of that.
+const SUN_MOVED: f32 = 0.999962
+/// Held things must look good in any weather, so their light is part mood and part daylight.
+const HAND_DAYLIGHT: f32 = 0.7
+/// Seconds after which the clock for waves and wind starts over. A whole number of turns.
+const CLOCK_ROUND: f32 = 628.31853
+
+pub struct Scene {
+    pub camera: Camera = Camera {}
+    pub mood: Mood = TWILIGHT
+    /// 0 is still air, 1 a fresh breeze. Nothing sways before Wind is found.
+    pub wind: f32 = 0.0
+    flags: u32
+    time: f32 = 0.0
+    /// The first picture must not glide in from somewhere.
+    looked: bool = false
+    /// Programs are on the chip.
+    programs_sent: bool = false
+    /// Land, sea and what stands on it are on the chip.
+    still_sent: bool = false
+    /// The island's shadow map is as the island is.
+    shadow_fresh: bool = false
+    /// Where the sun stood when that map was drawn. Until it is drawn again, light follows this.
+    shadow_sun: math.Vec3 = math.Vec3.Y
+    kept: stage.Scenery
+    /// Which of the lands each still thing stands on.
+    home_of: Vec<u8>
+    /// One bit for each land in view when the still things were last sent.
+    seen: u32 = 0
+    /// So much of the island is in view that small things are left out.
+    distant: bool = false
+    /// Where the island is, for the sun's camera.
+    middle: math.Vec3 = math.Vec3.ZERO
+    reach: f32 = 12.0
+    mesh: forms.Mesh
+    /// What each form turned out to be, once built.
+    shapes: Vec<forms.Shape>
+    built: Vec<bool>
+    /// How many of each form are in each layer.
+    counts: Vec<u32>
+    sea_triangles: u32 = 0
+    /// Real dots per CSS pixel.
+    pixel_ratio: f32 = 1.0
+    slow_frames: u32 = 0
+    /// How many times the sharpness was lowered.
+    softer: u32 = 0
+    sharpness_sent: bool = false
+    pub drawn: Drawn = Drawn {}
+}
+
+/// What the last frame cost, shadows included.
+@derive(Copy, Eq)
+pub struct Drawn {
+    pub calls: u32 = 0
+    pub triangles: u32 = 0
+}
+
+pub fn Scene.new(flags: u32) -> Scene {
+    let s = Scene {
+        flags
+        kept: stage.Scenery.empty()
+        home_of: []
+        mesh: forms.Mesh.new()
+        shapes: Vec.filled((MESH_FAR + FORMS).to_u64(), forms.Shape {})
+        built: Vec.filled((MESH_FAR + FORMS).to_u64(), false)
+        counts: Vec.filled((FORMS * LAYERS).to_u64(), 0u32)
+    }
+    s.scenery(home())
+    s
+}
+
+/// Keeps the island that stands still. Costs nothing while its version is the one kept.
+pub fn Scene.scenery(mut s: Scene, scenery: stage.Scenery) {
+    if scenery.version == s.kept.version && s.kept.lands.len() > 0 { return }
+    assert scenery.lands.len() <= LANDS.to_u64()
+    s.kept = scenery.clone()
+    s.still_sent = false
+    let low = math.Vec3.splat(1.0e6)
+    let high = math.Vec3.splat(-1.0e6)
+    for land in s.kept.lands {
+        low = low.min(land.middle.sub(math.Vec3.splat(land.reach)))
+        high = high.max(land.middle.add(math.Vec3.splat(land.reach)))
+    }
+    if s.kept.lands.len() > 0 {
+        s.middle = math.Vec3 { x: (low.x + high.x) * 0.5, y: 0.0, z: (low.z + high.z) * 0.5 }
+        s.reach = std.f32.hypot(high.x - low.x, high.z - low.z) * 0.5
+        s.camera.island = math.Vec2 { x: high.x - low.x, y: high.z - low.z }
+        s.camera.middle = s.middle
+    }
+    s.home_of.clear()
+    for still in scenery.things {
+        let home: u8 = 0
+        for i in 0..scenery.lands.len() { if scenery.lands[i].plate == still.plate { home = i.to_u8() } }
+        s.home_of.push(home)
+    }
+}
+
+/// Flies the camera; `.None` gives it back to the player.
+pub fn Scene.gaze(mut s: Scene, gaze: Option<stage.Gaze>) { s.camera.gaze = gaze }
+
+/// Moves the camera on and answers where we look from.
+pub fn Scene.look(mut s: Scene, seconds: f32, width: f32, height: f32, look: stage.Look, shake: f32) -> stage.View {
+    s.time = std.f32.rem_euclid(s.time + seconds, CLOCK_ROUND)
+    s.camera.follow(look, width / height)
+    if !s.looked { s.camera.come_home(width / height) }
+    let calm = s.flags & wire.FLAG_REDUCED_MOTION != 0
+    if s.looked && !calm { s.camera.step(seconds) } else { s.camera.settle() }
+    s.looked = true
+    s.camera.view(width, height, if calm { 0.0 } else { shake }, s.time)
+}
+
+/// The graphics chip forgot everything.
+pub fn Scene.lost(mut s: Scene) {
+    s.programs_sent = false
+    s.still_sent = false
+    s.shadow_fresh = false
+    for b in mut s.built { b = false }
+}
+
+/// What a form turned out to be, once it has been drawn.
+pub fn Scene.shape(s: Scene, form: u16) -> forms.Shape { s.shapes[form.to_u64()] }
+
+pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [stage.Thing], _seconds: f32) {
+    if s.flags & wire.FLAG_NO_GRAPHICS != 0 { return }
+    s.drawn = Drawn {}
+    s.send_sharpness(mut out)
+    if !s.programs_sent { s.send_programs(mut out) }
+    if !s.still_sent { s.send_still(mut out) }
+    let seen = s.in_view(view)
+    let distant = view.plane_width / view.eye.sub(view.middle).length() * view.eye.sub(s.camera.aim()).length() > distant_span(view.width / view.height)
+    if seen != s.seen || distant != s.distant {
+        s.seen = seen
+        s.distant = distant
+        s.send_still_things(mut out, LAYER_STILL)
+    }
+    let moving_shadows = s.gather(mut out, things)
+    let sun = s.mood.sun.normalize_or_zero()
+    if sun.dot(s.shadow_sun) < SUN_MOVED { s.shadow_fresh = false }
+    if moving_shadows || !s.shadow_fresh { s.shadow_sun = sun }
+    s.uniforms(mut out, view)
+
+    if moving_shadows || !s.shadow_fresh {
+        out.pass(wire.PASS_SHADOW, s.shadow_size(), wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
+        out.state(wire.DRAW_SOLID)
+        s.draw_lands(mut out, PROGRAM_SHADOW, 0xFFFFFFFF)
+        s.draw_layer(mut out, LAYER_STILL_SHADOW, PROGRAM_SHADOW)
+        if moving_shadows { s.draw_layer(mut out, LAYER_WORLD, PROGRAM_SHADOW) }
+        s.shadow_fresh = !moving_shadows
+    }
+    let held = s.has_layer(LAYER_HAND) || s.has_layer(LAYER_HAND_CLEAR)
+    if held {
+        out.pass(wire.PASS_SHADOW_HAND, SHADOW_HAND, wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
+        out.state(wire.DRAW_SOLID)
+        s.draw_layer(mut out, LAYER_HAND, PROGRAM_SHADOW_HAND)
+    }
+
+    let haze = shown(s.mood.haze)
+    out.pass(wire.PASS_SCREEN, 0, wire.PASS_CLEAR_COLOR | wire.PASS_CLEAR_DEPTH, haze.x, haze.y, haze.z)
+    out.state(wire.DRAW_SOLID)
+    // What stands in front first, so what it hides costs little.
+    s.draw_layer(mut out, LAYER_WORLD, PROGRAM_SOLID)
+    s.draw_layer(mut out, LAYER_STILL, PROGRAM_SOLID)
+    s.draw_lands(mut out, PROGRAM_SOLID, seen)
+    s.one(mut out, PROGRAM_SEA, BATCH_SEA, s.sea_triangles)
+    s.one(mut out, PROGRAM_SEA, BATCH_RIM, 8)
+    if s.has_layer(LAYER_WORLD_CLEAR) {
+        out.state(wire.DRAW_SOLID | wire.DRAW_BLEND)
+        s.draw_layer(mut out, LAYER_WORLD_CLEAR, PROGRAM_SOLID)
+    }
+    if held {
+        // Held things are drawn over the island, whatever stands in front of them.
+        out.pass(wire.PASS_SCREEN, 0, wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
+        out.state(wire.DRAW_SOLID)
+        s.draw_layer(mut out, LAYER_HAND, PROGRAM_HAND)
+        if s.has_layer(LAYER_HAND_CLEAR) {
+            out.state(wire.DRAW_SOLID | wire.DRAW_BLEND)
+            s.draw_layer(mut out, LAYER_HAND_CLEAR, PROGRAM_HAND)
+        }
+    }
+}
+
+priv fn Scene.shadow_size(s: Scene) -> u32 { if s.flags & wire.FLAG_TOUCH != 0 { SHADOW_PHONE } else { SHADOW_LAPTOP } }
+
+/// Beyond this many units across, grass, flowers and small props are left out.
+priv fn distant_span(aspect: f32) -> f32 { 1.25 * (if aspect < 1.0 { SPAN_PHONE } else { SPAN_LAPTOP }) }
+
+// ---- Sending ------------------------------------------------------------------------------------
+
+priv fn Scene.send_programs(mut s: Scene, mut out: wire.Out) {
+    out.program(PROGRAM_SOLID, solid_vertex(false), solid_fragment(false))
+    out.program(PROGRAM_HAND, solid_vertex(true), solid_fragment(true))
+    out.program(PROGRAM_SHADOW, shadow_vertex(false), shadow_fragment())
+    out.program(PROGRAM_SHADOW_HAND, shadow_vertex(true), shadow_fragment())
+    out.program(PROGRAM_SEA, sea_vertex(), sea_fragment())
+    s.programs_sent = true
+}
+
+priv fn Scene.send_still(mut s: Scene, mut out: wire.Out) {
+    for i in 0..s.kept.lands.len() {
+        let mesh = MESH_LAND + i.to_u32()
+        out.begin_mesh(mesh)
+        for c in s.kept.lands[i].corners { out.vertex(c) }
+        out.end()
+        once(mut out, BATCH_LAND + i.to_u32(), mesh, 1.0)
+    }
+    if s.kept.sea.len() > 0 {
+        out.begin_mesh(MESH_SEA)
+        for c in s.kept.sea { out.vertex(c) }
+        out.end()
+        s.sea_triangles = (s.kept.sea.len() / 3).to_u32()
+    } else {
+        build_sea(s.kept.lands, mut s.mesh)
+        s.mesh.send(mut out, MESH_SEA)
+        s.sea_triangles = s.mesh.triangles().to_u32()
+    }
+    once(mut out, BATCH_SEA, MESH_SEA, 1.0)
+    build_rim(mut s.mesh)
+    s.mesh.send(mut out, MESH_RIM)
+    once(mut out, BATCH_RIM, MESH_RIM, RIM_SCALE)
+    s.seen = 0xFFFFFFFF
+    s.send_still_things(mut out, LAYER_STILL)
+    s.send_still_things(mut out, LAYER_STILL_SHADOW)
+    s.still_sent = true
+    s.shadow_fresh = false
+}
+
+/// A batch of one, at the origin.
+priv fn once(mut out: wire.Out, batch: u32, mesh: u32, scale: f32) {
+    out.begin_batch(batch, mesh)
+    out.instance(wire.Instance { x: 0.0, y: 0.0, z: 0.0, wide: scale })
+    out.end()
+}
+
+priv fn slot(layer: u32, form: u16) -> u64 { (layer * FORMS + form.to_u32()).to_u64() }
+
+/// Forms without a number of their own are drawn as the last one, a plain ball.
+priv fn known(form: u16) -> u16 { if form.to_u32() < FORMS { form } else { (FORMS - 1).to_u16() } }
+
+/// Builds and sends a form's mesh the first time it is needed.
+priv fn Scene.need(mut s: Scene, mut out: wire.Out, form: u16, detail: forms.Detail) {
+    let at = mesh_of(form, detail).to_u64()
+    if s.built[at] { return }
+    s.shapes[at] = s.mesh.build(form, detail)
+    s.mesh.send(mut out, at.to_u32())
+    s.built[at] = true
+}
+
+priv fn mesh_of(form: u16, detail: forms.Detail) -> u32 { form.to_u32() + (if detail == .Far { MESH_FAR } else { 0 }) }
+
+/// How finely the things in a layer are drawn. Shadows never need the fine mesh.
+priv fn Scene.detail(s: Scene, layer: u32) -> forms.Detail {
+    if layer == LAYER_STILL_SHADOW || (layer == LAYER_STILL && s.distant) { .Far } else { .Near }
+}
+
+priv fn write(mut out: wire.Out, t: stage.Thing) {
+    out.instance(wire.Instance {
+        x: t.place.x, y: t.place.y, z: t.place.z
+        qx: t.turn.x, qy: t.turn.y, qz: t.turn.z, qw: t.turn.w
+        wide: t.wide, tall: t.tall
+        r: t.r, g: t.g, b: t.b, alpha: t.alpha, glow: t.glow
+    })
+}
+
+priv fn Scene.clear_layer(mut s: Scene, layer: u32) { for i in 0..FORMS { s.counts[(layer * FORMS + i).to_u64()] = 0 } }
+
+/// Sends one batch for each form that stands still: those in view, or all that cast a shadow.
+priv fn Scene.send_still_things(mut s: Scene, mut out: wire.Out, layer: u32) {
+    s.clear_layer(layer)
+    let detail = s.detail(layer)
+    for i in 0..s.kept.things.len() {
+        if !s.wanted(i, layer) { continue }
+        let form = known(s.kept.things[i].thing.form)
+        s.need(mut out, form, detail)
+        s.counts[slot(layer, form)] += 1
+    }
+    for f in 0..FORMS {
+        let form = f.to_u16()
+        if s.counts[slot(layer, form)] == 0 { continue }
+        out.begin_batch(slot(layer, form).to_u32(), mesh_of(form, detail))
+        for i in 0..s.kept.things.len() {
+            if known(s.kept.things[i].thing.form) == form && s.wanted(i, layer) { write(mut out, s.kept.things[i].thing) }
+        }
+        out.end()
+    }
+}
+
+priv fn Scene.wanted(s: Scene, i: u64, layer: u32) -> bool {
+    if layer == LAYER_STILL_SHADOW { s.kept.things[i].thing.shadow } else { (s.seen >> s.home_of[i].to_u32()) & 1 == 1 && !(s.distant && s.kept.things[i].fine) }
+}
+
+priv fn layer_of(t: stage.Thing) -> u32 {
+    (if t.in_hand { LAYER_HAND } else { LAYER_WORLD }) + (if t.alpha < 255 { LAYER_WORLD_CLEAR } else { 0 })
+}
+
+/// Sorts this frame's things into one batch for each form and layer, and sends them. Answers
+/// whether any of them casts a shadow on the island, because then its shadows are drawn anew.
+priv fn Scene.gather(mut s: Scene, mut out: wire.Out, things: [stage.Thing]) -> bool {
+    for layer in LAYER_WORLD..=LAYER_HAND_CLEAR { s.clear_layer(layer) }
+    let casts = false
+    for t in things {
+        let form = known(t.form)
+        s.need(mut out, form, .Near)
+        s.counts[slot(layer_of(t), form)] += 1
+        if t.shadow && !t.in_hand { casts = true }
+    }
+    for layer in LAYER_WORLD..=LAYER_HAND_CLEAR {
+        for f in 0..FORMS {
+            let form = f.to_u16()
+            if s.counts[slot(layer, form)] == 0 { continue }
+            out.begin_batch(slot(layer, form).to_u32(), f)
+            for t in things { if known(t.form) == form && layer_of(t) == layer { write(mut out, t) } }
+            out.end()
+        }
+    }
+    casts
+}
+
+// ---- Drawing ------------------------------------------------------------------------------------
+
+/// One bit for each land that may be on the screen.
+priv fn Scene.in_view(s: Scene, view: stage.View) -> u32 {
+    let reach = view.eye.sub(view.middle).length()
+    let wide = view.plane_width * 0.5 / reach
+    let tall = view.plane_height * 0.5 / reach
+    let seen: u32 = 0
+    for i in 0..s.kept.lands.len() {
+        let d = s.kept.lands[i].middle.sub(view.eye)
+        let ahead = -d.dot(view.toward)
+        // Room for tall things standing near the edge of a land.
+        let room = s.kept.lands[i].reach + 4.0
+        let x = std.f32.abs(d.dot(view.right)) - ahead * wide
+        let y = std.f32.abs(d.dot(view.up)) - ahead * tall
+        if x < room * std.f32.sqrt(1.0 + wide * wide) && y < room * std.f32.sqrt(1.0 + tall * tall) {
+            seen = seen | (1u32 << i.to_u32())
+        }
+    }
+    seen
+}
+
+priv fn Scene.has_layer(s: Scene, layer: u32) -> bool {
+    for i in 0..FORMS { if s.counts[(layer * FORMS + i).to_u64()] > 0 { return true } }
+    false
+}
+
+priv fn Scene.draw_layer(mut s: Scene, mut out: wire.Out, layer: u32, program: u32) {
+    let detail = s.detail(layer)
+    for f in 0..FORMS {
+        let at = slot(layer, f.to_u16())
+        let n = s.counts[at]
+        if n > 0 { s.one(mut out, program, at.to_u32(), s.shapes[mesh_of(f.to_u16(), detail).to_u64()].triangles * n) }
+    }
+}
+
+priv fn Scene.draw_lands(mut s: Scene, mut out: wire.Out, program: u32, seen: u32) {
+    for i in 0..s.kept.lands.len() {
+        if (seen >> i.to_u32()) & 1 == 0 { continue }
+        let triangles = (s.kept.lands[i].corners.len() / 3).to_u32()
+        s.one(mut out, program, BATCH_LAND + i.to_u32(), triangles)
+    }
+}
+
+priv fn Scene.one(mut s: Scene, mut out: wire.Out, program: u32, batch: u32, triangles: u32) {
+    out.draw(program, batch)
+    s.drawn.calls += 1
+    s.drawn.triangles += triangles
+}
+
+/// A camera at the sun that sees a ball of radius `reach`.
+pub fn sun_camera(sun: math.Vec3, middle: math.Vec3, reach: f32) -> math.Mat4 {
+    let from = middle.add(sun.scale(reach + 20.0))
+    math.Mat4.orthographic_rh_no(-reach, reach, -reach, reach, 1.0, reach * 2.0 + 40.0)
+        .mul(math.Mat4.look_at_rh(from, middle, math.Vec3.Y))
+}
+
+/// Writes the uniform block in the order of FRAME in shaders.blood.
+priv fn Scene.uniforms(s: Scene, mut out: wire.Out, view: stage.View) {
+    let m = s.mood
+    let sun = m.sun.normalize_or_zero()
+    let away = view.eye.sub(s.camera.aim()).length()
+    let hand_sun = view.right.scale(HAND_SUN.x).add(view.up.scale(HAND_SUN.y)).add(view.toward.scale(HAND_SUN.z)).normalize_or_zero()
+    let hand_reach = std.f32.hypot(view.plane_width, view.plane_height) * 0.5 + 1.0
+    let daylight = m.sun_color.lerp(DAY.sun_color, HAND_DAYLIGHT).scale(1.12)
+    out.begin(wire.OUT_UNIFORMS)
+    matrix(mut out, view.camera)
+    matrix(mut out, sun_camera(s.shadow_sun, s.middle, s.reach))
+    matrix(mut out, sun_camera(hand_sun, view.middle, hand_reach))
+    // A surface asks for its shadow two dots of the map away from itself.
+    row(mut out, sun, s.reach * 4.0 / s.shadow_size().to_f32())
+    row(mut out, m.sun_color, 0.0)
+    row(mut out, m.sky, 0.0)
+    row(mut out, m.ground, 0.0)
+    row(mut out, m.haze, m.haze_most)
+    row(mut out, view.eye, s.time)
+    row(mut out, hand_sun, 0.0)
+    row(mut out, m.sea, away * 1.08 + s.camera.island.y * 0.5)
+    row(mut out, m.shallow, away * 0.7)
+    row(mut out, m.foam, s.wind)
+    row(mut out, daylight, hand_reach * 3.0 / SHADOW_HAND.to_f32())
+    row(mut out, m.sky.lerp(DAY.sky, HAND_DAYLIGHT), 0.0)
+    out.end()
+}
+
+priv fn matrix(mut out: wire.Out, m: math.Mat4) {
+    for c in [m.x_axis, m.y_axis, m.z_axis, m.w_axis] {
+        out.float(c.x)
+        out.float(c.y)
+        out.float(c.z)
+        out.float(c.w)
+    }
+}
+
+priv fn row(mut out: wire.Out, v: math.Vec3, w: f32) {
+    out.float(v.x)
+    out.float(v.y)
+    out.float(v.z)
+    out.float(w)
+}
