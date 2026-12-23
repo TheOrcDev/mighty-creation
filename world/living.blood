@@ -106,28 +106,42 @@ pub struct HomeAnchor {
     pub tall: f32
 }
 
-/// Lazy cache of `forms.Shape.foot` for core item forms 0..139 so placed item models stand flush
-/// on ground without paying to build all 140 meshes at boot.
+/// Lazy cache of `forms.Shape.foot` and vertical mesh height for core item forms 0..139 so
+/// placed item models stand flush on ground and tall landmarks meet phone-size readability.
 pub struct ItemFeet {
     values: [f32; 140]
+    heights: [f32; 140]
     known: [bool; 140]
 }
 
 pub fn ItemFeet.new() -> ItemFeet {
-    ItemFeet { values: [0.5; 140], known: [false; 140] }
+    ItemFeet { values: [0.5; 140], heights: [1.5; 140], known: [false; 140] }
+}
+
+priv fn ItemFeet.ensure(mut f: ItemFeet, idx: u64) {
+    if f.known[idx] { return }
+    let m = forms.Mesh.new()
+    let shape = m.build(idx.to_u16(), .Near)
+    let ext = m.extent()
+    f.values[idx] = shape.foot
+    f.heights[idx] = std.f32.max(0.25, ext.high.y - ext.low.y)
+    f.known[idx] = true
 }
 
 /// Returns the cached `forms.Shape.foot` for item `item` (0..139), building its mesh at most once.
 pub fn ItemFeet.foot(mut f: ItemFeet, item: u8) -> f32 {
     let idx = item.to_u64()
     if idx >= content.ITEM_COUNT { return 0.5 }
-    if !f.known[idx] {
-        let m = forms.Mesh.new()
-        let shape = m.build(item.to_u16(), .Near)
-        f.values[idx] = shape.foot
-        f.known[idx] = true
-    }
+    f.ensure(idx)
     f.values[idx]
+}
+
+/// Returns the cached vertical height (`high.y - low.y`) of item `item` (0..139) at scale 1.0.
+pub fn ItemFeet.height(mut f: ItemFeet, item: u8) -> f32 {
+    let idx = item.to_u64()
+    if idx >= content.ITEM_COUNT { return 1.5 }
+    f.ensure(idx)
+    f.heights[idx]
 }
 
 /// Complete stationary output of building a living island from one `game.Plan`.
@@ -328,9 +342,20 @@ pub fn build_living_layout(t: Terrain, plan: game.Plan, roads: RoadNet, home_mas
             signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x, y: y + 3.9, z }, size: 1.6 })
         } else {
             // Every other site stands as its own real item model, scaled cleanly to its spot radius.
+            // Tall landmarks guarantee >= 3.75 world units total height (~25+ CSS px on 390x844 phone).
             let is_tall = content.ITEMS[spot.item.to_u64()].is_tall
             let base_scale = std.f32.clamp(r * 1.15, 0.95, 2.15)
-            let tall_scale = if is_tall { base_scale * 1.30 } else { base_scale }
+            let tall_scale = if is_tall {
+                let min_tall = 3.75 / feet.height(spot.item)
+                std.f32.max(base_scale * 1.30, min_tall)
+            } else {
+                base_scale
+            }
+            let wide_scale = if is_tall {
+                std.f32.clamp(std.f32.max(base_scale, tall_scale * 0.72), 0.95, 2.35)
+            } else {
+                base_scale
+            }
             let foot = feet.foot(spot.item)
             let glow: u8 = site_glow(spot.item)
             still.push(stage.Still {
@@ -340,7 +365,7 @@ pub fn build_living_layout(t: Terrain, plan: game.Plan, roads: RoadNet, home_mas
                     form: spot.item.to_u16()
                     place: math.Vec3 { x, y: y + foot * tall_scale, z }
                     turn: math.Quat.from_rotation_y(yaw)
-                    wide: base_scale
+                    wide: wide_scale
                     tall: tall_scale
                     glow
                     shadow: true
@@ -584,11 +609,11 @@ pub fn build_living_layout(t: Terrain, plan: game.Plan, roads: RoadNet, home_mas
             let cover = plate_cover(p_id)
             if cover == .Sand { continue }
             let want_trees: u64 = if pi == 8 {
-                if has_forest { 44 } else { 8 }
+                if has_forest && has_tree { 44 } else if has_forest { 40 } else { 8 }
             } else if pi == 2 {
-                if has_forest { 24 } else { 14 }
+                if has_forest && has_tree { 24 } else if has_forest { 18 } else { 14 }
             } else if pi == 0 {
-                if has_forest { 7 } else { 5 }
+                if has_forest && has_tree { 7 } else if has_forest { 5 } else { 5 }
             } else if pi == 7 {
                 if has_forest { 16 } else { 6 }
             } else {
@@ -779,6 +804,9 @@ pub fn build_living_layout(t: Terrain, plan: game.Plan, roads: RoadNet, home_mas
     // is unmistakably visible on the island in its own right.
     push_dress_props(t, plan, grid, mut feet, mut still, mut signs, mut prop_count)
 
+    // Small life & era details on outer quarters and later plates (reusing existing forms: 0 new draw calls).
+    push_quarter_details(t, plan, grid, roads, mut still, mut signs, mut prop_count)
+
     // Terrain & law signs (Steam shore vents, Volcano crater smoke, Waterfall spray, Love, Dream, Music).
     push_world_signs(t, plan, mut signs)
 
@@ -949,13 +977,23 @@ pub fn living_stand_for(t: Terrain, seed: u32, item: u8, mut feet: ItemFeet) -> 
         if item == content.ITEM_TURBINE { return stage.Thing { form: FORM_TURBINE, place: p, turn: math.Quat.from_rotation_y(0.35) } }
         let r = spot.radius_centi.to_f32() / 100.0
         let base_scale = std.f32.clamp(r * 1.15, 0.95, 2.15)
-        let tall_scale = if meta.is_tall { base_scale * 1.30 } else { base_scale }
+        let tall_scale = if meta.is_tall {
+            let min_tall = 3.75 / feet.height(item)
+            std.f32.max(base_scale * 1.30, min_tall)
+        } else {
+            base_scale
+        }
+        let wide_scale = if meta.is_tall {
+            std.f32.clamp(std.f32.max(base_scale, tall_scale * 0.72), 0.95, 2.35)
+        } else {
+            base_scale
+        }
         let foot = feet.foot(item)
         return stage.Thing {
             form: item.to_u16()
             place: math.Vec3 { x: p.x, y: p.y + foot * tall_scale, z: p.z }
             turn: math.Quat.from_rotation_y(yaw)
-            wide: base_scale, tall: tall_scale
+            wide: wide_scale, tall: tall_scale
         }
     }
     let p = living_spot_for(t, item)
@@ -1271,6 +1309,314 @@ priv fn push_dress_props(
     }
 }
 
+/// Adds era-appropriate small surprises and plaza accents to the outer quarters and later plates,
+/// reusing only existing scenery forms (`FORM_LAMP`, `FORM_FLOWER_0..2`, `FORM_ROCK`) and `stage.Sign`s
+/// so later plates feel as alive as Home with zero extra draw calls.
+priv fn push_quarter_details(
+    t: Terrain,
+    plan: game.Plan,
+    grid: ObstacleGrid,
+    roads: RoadNet,
+    mut still: Vec<stage.Still>,
+    mut signs: Vec<stage.Sign>,
+    mut prop_count: u64,
+) {
+    let seed = plan.seed
+    let pal = plan.flower_palette
+
+    // 1. Low Cottages (plate 10): cozy earthen lane borders — pale field stones & cottage flower clusters.
+    if t.plates[10] > 0.001 {
+        let cx = plate_cx(10)
+        let cz = plate_cz(10)
+        let stones: [(f32, f32, f32); 4] = [
+            (cx - 2.6, cz - 1.6, 0.42), (cx + 2.5, cz - 1.8, 0.38)
+            (cx - 2.4, cz + 2.2, 0.44), (cx + 2.8, cz + 1.9, 0.36)
+        ]
+        for k in 0..stones.len() {
+            let s = stones[k]
+            if !t.is_dry_land(s.0, s.1) || grid.hits(s.0, s.1, 0.50) || roads.on_road(content.PLATE_LOW_COTTAGES, s.0, s.1, 0.35) { continue }
+            still.push(stage.Still {
+                plate: content.PLATE_LOW_COTTAGES
+                fine: true
+                thing: stage.Thing {
+                    form: FORM_ROCK
+                    place: math.Vec3 { x: s.0, y: t.height(s.0, s.1) - 0.04, z: s.1 }
+                    turn: math.Quat.from_rotation_y(k.to_f32() * 1.55)
+                    wide: s.2, tall: s.2 * 0.68
+                    r: 232, g: 222, b: 204
+                    shadow: false
+                }
+            })
+            prop_count += 1
+        }
+        let beds: [(f32, f32); 6] = [
+            (cx - 1.6, cz - 2.3), (cx + 1.4, cz - 2.4), (cx - 2.1, cz + 0.5)
+            (cx + 2.1, cz + 0.6), (cx - 1.2, cz + 2.4), (cx + 1.5, cz + 2.1)
+        ]
+        for k in 0..beds.len() {
+            let b = beds[k]
+            if !t.is_dry_land(b.0, b.1) || grid.hits(b.0, b.1, 0.45) || roads.on_road(content.PLATE_LOW_COTTAGES, b.0, b.1, 0.30) { continue }
+            let ft = flower_palette_tint(pal, (k % 3).to_u8())
+            still.push(stage.Still {
+                plate: content.PLATE_LOW_COTTAGES
+                fine: true
+                thing: stage.Thing {
+                    form: FORM_FLOWER_0 + (k % 3).to_u16()
+                    place: math.Vec3 { x: b.0, y: t.height(b.0, b.1), z: b.1 }
+                    turn: math.Quat.from_rotation_y(k.to_f32() * 1.1)
+                    wide: 1.05, tall: 1.05
+                    r: ft.0, g: ft.1, b: ft.2
+                    shadow: false
+                }
+            })
+            prop_count += 1
+        }
+        signs.push(stage.Sign { kind: .Smoke, place: math.Vec3 { x: cx, y: t.height(cx, cz) + 2.1, z: cz }, size: 0.75 })
+    }
+
+    // 2. Bell Quarter (plate 13): cobblestone town square with corner lamps, flower boxes & chime notes.
+    if t.plates[13] > 0.001 {
+        let cx = plate_cx(13)
+        let cz = plate_cz(13)
+        let corners: [(f32, f32); 4] = [
+            (cx - 2.7, cz - 2.5), (cx + 2.7, cz - 2.5), (cx - 2.7, cz + 2.5), (cx + 2.7, cz + 2.5)
+        ]
+        for k in 0..corners.len() {
+            let p = corners[k]
+            if !t.is_dry_land(p.0, p.1) || grid.hits(p.0, p.1, 0.55) || roads.on_road(content.PLATE_BELL_QUARTER, p.0, p.1, 0.35) { continue }
+            let y = t.height(p.0, p.1)
+            still.push(stage.Still {
+                plate: content.PLATE_BELL_QUARTER
+                fine: true
+                thing: stage.Thing { form: FORM_LAMP, place: math.Vec3 { x: p.0, y, z: p.1 }, shadow: false }
+            })
+            if k < 2 {
+                signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x: p.0, y: y + 1.15, z: p.1 }, size: 0.85 })
+            }
+            prop_count += 1
+        }
+        for k in 0..6u64 {
+            let ang = k.to_f32() * (std.f32.TAU / 6.0) + 0.35
+            let fx = cx + std.f32.cos(ang) * 3.1
+            let fz = cz + std.f32.sin(ang) * 3.1
+            if !t.is_dry_land(fx, fz) || grid.hits(fx, fz, 0.45) || roads.on_road(content.PLATE_BELL_QUARTER, fx, fz, 0.30) { continue }
+            still.push(stage.Still {
+                plate: content.PLATE_BELL_QUARTER
+                fine: true
+                thing: stage.Thing {
+                    form: FORM_FLOWER_0 + (k % 3).to_u16()
+                    place: math.Vec3 { x: fx, y: t.height(fx, fz), z: fz }
+                    turn: math.Quat.from_rotation_y(ang)
+                    wide: 1.05, tall: 1.05
+                    r: 230, g: 242, b: 255
+                    shadow: false
+                }
+            })
+            prop_count += 1
+        }
+        signs.push(stage.Sign { kind: .Notes, place: math.Vec3 { x: cx, y: t.height(cx, cz) + 2.2, z: cz }, size: 0.85 })
+    }
+
+    // 3. Brass Terraces (plate 14): warm brick courtyard lamps & gentle hearth chimneys.
+    if t.plates[14] > 0.001 {
+        let cx = plate_cx(14)
+        let cz = plate_cz(14)
+        let lamps: [(f32, f32); 4] = [
+            (cx - 3.6, cz - 3.2), (cx + 3.6, cz - 3.2), (cx - 3.6, cz + 3.2), (cx + 3.6, cz + 3.2)
+        ]
+        for k in 0..lamps.len() {
+            let p = lamps[k]
+            if !t.is_dry_land(p.0, p.1) || grid.hits(p.0, p.1, 0.55) || roads.on_road(content.PLATE_BRASS_TERRACES, p.0, p.1, 0.35) { continue }
+            let y = t.height(p.0, p.1)
+            still.push(stage.Still {
+                plate: content.PLATE_BRASS_TERRACES
+                fine: true
+                thing: stage.Thing {
+                    form: FORM_LAMP
+                    place: math.Vec3 { x: p.0, y, z: p.1 }
+                    r: 255, g: 232, b: 190
+                    shadow: false
+                }
+            })
+            if k < 2 {
+                signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x: p.0, y: y + 1.15, z: p.1 }, size: 0.90 })
+            }
+            prop_count += 1
+        }
+        signs.push(stage.Sign { kind: .Smoke, place: math.Vec3 { x: cx + 2.0, y: t.height(cx + 2.0, cz - 2.0) + 2.4, z: cz - 2.0 }, size: 0.90 })
+    }
+
+    // 4. Star Gardens (plate 16): marble garden lanterns, sculpted pale rocks, floral beds & starlight shimmer.
+    if t.plates[16] > 0.001 {
+        let cx = plate_cx(16)
+        let cz = plate_cz(16)
+        for k in 0..4u64 {
+            let ang = k.to_f32() * (std.f32.TAU / 4.0) + 0.78
+            let lx = cx + std.f32.cos(ang) * 4.2
+            let lz = cz + std.f32.sin(ang) * 4.2
+            if !t.is_dry_land(lx, lz) || grid.hits(lx, lz, 0.55) || roads.on_road(content.PLATE_STAR_GARDENS, lx, lz, 0.35) { continue }
+            let y = t.height(lx, lz)
+            still.push(stage.Still {
+                plate: content.PLATE_STAR_GARDENS
+                fine: true
+                thing: stage.Thing {
+                    form: FORM_LAMP
+                    place: math.Vec3 { x: lx, y, z: lz }
+                    r: 236, g: 248, b: 255
+                    glow: 70
+                    shadow: false
+                }
+            })
+            if k < 2 {
+                signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x: lx, y: y + 1.2, z: lz }, size: 0.95 })
+            }
+            prop_count += 1
+        }
+        for k in 0..8u64 {
+            let ang = k.to_f32() * (std.f32.TAU / 8.0) + 0.2
+            let fx = cx + std.f32.cos(ang) * 3.0
+            let fz = cz + std.f32.sin(ang) * 3.0
+            if !t.is_dry_land(fx, fz) || grid.hits(fx, fz, 0.45) || roads.on_road(content.PLATE_STAR_GARDENS, fx, fz, 0.30) { continue }
+            let ft = flower_palette_tint(pal, (k % 3).to_u8())
+            still.push(stage.Still {
+                plate: content.PLATE_STAR_GARDENS
+                fine: true
+                thing: stage.Thing {
+                    form: FORM_FLOWER_0 + (k % 3).to_u16()
+                    place: math.Vec3 { x: fx, y: t.height(fx, fz), z: fz }
+                    turn: math.Quat.from_rotation_y(ang)
+                    wide: 1.10, tall: 1.10
+                    r: ft.0, g: ft.1, b: ft.2
+                    shadow: false
+                }
+            })
+            prop_count += 1
+        }
+        signs.push(stage.Sign { kind: .Glitter, place: math.Vec3 { x: cx, y: t.height(cx, cz) + 1.5, z: cz }, size: 1.10 })
+    }
+
+    // 5. City Shelf (plate 17): boulevard lamps + lush green Park flower borders around (25.78, -26.78).
+    if t.plates[17] > 0.001 {
+        let cx = plate_cx(17)
+        let cz = plate_cz(17)
+        for k in 0..4u64 {
+            let ang = k.to_f32() * (std.f32.TAU / 4.0) + 0.55
+            let lx = cx + std.f32.cos(ang) * 5.4
+            let lz = cz + std.f32.sin(ang) * 5.4
+            if !t.is_dry_land(lx, lz) || grid.hits(lx, lz, 0.60) || roads.on_road(content.PLATE_CITY_SHELF, lx, lz, 0.35) { continue }
+            let y = t.height(lx, lz)
+            still.push(stage.Still {
+                plate: content.PLATE_CITY_SHELF
+                fine: true
+                thing: stage.Thing { form: FORM_LAMP, place: math.Vec3 { x: lx, y, z: lz }, shadow: false }
+            })
+            if k < 2 {
+                signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x: lx, y: y + 1.2, z: lz }, size: 0.90 })
+            }
+            prop_count += 1
+        }
+        for k in 0..6u64 {
+            let ang = k.to_f32() * (std.f32.TAU / 6.0)
+            let fx = 25.78 + std.f32.cos(ang) * 2.7
+            let fz = -26.78 + std.f32.sin(ang) * 2.7
+            if !t.is_dry_land(fx, fz) || grid.hits(fx, fz, 0.45) || roads.on_road(content.PLATE_CITY_SHELF, fx, fz, 0.30) { continue }
+            let ft = flower_palette_tint(pal, (k % 3).to_u8())
+            still.push(stage.Still {
+                plate: content.PLATE_CITY_SHELF
+                fine: true
+                thing: stage.Thing {
+                    form: FORM_FLOWER_0 + (k % 3).to_u16()
+                    place: math.Vec3 { x: fx, y: t.height(fx, fz), z: fz }
+                    turn: math.Quat.from_rotation_y(ang)
+                    wide: 1.05, tall: 1.05
+                    r: ft.0, g: ft.1, b: ft.2
+                    shadow: false
+                }
+            })
+            prop_count += 1
+        }
+    }
+
+    // 6. Dunes (plate 12): warm sun-baked desert sandstone outcrops + heat-haze sand glitter.
+    if t.plates[12] > 0.001 {
+        let cx = plate_cx(12)
+        let cz = plate_cz(12)
+        let pr = plate_radius(12)
+        let placed: u64 = 0
+        for rank in 0..14u64 {
+            if placed >= 5 { break }
+            let pos = living_scatter_point(seed, content.PLATE_DUNES, 812u32, rank.to_u32(), cx, cz, pr - 1.5)
+            if !t.is_dry_land(pos.0, pos.1) || t.nearest_plate(pos.0, pos.1) != content.PLATE_DUNES { continue }
+            if grid.hits(pos.0, pos.1, 0.70) || roads.on_road(content.PLATE_DUNES, pos.0, pos.1, 0.35) { continue }
+            let h = hash_u32(seed, 8120u32 + rank.to_u32())
+            let sc = 0.55 + hash_f32(h, 1u32) * 0.40
+            still.push(stage.Still {
+                plate: content.PLATE_DUNES
+                fine: false
+                thing: stage.Thing {
+                    form: FORM_ROCK
+                    place: math.Vec3 { x: pos.0, y: t.height(pos.0, pos.1) - 0.08, z: pos.1 }
+                    turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
+                    wide: sc, tall: sc * 0.65
+                    r: 236, g: 192, b: 128
+                    shadow: true
+                }
+            })
+            placed += 1
+            prop_count += 1
+        }
+        signs.push(stage.Sign { kind: .Glitter, place: math.Vec3 { x: cx, y: t.height(cx, cz) + 0.9, z: cz }, size: 1.0 })
+    }
+
+    // 7. Harbour Point (plate 15): sea-washed quay boulders & welcoming harbour lanterns.
+    if t.plates[15] > 0.001 {
+        let cx = plate_cx(15)
+        let cz = plate_cz(15)
+        let lamps: [(f32, f32); 2] = [(cx - 2.6, cz + 2.2), (cx + 2.8, cz + 1.8)]
+        for p in lamps {
+            if !t.is_dry_land(p.0, p.1) || grid.hits(p.0, p.1, 0.55) || roads.on_road(content.PLATE_HARBOUR_POINT, p.0, p.1, 0.35) { continue }
+            let y = t.height(p.0, p.1)
+            still.push(stage.Still {
+                plate: content.PLATE_HARBOUR_POINT
+                fine: true
+                thing: stage.Thing { form: FORM_LAMP, place: math.Vec3 { x: p.0, y, z: p.1 }, shadow: false }
+            })
+            signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x: p.0, y: y + 1.15, z: p.1 }, size: 0.95 })
+            prop_count += 1
+        }
+    }
+
+    // 8. Works Slope (plate 9): dark slate-bronze ore boulders flanking the foundry terrace.
+    if t.plates[9] > 0.001 {
+        let cx = plate_cx(9)
+        let cz = plate_cz(9)
+        let pr = plate_radius(9)
+        let placed: u64 = 0
+        for rank in 0..12u64 {
+            if placed >= 4 { break }
+            let pos = living_scatter_point(seed, content.PLATE_WORKS_SLOPE, 809u32, rank.to_u32(), cx, cz, pr - 1.5)
+            if !t.is_dry_land(pos.0, pos.1) || t.nearest_plate(pos.0, pos.1) != content.PLATE_WORKS_SLOPE { continue }
+            if grid.hits(pos.0, pos.1, 0.65) || roads.on_road(content.PLATE_WORKS_SLOPE, pos.0, pos.1, 0.35) { continue }
+            let h = hash_u32(seed, 8090u32 + rank.to_u32())
+            let sc = 0.52 + hash_f32(h, 1u32) * 0.35
+            still.push(stage.Still {
+                plate: content.PLATE_WORKS_SLOPE
+                fine: false
+                thing: stage.Thing {
+                    form: FORM_ROCK
+                    place: math.Vec3 { x: pos.0, y: t.height(pos.0, pos.1) - 0.07, z: pos.1 }
+                    turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
+                    wide: sc, tall: sc * 0.72
+                    r: 162, g: 158, b: 168
+                    shadow: true
+                }
+            })
+            placed += 1
+            prop_count += 1
+        }
+    }
+}
+
 priv fn push_site_signs(mut signs: Vec<stage.Sign>, item: u8, x: f32, y: f32, z: f32, has_steam: bool) {
     if item == content.ITEM_HEARTH || item == content.ITEM_METAL {
         signs.push(stage.Sign { kind: .Fire, place: math.Vec3 { x, y: y + 0.6, z }, size: 1.0 })
@@ -1359,6 +1705,7 @@ priv fn living_home_tall_scale(kind: content.HomeKind, h: u32) -> f32 {
     let vary = 0.92 + hash_f32(h, 4u32) * 0.18
     match kind {
         .FirstHouse => 1.05
+        .TownHome | .TimberHouse => 1.08 + hash_f32(h, 4u32) * 0.16
         .Skyscraper => 1.45
         .CityTower => 0.85 + hash_f32(h, 4u32) * 0.45
         .StarTower => 0.85 + hash_f32(h, 4u32) * 0.40
