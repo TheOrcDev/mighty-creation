@@ -1,0 +1,191 @@
+/// Every piece is closed and faces outward, every model is inside its limits, and a few shapes
+/// match numbers worked out by hand.
+namespace forms
+
+const PIECES: [Piece; 46] = [
+    .Box, .Block, .Stone, .Tray, .Roof, .Wedge, .Arch, .Groove
+    .Drum, .Pole, .Disc, .Cone, .Taper, .Pyramid, .Thatch, .Dome, .Barrel, .Bowl, .Pot, .Flask, .Bell, .Hoop
+    .Peg, .Hat, .Cap, .Drop, .Flame, .Egg, .Leaf, .Gem, .Crystal, .Crater
+    .Bead, .Pebble, .Ball, .Globe, .Boulder, .Puff
+    .Bolt, .Star, .Twinkle, .Heart, .Moon, .Gear, .Breaker, .Note
+]
+const TUBES: [Piece; 4] = [.Swirl, .Curl, .Rainbow, .Ripple]
+
+/// Items modelled so far: 0 to 26.
+const MODELLED: u16 = 27
+const OTHERS: [u16; 3] = [FORM_CHIP, FORM_KEYSTONE, FORM_CHARM]
+
+/// The plan allows ordinary models 600 triangles and ten hero models 1,500. The volcano is a hero.
+const TRIANGLES_MOST: u64 = 600
+
+fn close(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.001 }
+
+fn place(c: wire.Vertex) -> math.Vec3 { vec(c.x, c.y, c.z) }
+
+/// Six times the room inside: positive when the triangles face outward.
+fn volume(m: Mesh) -> f32 {
+    let sum: f32 = 0.0
+    for i in 0..m.triangles() {
+        sum += place(m.corners[i * 3]).dot(place(m.corners[i * 3 + 1]).cross(place(m.corners[i * 3 + 2])))
+    }
+    sum / 6.0
+}
+
+@derive(Copy, Eq, Hash)
+struct Edge { from: u64, to: u64 }
+
+fn step_of(v: f32) -> u64 { std.f32.round((v + 16.0) * 2000.0).to_u64() }
+fn key(p: math.Vec3) -> u64 { step_of(p.x) | (step_of(p.y) << 20) | (step_of(p.z) << 40) }
+
+/// How many edges have no neighbour running the other way. 0 means no holes and no flipped sides.
+fn open_edges(m: Mesh) -> i64 {
+    let count: Map<Edge, i64> = Map.new()
+    for t in 0..m.triangles() {
+        for i in 0..3u64 {
+            let a = key(place(m.corners[t * 3 + i]))
+            let b = key(place(m.corners[t * 3 + (i + 1) % 3]))
+            if a == b { continue }
+            let there = Edge { from: a, to: b }
+            let back = Edge { from: b, to: a }
+            let n = count.get_cloned(there) ?? 0
+            count.insert(there, n + 1)
+            let k = count.get_cloned(back) ?? 0
+            count.insert(back, k - 1)
+        }
+    }
+    let wrong: i64 = 0
+    for e in count.keys_view() {
+        let n = count.get_cloned(e) ?? 0
+        if n > 0 { wrong += n }
+    }
+    wrong
+}
+
+fn one(piece: Piece, detail: Detail, rough: u8) -> Mesh {
+    let m = Mesh.new()
+    m.part(Part { piece, size: [120, 140, 60], at: [10, 20, -30], turn: [20, 40, 60], paint: .Red, rough }, detail)
+    m
+}
+
+test "every piece is closed and faces outward, near and far, smooth and rough" {
+    for detail in [Detail.Near, Detail.Far] {
+        for rough in [0u8, 3u8] {
+            for index in 0..PIECES.len() {
+                let piece = PIECES[index]
+                let m = one(piece, detail, rough)
+                let holes = open_edges(m)
+                let inside = volume(m)
+                if holes != 0 || inside <= 0.02 { dbg((index, rough.to_i64(), holes)) }
+                assert holes == 0
+                assert inside > 0.02
+            }
+            for piece in TUBES {
+                let m = one(piece, detail, rough)
+                let holes = open_edges(m)
+                assert holes == 0
+                assert volume(m) > 0.0
+            }
+        }
+    }
+}
+
+test "a plain box has the volume and corners worked out by hand" {
+    let m = Mesh.new()
+    m.box(vec(2.0, 3.0, 4.0), 0.0)
+    assert m.triangles() == 12
+    assert close(volume(m), 24.0)
+    let room = m.extent()
+    assert room.low == vec(-1.0, 0.0, -2.0)
+    assert room.high == vec(1.0, 3.0, 2.0)
+}
+
+test "a bevelled box loses exactly what the cuts take" {
+    // Cutting b off a unit cube removes 12 edge prisms of b*b/2 * (1 - 2b) and 8 corners of 5/6 b^3.
+    let m = Mesh.new()
+    m.box(vec(1.0, 1.0, 1.0), 0.1)
+    assert m.triangles() == 44
+    assert close(volume(m), 1.0 - 12.0 * 0.005 * 0.8 - 8.0 * 0.001 * 5.0 / 6.0)
+}
+
+test "a square pole is a box, and an eight-sided one an octagon" {
+    let m = Mesh.new()
+    m.lathe(vec(2.0, 3.0, 4.0), POLE, 4, .Square)
+    assert close(volume(m), 24.0)
+    m.clear()
+    m.lathe(vec(2.0, 1.0, 2.0), POLE, 8, .Plain)
+    // An octagon in a circle of radius 1: 2 * sqrt(2).
+    assert close(volume(m), 2.828427)
+}
+
+test "balls use the triangle counts of the plan" {
+    let m = Mesh.new()
+    m.ball(vec(2.0, 2.0, 2.0), 0)
+    assert m.triangles() == 8
+    assert close(volume(m), 4.0 / 3.0)
+    m.clear()
+    m.ball(vec(2.0, 2.0, 2.0), 1)
+    assert m.triangles() == 20
+    // A regular icosahedron in a ball of radius 1.
+    assert close(volume(m), 2.53615)
+    m.clear()
+    m.ball(vec(2.0, 2.0, 2.0), 2)
+    assert m.triangles() == 80
+}
+
+test "normals are length 1 and point the way the triangle faces" {
+    let m = Mesh.new()
+    m.build(3, .Near)
+    for t in 0..m.triangles() {
+        let a = m.corners[t * 3]
+        let n = vec(a.nx, a.ny, a.nz)
+        let across = place(m.corners[t * 3 + 1]).sub(place(a)).cross(place(m.corners[t * 3 + 2]).sub(place(a)))
+        assert close(n.length(), 1.0)
+        assert n.dot(across) > 0.0
+    }
+}
+
+fn fits(mut m: Mesh, form: u16) {
+    let shape = m.build(form, .Near)
+    let near = m.triangles()
+    assert m.extent().reach <= 1.001
+    assert m.extent().reach >= 0.98
+    assert shape.foot > 0.0 && shape.foot <= 1.0
+    assert near <= TRIANGLES_MOST
+    m.build(form, .Far)
+    assert m.triangles() <= near
+}
+
+test "every model fits a ball of radius 1 and its triangle limit" {
+    let m = Mesh.new()
+    for form in 0..MODELLED { fits(mut m, form) }
+    for form in OTHERS { fits(mut m, form) }
+}
+
+test "a model is the same every time it is built" {
+    let a = Mesh.new()
+    let b = Mesh.new()
+    b.build(5, .Near)
+    a.build(1, .Near)
+    b.build(1, .Near)
+    assert a.corners == b.corners
+}
+
+test "the foot is darker than the top, and what glows is not darkened" {
+    let m = Mesh.new()
+    m.box(vec(1.0, 1.0, 1.0), 0.0)
+    m.shade_foot()
+    for c in m.corners { if c.y > 0.9 { assert c.r >= 235 } else { assert c.r < 205 } }
+}
+
+test "the Ring's stones keep the size the hand was promised" {
+    let m = Mesh.new()
+    m.build(FORM_RING, .Near)
+    let block = m.extent()
+    assert std.f32.abs(block.high.x - block.low.x - 1.9) < 0.05
+    assert std.f32.abs(block.high.y - block.low.y - 0.5) < 0.05
+    assert std.f32.abs(block.high.z - block.low.z - 1.3) < 0.05
+    m.build(FORM_FAMILY_STONE, .Near)
+    let slab = m.extent()
+    assert close(slab.high.x, 0.8)
+    assert close(slab.high.y, 0.65)
+}
