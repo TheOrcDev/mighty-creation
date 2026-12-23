@@ -1,0 +1,536 @@
+/// What the finds of the first batch do on the island ("Main street", items 140 to 155 of
+/// docs/MORE.md): lights and letter boxes at the corners, a letter carrier, a band that plays, a
+/// queue of children at the museum, cars that call at the garage, and a fire engine for a storm.
+///
+/// Where a find stands is in `content.SITE_SPOTS`; its house is put there by `build_living_layout`.
+/// Everybody drawn here is one of the island's people: `World.things` takes them off the walkers.
+namespace world
+
+/// How many corners have a light, a letter box and bins, on a phone and on a laptop.
+const PHONE_CORNERS: u64 = 8
+const LAPTOP_CORNERS: u64 = 14
+/// A post stands this far off the edge of the road, in units.
+const OFF_ROAD: f32 = 0.16
+/// The carrier's pace, in units a second, and how long they stand at a letter box.
+const CARRIER_PACE: f32 = 0.62
+const CARRIER_STOPS: f32 = 2.6
+/// A visit to the garage or the yard, in seconds: in, there, and out again. Then the way is empty.
+const CALL_IN: f32 = 2.4
+const CALL_THERE: f32 = 7.0
+const CALL_EVERY: f32 = 21.0
+/// The engine is out for so long, and by itself it drills this often.
+const ENGINE_OUT: f32 = 11.0
+const DRILLS_EVERY: f32 = 95.0
+const PEG_ID: u32 = 7400
+
+/// A find that belongs everywhere still has one place of its own: the first of them stands in the
+/// valley, also when nobody lives here yet. Centi-units; `size` is of the shape on the Ring.
+@derive(Copy, Eq)
+struct FirstOne {
+    item: u8
+    x_centi: i32
+    z_centi: i32
+    yaw: f32
+    size: f32
+}
+const FIRST_ONES: [FirstOne; 4] = [
+    FirstOne { item: content.ITEM_LETTER, x_centi: -495, z_centi: 614, yaw: 0.35, size: 0.52 }
+    FirstOne { item: content.ITEM_BIKE, x_centi: 450, z_centi: 789, yaw: -0.4, size: 0.50 }
+    FirstOne { item: content.ITEM_CAR, x_centi: 134, z_centi: 825, yaw: 0.6, size: 0.62 }
+    FirstOne { item: content.ITEM_TRAFFIC_LIGHT, x_centi: 404, z_centi: -155, yaw: 0.1, size: 0.72 }
+]
+/// So much is kept free around them.
+const FIRST_ONE_ROOM: f32 = 0.5
+
+fn first_one(item: u8) -> Option<FirstOne> {
+    for f in FIRST_ONES { if f.item == item { return .Some(f) } }
+    .None
+}
+
+fn FirstOne.place(f: FirstOne, t: Terrain) -> math.Vec3 {
+    let x = f.x_centi.to_f32() / 100.0
+    let z = f.z_centi.to_f32() / 100.0
+    math.Vec3 { x, y: std.f32.max(0.5, t.height(x, z)), z }
+}
+
+fn FirstOne.stands(f: FirstOne, t: Terrain, mut feet: ItemFeet) -> stage.Thing {
+    let p = f.place(t)
+    stage.Thing {
+        form: content.shape(f.item), place: math.Vec3 { x: p.x, y: p.y + feet.foot(f.item) * f.size, z: p.z }
+        turn: math.Quat.from_rotation_y(f.yaw), wide: f.size, tall: f.size
+    }
+}
+
+fn is_there(plan: game.Plan, item: u8) -> bool {
+    match content.ITEMS[item.to_u64()].effect {
+        .Dress { detail, .. } => has_bit(plan.dresses, detail.to_u32())
+        .Life { actor, .. } => plan.has_life(actor)
+        _ => false
+    }
+}
+
+/// Puts the first ones on the island and keeps the ground under them free.
+fn push_first_ones(t: Terrain, plan: game.Plan, mut feet: ItemFeet, mut still: Vec<stage.Still>, mut obstacles: Vec<Obstacle>) {
+    for f in FIRST_ONES {
+        if !is_there(plan, f.item) { continue }
+        let thing = f.stands(t, mut feet)
+        thing.shadow = true
+        still.push(stage.Still { plate: content.PLATE_HOME, thing })
+        obstacles.push(Obstacle { x: thing.place.x, z: thing.place.z, radius: FIRST_ONE_ROOM, plate: content.PLATE_HOME })
+    }
+}
+
+/// Where a find stands and which way it looks.
+@derive(Copy, Eq)
+struct Place {
+    on: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+    yaw: f32 = 0.0
+    /// From its middle to its front.
+    reach: f32 = 1.0
+}
+
+fn place_of(plan: game.Plan, t: Terrain, item: u8) -> Place {
+    let content.Effect.Site { site } = content.ITEMS[item.to_u64()].effect else { return Place {} }
+    if !plan.sites.contains(site) { return Place {} }
+    let s = content.SITE_SPOTS[site.to_u64()]
+    if s.plate == content.NO_PLATE || t.plates[s.plate.to_u64()] <= 0.001 { return Place {} }
+    let x = s.x_centi.to_f32() / 100.0
+    let z = s.z_centi.to_f32() / 100.0
+    Place { on: true, x, y: t.height(x, z), z, yaw: front(s.yaw), reach: s.radius_centi.to_f32() / 100.0 }
+}
+
+/// A spot as the house sees it: `right` and `ahead` of its middle, and `up`.
+fn Place.at(p: Place, right: f32, ahead: f32, up: f32) -> math.Vec3 {
+    let s = std.f32.sin(p.yaw)
+    let c = std.f32.cos(p.yaw)
+    math.Vec3 { x: p.x + right * c + ahead * s, y: p.y + up, z: p.z - right * s + ahead * c }
+}
+
+/// Something that stands at a street corner.
+@derive(Copy, Eq)
+struct Post {
+    corner: u8 = 0
+    plate: u8 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    z: f32 = 0.0
+    yaw: f32 = 0.0
+}
+
+/// The one with the big bag, who walks along the pavements from corner to corner.
+@derive(Copy, Eq)
+struct Carrier {
+    on: bool = false
+    street: u8 = 0
+    forward: bool = true
+    /// Units walked along the street, and seconds still to stand.
+    along: f32 = 0.0
+    stands: f32 = 0.0
+    stride: f32 = 0.0
+}
+
+pub struct MainStreet {
+    lights: Vec<Post>
+    boxes: Vec<Post>
+    bins: Vec<Post>
+    open: [bool; 256]
+    carrier: Carrier = Carrier {}
+    rng: u32 = 1
+    time: f32 = 0.0
+    hour: f32 = 0.42
+    /// Seconds since the engine left, or below 0 while it is in.
+    engine: f32 = -1.0
+    drill: f32 = 0.0
+    mall: Place = Place {}
+    cafe: Place = Place {}
+    garage: Place = Place {}
+    recycling: Place = Place {}
+    band: Place = Place {}
+    fountain: Place = Place {}
+    museum: Place = Place {}
+    hall: Place = Place {}
+    bank: Place = Place {}
+    fire: Place = Place {}
+    toy: Place = Place {}
+    playground: Place = Place {}
+}
+
+pub fn MainStreet.new() -> MainStreet {
+    MainStreet { lights: Vec.with_capacity(LAPTOP_CORNERS), boxes: Vec.with_capacity(LAPTOP_CORNERS), bins: Vec.with_capacity(LAPTOP_CORNERS), open: [false; 256] }
+}
+
+/// Takes over what stands now. `open` are the streets in use, by their number.
+pub fn MainStreet.apply(mut m: MainStreet, plan: game.Plan, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, open: [bool; 256], phone: bool) {
+    m.mall = place_of(plan, t, content.ITEM_MALL)
+    m.cafe = place_of(plan, t, content.ITEM_CAFE)
+    m.garage = place_of(plan, t, content.ITEM_GARAGE)
+    m.recycling = place_of(plan, t, content.ITEM_RECYCLING)
+    m.band = place_of(plan, t, content.ITEM_BAND)
+    m.fountain = place_of(plan, t, content.ITEM_FOUNTAIN)
+    m.museum = place_of(plan, t, content.ITEM_MUSEUM)
+    m.hall = place_of(plan, t, content.ITEM_TOWN_HALL)
+    m.bank = place_of(plan, t, content.ITEM_BANK)
+    m.fire = place_of(plan, t, content.ITEM_FIRE_STATION)
+    m.toy = place_of(plan, t, content.ITEM_TOY)
+    m.playground = place_of(plan, t, content.ITEM_PLAYGROUND)
+    m.open = open
+    if m.rng == 1 { m.rng = plan.seed | 1u32 }
+
+    m.lights.clear()
+    m.boxes.clear()
+    m.bins.clear()
+    let lit = has_bit(plan.dresses, DRESS_TRAFFIC_LIGHT)
+    let post = has_bit(plan.dresses, DRESS_LETTER)
+    let sorts = has_find(plan, content.ITEM_RECYCLING)
+    let most = if phone { PHONE_CORNERS } else { LAPTOP_CORNERS }
+    if plan.people > 0 && (lit || post || sorts) {
+        // Every other corner first gets a box or bins, so that they do not all stand in one place.
+        for c in 0..content.CORNERS.len() {
+            let ways = ways_from(c.to_u8(), open)
+            if ways.count < 3 { continue }
+            let nth: u32 = 0
+            if lit && m.lights.len() < most { if ways.post(t, grid, obs, c.to_u8(), nth) is .Some(p) { m.lights.push(p); nth += 1 } }
+            if post && m.boxes.len() < most && (!sorts || c % 2 == 0) { if ways.post(t, grid, obs, c.to_u8(), nth) is .Some(p) { m.boxes.push(p); nth += 1 } }
+            if sorts && m.bins.len() < most && (!post || c % 2 == 1) { if ways.post(t, grid, obs, c.to_u8(), nth) is .Some(p) { m.bins.push(p) } }
+        }
+    }
+    let had = m.carrier
+    m.carrier.on = post && plan.people > 0
+    if m.carrier.on && (!had.on || !open[had.street.to_u64()]) {
+        m.carrier = Carrier {}
+        for i in 0..content.STREETS.len() {
+            if open[i] && content.STREETS[i].kind != .Lane { m.carrier = Carrier { on: true, street: i.to_u8() }; break }
+        }
+    }
+}
+
+/// The open streets that meet at a corner, by their direction, and the wider half of the road there.
+struct Ways {
+    angles: [f32; 6]
+    count: u64
+    half: f32
+    x: f32
+    z: f32
+    plate: u8
+}
+
+fn ways_from(corner: u8, open: [bool; 256]) -> Ways {
+    let at = content.CORNERS[corner.to_u64()]
+    let w = Ways { angles: [0.0; 6], count: 0, half: 0.0, x: at.x_centi.to_f32() / 100.0, z: at.z_centi.to_f32() / 100.0, plate: 0 }
+    for i in 0..content.STREETS.len() {
+        let s = content.STREETS[i]
+        if !open[i] || (s.from != corner && s.to != corner) || w.count >= 6 { continue }
+        let o = content.CORNERS[(if s.from == corner { s.to } else { s.from }).to_u64()]
+        let angle = std.f32.atan2(o.x_centi.to_f32() / 100.0 - w.x, o.z_centi.to_f32() / 100.0 - w.z)
+        // Kept in order, so that neighbours stand side by side.
+        let k = w.count
+        while k > 0 && w.angles[k - 1] > angle {
+            w.angles[k] = w.angles[k - 1]
+            k -= 1
+        }
+        w.angles[k] = angle
+        w.count += 1
+        w.half = std.f32.max(w.half, half_of(s.kind))
+        w.plate = s.plate
+    }
+    w
+}
+
+/// Half of a street with its pavements, in units.
+fn half_of(kind: content.StreetKind) -> f32 { if kind == .Avenue { 1.0 } else if kind == .Street { 0.8 } else { 0.5 } }
+
+/// The `nth` free place at the edge of the pavement, between two streets, or none.
+fn Ways.post(w: Ways, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, corner: u8, nth: u32) -> Option<Post> {
+    let left = nth
+    for k in 0..w.count {
+        let a = w.angles[k]
+        let b = if k + 1 < w.count { w.angles[k + 1] } else { w.angles[0] + std.f32.TAU }
+        let between = b - a
+        if between < 0.9 { continue }
+        let way = a + between * 0.5
+        let away = std.f32.min((w.half - OFF_ROAD) / std.f32.max(0.45, std.f32.sin(std.f32.min(between, std.f32.PI) * 0.5)), 1.9)
+        let x = w.x + std.f32.sin(way) * away
+        let z = w.z + std.f32.cos(way) * away
+        if !grid.walkable_ground(x, z) || obs.hits(x, z, 0.12) { continue }
+        if left > 0 {
+            left -= 1
+            continue
+        }
+        // It looks at the crossing, but never turns its back to the player.
+        let back = way + std.f32.PI
+        let yaw = std.f32.clamp(std.f32.rem_euclid(back + std.f32.PI, std.f32.TAU) - std.f32.PI, -0.7, 0.7)
+        return .Some(Post { corner, plate: w.plate, x, y: t.height(x, z), z, yaw })
+    }
+    .None
+}
+
+/// Tells the crossings which corners have a light now, so that everybody goes by it.
+pub fn MainStreet.set_lights(m: MainStreet, mut c: Crossings) {
+    c.lit = [false; 256]
+    for p in m.lights { c.lit[p.corner.to_u64()] = true }
+}
+
+/// What stands still: posts, boxes, bins and the cafe's tables outside.
+pub fn MainStreet.push_stills(m: MainStreet, grid: HeightGrid, obs: ObstacleGrid, mut still: Vec<stage.Still>, mut signs: Vec<stage.Sign>) {
+    for p in m.lights { still.push(corner_piece(p, forms.FORM_CORNER_LIGHTS)) }
+    for p in m.boxes { still.push(corner_piece(p, forms.FORM_CORNER_LETTER_BOX)) }
+    for p in m.bins { still.push(corner_piece(p, forms.FORM_CORNER_BINS)) }
+    if m.cafe.on {
+        for side in [-1.0f32, 1.0] {
+            let p = m.cafe.table(side)
+            if !grid.walkable_ground(p.x, p.z) { continue }
+            still.push(stage.Still { plate: content.PLATE_UPTOWN, fine: true, thing: stage.Thing { form: forms.FORM_CORNER_TABLE, place: p, turn: math.Quat.from_rotation_y(m.cafe.yaw), wide: 0.8, tall: 0.8 } })
+        }
+        signs.push(stage.Sign { kind: .Steam, place: m.cafe.at(0.0, 0.0, 2.4), size: 0.5 })
+    }
+    if m.fountain.on { signs.push(stage.Sign { kind: .Spray, place: m.fountain.at(0.0, 0.0, 1.0), size: 0.6 }) }
+    if m.band.on { signs.push(stage.Sign { kind: .Notes, place: m.band.at(0.0, 0.0, 1.7), size: 1.0 }) }
+    if m.garage.on { signs.push(stage.Sign { kind: .Glitter, place: m.garage.at(0.0, m.garage.reach * 0.8, 0.7), size: 0.8 }) }
+}
+
+fn corner_piece(p: Post, form: u16) -> stage.Still {
+    stage.Still { plate: p.plate, fine: true, thing: stage.Thing { form, place: math.Vec3 { x: p.x, y: p.y, z: p.z }, turn: math.Quat.from_rotation_y(p.yaw) } }
+}
+
+fn Place.table(p: Place, side: f32) -> math.Vec3 { p.at(side * 0.75, p.reach + 0.35, 0.0) }
+
+pub fn MainStreet.step(mut m: MainStreet, sky: stage.Sky, dt: f32, mut crossings: Crossings) {
+    m.time = std.f32.rem_euclid(m.time + dt, 4200.0)
+    m.hour = sky.hour
+    if m.fire.on {
+        m.drill += dt
+        if m.engine < 0.0 && (sky.bolt > 0.8 || m.drill > DRILLS_EVERY) { m.engine = 0.0 }
+        if m.engine >= 0.0 {
+            m.drill = 0.0
+            m.engine += dt
+            if m.engine > ENGINE_OUT { m.engine = -1.0 }
+        }
+    }
+    if m.carrier.on { m.walk_on(dt, mut crossings) }
+}
+
+fn length_of_street(street: u8) -> f32 {
+    let s = content.STREETS[street.to_u64()]
+    let a = content.CORNERS[s.from.to_u64()]
+    let b = content.CORNERS[s.to.to_u64()]
+    std.f32.hypot((b.x_centi - a.x_centi).to_f32(), (b.z_centi - a.z_centi).to_f32()) / 100.0
+}
+
+fn MainStreet.walk_on(mut m: MainStreet, dt: f32, mut crossings: Crossings) {
+    let c = m.carrier
+    if c.stands > 0.0 {
+        c.stands -= dt
+        m.carrier = c
+        return
+    }
+    let long = length_of_street(c.street)
+    let s = content.STREETS[c.street.to_u64()]
+    let corner = if c.forward { s.to } else { s.from }
+    let left = long - c.along
+    // At the kerb they wait like everybody else.
+    if left < STOPS_AT && left + CARRIER_PACE * dt >= STOPS_AT && !crossings.step_off(corner) { return }
+    if left < STOPS_AT || c.along < STOPS_AT { crossings.on_foot(if left < STOPS_AT { corner } else if c.forward { s.from } else { s.to }) }
+    c.along += CARRIER_PACE * dt
+    c.stride += CARRIER_PACE * dt * 7.0
+    // Half way along a street there is a door with a letter.
+    if c.along >= long * 0.5 && c.along - CARRIER_PACE * dt < long * 0.5 { c.stands = CARRIER_STOPS }
+    if c.along >= long {
+        let ways: u32 = 0
+        let next = c.street
+        for i in 0..content.STREETS.len() {
+            let o = content.STREETS[i]
+            if !m.open[i] || i.to_u8() == c.street || (o.from != corner && o.to != corner) { continue }
+            ways += 1
+            // Each is as likely as another.
+            if next_u32(mut m.rng) % ways == 0 { next = i.to_u8() }
+        }
+        c.forward = if next == c.street { !c.forward } else { content.STREETS[next.to_u64()].from == corner }
+        c.street = next
+        c.along = 0.0
+    }
+    m.carrier = c
+}
+
+/// Everybody who is here and not out for a walk.
+pub fn MainStreet.desired_pegs(m: MainStreet) -> u64 {
+    let n: u64 = 0
+    if m.carrier.on { n += 1 }
+    if m.band.on { n += 5 }
+    if m.playground.on { n += 3 }
+    if m.fountain.on { n += 2 }
+    if m.toy.on { n += 2 }
+    if m.cafe.on { n += 2 }
+    if m.museum.on { n += 4 }
+    if m.hall.on { n += 4 }
+    if m.mall.on { n += 2 }
+    if m.bank.on { n += 1 }
+    n
+}
+
+/// A player's finger: the engine rolls out, and who plays here jumps.
+pub fn MainStreet.tap(mut m: MainStreet, place: math.Vec3) -> bool {
+    if m.fire.on && m.engine < 0.0 && std.f32.hypot(place.x - m.fire.x, place.z - m.fire.z) < m.fire.reach + 0.6 {
+        m.engine = 0.0
+        return true
+    }
+    false
+}
+
+const RED: (u8, u8, u8) = (255, 74, 58)
+const AMBER: (u8, u8, u8) = (255, 186, 40)
+const GREEN: (u8, u8, u8) = (88, 240, 116)
+
+pub fn MainStreet.push_things(m: MainStreet, grid: HeightGrid, crossings: Crossings, era: u8, pegs: u64, mut things: Vec<stage.Thing>) {
+    for p in m.lights {
+        let light = crossings.light(p.corner)
+        let color = if light == 0 { RED } else if light == 1 { AMBER } else { GREEN }
+        let ahead = forms.LIGHTS_FRONT.to_f32() / 100.0
+        let size = forms.LIGHTS_WIDE.to_f32() / 100.0
+        things.push(stage.Thing {
+            form: forms.FORM_SCENE_PUFF
+            place: math.Vec3 { x: p.x + std.f32.sin(p.yaw) * ahead, y: p.y + forms.LIGHTS_HIGH[light.to_u64()].to_f32() / 100.0 - size * 0.5, z: p.z + std.f32.cos(p.yaw) * ahead }
+            wide: size, tall: size
+            r: color.0, g: color.1, b: color.2, glow: 255
+        })
+    }
+    if m.fire.on && m.engine >= 0.0 {
+        // Out with a hop, a turn with the lamp on, and back in.
+        let out = std.f32.smoothstep(0.0, 1.6, m.engine) - std.f32.smoothstep(ENGINE_OUT - 2.2, ENGINE_OUT, m.engine)
+        let p = m.fire.at(0.45, m.fire.reach * (0.5 + 0.9 * out), std.f32.abs(std.f32.sin(m.engine * 9.0)) * 0.05)
+        let blink = std.f32.sin(m.engine * 14.0) > 0.0
+        push_truck(p, m.fire.yaw, 0.9, RED, if blink { 90 } else { 20 }, mut things)
+    }
+    if m.recycling.on { m.call(m.recycling, 0.0, (112, 196, 96), 0.92, mut things) }
+    if m.garage.on { m.call(m.garage, 9.0, (120, 178, 244), 0.76, mut things) }
+    m.push_pegs(grid, era, pegs, mut things)
+}
+
+fn push_truck(place: math.Vec3, yaw: f32, size: f32, color: (u8, u8, u8), glow: u8, mut things: Vec<stage.Thing>) {
+    things.push(stage.Thing { form: forms.FORM_TRAFFIC_CAR, place, turn: math.Quat.from_rotation_y(yaw), wide: size, tall: size, r: color.0, g: color.1, b: color.2, glow })
+}
+
+/// A vehicle comes, stays, and leaves again, shining.
+fn MainStreet.call(m: MainStreet, p: Place, later: f32, color: (u8, u8, u8), size: f32, mut things: Vec<stage.Thing>) {
+    let t = std.f32.rem_euclid(m.time + later, CALL_EVERY)
+    if t > CALL_IN * 2.0 + CALL_THERE { return }
+    let near = std.f32.smoothstep(0.0, CALL_IN, t) - std.f32.smoothstep(CALL_IN + CALL_THERE, CALL_IN * 2.0 + CALL_THERE, t)
+    let works = near > 0.99
+    let place = p.at(-0.5, p.reach + 0.95 - 0.7 * near, if works { std.f32.abs(std.f32.sin(m.time * 5.0)) * 0.03 } else { 0.0 })
+    // It comes and goes as if from round the corner: small at first.
+    let seen = std.f32.smoothstep(0.0, 0.25, near)
+    if seen < 0.02 { return }
+    push_truck(place, p.yaw + std.f32.PI, size * seen, color, if t > CALL_IN + CALL_THERE { 70 } else { 0 }, mut things)
+}
+
+/// Puts one of the people on the ground at a spot.
+fn stand(grid: HeightGrid, n: u32, era: u8, child: bool, p: math.Vec3, yaw: f32, act: u8, step: f32, hop: f32, mut things: Vec<stage.Thing>) {
+    let ground = std.f32.max(p.y, grid.height(p.x, p.z))
+    things.push(person(PEG_ID + n, era, child, math.Vec3 { x: p.x, y: ground + hop, z: p.z }, math.Quat.from_rotation_y(yaw), act, step))
+}
+
+fn MainStreet.push_pegs(m: MainStreet, grid: HeightGrid, era: u8, pegs: u64, mut things: Vec<stage.Thing>) {
+    let most = things.len() + pegs
+    let t = m.time
+    if m.carrier.on && things.len() < most {
+        let c = m.carrier
+        let s = content.STREETS[c.street.to_u64()]
+        let from = content.CORNERS[(if c.forward { s.from } else { s.to }).to_u64()]
+        let to = content.CORNERS[(if c.forward { s.to } else { s.from }).to_u64()]
+        let part = c.along / std.f32.max(0.1, length_of_street(c.street))
+        let way = std.f32.atan2((to.x_centi - from.x_centi).to_f32(), (to.z_centi - from.z_centi).to_f32())
+        let side = half_of(s.kind) - 0.14
+        let x = std.f32.lerp(from.x_centi.to_f32(), to.x_centi.to_f32(), part) / 100.0 - std.f32.cos(way) * side
+        let z = std.f32.lerp(from.z_centi.to_f32(), to.z_centi.to_f32(), part) / 100.0 + std.f32.sin(way) * side
+        let y = grid.height(x, z)
+        let halts = c.stands > 0.0
+        let looks = if halts { way - std.f32.HALF_PI } else { way }
+        stand(grid, 0, era, false, math.Vec3 { x, y, z }, looks, if halts { stage.pose(stage.WAVE, stage.STAND) } else { stage.pose(stage.HANG, stage.WALK) }, if halts { t * 3.0 } else { c.stride }, 0.0, mut things)
+        // The big bag on the back.
+        things.push(stage.Thing { form: forms.FORM_SCENE_PUFF, place: math.Vec3 { x: x - std.f32.sin(looks) * 0.15, y: y + 0.24, z: z - std.f32.cos(looks) * 0.15 }, wide: 0.24, tall: 0.26, r: 236, g: 92, b: 70 })
+        most += 1
+    }
+    if m.band.on {
+        for k in 0..5u32 {
+            if things.len() >= most { return }
+            let a = (k.to_f32() - 2.0) * 0.52
+            let p = m.band.at(std.f32.sin(a) * (m.band.reach + 0.25), std.f32.cos(a) * (m.band.reach + 0.25), 0.0)
+            stand(grid, 1 + k, era, false, p, m.band.yaw + a, stage.pose(stage.PLAY, stage.DANCE), t * 5.0 + k.to_f32(), 0.0, mut things)
+        }
+    }
+    if m.playground.on {
+        for k in 0..3u32 {
+            if things.len() >= most { return }
+            let a = t * (0.7 + 0.1 * k.to_f32()) + k.to_f32() * 2.1
+            let far = m.playground.reach + 0.3
+            let p = m.playground.at(std.f32.sin(a) * far, std.f32.cos(a) * far, 0.0)
+            stand(grid, 6 + k, era, true, p, m.playground.yaw + a + std.f32.HALF_PI, stage.pose(stage.CHEER, stage.RUN), t * 9.0 + k.to_f32(), 0.0, mut things)
+        }
+    }
+    if m.fountain.on {
+        for k in 0..2u32 {
+            if things.len() >= most { return }
+            let a = -t * 0.8 + k.to_f32() * 2.6
+            let far = m.fountain.reach + 0.2
+            let p = m.fountain.at(std.f32.sin(a) * far, std.f32.cos(a) * far, 0.0)
+            stand(grid, 9 + k, era, true, p, m.fountain.yaw + a - std.f32.HALF_PI, stage.pose(stage.CHEER, stage.RUN), t * 9.0, 0.0, mut things)
+        }
+    }
+    if m.toy.on {
+        for k in 0..2u32 {
+            if things.len() >= most { return }
+            let side: f32 = if k == 0 { -0.45 } else { 0.45 }
+            let p = m.toy.at(side, m.toy.reach + 0.2, 0.0)
+            stand(grid, 11 + k, era, true, p, m.toy.yaw + std.f32.PI, stage.pose(stage.CHEER, stage.DANCE), t * 5.0 + side, std.f32.abs(std.f32.sin(t * 4.0 + side * 3.0)) * 0.08, mut things)
+        }
+    }
+    if m.cafe.on {
+        for k in 0..2u32 {
+            if things.len() >= most { return }
+            let side: f32 = if k == 0 { -1.0 } else { 1.0 }
+            let p = m.cafe.table(-1.0)
+            let across = side * 0.44
+            stand(grid, 13 + k, era, false, math.Vec3 { x: p.x + across * std.f32.cos(m.cafe.yaw), y: p.y, z: p.z - across * std.f32.sin(m.cafe.yaw) }, m.cafe.yaw - side * std.f32.HALF_PI, stage.pose(if k == 0 { stage.EAT } else { stage.CHAT }, stage.SIT), t * 2.0 + side, 0.0, mut things)
+        }
+    }
+    if m.museum.on {
+        for k in 0..4u32 {
+            if things.len() >= most { return }
+            // One behind the other up to the door, where the first goes in and lines up again at the end.
+            let u = std.f32.rem_euclid(t * 0.16 + k.to_f32() * 0.25, 1.0)
+            let p = m.museum.at(0.9 - 0.9 * u, m.museum.reach + 0.75 - 0.7 * u, 0.0)
+            stand(grid, 15 + k, era, true, p, m.museum.yaw + std.f32.PI + 0.9 * (1.0 - u), stage.pose(if k == 0 { stage.WAVE } else { stage.HANG }, stage.WALK), t * 6.0 + k.to_f32(), 0.0, mut things)
+        }
+    }
+    if m.hall.on {
+        let noon = m.hour > 0.40 && m.hour < 0.60
+        for k in 0..4u32 {
+            if things.len() >= most { return }
+            let a = (k.to_f32() - 1.5) * 0.5
+            let p = m.hall.at(a * 1.3, m.hall.reach + 0.3 + (if k % 2 == 0 { 0.2 } else { 0.0 }), 0.0)
+            let act = if noon { stage.pose(stage.CHEER, stage.STAND) } else { stage.pose(stage.CHAT, stage.STAND) }
+            stand(grid, 19 + k, era, false, p, if noon { m.hall.yaw + std.f32.PI } else { m.hall.yaw + (if k % 2 == 0 { std.f32.HALF_PI } else { -std.f32.HALF_PI }) }, act, t * 3.0 + k.to_f32(), 0.0, mut things)
+        }
+    }
+    if m.mall.on {
+        for k in 0..2u32 {
+            if things.len() >= most { return }
+            let u = std.f32.rem_euclid(t * 0.11 + k.to_f32() * 0.5, 1.0)
+            let p = m.mall.at((if k == 0 { -1.0 } else { 1.0 }) * u, m.mall.reach + 0.05 + 0.5 * u, 0.0)
+            let y = std.f32.max(p.y, grid.height(p.x, p.z))
+            stand(grid, 23 + k, era, false, p, m.mall.yaw + (if k == 0 { -1.0 } else { 1.0 }), stage.pose(stage.OVERHEAD, stage.WALK), t * 5.0, 0.0, mut things)
+            // A wobbling stack of boxes.
+            for b in 0..2u32 {
+                let lean = std.f32.sin(t * 5.0 + b.to_f32()) * 0.02
+                things.push(stage.Thing { form: forms.FORM_SCENE_BLOCK, place: math.Vec3 { x: p.x + lean, y: y + 0.66 + b.to_f32() * 0.17, z: p.z }, wide: 0.24, tall: 0.17, r: if b == 0 { 232 } else { 112 }, g: if b == 0 { 120 } else { 176 }, b: if b == 0 { 160 } else { 238 } })
+                most += 1
+            }
+        }
+    }
+    if m.bank.on && things.len() < most {
+        let hop = std.f32.max(0.0, std.f32.sin(t * 3.4)) * 0.12
+        stand(grid, 25, era, false, m.bank.at(0.55, m.bank.reach + 0.15, 0.0), m.bank.yaw, stage.pose(stage.SHOULDER, stage.STAND), t, hop, mut things)
+    }
+}
