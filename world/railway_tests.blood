@@ -205,3 +205,100 @@ test "railway stays clean with batch 1 and 2 lands missing or present and keeps 
         assert rw.train_place().is_some()
     }
 }
+
+test "cobbled town seafronts get a matching stone sea-wall edge along the railway within triangle budget" {
+    // On the 140-item Stars island (before spare lands Promenade & Station Side), Bell Quarter,
+    // Brass Terraces, and Uptown all face open sea along RAILS and receive matching stone sea walls.
+    let base = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    let p140 = base.clone()
+    p140.plates = p140.plates
+        & (~(1u32 << content.PLATE_STATION_SIDE.to_u32()))
+        & (~(1u32 << content.PLATE_POWER_HILL.to_u32()))
+        & (~(1u32 << content.PLATE_AIRFIELD.to_u32()))
+        & (~(1u32 << content.PLATE_PROMENADE.to_u32()))
+    let t140 = Terrain.from_plan(p140)
+
+    let bell_out: Vec<wire.Vertex> = []
+    let brass_out: Vec<wire.Vertex> = []
+    let uptown_out: Vec<wire.Vertex> = []
+    let home_out: Vec<wire.Vertex> = []
+    rail_sea_wall(t140, content.PLATE_BELL_QUARTER, mut bell_out)
+    rail_sea_wall(t140, content.PLATE_BRASS_TERRACES, mut brass_out)
+    rail_sea_wall(t140, content.PLATE_UPTOWN, mut uptown_out)
+    rail_sea_wall(t140, content.PLATE_HOME, mut home_out)
+
+    assert home_out.len() == 0
+    assert bell_out.len() >= 36 && brass_out.len() >= 36 && uptown_out.len() >= 18
+
+    let total_tris: u64 = 0
+    let coping_up: u64 = 0
+    let stone_verts: u64 = 0
+    for plate in 0..PLATE_COUNT.to_u8() {
+        let out: Vec<wire.Vertex> = []
+        rail_sea_wall(t140, plate, mut out)
+        total_tris += out.len() / 3
+        for v in out {
+            assert std.f32.is_finite(v.x) && std.f32.is_finite(v.y) && v.y > -0.8 && v.y < 2.2
+            if v.r == RAIL_WALL_COPING.0 && v.g == RAIL_WALL_COPING.1 && v.b == RAIL_WALL_COPING.2 {
+                if v.ny > 0.9 { coping_up += 1 }
+            } else {
+                assert v.r == RAIL_WALL_STONE.0 && v.g == RAIL_WALL_STONE.1 && v.b == RAIL_WALL_STONE.2
+                assert std.f32.abs(v.ny) < 0.25
+                stone_verts += 1
+            }
+        }
+    }
+    assert coping_up >= 60 && stone_verts >= 60
+    assert total_tris <= 600u64
+
+    // RoadNet propagates `has_train` so `RoadNet.pave` emits the railway sea wall only with Train.
+    let net_with = RoadNet.from_plan(t140, p140)
+    assert net_with.has_train
+    let no_train = p140.clone()
+    no_train.lives = no_train.lives & (~(1u32 << LIFE_TRAIN))
+    let net_without = RoadNet.from_plan(t140, no_train)
+    assert !net_without.has_train
+    assert net_with.plate_sigs[content.PLATE_BELL_QUARTER.to_u64()] != net_without.plate_sigs[content.PLATE_BELL_QUARTER.to_u64()]
+}
+
+test "train stops longer at the Grand Station find only when it is on the island" {
+    let full = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    assert has_find(full, content.ITEM_STATION)
+
+    // Without the Station find on the island, bit 5 must stay off (even if Station Side has risen).
+    let without = full.clone()
+    let kept: Vec<u8> = []
+    for s in without.sites { if s != 64u8 { kept.push(s) } }
+    without.sites = move kept
+    assert !has_find(without, content.ITEM_STATION)
+    let t_without = Terrain.from_plan(without)
+    let rw_without = RailwayWorld.new(DEFAULT_SEED, 10u32)
+    rw_without.apply(without, t_without)
+    assert ((rw_without.unlocks.stations_mask >> RAIL_GRAND_STATION_IDX.to_u8()) & 1u8) == 0u8
+
+    // With the Station find on the island, bit 5 is active and the train pauses longer there (`4.8 s` vs `2.6 s`).
+    let t_full = Terrain.from_plan(full)
+    let rw = RailwayWorld.new(DEFAULT_SEED, 10u32)
+    rw.apply(full, t_full)
+    assert ((rw.unlocks.stations_mask >> RAIL_GRAND_STATION_IDX.to_u8()) & 1u8) == 1u8
+    rw.train_dist = std.f32.rem_euclid(rw.station_dists[RAIL_GRAND_STATION_IDX] - 6.0, rw.loop_len)
+    rw.train_speed = RAIL_CRUISE_SPEED
+    rw.train_wait = 0.0
+    rw.active_station = -1i8
+
+    let saw_brakes = false
+    let peak_wait: f32 = 0.0
+    let saw_depart = false
+    for _ in 0..240u64 {
+        rw.step(0.05)
+        if rw.train_brakes { saw_brakes = true }
+        if rw.active_station == RAIL_GRAND_STATION_IDX.to_i8() && rw.train_wait > peak_wait {
+            peak_wait = rw.train_wait
+        }
+        if peak_wait > 0.0 && rw.train_wait == 0.0 && rw.train_speed > 0.5 { saw_depart = true }
+    }
+    assert saw_brakes && peak_wait > RAIL_STOP_WAIT_S + 1.5 && saw_depart
+    let things: Vec<stage.Thing> = []
+    rw.push_things(stage.Sky {}, content.ERA_STARS, 12u64, mut things)
+    assert things.len() > 6
+}
