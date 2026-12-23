@@ -990,7 +990,7 @@ After Grain nothing in this build can answer the next shortage, so nobody asks. 
 | 1 | Mud | Water + Earth | Bare rock within 6 units of the centre turns to glossy brown ground. Bubbles pop in it now and then | "Wanted: soft, wet ground. The rock is too hard to dig." |
 | 2 | Magma | Earth + Fire; Stone + Fire | Five glowing cracks open along the back ridge and light the rock around them. Embers rise | "Wanted: rock so hot that it flows. Something under the ridge wants out." |
 | 3 | Cloud | Air + Water; Steam + Air | Three fat clouds form over the ridge. After Sun they cast shadows; after Wind they drift | "Wanted: something white and fluffy up there. The sky is empty." |
-| 4 | Steam | Fire + Water; Lake + Fire | Four shore vents puff in turn, about every 5 s | "Wanted: hot white puffs. The shore is holding its breath." |
+| 4 | Steam | Fire + Water; Lake + Fire | Four shore vents puff in turn, about every 5 s | "Wanted: hot white puffs in the air. The shore is cold and still." |
 | 5 | Wind | Air + Air | Stillness ends: fog streams, clouds move, and all plants sway from now on | "Wanted: a good breeze. Nothing here ever moves." |
 | 6 | Spark | Fire + Air; Stone + Stone | Twenty small lights wander the island and gather round whatever you hold | "Wanted: a first tiny flash of light. It is very dark over here." |
 | 7 | Sand | Earth + Air; Stone + Wind | A pale beach 2 units wide forms along the front edge, with two dunes | "Wanted: a soft beach. The edge is all sharp corners." |
