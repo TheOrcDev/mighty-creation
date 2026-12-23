@@ -205,7 +205,7 @@ Low things go in front and tall things at the back, so nothing hides behind anyt
 
 ### The end
 
-New World sends a rocket over the horizon, and a small bare rock rises there under its own dawn. It takes at least 11 steps in a row to reach. After it the island stays open to finish and wander.
+New World sends a rocket over the horizon, and a small bare rock rises there under its own dawn. It takes at least 10 steps in a row to reach. After it the island stays open to finish and wander.
 
 ## 4. What the island asks for
 
@@ -231,7 +231,7 @@ There are nine needs. Each starts in one era and keeps coming back as the island
 | **Learning** | Brass | 131 | Paper 19, Book 28, Library 46, School 44, Observatory 37, Radio 44 | Stack blocks into a tower that falls down, again and again | Toppling blocks | Books in the window |
 | **Wonder** | Stars | 210 | Aurora 21, Dragon 23, Rocket 37, Moonbase 33, Peace 38, Civilization 44 | Everyone stands dead still, tilted back, looking up | Unlit star | Small telescope |
 
-Each number is how many more people that discovery serves. "Alone" is how many manage before you find anything. Every new era also brings 10 more to each need already running, because newcomers bring provisions.
+Each number is how many more people that discovery serves. "Alone" is how many manage before you find anything. Every new era also brings 10 more to each need already running, because newcomers bring provisions. Homes are the exception: a new era brings those as a whole quarter.
 
 **An example, from one simulated game.** Food ran short at 3, 55, 140, 155, 171, 229 and 281 people. In between, other things were scarcer: homes at 6, warmth at 35, water at 25, culture at 70 and learning at 131.
 
@@ -626,7 +626,7 @@ Checked on 2026-12-23 at release 0.0.19. All come from Blood's own repository, a
 | Any machine | `./mc` downloads Blood and, where there is none, the linker, and checks both against the checksums **written in our repo**, not only the ones beside the downloads. It needs Clang 19 or newer. Then: `./mc test`, `./mc check`, `./mc serve` |
 | Warchief | Has Clang 23 but not `lld`, so `./mc` keeps a pinned `lld` 23.1.5 beside the compiler in `~/.local/share/mighty-creation/toolchain/`. Nothing is installed on the system. Every thread shares it |
 | GitHub Actions | `ubuntu-26.04` with `clang-22` and `lld-22`, versions pinned. The toolchain is cached. Every push: check, lint, tests on three engines, content and layout checks, web build, size check, one real run in Chrome |
-| Vercel, without its CLI | Actions puts the finished files on a branch called `site`, and Vercel serves that branch as it is: framework "Other", no build step. Production tracks `site`; each pull request gets `site-pr-<number>` as a preview |
+| Vercel, without its CLI | Actions puts the finished files on a branch called `site`, and Vercel serves that branch as it is: framework "Other", no build step. Production tracks `site`, which is rebuilt after every change to `main` |
 
 - **Pinned:** Blood 0.0.19, Linux x86-64 archive, SHA-256 `1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8`. `workspace.blood` also names the version, so a different compiler fetches the pinned one instead of building with itself. A copy of the archive is kept on Warchief in case the download disappears.
 - **The repo is private, and Vercel only publishes commits from people in the Vercel account.** So commits on `site` keep the author of the commit they were built from. A bot author would be refused.
@@ -684,7 +684,7 @@ The first build thread turns this into `AGENTS.md` in the repo.
 - One state value, held by `app`, taken once at the start of a frame and put back at the end.
 - Every rule has a test that would fail without it. Every fixed bug has a tape or a case.
 
-**Known faults in 0.0.19 that give wrong answers silently. Avoid the pattern; reviewers look for these:**
+**Known faults in 0.0.19 that give wrong answers silently. Avoid the pattern, and search your own changes for it before merging:**
 
 | Do not write | What happens | Issue |
 | --- | --- | --- |
@@ -761,7 +761,9 @@ Prices checked 2026-12-23.
 
 ## 13. Roadmap
 
-Each milestone ends with something OrcDev can play. Do not start the next until every exit line passes. Code is reviewed by the other model, never the one that wrote it.
+Each milestone ends with something OrcDev can play. Do not start the next until every exit line passes.
+
+**How work lands** (OrcDev, 2026-12-23): in small slices, straight to `main`. Each slice works on its own and leaves the game running. Its author merges it when `./mc check` and GitHub's check pass. There are no reviews for now.
 
 The playtests need real people: OrcDev plus four others for milestones 1 to 3, and ten new players for milestone 6. Agents cannot stand in for them.
 
@@ -1137,7 +1139,7 @@ Item wording here describes the usual case. An effect that refers to something n
 | Our own physics feels light or jittery | Milestone 1 step 1, two thumbs | More springs and less bounce; true boxes are proven possible if balls look wrong |
 | A compiler fault gives a wrong answer | Answers worked out outside Blood, on three engines, every push | Write around it (section 9) |
 | A Blood release breaks our code, or 0.0.19 disappears | Upgrade branch; a kept copy of the archive | Stay on the pinned version; nothing forces an upgrade |
-| Agents write poor or outdated Blood | First pull requests of each thread, reviewed by the other model | More examples in `AGENTS.md`; smaller tasks |
+| Agents write poor or outdated Blood | First slices of each thread | More examples in `AGENTS.md`; smaller tasks |
 | Bugs that only show on one phone are hard to find | Crash report with tape, milestone 1 step 1 | Replay the tape in a native test; `--symbols` build for that phone |
 | The clash is not fun enough | Milestone 1, OrcDev on a phone | Stay and tune; nothing else matters until it is |
 | The Ring is slow with 100+ items | Milestone 1, all 140 names | Two rows of smaller tokens; then a pull-up shelf, still in 3D |
