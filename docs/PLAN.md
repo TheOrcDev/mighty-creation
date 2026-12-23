@@ -1059,7 +1059,7 @@ Item wording here describes the usual case. An effect that refers to something n
 | ◆ Steam | Fire + Water; Lake + Fire | Home | law | Vents along the shore puff in turn; every later hot thing (volcano, kiln, engine) also steams. |
 | ◆ Lake | Water + Water | Home | terrain | The basin in the middle of the Vale fills and reflects the sky. |
 | ◆ Ocean | Lake + Water; Lake + Rain | Sea | terrain | The fog sea drains away and blue water with rolling foam takes its place. |
-| ◆ Rain | Cloud + Water; Cloud + Cloud | Sky | law | Showers cross the island; wet ground darkens, the lake rings, puddles stay for a while. |
+| ◆ Rain | Cloud + Water; Cloud + Cloud | Sky | law | Showers cross the island; wet ground darkens, the lake rings, and puddles on streets and paths mirror the sky and dry slowly. |
 | Ice | Snow + Water; Snow + Lake | High crag | terrain | A small tarn on the crag freezes; folk skate on it once they exist. |
 | River | Rain + Hill; Mountain + Rain; Mountain + Lake | Home | terrain | Water cuts a channel from the ridge through the lake to the shore. |
 | Waterfall | River + Mountain | High crag | terrain | The river now drops off the crag in a white sheet with spray at its foot. |
@@ -1094,11 +1094,11 @@ Item wording here describes the usual case. An effect that refers to something n
 | ◆ Sun | Fire + Fire | Sky | law | Dawn ends. A chunky sun climbs up, colours warm and real shadows begin. |
 | Snow | Mountain + Cloud | High crag | dress | The top fifth of all high ground turns white; flurries fall there and nowhere else. |
 | Moon | Sun + Stone; Hill + Sun; Earth + Sun | Sky | law | A pale moon hangs in the sky and gently moves the waterline up and down the beach. |
-| Stars | Moon + Spark; Moon + Fire | Sky | law | The sky deepens for a few seconds and stars come out; they return every dusk and night. |
+| Stars | Moon + Spark; Moon + Fire | Sky | law | The sky deepens for a few seconds and stars come out; they return every dusk and night. One after the other, some of them join into a picture: a boat, a whale, a cat. |
 | Rainbow | Rain + Sun | Sky | law | A solid, toy-like rainbow stands over the Vale after every shower. |
-| Storm | Wind + Lightning; Wind + Rain | Sea | law | A dark anvil cloud patrols the horizon, with rough water under it. |
+| Storm | Wind + Lightning; Wind + Rain | Sea | law | A dark anvil cloud patrols the horizon. When it comes near, and in the rain, the open sea turns dark and rough with white crests. |
 | Aurora | Stars + Ice | High crag | law | Green and pink ribbons hang over the high ground, faint by day and bright by night. |
-| Observatory | Lens + Stars | High crag | site | A domed observatory opens on the crag and draws lines between the stars. |
+| Observatory | Lens + Stars | High crag | site | A domed observatory opens on the crag and draws lines between the stars: from now on all their pictures stand there at once. |
 | Moonbase | Rocket + Moon | Sky | site | A tiny lit dome appears on the moon and blinks back at the lighthouse. |
 
 **Fire** (12, with the element Fire)
@@ -1107,7 +1107,7 @@ Item wording here describes the usual case. An effect that refers to something n
 | --- | --- | --- | --- | --- |
 | ◆ Magma | Earth + Fire; Stone + Fire | Home | terrain | Glowing cracks open along the back ridge and light the rock around them. |
 | ◆ Spark | Fire + Air; Stone + Stone | Everywhere | law | Fireflies of light wander the island and gather round whatever the player holds. |
-| ◆ Volcano | Hill + Magma | Crag | terrain | The ridge heaves into a cone with a lava lake; it smokes, and burps sparks every minute. |
+| ◆ Volcano | Hill + Magma | Crag | terrain | The ridge heaves into a cone with a lava lake; it smokes, and about every minute it burps a smoke ring and sparks. |
 | ◆ Lightning | Cloud + Spark; Cloud + Energy | Home | law | Now and then a cloud flashes and a bolt strikes the highest point. |
 | ◆ Hearth | Fire + Folk | Home | site | A fire ring with log seats becomes the place where people gather at dusk and warm their hands. |
 | Kiln | Brick + Hearth; Tools + Fire | Works slope | site | A beehive-shaped kiln glows on the right-hand slope. |
