@@ -1,100 +1,125 @@
 /// The whole game, driven the way the loader drives it, with no browser: touches in, records out.
 namespace app
 
-fn game() -> Game {
-    let g = Game.new([], 0)
-    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: 0x40000000 }]), 0.0)
+const WATER: u8 = 0
+const EARTH: u8 = 1
+const AIR: u8 = 2
+
+fn started(saves: str) -> Game {
+    let g = Game.new(std.bytes.of_str(saves), 0)
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: (3.0f32).to_bits(), b: (16.0f32).to_bits() }]), 1000.25)
     g
 }
 
-/// Plays `frames` quiet frames at 60 a second.
-fn wait(mut g: Game, frames: u64) {
-    for _ in 0..frames { g.frame([], g.now_ms + 16.6667) }
+/// Plays quiet frames at 60 a second and returns the last thing written to a save slot, if any.
+fn play(mut g: Game, frames: u64) -> str fails { std.Malformed } {
+    let saved = ""
+    for _ in 0..frames {
+        g.frame([], g.now_ms + 16.6667)
+        for r in wire.records(g.out.words) { if r.op == wire.OUT_SAVE { saved = wire.text_of(g.out.words, r, 1)? } }
+    }
+    saved
 }
 
-fn touch(kind: u32, x: f32, y: f32, time: u32) -> wire.Event { wire.Event { kind, id: 7, x, y, a: 1, time } }
-
-test "the first frame sends everything, later frames only what moves" {
-    let g = game()
+test "the first frame draws, and nothing is sent twice" {
+    let g = started("")
+    assert g.out.draws > 3
     assert wire.count_op(g.out.words, wire.OUT_PROGRAM) == 2
-    assert wire.count_op(g.out.words, wire.OUT_MESH) == 2
-    assert wire.count_op(g.out.words, wire.OUT_SAMPLE) == 1
-    assert g.out.draws == 3
-    wait(mut g, 1)
+    let _ = play(mut g, 1)?
     assert wire.count_op(g.out.words, wire.OUT_PROGRAM) == 0
     assert wire.count_op(g.out.words, wire.OUT_MESH) == 0
-    assert wire.count_op(g.out.words, wire.OUT_BATCH) == 1
-    assert g.out.draws == 3
 }
 
 test "a lost graphics context gets everything again" {
-    let g = game()
-    g.frame(wire.encode_events([wire.Event { kind: wire.IN_GRAPHICS_LOST }]), 16.0)
+    let g = started("")
+    let meshes = wire.count_op(g.out.words, wire.OUT_MESH)
+    let _ = play(mut g, 3)?
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_GRAPHICS_LOST }]), g.now_ms + 16.0)
     assert wire.count_op(g.out.words, wire.OUT_PROGRAM) == 2
-    assert wire.count_op(g.out.words, wire.OUT_MESH) == 2
+    assert wire.count_op(g.out.words, wire.OUT_MESH) == meshes
 }
 
 test "without graphics nothing is drawn, and the game still runs" {
     let g = Game.new([], wire.FLAG_NO_GRAPHICS)
-    wait(mut g, 3)
+    let _ = play(mut g, 3)?
     assert g.out.draws == 0
 }
 
-test "a tap makes it hop with a sound" {
-    let g = game()
-    g.frame(wire.encode_events([touch(wire.IN_DOWN, 200.0, 400.0, 100), touch(wire.IN_UP, 201.0, 400.0, 900)]), 100.0)
-    assert wire.count_op(g.out.words, wire.OUT_PLAY) == 1
-    wait(mut g, 6)
-    assert g.toy.lift > 0.2
-    wait(mut g, 240)
-    assert g.toy.lift == 0.0
-    assert std.f32.abs(g.toy.squash - 1.0) < 0.01
+test "water and earth make mud, which is heard, named and kept" {
+    let g = started("")
+    let _ = play(mut g, 90)? // every sound is made by now
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SOUND_READY }]), g.now_ms + 16.0)
+    let mud = game.resolve(WATER, EARTH) ?? 255
+    g.hand.take(WATER)
+    let _ = play(mut g, 30)?
+    g.hand.take(EARTH)
+    let saved = ""
+    let plays: u64 = 0
+    let made: u64 = 0
+    for _ in 0..240 {
+        let now = play(mut g, 1)?
+        if now != "" { saved = now }
+        plays += wire.count_op(g.out.words, wire.OUT_PLAY)
+        for h in g.told { if h is .Made { item, first, .. } { if item == mud && first { made += 1 } } }
+    }
+    assert g.island.found.has(mud)
+    assert made == 1
+    assert plays >= 4
+    assert g.shelf[4] == mud
+
+    // Close the page and come back.
+    let again = started("$saved\n\n")
+    assert again.island.found.has(mud)
+    assert !again.fresh
+    // The other slot works as well, and a damaged one is passed over.
+    let other = started("not a save\n$saved\n")
+    assert other.island.found.has(mud)
 }
 
-/// How fast it still turns after a quick drag that ends with `last`.
-fn spin_after(last: u32) -> f32 {
-    let g = game()
-    g.frame(wire.encode_events([touch(wire.IN_DOWN, 100.0, 400.0, 0)]), 16.0)
-    for i in 1..=6u32 { g.frame(wire.encode_events([touch(wire.IN_MOVE, 100.0 + i.to_f32() * 20.0, 400.0, i * 167)]), g.now_ms + 16.7) }
-    g.frame(wire.encode_events([touch(last, 220.0, 400.0, 1100)]), g.now_ms + 16.7)
-    g.toy.spin.length()
+test "a pair that makes nothing keeps both, and discovers nothing" {
+    let g = started("")
+    let _ = play(mut g, 5)?
+    let before = g.island.found.count()
+    let a = g.shelf[0]
+    // Clay-like pairs need a found item, so use a pair the rules refuse whatever is found.
+    let dud: Option<(u8, u8)> = .None
+    for x in 4..20u8 { if dud.is_none() && game.resolve(a, x).is_none() { dud = .Some((a, x)) } }
+    let .Some(pair) = dud else { assert false; return }
+    g.clashed(pair.0, pair.1)
+    assert g.island.found.count() == before
 }
 
-test "a flick spins it, and a cancelled finger does not throw" {
-    assert spin_after(wire.IN_UP) > 8.0
-    assert spin_after(wire.IN_CANCEL) < 2.0
+test "saves take turns between the two slots" {
+    let g = started("")
+    let first = g.slot
+    g.save()
+    let second = g.slot
+    g.save()
+    assert second != first
+    assert g.slot == first
 }
 
-test "a second finger does not disturb the first" {
-    let g = game()
-    g.frame(wire.encode_events([touch(wire.IN_DOWN, 100.0, 400.0, 0)]), 16.0)
-    let before = g.toy.turn
-    g.frame(wire.encode_events([wire.Event { kind: wire.IN_MOVE, id: 8, x: 300.0, y: 100.0, a: 1, time: 160 }]), 33.0)
-    assert g.toy.turn == before
+test "a new island gets its own seed" {
+    let a = started("")
+    let b = Game.new([], 0)
+    b.frame([], 1000.75)
+    assert a.island.seed != b.island.seed
 }
 
 test "a long pause does not make it jump" {
-    let g = game()
-    wait(mut g, 2)
-    let before = g.toy.turn
+    let g = started("")
+    g.hand.take(AIR)
+    let _ = play(mut g, 60)?
+    let before = g.things.len()
     g.frame([], g.now_ms + 60_000.0)
-    assert std.f32.abs(g.toy.turn.dot(before)) > 0.999
+    assert g.things.len() == before
 }
 
 test "playing takes no memory" {
-    let g = game()
-    wait(mut g, 5)
+    let g = started("")
+    g.hand.take(AIR)
+    let _ = play(mut g, 200)? // every sound is made, every list has its size
     let before = std.perf.heap_allocs()
-    wait(mut g, 600)
+    for _ in 0..600 { g.frame([], g.now_ms + 16.6667) }
     assert std.perf.heap_allocs() == before
-}
-
-test "every edge of the bevelled box is closed and faces outward" {
-    let o = wire.Out.new()
-    o.begin_mesh(0)
-    bevelled_box(mut o, 1.0, 0.25, [1, 2, 3])
-    o.end()
-    // 6 faces and 12 edges of two triangles, and 8 corners.
-    let triangles: u64 = 6 * 2 + 12 * 2 + 8
-    assert o.words.len() == 2 + triangles * 3 * wire.VERTEX_WORDS.to_u64()
 }
