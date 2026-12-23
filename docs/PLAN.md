@@ -896,7 +896,7 @@ Exit:
 Exit:
 - [ ] Eight of ten new players make a discovery within 30 seconds, unaided.
 - [ ] The game can be finished in plain list mode with a keyboard only.
-- [ ] Current Chrome, Safari, Firefox and Edge all pass, plus iPhone Safari and Android Chrome.
+- [ ] Current Chrome, Safari, Firefox and Edge all pass, plus iPhone Safari and Android Chrome. (`./mc engines` tries Firefox and Safari's engine on Linux; `docs/ENGINES.md` has the five minutes that need a real iPhone.)
 - [ ] The release is built with a Blood version whose upgrade was tested as section 9 says, and the last good build can be put back with one push.
 - [ ] OrcDev approves the release.
 
