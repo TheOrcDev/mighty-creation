@@ -55,8 +55,29 @@ const ROW_GAP: f32 = 1.0625
 const SMALL_NAME_ROOM: f32 = 0.36
 /// On a very wide screen the tokens grow, so that there are never more side by side than have names.
 const MOST_ACROSS: f32 = 18.0
-/// A window lower than this has no room for two rows.
+/// A window lower than this has no room for two rows. There everything on the Ring is smaller, so
+/// that a phone held sideways still shows more island than Ring.
 const TWO_ROW_HEIGHT: f32 = 560.0
+const LOW_PLACE: f32 = 62.0
+const LOW_NAME_ROOM: f32 = 27.0
+const LOW_STONE_ROW: f32 = 40.0
+const LOW_STONE_PART: f32 = 0.76
+const LOW_BOTTOM: f32 = 5.0
+/// Without stones the Ring stands this much above the bottom of the window.
+const NO_STONES: f32 = 10.0
+/// What still shows of the Ring when it has sunk to rest: from the middle of its upper row.
+const STILL_SHOWS: f32 = 12.0
+
+/// How the Ring stands now.
+@derive(Copy, Eq)
+pub struct RingLook {
+    pub rows: u32 = 1
+    pub has_letters: bool = false
+    /// 0 without the family stones, 1 with them, and between while they come up.
+    pub stones: f32 = 1.0
+    /// 0 up, 1 at rest with only the tips of its tokens in sight, more out of the picture.
+    pub sunk: f32 = 0.0
+}
 /// A finger this far above a token still counts as on the Ring.
 const ABOVE: f32 = 6.0
 
@@ -86,6 +107,10 @@ pub struct RingLayout {
     has_letters: bool
     pub stones_top: f32
     stones_left: f32
+    stone_row: f32
+    /// How tall a stone is, as a part of its usual height, and how far the stones are up.
+    pub stone_part: f32
+    pub stones: f32
     stone_room: f32
     stones_across: u32
 }
@@ -94,24 +119,36 @@ pub struct RingLayout {
 pub fn RingLayout.of(view: stage.View) -> RingLayout { RingLayout.with_rows(view, 1, false) }
 
 /// The Ring with one row of tokens, or two smaller ones, and with or without letters under them.
-pub fn RingLayout.with_rows(view: stage.View, token_rows: u32, has_letters: bool) -> RingLayout {
+pub fn RingLayout.with_rows(view: stage.View, token_rows: u32, has_letters: bool) -> RingLayout { RingLayout.looking(view, RingLook { rows: token_rows, has_letters }) }
+
+pub fn RingLayout.looking(view: stage.View, look: RingLook) -> RingLayout {
+    let token_rows = look.rows
+    let has_letters = look.has_letters
+    let low = !has_two_rows(view)
     let wide = view.width >= ONE_ROW_WIDTH
     let small = token_rows > 1
-    let place = if small && wide { std.f32.max(WIDE_SMALL_PLACE, view.width / MOST_ACROSS) } else if small { SMALL_PLACE } else { std.f32.clamp(view.width / PHONE_TOKENS, NARROWEST_PLACE, WIDEST_PLACE) }
+    let place = if small && wide { std.f32.max(WIDE_SMALL_PLACE, view.width / MOST_ACROSS) } else if small { SMALL_PLACE } else if low { LOW_PLACE } else { std.f32.clamp(view.width / PHONE_TOKENS, NARROWEST_PLACE, WIDEST_PLACE) }
     let token = place * (if small { SMALL_PART } else { TOKEN_PART }) * 0.5
     let stones_across: u32 = if wide { FAMILY_STONES } else { FAMILY_STONES / 2 }
     let rows: f32 = if wide { 1.0 } else { 2.0 }
     let across = stones_across.to_f32()
     let stone_room = std.f32.min(STONE_ROOM, (view.width - 6.0) / across)
-    let stones_top = view.height - BOTTOM - rows * STONE_ROW
+    let stone_row = if low { LOW_STONE_ROW } else { STONE_ROW }
+    let bottom = std.f32.lerp(NO_STONES, (if low { LOW_BOTTOM } else { BOTTOM }) + rows * stone_row, look.stones)
+    let row_gap = if small { place * ROW_GAP } else { 0.0 }
+    let under = (if has_letters { LETTERS_HIGH } else { 0.0 }) + (if small { SMALL_NAME_ROOM * place } else if low { LOW_NAME_ROOM } else { NAME_ROOM }) + token
+    // Sinking moves everything down together, until only the tips of the upper row look out.
+    let stones_top = view.height - bottom + look.sunk * std.f32.max(0.0, bottom + under + row_gap - STILL_SHOWS)
     let ledge = if has_letters { stones_top - LETTERS_HIGH } else { stones_top }
-    let token_y = ledge - (if small { SMALL_NAME_ROOM * place } else { NAME_ROOM }) - token
+    let token_y = stones_top - under
     RingLayout {
         width: view.width
         circle: view.width * (if wide { WIDE_CIRCLE_PART } else { CIRCLE_PART })
         place, token, token_y
         rows: token_rows
-        row_gap: if small { place * ROW_GAP } else { 0.0 }
+        row_gap, stone_row
+        stone_part: if low { LOW_STONE_PART } else { 1.0 }
+        stones: look.stones
         name_y: ledge - NAME_UP
         has_letters
         stones_top
@@ -215,16 +252,16 @@ pub fn RingLayout.shoulder(view: stage.View) -> (f32, f32) {
 pub fn RingLayout.stone(l: RingLayout, index: u32) -> (f32, f32) {
     let column = (index % l.stones_across).to_f32()
     let row = (index / l.stones_across).to_f32()
-    (l.stones_left + (column + 0.5) * l.stone_room, l.stones_top + (row + 0.5) * STONE_ROW)
+    (l.stones_left + (column + 0.5) * l.stone_room, l.stones_top + (row + 0.5) * l.stone_row + (1.0 - l.stones) * STONE_HEIGHT)
 }
 
 /// The stone under a finger. Each one's share of the row counts, not only the stone itself.
 pub fn RingLayout.stone_at(l: RingLayout, x: f32, y: f32) -> Option<u32> {
-    if y < l.stones_top || x < l.stones_left { return .None }
+    if l.stones < 0.5 || y < l.stones_top || x < l.stones_left { return .None }
     let column = ((x - l.stones_left) / l.stone_room).to_u32()
     if column >= l.stones_across { return .None }
     let rows = FAMILY_STONES / l.stones_across
     // The free space under the last row belongs to it.
-    let row = std.num.min(((y - l.stones_top) / STONE_ROW).to_u32(), rows - 1)
+    let row = std.num.min(((y - l.stones_top) / l.stone_row).to_u32(), rows - 1)
     .Some(row * l.stones_across + column)
 }
