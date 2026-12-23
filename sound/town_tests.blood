@@ -1,0 +1,137 @@
+namespace sound
+
+const NEXT_DOOR: math.Vec3 = math.Vec3 { x: 1.0, y: 0.5, z: 0.0 }
+
+/// What is heard of the town alone in so many seconds, and when it begins.
+fn heard_in_town(items: [u8], heard: [stage.Heard], hour: f32, seconds: f32) -> Vec<Played> {
+    let (s, out) = playing()
+    s.know(island(items, 0))
+    s.score.voices = 0
+    s.sky(stage.Sky { sun: 1.0, hour })
+    let all: Vec<Played> = []
+    for f in 0..(seconds / 0.05).to_u64() {
+        out.clear()
+        s.town(heard, view())
+        s.step_town(0.05, mut out)
+        for p in played(out) { all.push(Played { delay: p.delay + f.to_f32() * 0.05, ..p }) }
+    }
+    all
+}
+
+fn one(noise: stage.Noise) -> [stage.Heard; 1] { [stage.Heard { noise, place: NEXT_DOOR }] }
+
+test "an empty street is silent, and each thing makes its own noise" {
+    assert heard_in_town([], [], 0.5, 120.0).is_empty()
+    for n in [(stage.Noise.Hooves, strike_id(.Wood, 0)), (.Wheels, SAMPLE_CREAK), (.Motor, SAMPLE_BEE), (.Tram, strike_id(.Metal, 1)), (.Train, SAMPLE_SHAKER), (.Ship, SAMPLE_HORN)] {
+        let all = heard_in_town([], one(n.0), 0.5, 120.0)
+        assert has(all, n.1)
+        assert has(all, SAMPLE_VOICE) == false
+    }
+}
+
+test "a train whistles now and then, never twice in a row, and puffs in between" {
+    let all = heard_in_town([], one(.Train), 0.5, 600.0)
+    let whistles = how_many(all, SAMPLE_OCARINA) / 5
+    assert whistles >= 4 && whistles <= 12
+    assert how_many(all, SAMPLE_SHAKER) > 400
+}
+
+test "a market murmurs and a school is noisy by day, and both are silent at night" {
+    for item in [content.ITEM_MARKET, content.ITEM_SCHOOL] {
+        let spot = spot_of(item)
+        let (s, out) = playing()
+        s.know(island([item], 0))
+        let from = stage.View.looking(math.Vec3 { x: spot.0, y: 9.0, z: spot.1 + 14.0 }, math.Vec3 { x: spot.0, y: 1.0, z: spot.1 }, 0.7, 8.0, 390.0, 844.0)
+        let voices: [u64; 2] = [0, 0]
+        for hour in 0..2u64 {
+            s.sky(stage.Sky { sun: 1.0, hour: hour.to_f32() * 0.5 })
+            for _ in 0..1200 {
+                out.clear()
+                s.town([], from)
+                s.step_town(0.05, mut out)
+                voices[hour] += played(out).len()
+            }
+        }
+        assert voices[0] == 0 && voices[1] > 40
+    }
+}
+
+test "in a full town one passes at a time, at no fixed beat, and quietly" {
+    let town: [stage.Heard; 6] = [
+        stage.Heard { noise: .Hooves, place: NEXT_DOOR }, stage.Heard { noise: .Wheels, place: NEXT_DOOR }, stage.Heard { noise: .Motor, place: NEXT_DOOR }
+        stage.Heard { noise: .Tram, place: NEXT_DOOR }, stage.Heard { noise: .Train, place: NEXT_DOOR }, stage.Heard { noise: .Ship, place: NEXT_DOOR }
+    ]
+    let (s, out) = playing()
+    s.know(island([], 0))
+    s.score.voices = 0
+    let begins: Vec<f32> = []
+    for f in 0..6000u32 {
+        let rest = s.town.rest
+        out.clear()
+        s.town(town, view())
+        s.step_town(0.05, mut out)
+        for p in played(out) { assert p.loudness <= PASSING_LOUDNESS * 1.25 && p.delay < 4.0 }
+        if s.town.rest > rest { begins.push(f.to_f32() * 0.05) }
+    }
+    // Five minutes: often enough to be a town, seldom enough to be left alone.
+    assert begins.len() > 35 && begins.len() < 100
+    let alike: u64 = 0
+    for i in 2..begins.len() {
+        let gap = begins[i] - begins[i - 1]
+        assert gap > 1.7
+        if std.f32.abs(gap - (begins[i - 1] - begins[i - 2])) < 0.06 { alike += 1 }
+    }
+    assert alike < begins.len() / 8
+}
+
+test "far away and at night there is less of it" {
+    let far: [stage.Heard; 1] = [stage.Heard { noise: .Hooves, place: math.Vec3 { x: 400.0, y: 0.0, z: 0.0 } }]
+    assert heard_in_town([], far, 0.5, 120.0).is_empty()
+    let day = heard_in_town([], one(.Hooves), 0.5, 300.0)
+    let night = heard_in_town([], one(.Hooves), 0.0, 300.0)
+    assert night.len() * 3 < day.len() * 2 && total_loudness(night) < total_loudness(day) * 0.45
+}
+
+test "the bell rings once each time it begins to swing, stroke by stroke with the picture" {
+    let (s, out) = playing()
+    s.know(island([content.ITEM_BELL], 0))
+    for _ in 0..3 {
+        let strokes: Vec<Played> = []
+        for f in 0..64u32 {
+            out.clear()
+            s.town([stage.Heard { noise: .Bell, place: NEXT_DOOR, called: f < 4 }], view())
+            s.step_town(0.05, mut out)
+            for p in played(out) { strokes.push(p) }
+        }
+        assert strokes.len() == 5
+        for p in strokes { assert p.sample == SAMPLE_LOW_BELL && p.loudness <= STROKE_LOUDNESS }
+        // `world` swings it as sin(14 x seconds left of 3.2); each stroke falls on the far left.
+        for p in strokes { assert std.f32.sin((3.2 - p.delay) * 14.0) < -0.95 }
+        out.clear()
+        s.town([], view())
+    }
+}
+
+test "whatever is tapped answers at once, and what is not there cannot be called" {
+    for n in [stage.Noise.Hooves, .Wheels, .Motor, .Tram, .Train] {
+        let (s, out) = playing()
+        s.town([stage.Heard { noise: n, place: NEXT_DOOR, called: true }], view())
+        let now = hear(mut s, mut out, [])
+        assert total_loudness(now) > 0.1 && mixed_peak(now) < 0.9
+        s.town([stage.Heard { noise: n, place: NEXT_DOOR, called: true }], view())
+        s.town.puff = 9.0
+        assert total_loudness(hear(mut s, mut out, [])) < 0.1
+    }
+}
+
+test "after a find the streets are quiet for a moment, and silent while an era turns" {
+    let (s, out) = playing()
+    s.know(island([], 0))
+    s.town.rest = 0.0
+    let _ = hear(mut s, mut out, [.Made { item: MUD, first: true, place: HERE }])
+    assert s.town.rest > PEACE - 0.1
+    s.score.level = 0.0
+    s.town(one(.Hooves), view())
+    s.town.rest = 0.0
+    for p in hear(mut s, mut out, []) { assert p.loudness < 0.001 }
+}
