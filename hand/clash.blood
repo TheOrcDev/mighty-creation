@@ -27,8 +27,6 @@ pub const KNOWN_POP_SCALE: f32 = 0.85
 pub const DUD_COOLDOWN_SECONDS: f32 = 0.45
 /// Maximum queued / falling discovery results tracked at once.
 pub const MAX_LANDINGS: u64 = 8
-/// Maximum remembered dud pairs for dimming (zero per-frame allocations).
-pub const MAX_DUDS: u64 = 128
 
 /// Active clash state from contact through hit-stop, inward convergence and pop.
 @derive(Copy, Eq)
@@ -46,6 +44,9 @@ pub struct ClashState {
     pub elapsed: f32 = 0.0
     pub speed: f32 = 0.0
     pub place: math.Vec3 = math.Vec3.ZERO
+    /// World-space landing target set by `Hand.aim` (defaults to island origin).
+    pub aim_spot: math.Vec3 = math.Vec3.ZERO
+    pub has_aim: bool = false
 }
 
 /// Lifecycle of a newly made result between popping and settling on the island.
@@ -59,7 +60,7 @@ pub enum LandingPhase {
     Falling
 }
 
-/// One queued or falling clash result (<= 32 bytes -> Copy).
+/// One queued or falling clash result (<= 56 bytes -> Copy).
 @derive(Copy, Eq)
 pub struct LandingSlot {
     pub phase: LandingPhase = LandingPhase.Empty
@@ -67,34 +68,11 @@ pub struct LandingSlot {
     pub item: u8 = 0
     pub first: bool = false
     pub timer: f32 = 0.0
+    pub flight: f32 = 0.60
+    pub elapsed: f32 = 0.0
+    pub target_spot: math.Vec3 = math.Vec3.ZERO
+    pub has_aim: bool = false
     pub landed_emitted: bool = false
-}
-
-/// Packs an unordered pair `(a, b)` into a single `u16` key so order never matters.
-pub fn pack_pair(a: u8, b: u8) -> u16 {
-    let lo: u16 = if a <= b { a.to_u16() } else { b.to_u16() }
-    let hi: u16 = if a <= b { b.to_u16() } else { a.to_u16() }
-    (lo << 8) | hi
-}
-
-/// Records an unordered dud pair if not already stored and capacity remains.
-pub fn record_dud(mut duds: Vec<u16>, a: u8, b: u8) {
-    let key = pack_pair(a, b)
-    for existing in duds {
-        if existing == key { return }
-    }
-    if duds.len() < MAX_DUDS {
-        duds.push(key)
-    }
-}
-
-/// Returns true when `(a, b)` previously clashed as a dud.
-pub fn is_dud_pair(duds: [u16], a: u8, b: u8) -> bool {
-    let key = pack_pair(a, b)
-    for existing in duds {
-        if existing == key { return true }
-    }
-    false
 }
 
 /// Counts how many discovery landings are currently waiting or falling.
@@ -109,7 +87,7 @@ pub fn active_landing_count(landings: [LandingSlot]) -> u64 {
 }
 
 /// Registers a popped result body for delayed island launch (or short fade if already known).
-pub fn queue_landing(mut landings: Vec<LandingSlot>, body_index: u64, item: u8, first: bool) {
+priv fn queue_landing(mut landings: Vec<LandingSlot>, body_index: u64, item: u8, first: bool, target_spot: math.Vec3, has_aim: bool) {
     let delay: f32 = if first { CLASH_LAUNCH_DELAY } else { KNOWN_FADE_DELAY }
     for i in 0..landings.len() {
         if landings[i].phase == LandingPhase.Empty {
@@ -119,6 +97,10 @@ pub fn queue_landing(mut landings: Vec<LandingSlot>, body_index: u64, item: u8, 
                 item
                 first
                 timer: delay
+                flight: 0.60
+                elapsed: 0.0
+                target_spot
+                has_aim
                 landed_emitted: false
             }
             return
