@@ -336,6 +336,15 @@ pub fn World.on_clash(mut w: World, speed: f32) {
     w.laws.on_clash(speed)
 }
 
+/// Welcomes a returning player to their saved island: people notice, some trot briefly toward
+/// the camera-facing shore, then everyone turns toward `toward` and hops 2-3 times in a staggered
+/// wave (some waving their hats with a jaunty tilt) before resuming normal life.
+/// Adds zero new forms, zero extra draw calls, and zero per-frame allocations.
+pub fn World.welcome(mut w: World, toward: math.Vec3) {
+    if w.dark { return }
+    w.crowd.welcome(w.terrain, w.obstacles, toward)
+}
+
 /// Active camera ride gaze while riding the hot-air Balloon, or `.None`.
 pub fn World.balloon_gaze(w: World) -> Option<stage.Gaze> {
     if w.kind != .Living { return .None }
@@ -384,19 +393,43 @@ pub fn World.tapped(w: World, from: math.Vec3, direction: math.Vec3) -> bool {
 pub fn World.scenery(w: World) -> view stage.Scenery { w.scenery_data }
 
 /// Appends moving people, boats, clouds, living creatures, and active shortage/celebration actors
-/// into `things`. Takes zero heap memory.
+/// into `things`. Total drawn peg-people (acting scenes + walkers) never exceeds `min(plan.people,
+/// people_cap)` so what walks on the grass always matches the number on the Charm. Zero allocs.
 pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
+    let before_needs = things.len()
+    w.needs.push_things(w.terrain, mut things)
+
     if !w.dark {
-        if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
-            w.crowd.push_things(w.height_grid, mut things)
-        }
+        let need_pegs: u64 = 0
         if w.kind == .Living {
+            let max_pegs = std.num.min(w.plan.people, w.people_cap).to_u64()
+            // Never let active scene pegs alone exceed the island's real population on the Charm.
+            let write_idx = before_needs
+            for i in before_needs..things.len() {
+                let th = things[i]
+                let is_peg = th.form >= FORM_PERSON_0 && th.form < FORM_PERSON_0 + PERSON_OUTFIT_COUNT.to_u16()
+                if is_peg {
+                    if need_pegs >= max_pegs { continue }
+                    need_pegs += 1
+                }
+                if write_idx != i { things[write_idx] = th }
+                write_idx += 1
+            }
+            while things.len() > write_idx {
+                let _ = things.pop() ?? stage.Thing { form: 0, place: math.Vec3.ZERO }
+            }
+
+            let walkers_left = if max_pegs > need_pegs { max_pegs - need_pegs } else { 0u64 }
+            if walkers_left > 0 && w.crowd.walkers.len() > 0 {
+                w.crowd.push_things_limited(w.height_grid, walkers_left, mut things)
+            }
             let sky = w.laws.sky()
             w.life.push_things(w.terrain, w.height_grid, mut things)
             w.motion.push_things(w.terrain, w.height_grid, sky, mut things)
+        } else if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
+            w.crowd.push_things(w.height_grid, mut things)
         }
     }
-    w.needs.push_things(w.terrain, mut things)
 }
 
 /// Flat `stage.Ground` height snapshot for `hand`.
@@ -542,19 +575,10 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
         }
     }
 
-    // 4. Update walkers if Folk or Family is present.
-    // On `apply()` (boot/save/NewIsland), build deterministically from scratch so order never matters.
-    // On `reveal()` (live discovery), sync smoothly without teleporting walkers and send a few nearby
-    // folk to visit the newly discovered spot within seconds.
-    let want_people: u32 = if plan.people > 0 {
-        plan.people
-    } else if has_bit(plan.lives, LIFE_FOLK) || has_bit(plan.lives, LIFE_FAMILY) {
-        let base = if has_bit(plan.lives, LIFE_FAMILY) { 6u32 } else { 3u32 }
-        std.num.max(base, plan.homes.len().to_u32() * 3u32)
-    } else {
-        0u32
-    }
-    let capped_people = std.num.min(want_people, w.people_cap)
+    // 4. Update walkers strictly from `plan.people` so what walks on the grass never contradicts
+    // the population shown on the Charm. On `apply()` build deterministically from scratch; on
+    // `reveal()` sync smoothly without teleporting and send nearby folk to visit the new spot.
+    let capped_people = std.num.min(plan.people, w.people_cap)
     if capped_people > 0 {
         if grown is .Some(g) && w.crowd.walkers.len() > 0 && plan.seed == w.plan.seed {
             w.crowd.sync_living(
