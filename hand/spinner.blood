@@ -1,0 +1,137 @@
+/// How the Ring turns: it follows a finger exactly, glides on after a flick, and always comes to
+/// rest with a token in the middle.
+///
+/// Everything is measured in places: 1 is the distance from one token to the next. After a flick
+/// the resting place is chosen at once and a spring that never overshoots carries the Ring there.
+/// The spring is worked out exactly, so 30 and 120 frames a second end in the same place.
+namespace hand
+
+/// How fast a glide dies away, per second. Lower glides further.
+const GLIDE_RATE: f32 = 5.0
+/// How fast it settles onto a token close by, per second.
+const SETTLE_RATE: f32 = 13.0
+/// A move of this many places or more is all glide.
+const LONG_GLIDE: f32 = 4.0
+/// This close to the end a glide becomes a settle, in places. Otherwise the last bit would creep.
+const NEARLY: f32 = 0.35
+/// How fast it goes to an item asked for by name, per second.
+const SEEK_RATE: f32 = 9.0
+/// Nobody can read or follow tokens faster than this, in places a second.
+const FASTEST: f32 = 45.0
+/// How much a row that has nowhere to go gives way to a finger.
+const GIVE: f32 = 0.22
+/// Close and slow enough to stop, in places and places a second. Less than half a pixel.
+const STILL_PLACE: f32 = 0.005
+const STILL_SPEED: f32 = 0.05
+
+@derive(Copy, Eq)
+pub struct Spinner {
+    /// The place in the middle of the screen. 2.5 is halfway between the third and the fourth token.
+    pub at: f32 = 0.0
+    /// Places a second.
+    pub speed: f32 = 0.0
+    /// Where it will rest.
+    pub target: f32 = 0.0
+    /// How many tokens there are.
+    pub count: u32 = 0
+    /// Goes round for ever. Otherwise all tokens fit on the screen and the row only gives a little.
+    pub loops: bool = false
+    pub held: bool = false
+    rate: f32 = 13.0
+    /// The place the finger holds.
+    grip: f32 = 0.0
+}
+
+/// Starts again with `count` tokens and place `at` in the middle.
+pub fn Spinner.fill(mut s: Spinner, count: u32, loops: bool, at: f32) {
+    s = Spinner { count, loops }
+    s.at = if loops { at } else { s.center() }
+    s.target = s.at
+}
+
+/// Tokens were added or taken away, which moved the one in the middle by `moved` places.
+pub fn Spinner.recount(mut s: Spinner, count: u32, moved: f32) {
+    s.count = count
+    s.at += moved
+    s.target += moved
+    s.grip += moved
+    if !s.loops && !s.held { s.go(s.center(), SETTLE_RATE) }
+}
+
+/// The middle of a row that does not loop.
+fn Spinner.center(s: Spinner) -> f32 { if s.count == 0 { 0.0 } else { (s.count - 1).to_f32() * 0.5 } }
+
+/// A finger comes down `offset` places right of the middle. The Ring stops under it.
+pub fn Spinner.hold(mut s: Spinner, offset: f32) {
+    s.held = true
+    s.speed = 0.0
+    s.grip = s.at + offset
+}
+
+/// The finger is now `offset` places right of the middle.
+pub fn Spinner.drag(mut s: Spinner, offset: f32) {
+    if !s.held { return }
+    let to = s.grip - offset
+    s.at = if s.loops { to } else { s.center() + (to - s.center()) * GIVE }
+}
+
+/// The finger lets go. `speed` is the Ring's own, in places a second.
+pub fn Spinner.release(mut s: Spinner, speed: f32) {
+    s.held = false
+    if !s.loops {
+        s.speed = 0.0
+        s.go(s.center(), SETTLE_RATE)
+        return
+    }
+    s.speed = if std.f32.is_finite(speed) { std.f32.clamp(speed, -FASTEST, FASTEST) } else { 0.0 }
+    let rest = std.f32.round(s.at + s.speed / GLIDE_RATE)
+    let long = std.f32.min(1.0, std.f32.abs(rest - s.at) / LONG_GLIDE)
+    s.go(rest, std.f32.lerp(SETTLE_RATE, GLIDE_RATE, long))
+}
+
+/// Turns to a place, the short way round.
+pub fn Spinner.seek(mut s: Spinner, place: u32) {
+    if !s.loops || place >= s.count { return }
+    s.held = false
+    s.go(s.at + s.offset_of(place), SEEK_RATE)
+}
+
+/// Turns on by whole places, for keys.
+pub fn Spinner.nudge(mut s: Spinner, places: f32) {
+    if s.loops && !s.held { s.go(std.f32.round(s.target + places), SEEK_RATE) }
+}
+
+fn Spinner.go(mut s: Spinner, target: f32, rate: f32) {
+    s.target = target
+    s.rate = rate
+}
+
+/// How far a place is from the middle, positive to the right, the short way round.
+pub fn Spinner.offset_of(s: Spinner, place: u32) -> f32 {
+    let away = place.to_f32() - s.at
+    if !s.loops { return away }
+    let round = s.count.to_f32()
+    away - round * std.f32.round(away / round)
+}
+
+pub fn Spinner.step(mut s: Spinner, seconds: f32) {
+    if s.count == 0 || s.held { return }
+    if std.f32.abs(s.at - s.target) < NEARLY { s.rate = SETTLE_RATE }
+    // A spring that is just stiff enough not to swing past, solved for any length of time.
+    let away = s.at - s.target
+    let pull = s.speed + s.rate * away
+    let left = std.f32.exp(-s.rate * seconds)
+    s.at = s.target + (away + pull * seconds) * left
+    s.speed = (s.speed - s.rate * pull * seconds) * left
+    if std.f32.abs(s.at - s.target) < STILL_PLACE && std.f32.abs(s.speed) < STILL_SPEED {
+        s.at = s.target
+        s.speed = 0.0
+    }
+    if s.loops {
+        // Stay near zero, where decimals are finest.
+        let round = s.count.to_f32()
+        let laps = std.f32.floor(s.at / round) * round
+        s.at -= laps
+        s.target -= laps
+    }
+}
