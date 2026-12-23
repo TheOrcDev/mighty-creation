@@ -864,9 +864,21 @@ const HGRID_ROWS: u64 = 120
 pub struct HeightGrid {
     heights: Vec<f32>
     walkable: Vec<u8>
+    /// The pond's shore, as the square of its radius, or 0 without a pond.
+    pond: f32 = 0.0
 }
 
 pub fn HeightGrid.empty() -> HeightGrid { HeightGrid { heights: [], walkable: [] } }
+
+/// The pond's shore, where people stop, as the square of its radius, or 0 without a pond. The cells of
+/// the grid leave it out, for `walkable_ground` to look at: whole cells would make it a square.
+priv fn pond_of(t: Terrain) -> f32 { if !t.bare && t.lake > 0.5 { (LAKE_RADIUS + 0.15) * (LAKE_RADIUS + 0.15) } else { 0.0 } }
+
+priv fn in_pond(x: f32, z: f32, pond: f32) -> bool {
+    let dx = x - LAKE_CENTER_X
+    let dz = (z - LAKE_CENTER_Z) * LAKE_Z_SQUASH
+    dx * dx + dz * dz < pond
+}
 
 /// Ensures the height grid backing buffers are allocated once (16,080 cells).
 pub fn HeightGrid.ensure_sized(mut g: HeightGrid) {
@@ -908,9 +920,8 @@ pub fn HeightGrid.update_plate(mut g: HeightGrid, t: Terrain, plate_id: u8, min_
     }
 
     // Pass 2: derive walkability in O(1) from the cached heights (zero extra `t.height` calls).
-    let has_lake = !t.bare && t.lake > 0.5
+    g.pond = pond_of(t)
     let has_volc = !t.bare && t.volcano > 0.5 && t.plates[1] > 0.5
-    let lake_lim2 = (LAKE_RADIUS + 0.15) * (LAKE_RADIUS + 0.15)
     let volc_lim = std.f32.max(volcano_clear, VOLCANO_CRATER_RADIUS + 0.45)
     let volc_lim2 = volc_lim * volc_lim
     let max_grad2 = (1.0 / (min_slope * min_slope)) - 1.0
@@ -923,18 +934,14 @@ pub fn HeightGrid.update_plate(mut g: HeightGrid, t: Terrain, plate_id: u8, min_
         for c in c0..=c1 {
             let idx = row_off + c
             let h = g.heights[idx]
+            let x = HGRID_X0 + c.to_f32()
+            if in_pond(x, z, g.pond) {
+                g.walkable[idx] = 1u8
+                continue
+            }
             if h < DRY_LAND_Y {
                 g.walkable[idx] = 0u8
                 continue
-            }
-            let x = HGRID_X0 + c.to_f32()
-            if has_lake {
-                let ldx = x - LAKE_CENTER_X
-                let ldz = (z - LAKE_CENTER_Z) * LAKE_Z_SQUASH
-                if ldx * ldx + ldz * ldz < lake_lim2 {
-                    g.walkable[idx] = 0u8
-                    continue
-                }
             }
             if has_volc {
                 let vdx = x - VOLCANO_X
@@ -964,9 +971,8 @@ pub fn HeightGrid.build(t: Terrain, min_slope: f32, volcano_clear: f32) -> Heigh
         }
     }
     let walkable: Vec<u8> = Vec.filled(n, 0u8)
-    let has_lake = !t.bare && t.lake > 0.5
+    let pond = pond_of(t)
     let has_volc = !t.bare && t.volcano > 0.5 && t.plates[1] > 0.5
-    let lake_lim2 = (LAKE_RADIUS + 0.15) * (LAKE_RADIUS + 0.15)
     let volc_lim = std.f32.max(volcano_clear, VOLCANO_CRATER_RADIUS + 0.45)
     let volc_lim2 = volc_lim * volc_lim
     let max_grad2 = (1.0 / (min_slope * min_slope)) - 1.0
@@ -977,13 +983,9 @@ pub fn HeightGrid.build(t: Terrain, min_slope: f32, volcano_clear: f32) -> Heigh
         let r_dn = if r + 1 < HGRID_ROWS { (r + 1) * HGRID_COLS } else { row_off }
         for c in 0..HGRID_COLS {
             let idx = row_off + c
-            if heights[idx] < DRY_LAND_Y { continue }
             let x = HGRID_X0 + c.to_f32()
-            if has_lake {
-                let ldx = x - LAKE_CENTER_X
-                let ldz = (z - LAKE_CENTER_Z) * LAKE_Z_SQUASH
-                if ldx * ldx + ldz * ldz < lake_lim2 { continue }
-            }
+            if in_pond(x, z, pond) { walkable[idx] = 1u8; continue }
+            if heights[idx] < DRY_LAND_Y { continue }
             if has_volc {
                 let vdx = x - VOLCANO_X
                 let vdz = z - VOLCANO_Z
@@ -996,7 +998,7 @@ pub fn HeightGrid.build(t: Terrain, min_slope: f32, volcano_clear: f32) -> Heigh
             if hx * hx + hz * hz <= max_grad2 { walkable[idx] = 1u8 }
         }
     }
-    HeightGrid { heights: move heights, walkable: move walkable }
+    HeightGrid { heights: move heights, walkable: move walkable, pond }
 }
 
 /// Fast bilinear height lookup in O(1) with zero heap allocations.
@@ -1024,6 +1026,7 @@ pub fn HeightGrid.walkable_ground(g: HeightGrid, x: f32, z: f32) -> bool {
     let fx = x - HGRID_X0
     let fz = z - HGRID_Z0
     if fx < 0.0 || fz < 0.0 || fx >= (HGRID_COLS - 1).to_f32() || fz >= (HGRID_ROWS - 1).to_f32() { return false }
+    if in_pond(x, z, g.pond) { return false }
     let c0 = std.f32.floor(fx).to_u64()
     let r0 = std.f32.floor(fz).to_u64()
     let i00 = r0 * HGRID_COLS + c0
@@ -1361,12 +1364,19 @@ priv fn Terrain.paint(t: Terrain, plate_id: u8, middle: math.Vec3, slope: f32, l
                 g
             }
         } else if plate_id == content.PLATE_CAPE {
-            // Heather headland crest blended softly out of the coastal sand-to-grass verge.
-            let heather_c: (u8, u8, u8) = (156, 114, 168)
-            let hp = std.f32.sin(x * 0.38 + z * 0.27) * 0.5 + 0.5
-            let crest = if hp > 0.36 { blend_rgb(heather_c, moss_c, 0.38 + 0.16 * luck) } else { blend_rgb(leaf, grass, 0.40 + 0.18 * luck) }
-            let hu = std.f32.clamp((middle.y - 1.18) / 0.42, 0.0, 1.0) * (1.0 - beach * 0.85)
-            if is_cliff { cliff_col } else { blend_rgb(g, crest, hu * hu * (3.0 - 2.0 * hu)) }
+            // Green coastal moor base with distinct lilac heather patches inland (never muddy purple+green grey).
+            let moor = blend_rgb(moss_c, grass, 0.42 + 0.20 * luck)
+            let lilac: (u8, u8, u8) = blend_rgb((182u8, 132u8, 198u8), (212u8, 166u8, 218u8), 0.35 * luck)
+            let hp = std.f32.sin(x * 0.42 + z * 0.31) * 0.5 + 0.5
+            let hu = std.f32.clamp((middle.y - 1.32) / 0.22, 0.0, 1.0) * (1.0 - beach)
+            let base_cape = blend_rgb(g, moor, std.f32.clamp((middle.y - 1.10) / 0.32, 0.0, 1.0) * (1.0 - beach * 0.85))
+            if is_cliff {
+                cliff_col
+            } else if hu > 0.5 && hp > 0.60 {
+                lilac
+            } else {
+                base_cape
+            }
         } else {
             match plate_cover(plate_id) {
                 .Sand => blend_rgb(sand, cream, 0.25 * luck)
