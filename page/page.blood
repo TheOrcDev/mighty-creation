@@ -24,6 +24,7 @@ pub struct Page {
     list: List
     corner: Corner
     visit: Visit = Visit {}
+    mixes: Mixes
     /// Which parts must be written again.
     list_stale: bool = true
     corner_stale: bool = true
@@ -59,7 +60,7 @@ pub struct Page {
 /// `flags` are the loader's wire.FLAG_* bits.
 pub fn Page.new(flags: u32) -> Page {
     let p = Page {
-        names: Names.new(), list: List.new(), corner: Corner {}
+        names: Names.new(), list: List.new(), corner: Corner {}, mixes: Mixes { pictures: [] }
         say: "", line: "", selected_items: Vec.with_capacity(8), html: ""
     }
     if flags & wire.FLAG_NO_GRAPHICS != 0 {
@@ -77,6 +78,8 @@ pub fn Page.new(flags: u32) -> Page {
 /// Loads post-start texts (item wishes, descriptions, Oddity one-liners) from the second file.
 pub fn Page.load_pack(mut p: Page, pack: [u8]) -> bool {
     if !p.list.texts.load(pack) { return false }
+    // Some pictures were made of a stand-in.
+    p.mixes.pictures.clear()
     p.list_stale = true
     true
 }
@@ -85,6 +88,8 @@ pub fn Page.load_pack(mut p: Page, pack: [u8]) -> bool {
 pub fn Page.know(mut p: Page, state: game.SaveData) {
     p.list.know(state)
     p.list_stale = true
+    p.mixes.stale = p.mixes.open
+    p.corner_stale = p.corner_stale || p.corner.open
     if p.corner.found_is(state.found.count()) { p.corner_stale = true }
     if p.corner.muted != state.settings.muted {
         p.corner.muted = state.settings.muted
@@ -214,7 +219,7 @@ pub fn Page.touched(mut p: Page, e: wire.Event, mut asked: Vec<stage.Command>) {
     } else if e.kind == wire.IN_CLICK {
         p.pressed(e.id, mut asked)
     } else if e.kind == wire.IN_KEY && e.id == wire.KEY_ESCAPE {
-        if p.corner.open { p.open_settings(false) } else { asked.push(.PutBack) }
+        if p.mixes.open { p.open_mixes(false) } else if p.corner.open { p.open_settings(false) } else { asked.push(.PutBack) }
     } else if e.kind == wire.IN_SAVE_FAILED && !p.corner.unsaved {
         p.corner.unsaved = true
         p.corner_stale = true
@@ -232,7 +237,7 @@ pub fn Page.touched(mut p: Page, e: wire.Event, mut asked: Vec<stage.Command>) {
 }
 
 priv fn Page.pressed(mut p: Page, id: u32, mut asked: Vec<stage.Command>) {
-    if p.visit_pressed(id, mut asked) { return }
+    if p.visit_pressed(id, mut asked) || p.mixes_pressed(id) { return }
     if p.visit.on && (id < BUTTON_FAMILY || id == BUTTON_SMASH) {
         // Nothing can be done here, and nobody should wonder why.
         p.line(ONLY_VISITING)
@@ -412,6 +417,7 @@ priv fn Page.write(mut p: Page, mut out: wire.Out) {
     }
     if p.corner_stale {
         p.html = ""
+        if p.corner.open { p.corner.mixes = if p.visit.on { .None } else { .Some(p.list.mixes().len()) } }
         p.corner.write(mut p.html)
         out.text(wire.OUT_REGION, [wire.REGION_SETTINGS], p.html)
         p.corner_stale = false
@@ -425,6 +431,7 @@ priv fn Page.write(mut p: Page, mut out: wire.Out) {
         p.list_there = p.corner.list
         p.list_stale = false
     }
+    p.write_mixes(mut out)
     if p.line_stale {
         p.html = ""
         if p.line != "" {
