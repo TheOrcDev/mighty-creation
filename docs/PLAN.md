@@ -186,6 +186,8 @@ Sizes are measured along the shoreline, including the rounded joins between plat
 | Airfield | -40.5, 17 | 9 | Harbour point | Only finds of `docs/MORE.md` | Airport, Stadium |
 | Promenade | 2, 40 | 9 | Bell quarter | Only finds of `docs/MORE.md` | Pier, Pool, Funfair, Cinema ... |
 
+Cart tracks lead onto every beach, round the lake and over the fields, so people and carts get there; the last four plates have their first streets ready.
+
 Nothing tall stands on Sandy bay, Fisher shore, Green shore, South sands and Cape: the towns are behind them. The water in front of the quay, between Harbour point and Fisher shore, stays open for ships.
 
 Low things go in front and tall things at the back, so nothing hides behind anything important.
