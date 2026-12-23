@@ -428,32 +428,62 @@ priv fn FleetWorld.update_positions(mut fw: FleetWorld, t: Terrain) {
     }
     // Last, so that nobody pushes a boat onto the raft, the lagoon, the wreck or the marina.
     for i in 0..fw.count {
-        let kind = fw.vessels[i].kind
-        let big = kind == .CargoShip || kind == .Steamer || kind == .RampFerry
-        // Twice, because the way round one may lead into the next.
-        for n in 0..fw.keeps_off.len() * 2 {
-            let p = fw.keeps_off[n % fw.keeps_off.len()]
-            if p.y == 0.0 { continue }
-            let least = p.y + (if big { BIG_SHIP_KEEPS } else { 0.0 })
-            let x = fw.vessels[i].x - p.x
-            let z = fw.vessels[i].z - p.z
-            let away = std.f32.hypot(x, z)
-            if away < 0.001 || away >= least { continue }
-            if big {
-                // Straight out to sea: a big ship does not fit between two of them.
-                let far = std.f32.max(0.001, std.f32.hypot(fw.vessels[i].x, fw.vessels[i].z))
-                let out_x = fw.vessels[i].x / far
-                let out_z = fw.vessels[i].z / far
-                let along = x * out_x + z * out_z
-                let more = std.f32.sqrt(std.f32.max(0.0, along * along - away * away + least * least)) - along
-                fw.vessels[i].x += out_x * more
-                fw.vessels[i].z += out_z * more
-            } else {
-                fw.vessels[i].x = p.x + x / away * least
-                fw.vessels[i].z = p.z + z / away * least
-            }
+        let at = fw.give_way(fw.vessels[i].x, fw.vessels[i].z, is_big(fw.vessels[i].kind))
+        fw.vessels[i].x = at.0
+        fw.vessels[i].z = at.1
+    }
+}
+
+fn is_big(kind: VesselKind) -> bool { kind == .CargoShip || kind == .Steamer || kind == .RampFerry }
+
+/// The nearest place for a boat outside of all finds at sea.
+fn FleetWorld.give_way(fw: FleetWorld, from_x: f32, from_z: f32, big: bool) -> (f32, f32) {
+    let to_x = from_x
+    let to_z = from_z
+    // Twice, because the way round one may lead into the next.
+    for n in 0..fw.keeps_off.len() * 2 {
+        let p = fw.keeps_off[n % fw.keeps_off.len()]
+        if p.y == 0.0 { continue }
+        let least = p.y + (if big { BIG_SHIP_KEEPS } else { 0.0 })
+        let x = to_x - p.x
+        let z = to_z - p.z
+        let away = std.f32.hypot(x, z)
+        if away < 0.001 || away >= least { continue }
+        if big {
+            // Straight out to sea: a big ship does not fit between two of them.
+            let far = std.f32.max(0.001, std.f32.hypot(to_x, to_z))
+            let out_x = to_x / far
+            let out_z = to_z / far
+            let along = x * out_x + z * out_z
+            let more = std.f32.sqrt(std.f32.max(0.0, along * along - away * away + least * least)) - along
+            to_x += out_x * more
+            to_z += out_z * more
+        } else {
+            to_x = p.x + x / away * least
+            to_z = p.z + z / away * least
         }
     }
+    (to_x, to_z)
+}
+
+/// Where boat `i` is at `u` (0 to 1) of its round, and whether it is a big ship. `.None` for the boat on the lake.
+pub fn FleetWorld.on_course(fw: FleetWorld, t: Terrain, i: u64, u: f32) -> Option<(f32, f32, bool)> {
+    let v = fw.vessels[i]
+    if i >= fw.count || !v.active || v.lane == 4u8 { return .None }
+    let big = is_big(v.kind)
+    if v.lane == 5u8 {
+        let f = eval_ramp_ferry(fw.ferry_a, fw.ferry_b, u)
+        let at = fw.give_way(f.0, f.1, big)
+        return .Some((at.0, at.1, big))
+    }
+    let box = t.bounds()
+    let p = eval_vessel_point(
+        t, (box.0 + box.2) * 0.5, (box.1 + box.3) * 0.5
+        std.f32.max(10.5, (box.2 - box.0) * 0.5), std.f32.max(10.5, (box.3 - box.1) * 0.5)
+        v, u, fw.unlocks.has_rail
+    )
+    let at = fw.give_way(p.0, p.1, big)
+    .Some((at.0, at.1, big))
 }
 
 /// Computes the exact coastal jetty position `(jx, jz, yaw)` on `plate` along `az`, or returns
