@@ -111,27 +111,35 @@ pub struct HomeAnchor {
     pub tall: f32
 }
 
-/// Lazy cache of `forms.Shape.foot` and vertical mesh height for core item forms 0..139 so
+/// Lazy cache of `forms.Shape.foot` and vertical mesh height for every item, so
 /// placed item models stand flush on ground and tall landmarks meet phone-size readability.
 pub struct ItemFeet {
-    values: [f32; 140]
-    heights: [f32; 140]
-    known: [bool; 140]
+    values: [f32; 256]
+    heights: [f32; 256]
+    known: [bool; 256]
 }
 
 pub fn ItemFeet.new() -> ItemFeet {
-    ItemFeet { values: [0.5; 140], heights: [1.5; 140], known: [false; 140] }
+    ItemFeet { values: [0.5; 256], heights: [1.5; 256], known: [false; 256] }
 }
 
 priv fn ItemFeet.ensure(mut f: ItemFeet, idx: u64) {
     if f.known[idx] { return }
-    let item = idx.to_u8()
-    f.values[idx] = forms.item_foot(item)
-    f.heights[idx] = std.f32.max(0.25, forms.item_height(item))
+    if idx < forms.ITEM_FOOT_MILLI.len() {
+        let item = idx.to_u8()
+        f.values[idx] = forms.item_foot(item)
+        f.heights[idx] = std.f32.max(0.25, forms.item_height(item))
+    } else {
+        let m = forms.Mesh.new()
+        let shape = m.build(content.shape(idx.to_u8()), .Near)
+        let ext = m.extent()
+        f.values[idx] = shape.foot
+        f.heights[idx] = std.f32.max(0.25, ext.high.y - ext.low.y)
+    }
     f.known[idx] = true
 }
 
-/// Returns the cached `forms.Shape.foot` for item `item` (0..139), building its mesh at most once.
+/// Returns the cached `forms.Shape.foot` for `item`, building its mesh at most once.
 pub fn ItemFeet.foot(mut f: ItemFeet, item: u8) -> f32 {
     let idx = item.to_u64()
     if idx >= content.ITEM_COUNT { return 0.5 }
@@ -139,7 +147,7 @@ pub fn ItemFeet.foot(mut f: ItemFeet, item: u8) -> f32 {
     f.values[idx]
 }
 
-/// Returns the cached vertical height (`high.y - low.y`) of item `item` (0..139) at scale 1.0.
+/// Returns the cached vertical height (`high.y - low.y`) of `item` at scale 1.0.
 pub fn ItemFeet.height(mut f: ItemFeet, item: u8) -> f32 {
     let idx = item.to_u64()
     if idx >= content.ITEM_COUNT { return 1.5 }
@@ -363,7 +371,7 @@ pub fn build_living_layout(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads
                 plate: spot.plate
                 fine: false
                 thing: stage.Thing {
-                    form: subj.to_u16()
+                    form: content.shape(subj)
                     place: math.Vec3 { x, y: y + ped_h + subj_foot * subj_tall, z }
                     turn: math.Quat.from_rotation_y(yaw)
                     wide: subj_wide
@@ -460,7 +468,7 @@ pub fn build_living_layout(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads
                 plate: spot.plate
                 fine: false
                 thing: stage.Thing {
-                    form: spot.item.to_u16()
+                    form: content.shape(spot.item)
                     place: math.Vec3 { x, y: y + foot * tall_scale, z }
                     turn: math.Quat.from_rotation_y(yaw)
                     wide: wide_scale
@@ -481,10 +489,15 @@ pub fn build_living_layout(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads
     let town = town_houses(t, plan, !roads.rich)
     for h in town { obstacles.push(Obstacle { x: h.place.x, z: h.place.z, radius: std.f32.max(h.wide, h.deep) * 0.56, plate: h.plate }) }
     push_town(town, t, plan, mut still, mut signs)
+    // A pond to skate on (`world/gatherings.blood`).
+    push_ice_pond(t, mut still, mut obstacles)
 
     // 2c. Living Harbour static quay, piers, jetty, warehouses, crates, cranes, containers, and lamps.
     let prop_count: u64 = 0
     push_harbour_stills(t, plan, mut still, mut signs, mut obstacles, mut prop_count)
+
+    // 2d. Closed-loop Railway track, stone viaducts, stations, crossings, signals, and Factory siding.
+    push_railway_stills(t, plan, mut still, mut signs, mut prop_count)
 
     // Build obstacle grid before generating scatter so plants and rocks never clip buildings/sites.
     let grid = ObstacleGrid.build(move obstacles)
@@ -912,7 +925,7 @@ pub fn build_living_layout(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads
 
     // Dress props so every Dress discovery (Snow, Moss, Garden, Grain, Crystal, Cloth, Pottery, Paint, Gold, Clock, Lamp, Canal)
     // is unmistakably visible on the island in its own right.
-    push_dress_props(t, plan, grid, mut feet, mut still, mut signs, mut prop_count)
+    push_dress_props(t, plan, grid, roads, mut feet, mut still, mut signs, mut prop_count)
 
     // Material & craft promises across homes and landscape (PLAN.md section 15: Cloth awnings,
     // Pottery door pots, Garden house beds, Gold roof tips, Timber porches/shutters, Moss shaded walls,
@@ -961,7 +974,7 @@ pub fn build_living_layout(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads
     }
 }
 
-/// Exact world-space landing spot for ALL 136 core discoveries (items 4..139), even before
+/// Exact world-space landing spot for every discovery, even before
 /// a new plate rises. `app` hands this to `hand.aim` when an item is crafted.
 pub fn living_spot_for(t: Terrain, item: u8) -> math.Vec3 {
     let idx = item.to_u64()
@@ -1112,7 +1125,7 @@ pub fn living_stand_for(t: Terrain, seed: u32, item: u8, mut feet: ItemFeet) -> 
         }
         let foot = feet.foot(item)
         return stage.Thing {
-            form: item.to_u16()
+            form: content.shape(item)
             place: math.Vec3 { x: p.x, y: p.y + foot * tall_scale, z: p.z }
             turn: math.Quat.from_rotation_y(yaw)
             wide: wide_scale, tall: tall_scale
@@ -1136,7 +1149,7 @@ pub fn living_stand_for(t: Terrain, seed: u32, item: u8, mut feet: ItemFeet) -> 
     }
     let foot = feet.foot(item)
     stage.Thing {
-        form: item.to_u16()
+        form: content.shape(item)
         place: math.Vec3 { x: p.x, y: p.y + foot, z: p.z }
     }
 }
@@ -1169,6 +1182,7 @@ priv fn push_dress_props(
     t: Terrain,
     plan: game.Plan,
     grid: ObstacleGrid,
+    roads: RoadNet,
     mut feet: ItemFeet,
     mut still: Vec<stage.Still>,
     mut signs: Vec<stage.Sign>,
@@ -1410,7 +1424,7 @@ priv fn push_dress_props(
                 if placed >= 4 { break }
                 let pos = living_scatter_point(seed, p_id, 500u32, rank.to_u32(), cx, cz, pr - 1.5)
                 if !t.is_dry_land(pos.0, pos.1) || t.nearest_plate(pos.0, pos.1) != p_id { continue }
-                if grid.hits(pos.0, pos.1, SCATTER_CLEARANCE) { continue }
+                if grid.hits(pos.0, pos.1, SCATTER_CLEARANCE) || roads.on_road(p_id, pos.0, pos.1, 0.35) { continue }
                 let y = t.height(pos.0, pos.1)
                 still.push(stage.Still {
                     plate: p_id

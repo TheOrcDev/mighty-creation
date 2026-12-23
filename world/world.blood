@@ -43,7 +43,9 @@ pub struct World {
     pub life: LifeWorld
     /// Living harbour: turning gantry cranes, fishing boats, docking cargo ship, ferry, dockworkers.
     pub harbour: HarbourWorld
-    /// Moving vehicles & kinetic props (`Cart`, `Kite`, `Train`, `Balloon`, `Plane`).
+    /// Closed-loop island railway: braking/stopping train, loaded wagons, waiting station passengers.
+    pub railway: RailwayWorld
+    /// Moving vehicles & kinetic props (`Cart`, `Kite`, `Balloon`, `Plane`).
     pub motion: MotionWorld
     /// SimCity-style right-lane street traffic along `content.STREETS` (`world/traffic.blood`).
     pub traffic: TrafficWorld
@@ -58,7 +60,7 @@ pub struct World {
     /// Latest section 4 asking state & home need dress mask.
     asking_state: stage.Asking
     home_dress_mask: HomeNeedMask
-    /// Lazy foot-height cache for core item forms 0..139.
+    /// Lazy foot-height cache for the items' shapes.
     item_feet: ItemFeet
     /// Section 4 people pantomime, >=40px floating sign, waiting/racing boats, and celebrations.
     pub needs: NeedShow
@@ -84,6 +86,7 @@ pub fn World.living(seed: u32, people_cap: u32) -> World {
     let creature_cap = if cap <= PHONE_PEOPLE_CAP { PHONE_CREATURE_CAP } else { LAPTOP_CREATURE_CAP }
     let traffic_cap = if cap <= PHONE_PEOPLE_CAP { PHONE_TRAFFIC_CAP } else { LAPTOP_TRAFFIC_CAP }
     let harbour_workers = if cap <= PHONE_PEOPLE_CAP { 3u32 } else { 4u32 }
+    let rail_passengers = if cap <= PHONE_PEOPLE_CAP { 6u32 } else { 10u32 }
     let w = World {
         kind: .Living
         plan: initial_plan.clone()
@@ -99,6 +102,7 @@ pub fn World.living(seed: u32, people_cap: u32) -> World {
         roads: RoadNet.empty()
         life: LifeWorld.new(seed, creature_cap)
         harbour: HarbourWorld.new(seed, harbour_workers)
+        railway: RailwayWorld.new(seed, rail_passengers)
         motion: MotionWorld.new(seed)
         traffic: TrafficWorld.new(seed, traffic_cap)
         laws: LawsWorld.new(seed)
@@ -147,7 +151,7 @@ pub fn World.land_bounds(w: World) -> (f32, f32, f32, f32) {
     w.terrain.bounds()
 }
 
-/// World-space spot where `item` (0..139) lands and stands on the island, even before a new plate rises.
+/// World-space spot where `item` lands and stands on the island, even before a new plate rises.
 pub fn World.spot(w: World, item: u8) -> math.Vec3 {
     if w.kind == .Living { return living_spot_for(w.terrain, item) }
     if w.dark { return dark_spot_for(item, w.first_ten_feet) }
@@ -173,7 +177,7 @@ pub fn World.stand(mut w: World, item: u8) -> stage.Thing {
             let idx = (item - FIRST_TEN_START).to_u64()
             return first_ten_prop(idx, w.first_ten_feet[idx]).thing
         }
-        return stage.Thing { form: item.to_u16(), place: w.spot(item) }
+        return stage.Thing { form: content.shape(item), place: w.spot(item) }
     }
     living_stand_for(w.terrain, w.seed, item, mut w.item_feet)
 }
@@ -206,6 +210,7 @@ pub fn World.dark_island(seed: u32) -> World {
         roads: RoadNet.empty()
         life: LifeWorld.new(seed, 0)
         harbour: HarbourWorld.new(seed, 0)
+        railway: RailwayWorld.new(seed, 0)
         motion: MotionWorld.new(seed)
         traffic: TrafficWorld.new(seed, 0)
         laws: LawsWorld.new(seed)
@@ -263,6 +268,7 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
         roads: RoadNet.empty()
         life: LifeWorld.new(seed, 0)
         harbour: HarbourWorld.new(seed, 0)
+        railway: RailwayWorld.new(seed, 0)
         motion: MotionWorld.new(seed)
         traffic: TrafficWorld.new(seed, 0)
         laws: LawsWorld.new(seed)
@@ -335,6 +341,7 @@ pub fn World.step(mut w: World, seconds: f32) {
         }
         w.life.step(w.terrain, w.height_grid, w.obstacles, w.crowd.walkers, sky, dt)
         w.harbour.step(sky, dt)
+        w.railway.step(dt)
         w.motion.step(sky, dt)
         w.traffic.step(sky, dt, w.crowd.walkers, w.crowd.at_kerb, mut w.crowd.crossings)
         w.oddities.step(dt, w.terrain)
@@ -364,6 +371,7 @@ pub fn World.tap_spot(mut w: World, place: math.Vec3) -> bool {
     if w.crowd.tap_pastime(place) { return true }
     if w.life.tap(place) { return true }
     if w.harbour.tap(place, w.terrain) { return true }
+    if w.railway.tap(place) { return true }
     if w.traffic.tap(place) { return true }
     if w.motion.tap(place) { return true }
     w.laws.tap(place)
@@ -430,6 +438,10 @@ pub fn World.told(mut w: World, happenings: [stage.Happening], mut out_told: Vec
 /// Turning cheers, and the New World ending by `seconds`, emitting happenings into `told`. Zero allocs.
 pub fn World.step_asking(mut w: World, seconds: f32, view: stage.View, mut told: Vec<stage.Happening>) {
     w.needs.step(seconds, view, mut told)
+    if w.crowd.met is .Some(spot) {
+        w.crowd.met = .None
+        told.push(.Met { place: math.Vec3 { x: spot.x, y: spot.y + w.height(spot.x, spot.z), z: spot.z } })
+    }
     if w.kind == .Living { w.new_world.step(seconds, mut told) }
 }
 
@@ -509,17 +521,20 @@ pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
     if !w.dark {
         if w.kind == .Living {
             let max_pegs = std.num.min(w.plan.people, w.people_cap).to_u64()
-            // Whoever acts, gathers, or tends the quay is one of them; waiting boats are not here yet.
+            // Whoever acts, gathers, tends the quay, or waits at a station is one of them.
             let need_pegs = w.needs.peg_count()
             let after_needs = if max_pegs > need_pegs { max_pegs - need_pegs } else { 0u64 }
             let harbour_pegs = std.num.min(w.harbour.desired_pegs(), after_needs)
-            let walkers_left = after_needs - harbour_pegs
+            let after_harbour = after_needs - harbour_pegs
+            let rail_pegs = std.num.min(w.railway.desired_pegs(), after_harbour)
+            let walkers_left = after_harbour - rail_pegs
             if walkers_left > 0 && w.crowd.walkers.len() > 0 {
                 w.crowd.push_things_limited(w.height_grid, walkers_left, w.needs.hush(), w.needs.joy(), mut things)
             }
             let sky = w.laws.sky()
             w.life.push_things(w.terrain, w.height_grid, mut things)
             w.harbour.push_things(w.terrain, sky, w.crowd.era, harbour_pegs, mut things)
+            w.railway.push_things(sky, w.crowd.era, rail_pegs, mut things)
             w.motion.push_things(w.terrain, w.height_grid, sky, mut things)
             w.traffic.push_things(w.terrain, w.height_grid, mut things)
             w.new_world.push_things(w.terrain, mut things)
@@ -712,8 +727,11 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
         w.crowd = Crowd.empty()
     }
     w.crowd.era = era_of_land(plan.plates)
-    if w.crowd.walkers.len() > 0 { w.crowd.know_streets(plan.plates, w.height_grid, layout.obstacles, layout.town, plan.sites) }
-    if w.crowd.walkers.len() > 0 { w.crowd.know_pastimes(plan, terrain, w.height_grid, layout.obstacles, fresh) }
+    if w.crowd.walkers.len() > 0 {
+        w.crowd.know_streets(plan.plates, w.height_grid, layout.obstacles, layout.town, plan.sites)
+        w.crowd.know_gatherings(plan, terrain, w.height_grid, layout.obstacles, layout.town)
+        w.crowd.know_pastimes(plan, terrain, w.height_grid, layout.obstacles, fresh)
+    }
     w.crowd.places = [false; 3]
     for site in plan.sites {
         if site == 7u8 { w.crowd.places[0] = true } else if site == 17u8 { w.crowd.places[1] = true } else if site == 34u8 { w.crowd.places[2] = true }
@@ -725,12 +743,14 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
             w.laws.reveal(plan, terrain, g.item)
             w.life.reveal(plan, terrain, layout.obstacles, g.item, g.place)
             w.motion.reveal(plan, terrain, g.item)
+            w.railway.reveal(plan, g.item)
             w.new_world.reveal(plan, terrain, g.item)
         }
         .None => {
             w.laws.apply(plan, terrain)
             w.life.apply(plan, terrain, layout.obstacles)
             w.motion.apply(plan, terrain)
+            w.railway.apply(plan)
             w.new_world.apply(plan)
         }
     }
