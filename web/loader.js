@@ -262,7 +262,8 @@ function label(slot) {
   return labels[slot];
 }
 
-const stored = (slot) => { try { return localStorage.getItem('mc' + slot) || ''; } catch { return ''; } };
+const shelf = query.has('selftest') ? 'mc-test' : 'mc'; // a test never touches a player's save
+const stored = (slot) => { try { return localStorage.getItem(shelf + slot) || ''; } catch { return ''; } };
 const copy = (text) => navigator.clipboard?.writeText(text).catch(() => {});
 
 // ---- Carrying out the list ----------------------------------------------------------------
@@ -345,10 +346,13 @@ function carryOut(count) {
       case W.OUT_CANVAS: view.hidden = !words[p]; break;
 
       case W.OUT_SAVE:
-        try { localStorage.setItem('mc' + words[p], text(p + 1)); } catch { tell(W.IN_SAVE_FAILED); }
+        try { localStorage.setItem(shelf + words[p], text(p + 1)); } catch { tell(W.IN_SAVE_FAILED); }
         break;
-      case W.OUT_FORGET: try { localStorage.removeItem('mc0'); localStorage.removeItem('mc1'); } catch {} break;
-      case W.OUT_REPORT: $('report').textContent += text(p) + '\n'; break;
+      case W.OUT_FORGET: try { localStorage.removeItem(shelf + 0); localStorage.removeItem(shelf + 1); } catch {} break;
+      case W.OUT_REPORT:
+        $('report').textContent += text(p) + '\n';
+        fetch('report?' + encodeURIComponent($('report').textContent)).catch(() => {}); // ./mc selftest listens
+        break;
       case W.OUT_LOSE_GRAPHICS: {
         const lose = gl?.getExtension('WEBGL_lose_context');
         lose?.loseContext();
