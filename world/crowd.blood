@@ -57,10 +57,11 @@ pub struct Walker {
 /// Syncs an existing living crowd when a live discovery lands (`World.reveal`) without
 /// teleporting walkers who are already on the island. Updates waypoints, nudges anyone clipped
 /// by a new building, sends a few nearby walkers to visit `visit_new` within seconds, and
-/// appends only newly arrived walkers up to `people`.
+/// appends only newly arrived walkers up to `people`. Uses `grid` for O(1) walkability queries.
 pub fn Crowd.sync_living(
     mut c: Crowd,
     t: Terrain,
+    grid: HeightGrid,
     obs: ObstacleGrid,
     home_spots: [(u8, f32, f32)],
     visit_spots: [(u8, f32, f32)],
@@ -76,28 +77,28 @@ pub fn Crowd.sync_living(
         return
     }
     if c.walkers.len() == 0 || count.to_u64() < c.walkers.len() {
-        c = Crowd.new_living(t, obs, home_spots, visit_spots, seed, count, has_family)
+        c = Crowd.new_living(t, grid, obs, home_spots, visit_spots, seed, count, has_family)
         return
     }
 
-    // Refresh walkable doorsteps & site waypoints from the latest layout.
+    // Refresh walkable doorsteps & site waypoints from the latest layout in O(1) per probe.
     let home_doors: Vec<Waypoint> = Vec.with_capacity<Waypoint>(home_spots.len() + 4)
     for hs in home_spots {
-        if find_walkable_near(t, obs, hs.1, hs.2, 1.5, 4.2, mut c.rng) is .Some(pt) {
+        if find_walkable_near_grid(grid, obs, hs.1, hs.2, 1.5, 4.2, mut c.rng) is .Some(pt) {
             home_doors.push(Waypoint { plate: hs.0, x: pt.0, z: pt.1 })
         }
     }
     if home_doors.len() == 0 {
         let lake_ring: [(f32, f32); 4] = [(3.8, 2.2), (-3.8, 1.6), (1.8, 4.4), (-2.2, -3.2)]
         for p in lake_ring {
-            if find_walkable_near(t, obs, p.0, p.1, 0.2, 2.5, mut c.rng) is .Some(pt) {
+            if find_walkable_near_grid(grid, obs, p.0, p.1, 0.2, 2.5, mut c.rng) is .Some(pt) {
                 home_doors.push(Waypoint { plate: content.PLATE_HOME, x: pt.0, z: pt.1 })
             }
         }
     }
     let waypoints: Vec<Waypoint> = Vec.with_capacity<Waypoint>(visit_spots.len() + home_doors.len())
     for vs in visit_spots {
-        if find_walkable_near(t, obs, vs.1, vs.2, 1.8, 4.8, mut c.rng) is .Some(pt) {
+        if find_walkable_near_grid(grid, obs, vs.1, vs.2, 1.8, 4.8, mut c.rng) is .Some(pt) {
             waypoints.push(Waypoint { plate: vs.0, x: pt.0, z: pt.1 })
         }
     }
@@ -108,8 +109,8 @@ pub fn Crowd.sync_living(
     for i in 0..c.walkers.len() {
         let w = c.walkers[i]
         if has_family && (i % 4 == 3) { w.child = true }
-        if !is_walkable(t, obs, w.x, w.z) {
-            let safe = find_walkable_near(t, obs, w.x, w.z, 0.4, 4.5, mut c.rng)
+        if !grid.walkable_ground(w.x, w.z) || obs.hits(w.x, w.z, WALKER_RADIUS) {
+            let safe = find_walkable_near_grid(grid, obs, w.x, w.z, 0.4, 4.5, mut c.rng)
                 ?? (if home_doors.len() > 0 { (home_doors[i % home_doors.len()].x, home_doors[i % home_doors.len()].z) } else { (3.5, 2.5) })
             w.x = safe.0
             w.z = safe.1
@@ -119,7 +120,7 @@ pub fn Crowd.sync_living(
 
     // Send up to 4 nearby walkers to visit a newly discovered spot within seconds (PLAN.md sec 3).
     if visit_new is .Some(vp) {
-        if find_walkable_near(t, obs, vp.x, vp.z, 1.4, 4.8, mut c.rng) is .Some(goal) {
+        if find_walkable_near_grid(grid, obs, vp.x, vp.z, 1.4, 4.8, mut c.rng) is .Some(goal) {
             let v_plate = t.nearest_plate(goal.0, goal.1)
             let v_parent = content.PLATES[v_plate.to_u64()].parent
             let sent: u32 = 0
@@ -149,7 +150,7 @@ pub fn Crowd.sync_living(
         } else {
             Waypoint { plate: 0, x: 3.5, z: 2.5 }
         }
-        let start = find_walkable_near(t, obs, door.x, door.z, 0.2, 2.8, mut c.rng) ?? (door.x, door.z)
+        let start = find_walkable_near_grid(grid, obs, door.x, door.z, 0.2, 2.8, mut c.rng) ?? (door.x, door.z)
         let goal = pick_goal(c.waypoints, door.plate, door.x, door.z, true, mut c.rng)
         let is_child = has_family && (i % 4 == 3)
         c.walkers.push(Walker {
@@ -360,7 +361,8 @@ pub fn is_walkable_fast(grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32) -> 
 /// Builds a deterministic living-island crowd of `people` walkers (with no bench clouds or
 /// bench boats) standing on risen plates around `home_spots` and `visit_spots`.
 pub fn Crowd.new_living(
-    t: Terrain,
+    _t: Terrain,
+    grid: HeightGrid,
     obs: ObstacleGrid,
     home_spots: [(u8, f32, f32)],
     visit_spots: [(u8, f32, f32)],
@@ -376,7 +378,7 @@ pub fn Crowd.new_living(
 
     let home_doors: Vec<Waypoint> = Vec.with_capacity<Waypoint>(home_spots.len() + 4)
     for hs in home_spots {
-        if find_walkable_near(t, obs, hs.1, hs.2, 1.5, 4.2, mut rng) is .Some(pt) {
+        if find_walkable_near_grid(grid, obs, hs.1, hs.2, 1.5, 4.2, mut rng) is .Some(pt) {
             home_doors.push(Waypoint { plate: hs.0, x: pt.0, z: pt.1 })
         }
     }
@@ -384,7 +386,7 @@ pub fn Crowd.new_living(
     if home_doors.len() == 0 {
         let lake_ring: [(f32, f32); 4] = [(3.8, 2.2), (-3.8, 1.6), (1.8, 4.4), (-2.2, -3.2)]
         for p in lake_ring {
-            if find_walkable_near(t, obs, p.0, p.1, 0.2, 2.5, mut rng) is .Some(pt) {
+            if find_walkable_near_grid(grid, obs, p.0, p.1, 0.2, 2.5, mut rng) is .Some(pt) {
                 home_doors.push(Waypoint { plate: content.PLATE_HOME, x: pt.0, z: pt.1 })
             }
         }
@@ -392,7 +394,7 @@ pub fn Crowd.new_living(
 
     let waypoints: Vec<Waypoint> = Vec.with_capacity<Waypoint>(visit_spots.len() + home_doors.len())
     for vs in visit_spots {
-        if find_walkable_near(t, obs, vs.1, vs.2, 1.8, 4.8, mut rng) is .Some(pt) {
+        if find_walkable_near_grid(grid, obs, vs.1, vs.2, 1.8, 4.8, mut rng) is .Some(pt) {
             waypoints.push(Waypoint { plate: vs.0, x: pt.0, z: pt.1 })
         }
     }
@@ -408,7 +410,7 @@ pub fn Crowd.new_living(
         } else {
             Waypoint { plate: 0, x: 3.5, z: 2.5 }
         }
-        let start = find_walkable_near(t, obs, door.x, door.z, 0.2, 2.8, mut rng) ?? (door.x, door.z)
+        let start = find_walkable_near_grid(grid, obs, door.x, door.z, 0.2, 2.8, mut rng) ?? (door.x, door.z)
         let goal = pick_goal(waypoints, door.plate, door.x, door.z, true, mut rng)
         let is_child = has_family && (i % 4 == 3)
         walkers.push(Walker {
@@ -692,6 +694,18 @@ pub fn Crowd.push_things_limited(c: Crowd, grid: HeightGrid, max_walkers: u64, h
 }
 
 // ---- Internal helpers ----------------------------------------------------------------------
+
+priv fn find_walkable_near_grid(grid: HeightGrid, obs: ObstacleGrid, cx: f32, cz: f32, r_min: f32, r_max: f32, mut rng: u32) -> Option<(f32, f32)> {
+    for attempt in 0..24u32 {
+        let ang = (attempt.to_f32() / 24.0) * std.f32.TAU + next_f32(mut rng) * 0.4
+        let frac = if attempt < 12u32 { 0.35 } else { 0.85 }
+        let rad = r_min + (r_max - r_min) * frac
+        let x = cx + std.f32.cos(ang) * rad
+        let z = cz + std.f32.sin(ang) * rad
+        if grid.walkable_ground(x, z) && !obs.hits(x, z, WALKER_RADIUS) { return .Some((x, z)) }
+    }
+    .None
+}
 
 priv fn find_walkable_near(t: Terrain, obs: ObstacleGrid, cx: f32, cz: f32, r_min: f32, r_max: f32, mut rng: u32) -> Option<(f32, f32)> {
     for attempt in 0..24u32 {
