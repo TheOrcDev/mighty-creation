@@ -1,4 +1,4 @@
-/// One continuous height function for the 19-plate island, split seamlessly into one mesh per plate,
+/// One continuous height function for the whole island, split seamlessly into one mesh per plate,
 /// plus land water pools (lake, river, waterfall, marsh, ice tarn) and the bench sea sheet.
 /// Every corner's (x, z) and cell diagonal are invariant across all game states so `draw` can
 /// smoothly morph height and colour outward when discoveries arrive.
@@ -50,7 +50,7 @@ pub const SHORE_STEPS: f32 = 10.0
 /// Scale factor for the far sea rim mesh (drawn RIM_SCALE times larger than its corners).
 pub const RIM_SCALE: f32 = 8.0
 
-/// Fixed world grid cell size in world units (~16,000 triangles across all 19 plates).
+/// Fixed world grid cell size in world units (~16,000 triangles across the first 19 plates).
 pub const CELL: f32 = 1.0
 /// Smooth-minimum join radius between neighbouring plates, in world units.
 const JOIN: f32 = 9.0
@@ -77,11 +77,11 @@ pub enum Cover {
     Stony
 }
 
-/// Returns the biome cover of plate `plate_id` (0..18).
+/// Returns the biome cover of plate `plate_id`.
 pub fn plate_cover(plate_id: u8) -> Cover {
     match plate_id {
         1u8 | 7u8 => .Stony
-        12u8 | 18u8 => .Sand
+        12u8 | 18u8 | 19u8 | 26u8 => .Sand
         9u8 | 14u8 | 15u8 | 16u8 => .Paved
         _ => .Green
     }
@@ -101,7 +101,7 @@ pub fn plate_radius(plate_id: u64) -> f32 { content.PLATES[plate_id].radius_cent
 @derive(Eq)
 pub struct Terrain {
     /// Rise strength per plate (0.0 absent, 1.0 fully risen).
-    pub plates: [f32; 19]
+    pub plates: [f32; 32]
     /// True at the bare twilight volcanic rock start (before ground-shaping finds).
     pub bare: bool = false
     /// Terrain feature layer strengths (0.0 to 1.0).
@@ -129,15 +129,15 @@ pub struct Terrain {
 
 /// Opening bare twilight volcanic dome (Home plate only).
 pub fn Terrain.start_island(seed: u32) -> Terrain {
-    let plates: [f32; 19] = [0.0; 19]
+    let plates: [f32; 32] = [0.0; 32]
     plates[0] = 1.0
     Terrain { plates, bare: true, seed }
 }
 
-/// Full 19-plate island with every terrain feature risen, for the full-size test island.
+/// The whole island with every terrain feature risen, for the full-size test island.
 pub fn Terrain.full_island(seed: u32) -> Terrain {
     Terrain {
-        plates: [1.0; 19]
+        plates: [1.0; 32]
         bare: false
         mud: 1.0
         magma: 0.0
@@ -163,7 +163,7 @@ pub fn Terrain.full_island(seed: u32) -> Terrain {
 
 /// Builds the exact `Terrain` state implied by a pure `game.Plan`.
 pub fn Terrain.from_plan(plan: game.Plan) -> Terrain {
-    let plates: [f32; 19] = [0.0; 19]
+    let plates: [f32; 32] = [0.0; 32]
     let extra_plates = false
     for i in 0..PLATE_COUNT {
         let up = ((plan.plates >> i.to_u32()) & 1u32) == 1u32 || i == 0
@@ -307,11 +307,13 @@ pub fn Terrain.shore(t: Terrain, x: f32, z: f32) -> f32 {
     // Subtle front cove on Home when Low Cottages has not yet risen in front of it.
     let cove_fade = 1.0 - std.f32.clamp(t.plates[6], 0.0, 1.0)
     let front_cove = 0.70 * cove_fade * mound(x, z, 0.2, 8.8, 4.8, 1.0)
+    // The basin before the quay stays deep where Sandy bay reaches over to it.
+    let basin = 1.5 * std.f32.clamp(t.plates[19], 0.0, 1.0) * mound(x, z, -18.8, 29.6, 5.0, 1.0)
     let wave = 0.62 * std.f32.sin(x * 0.34 + z * 0.20 + 0.5) * std.f32.sin(z * 0.32 - x * 0.16 + 0.9)
-    d + front_cove + wave
+    d + front_cove + basin + wave
 }
 
-/// Index (0..18) of the nearest active plate to (x, z), by signed edge distance.
+/// Index of the nearest active plate to (x, z), by signed edge distance.
 pub fn Terrain.nearest_plate(t: Terrain, x: f32, z: f32) -> u8 {
     let best: u8 = 0
     let least: f32 = 1.0e9
@@ -519,7 +521,7 @@ pub fn cell_across(i: i32, k: i32) -> bool {
     chance(i, k, 3) < 0.5
 }
 
-/// Builds the terrain `stage.Land` mesh for a single plate `plate_id` (0..18).
+/// Builds the terrain `stage.Land` mesh for a single plate `plate_id`.
 /// Adjacent plates share exact world-grid corners along their boundary, leaving zero cracks.
 pub fn Terrain.build_plate_mesh(t: Terrain, plate_id: u8) -> stage.Land {
     t.build_plate_mesh_with_roads(plate_id, RoadNet.empty())
@@ -805,12 +807,12 @@ pub fn build_sea_rim() -> Vec<wire.Vertex> {
     out
 }
 
-/// Pre-baked 1-unit height and walkability grid over the 19-plate island so `World.step` queries
-/// height and dry-ground walkability in O(1) instead of evaluating all 19 plates per walker.
-const HGRID_X0: f32 = -56.0
-const HGRID_Z0: f32 = -48.0
-const HGRID_COLS: u64 = 120
-const HGRID_ROWS: u64 = 96
+/// Pre-baked 1-unit height and walkability grid over the whole island so `World.step` queries
+/// height and dry-ground walkability in O(1) instead of evaluating every plate per walker.
+const HGRID_X0: f32 = -68.0
+const HGRID_Z0: f32 = -52.0
+const HGRID_COLS: u64 = 134
+const HGRID_ROWS: u64 = 120
 
 pub struct HeightGrid {
     heights: Vec<f32>
@@ -819,7 +821,7 @@ pub struct HeightGrid {
 
 pub fn HeightGrid.empty() -> HeightGrid { HeightGrid { heights: [], walkable: [] } }
 
-/// Ensures the height grid backing buffers are allocated once (11,520 cells).
+/// Ensures the height grid backing buffers are allocated once (16,080 cells).
 pub fn HeightGrid.ensure_sized(mut g: HeightGrid) {
     let n = HGRID_COLS * HGRID_ROWS
     if g.heights.len() == n { return }
