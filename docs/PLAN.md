@@ -805,6 +805,14 @@ Two earlier scratch renders in JavaScript set the scale: the full island with 74
 
 When milestone 3 is over budget, the order of cuts is: people drawn, trees per plate, props per home. The number of people living there is never cut.
 
+### Second file after the start (not built)
+
+Not built while the whole game fits comfortably inside the 500 KB budget. If future models or combinations push past the size check, keep the first download fast by moving non-startup data into one static binary pack `extra-<hash>.pack` loaded right after the first frame:
+
+- **What moves (~45–65 KB compressed):** Oddities table (~5–7 KB), later-era/town building and traffic tables (~25–35 KB), and long plain-list descriptions/wish texts (~10–15 KB). First-minute meshes, core UI, Embers/Clay content and sounds stay inside `game.wasm`.
+- **How it arrives (100% Blood, ~180 B in `web/loader.js`):** Build `extra-<hash>.pack` during `./mc pack` with a Blood tool, export a fixed scratch slice from `game.wasm`, and let `loader.js` `fetch` it asynchronously after the first frame and deliver one `IN_PACK` event (byte offset + length). All parsing stays in Blood.
+- **No late pop-in & safe fallback:** The pack finishes within ~150 ms on 10 Mbps — long before a new player leaves Embers or opens Oddities. For a returning late-game save, `loader.js` fetches `extra` in parallel with `game.wasm` before frame 0. If the fetch fails or the player is offline, Blood detects `pack_loaded == false`, renders core fallback geometry/short names, and suppresses Oddities cleanly with no crash or missing items.
+
 ## 11. Saves
 
 - `game` turns the state into bytes and back; the loader only stores them in the browser (`localStorage`). Saved after every discovery, before its animation: found items, the era and when it began, tried pairs, Oddities, seed, settings. Land, homes, people and shortages are worked out from those, never saved. Under 10 KB.
