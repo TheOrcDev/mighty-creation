@@ -64,14 +64,16 @@ env_ready() {
   # The game's file goes through `wasm-ld` with its padding taken out: Blood 0.0.19 leaves it in.
   # A small function is copied into its callers only where that makes the file smaller. What runs for
   # every corner of a model says `@inline(always)` in Blood, as `forms.turned` does.
-  local bin=$KEEP/bin-$BLOOD_VERSION-$CLANG_V-short-2
+  # Loops keep one counter instead of one for every list they walk, and equal ends of branches are
+  # written once. Both also run a little faster in Chrome.
+  local bin=$KEEP/bin-$BLOOD_VERSION-$CLANG_V-short-3
   if [ ! -x "$bin/wasm-ld" ]; then
     local new; new=$(mktemp -d "$KEEP/bin.XXXXXX")
     if find_lld; then
-      printf '#!/bin/sh\nexec "%s" "$@" --strip-all --compress-relocations --mllvm=-inline-threshold=0\n' "$WASM_LD" > "$new/wasm-ld"
+      printf '#!/bin/sh\nexec "%s" "$@" --strip-all --compress-relocations --mllvm=-inline-threshold=0 --mllvm=-disable-lsr --mllvm=-tail-merge-size=1\n' "$WASM_LD" > "$new/wasm-ld"
       ln -s "$ELF_LD" "$new/ld.lld"; chmod +x "$new/wasm-ld"
     else
-      for x in "wasm-ld --strip-all --compress-relocations --mllvm=-inline-threshold=0" ld.lld; do
+      for x in "wasm-ld --strip-all --compress-relocations --mllvm=-inline-threshold=0 --mllvm=-disable-lsr --mllvm=-tail-merge-size=1" ld.lld; do
         printf '#!/bin/sh\nLD_LIBRARY_PATH="%s/lib" exec "%s/bin/%s" "$@"%s\n' "$LLD_DIR" "$LLD_DIR" "${x%% *}" "${x#"${x%% *}"}" > "$new/${x%% *}"
         chmod +x "$new/${x%% *}"
       done
