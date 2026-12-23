@@ -43,6 +43,9 @@ pub struct Game {
     tap: Option<Tap> = .None
     /// A name on its way in from the keyboard.
     typed: Typed = Typed {}
+    /// Somebody else's island is on the screen, and a new one that is being shaken.
+    visiting: Visiting
+    shaking: Shaking = Shaking {}
     /// A new era is beginning, and the Charm still shows the old one.
     turning: bool = false
     /// People are coming on a raft of their own, and nobody has seen them yet.
@@ -80,7 +83,7 @@ pub fn Game.new(saves: [u8], flags: u32) -> Game {
         slot: start.slot, fresh: start.fresh, island: move start.island
         keeps: flags & (wire.FLAG_BENCH | wire.FLAG_NAMES_TEST) == 0
         recent: Vec.with_capacity<u8>(RECENT_ITEMS + 1)
-        land: world.World.living(start_seed, people_drawn(flags)), standing: game.Found.initial(), hand: hand.Hand.new(flags + 7), scene: draw.Scene.new(flags), sound: sound.Sound.new(flags + 11), page: page.Page.new(flags), asks: asks.Asks.new(flags), wishes: wishes.Wishes.new(), help: wishes.Help.new(), stone: turning.Keystone.new(flags)
+        land: world.World.living(start_seed, people_drawn(flags)), standing: game.Found.initial(), hand: hand.Hand.new(flags + 7), scene: draw.Scene.new(flags), sound: sound.Sound.new(flags + 11), page: page.Page.new(flags), asks: asks.Asks.new(flags), wishes: wishes.Wishes.new(), help: wishes.Help.new(), stone: turning.Keystone.new(flags), visiting: Visiting { own: [] }
         view: stage.View.looking(math.Vec3 { x: 0.0, y: 10.0, z: 14.0 }, math.Vec3.ZERO, 0.6, 9.0, 800.0, 600.0)
         told: Vec.with_capacity<stage.Happening>(64), also_told: Vec.with_capacity<stage.Happening>(16), asked: Vec.with_capacity<stage.Command>(16)
         things: Vec.with_capacity<stage.Thing>(512), labels: Vec.with_capacity<stage.Label>(96)
@@ -97,6 +100,10 @@ pub fn Game.new(saves: [u8], flags: u32) -> Game {
     g.tell_what_is_known()
     g.island_hears()
     g.settle_stone()
+    if start.is_visit && g.keeps {
+        g.visiting.own = move start.own
+        g.begin_visit()
+    }
     g.opens(if start.fresh && start.warning.is_none() { .First } else { .Saved })
     g
 }
@@ -135,6 +142,7 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     g.step_wishes(step, real_ms / 1000.0)
     g.step_opening(step)
     g.step_reach(step)
+    g.step_visit(step)
     // `told` grows no more in this loop: answers are told in a later frame.
     for i in 0..g.told.len() {
         match g.told[i] {
@@ -206,6 +214,7 @@ fn Game.happened(mut g: Game, e: wire.Event) {
     }
     g.opening_touched(e)
     g.typed_key(e)
+    g.shaken(e)
     // A finger on the Charm, the stone, a wish, or an Oddity on its islet is nobody else's.
     if !g.asks.touched(e) && !g.stone_touched(e) && !g.wish_touched(e) && !g.oddity_touched(e) {
         g.island_touched(e)
@@ -218,7 +227,7 @@ fn Game.happened(mut g: Game, e: wire.Event) {
 /// Does what the player asked for on the page.
 fn Game.carry_out(mut g: Game, c: stage.Command) {
     match c {
-        .Take { item } => if g.island.found.has(item) { g.hand.take(item) }
+        .Take { item } => if g.island.found.has(item) && !g.visiting.on { g.hand.take(item) }
         .Mute { on } => {
             g.sound.mute(on)
             g.island.settings.muted = on
@@ -240,16 +249,20 @@ fn Game.carry_out(mut g: Game, c: stage.Command) {
             g.tell_what_is_known()
             g.island_hears()
         }
-        .SmashKeystone => if g.asks.asking().ready { g.stone.smash(true) }
+        .SmashKeystone => if g.asks.asking().ready && !g.visiting.on { g.stone.smash(true) }
+        .KeepVisit => g.keep_visit()
+        .LeaveVisit => g.leave_visit()
         .NewIsland => {
+            // On a visit this starts over at home.
+            if g.visiting.on {
+                if g.visiting.own.len() > 0 { g.island.generation = std.num.max(g.island.generation, g.visiting.own[0].generation) }
+                g.visiting.own.clear()
+                g.end_visit()
+            }
             g.island = game.SaveData.new_replacing(seed_from(g.now_ms), g.island.generation)
             g.save()
-            g.first_ring()
-            g.island_opens()
-            g.tell_what_is_known()
-            g.island_hears()
-            g.settle_stone()
-            g.opens(.Anew)
+            g.shows_island(.Anew)
+            g.page.line("Not quite right? Shake the island, and it comes out different.")
         }
     }
 }
@@ -266,6 +279,7 @@ fn Game.clashed(mut g: Game, a: u8, b: u8) {
 
 fn Game.clashed_at(mut g: Game, a: u8, b: u8, place: math.Vec3) {
     let was = g.island.generation
+    let had = g.island.found.discovery_count()
     let next = game.apply_clash(g.island, a, b)
     let outcome = next.outcome
     let is_oddity = outcome is .Oddity { .. }
@@ -289,6 +303,7 @@ fn Game.clashed_at(mut g: Game, a: u8, b: u8, place: math.Vec3) {
     }
     if g.island.generation != was {
         g.save()
+        g.maybe_offer(had)
         if is_oddity {
             g.hand.know(g.island.found, g.island.tried)
         } else {

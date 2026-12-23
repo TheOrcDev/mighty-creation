@@ -1,0 +1,102 @@
+/// Links, visits, the offer of a link, and a new island that is shaken.
+namespace app
+
+fn saved_with(finds: u8, seed: u32) -> game.SaveData {
+    let state = game.SaveData.new_replacing(seed, 3)
+    for i in 4..finds { state.found.insert(i) }
+    state
+}
+
+fn opened(own: str, link: str) -> Game { started("$own\n\n$link") }
+
+test "a friend's link is a visit: nothing is kept, nothing can be made, and home is as it was" {
+    let mine = saved_with(9, 5)
+    let theirs = saved_with(25, 77)
+    let g = opened(game.encode_save_text(mine), game.encode_link(theirs))
+    let saved = play(mut g, 200)?
+    assert g.visiting.on
+    assert g.island.found == theirs.found
+    g.carry_out(.Take { item: 0 })
+    g.carry_out(.Mute { on: true })
+    saved = "$saved${play(mut g, 60)?}"
+    assert saved == ""
+    assert g.hand.active_body_count() == 0
+    g.carry_out(.LeaveVisit)
+    let _ = play(mut g, 60)?
+    assert !g.visiting.on
+    assert g.island.found == mine.found && g.island.seed == mine.seed
+    assert g.hand.ring.sinks_to < 0.5
+    // The own island can be played and is kept again.
+    g.clashed(content.ITEM_WATER, content.ITEM_WATER)
+    let _ = play(mut g, 5)?
+    assert g.keeps
+}
+
+test "a visited island that is kept wins over the old one after a reload" {
+    let mine = saved_with(9, 5)
+    let theirs = saved_with(25, 77)
+    let g = opened(game.encode_save_text(mine), game.encode_link(theirs))
+    let _ = play(mut g, 30)?
+    g.frame([], g.now_ms + 16.0)
+    g.carry_out(.KeepVisit)
+    let kept = ""
+    for r in wire.records(g.out.words) { if r.op == wire.OUT_SAVE { kept = wire.text_of(g.out.words, r, 1)? } }
+    assert kept != ""
+    let again = started("${game.encode_save_text(mine)}\n$kept")
+    assert again.island.found == theirs.found
+    assert !again.visiting.on
+}
+
+test "a link without an island of one's own is a visit too, and home is a new island" {
+    let g = opened("", game.encode_link(saved_with(25, 77)))
+    let _ = play(mut g, 30)?
+    assert g.visiting.on
+    g.carry_out(.LeaveVisit)
+    let _ = play(mut g, 400)?
+    assert g.island.found.discovery_count() == 0
+    assert g.island.seed != 77
+}
+
+test "a link to the island one is on is no visit, and a damaged one says so and opens home" {
+    let mine = saved_with(9, 5)
+    let g = opened(game.encode_save_text(mine), game.encode_link(mine))
+    assert !g.visiting.on
+    let broken = opened(game.encode_save_text(mine), "AAAABBBB")
+    assert !broken.visiting.on
+    assert broken.island.found == mine.found
+}
+
+test "the link is offered once at ten finds" {
+    let g = opened(game.encode_save_text(saved_with(13, 5)), "")
+    let _ = play(mut g, 60)?
+    assert g.island.found.discovery_count() == 9
+    let .Some(r) = game.first_open_recipe_for(g.island.found, content.ITEM_SUN) else { assert false; return }
+    g.clashed(r.first, r.second)
+    assert g.visiting.offers > 0.0
+    let _ = play(mut g, 400)?
+    assert g.visiting.offers < 0.0
+}
+
+fn shake_it(mut g: Game) {
+    let x: f32 = 180.0
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_DOWN, id: 3, x, y: 200.0, a: 1, time: 100 }]), g.now_ms + 16.0)
+    for turn in 0..6u32 {
+        for _ in 0..8u32 {
+            x += if turn % 2 == 0 { 14.0 } else { -14.0 }
+            g.frame(wire.encode_events([wire.Event { kind: wire.IN_MOVE, id: 3, x, y: 200.0, a: 1, time: 200 }]), g.now_ms + 16.0)
+        }
+    }
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_UP, id: 3, x, y: 200.0, a: 1, time: 900 }]), g.now_ms + 16.0)
+}
+
+test "a new island comes out different when it is shaken, and one with finds does not" {
+    let g = started("")
+    let _ = play(mut g, 400)?
+    let before = g.island.seed
+    shake_it(mut g)
+    assert g.island.seed != before
+    let old = opened(game.encode_save_text(saved_with(9, 5)), "")
+    let _ = play(mut old, 200)?
+    shake_it(mut old)
+    assert old.island.seed == 5
+}

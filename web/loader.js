@@ -85,10 +85,11 @@ function listen() {
     wakeSound();
     const at = document.activeElement;
     const onPage = at && at !== document.body && at !== view;
-    if (onPage && e.key !== 'Escape') return; // buttons keep their own keys
+    if (e.isComposing || (onPage && e.key !== 'Escape')) return; // buttons keep their own keys
     const id = named[e.key] ?? ([...e.key].length === 1 ? e.key.codePointAt(0) : 0);
     if (id) tell(W.IN_KEY, id, 0, 0, (e.shiftKey ? 1 : 0) | (e.ctrlKey || e.metaKey ? 2 : 0) | (e.altKey ? 4 : 0));
   });
+  addEventListener('hashchange', () => location.reload());
   addEventListener('click', (e) => {
     wakeSound();
     const target = e.target.closest?.('[data-id]');
@@ -431,6 +432,7 @@ function start(extra) {
   game = new WebAssembly.Instance(program, {}).exports;
   game.__wasm_call_ctors?.();
   const saves = encoder.encode([stored(0), stored(1), location.hash.slice(1)].join('\n'));
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search); // a reload goes home
   const at = lend(saves.length);
   inbox = lend(INBOX_EVENTS * W.EVENT_WORDS * 4);
   outbox = lend((room = ROOM) * 4);
