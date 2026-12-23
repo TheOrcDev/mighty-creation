@@ -205,7 +205,7 @@ Low things go in front and tall things at the back, so nothing hides behind anyt
 
 ### The end
 
-New World sends a rocket over the horizon, and a small bare rock rises there under its own dawn. It takes at least 11 steps in a row to reach. After it the island stays open to finish and wander.
+New World sends a rocket over the horizon, and a small bare rock rises there under its own dawn. It takes at least 10 steps in a row to reach. After it the island stays open to finish and wander.
 
 ## 4. What the island asks for
 
