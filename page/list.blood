@@ -1,5 +1,5 @@
 /// Plain list mode: the same game as ordinary buttons. What is in hand and what came of it stays
-/// at the top; below are the families, their items, the island's needs and its wishes.
+/// at the top; below are the families, their items, and the island's needs.
 namespace page
 
 /// The numbers on the buttons. An item's button is its id, so everything else is 256 and up.
@@ -7,7 +7,6 @@ pub const BUTTON_FAMILY: u32 = 256
 pub const BUTTON_PUT_BACK: u32 = 300
 pub const BUTTON_SMASH: u32 = 316
 pub const BUTTON_NEED_HINT: u32 = 318
-pub const BUTTON_WISH: u32 = 320
 /// Down to what the island asks for, and back up to the things.
 pub const BUTTON_TO_ISLAND: u32 = 324
 pub const BUTTON_TO_THINGS: u32 = 325
@@ -51,9 +50,6 @@ pub struct List {
     unread: u64 = 0
     /// Scarcest first. Empty until there are people.
     supplies: Vec<game.Supply>
-    wishing: stage.Wishing = stage.Wishing {}
-    /// `app` tells what is wished for. Until it does, the rules alone are asked.
-    is_wishing_told: bool = false
     /// Items picked up or hovering, oldest first.
     in_hand: Vec<u8>
     /// Newest first. An item already here keeps its place, so buttons do not jump about.
@@ -87,11 +83,6 @@ pub fn List.know(mut l: List, state: game.SaveData) {
     l.oddities = state.oddities.clone()
     if l.family == ODDITIES && l.oddities.is_empty() { l.family = ALL }
     l.supplies = if game.people(state.found, state.era) > 0 { game.supplies(state.found, state.era) } else { [] }
-    if !l.is_wishing_told {
-        let now = wishing_from(state)
-        for i in 0..now.wishes.len() { if now.wishes[i].item == l.wishing.wishes[i].item { now.wishes[i].taps = l.wishing.wishes[i].taps } }
-        l.wishing = now
-    }
     let goal = game.step_for_shortage(state.found, state.era) ?? stage.NO_ITEM
     if goal != l.need_goal { l.is_need_told = false }
     l.need_goal = goal
@@ -114,15 +105,6 @@ pub fn List.know(mut l: List, state: game.SaveData) {
     }
     l.land = land
     if !l.is_told { l.asking = asking_from(state) }
-}
-
-fn wishing_from(state: game.SaveData) -> stage.Wishing {
-    let now = stage.Wishing {}
-    let wishes = game.wishes(state.found, state.era, state.seed, false)
-    for i in 0..std.num.min(wishes.len(), stage.MOST_WISHES) {
-        now.wishes[i] = stage.Wish { item: wishes[i].item, hint: game.told_of(content.Recipe { first: wishes[i].first_ingredient, second: wishes[i].second_ingredient, result: wishes[i].item }) }
-    }
-    now
 }
 
 /// What the rules alone say, until `app` hands over what the island really asks for.
@@ -287,14 +269,13 @@ pub fn List.write(l: List, mut html: str) {
     html.push("</div>")
     l.write_island(mut html)
     l.write_news(mut html)
-    l.write_wishes(mut html)
     html.push("</section></div>")
 }
 
 /// The one line that says how the island is doing, always in sight.
 fn List.status(l: List) -> str {
     let a = l.asking
-    if a.people == 0 { return "What the island wishes for" }
+    if a.people == 0 { return "Nobody lives here yet" }
     let people = if a.people == 1 { "1 person" } else { "${a.people} people" }
     if a.ready { return "$people. The Keystone hums" }
     if a.need.to_u64() < content.NEEDS.len() && a.room <= 0.0 { return "$people. ${short_words(a.need)}" }
@@ -477,39 +458,8 @@ fn write_hint(mut html: str, asked: u8, hint: u8) {
     words(mut html, if asked == 0 { "Hint" } else { "${name_of(hint)} and what?" })
 }
 
-/// What is short stands above with the same words and the same hint, so it is no wish as well.
-priv fn List.shows_wish(l: List, w: stage.Wish) -> bool {
-    if w.item == stage.NO_ITEM { return false }
-    !(w.item == l.need_goal && l.shows_need_hint())
-}
-
 fn List.shows_need_hint(l: List) -> bool {
     l.asking.people > 0 && l.asking.need.to_u64() < content.NEEDS.len() && !l.asking.ready && l.need_hint != stage.NO_ITEM
-}
-
-priv fn List.write_wishes(l: List, mut html: str) {
-    let count: u32 = 0
-    for w in l.wishing.wishes { if l.shows_wish(w) { count += 1 } }
-    if count == 0 { return }
-    let number: u32 = 0
-    html.push("<h3>It wishes for something</h3><ul class=\"wishes\">")
-    for i in 0..l.wishing.wishes.len() {
-        let w = l.wishing.wishes[i]
-        if !l.shows_wish(w) { continue }
-        number += 1
-        html.push("<li><p>")
-        words(mut html, l.texts.wish(w.item))
-        html.push("</p>")
-        // The first tap on the island tells the sentence. Here it can already be read.
-        let asked = std.num.max(w.taps, 1) - 1
-        begin_button(mut html, BUTTON_WISH + i.to_u32(), "hint", if asked >= 1 { .Idle } else { .Plain })
-        write_hint(mut html, asked, w.hint)
-        // Three buttons called Hint would sound alike.
-        if asked == 0 { unseen(mut html, " for wish $number") }
-        end_button(mut html)
-        html.push("</li>")
-    }
-    html.push("</ul>")
 }
 
 /// "Water and Fire", or "Two Water".
@@ -551,9 +501,6 @@ pub fn List.spoken(l: List, h: stage.Happening, is_list: bool) -> str {
         .Hinted { item } => "Try ${name_of(item)}."
         // The words that came with New World have told the rest.
         .NewWorld { beat, .. } => if beat == 2 { "Far out at sea the small rock rises." } else { "" }
-        .WishGranted { item, .. } => "A wish came true: ${name_of(item)}."
-        // In the picture it calls and shines.
-        .WishCalls { item, .. } if is_list => "The island still wishes for something. ${l.texts.wish(item)}"
         // Only the last smash brings nothing that `ask` would tell.
         .StoneSmashed { era, .. } if is_list => if era >= stage.ERA_LANTERNS { "The Keystone strikes the island. ${era_words(era)}" } else { "" }
         _ if is_list => ""

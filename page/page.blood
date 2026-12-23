@@ -29,12 +29,8 @@ pub struct Page {
     corner_stale: bool = true
     /// Seconds the list still waits for what comes of a clash, so that it gives nothing away.
     holding: f32 = 0.0
-    /// A button was pressed in this frame that shows the answer itself.
-    is_on_button: bool = false
     /// The sentence at the top was not read aloud yet.
     line_unread: bool = false
-    /// Wishes that came true, said once the find that did it has been said.
-    granted: str = ""
     messages_stale: bool = false
     canvas_stale: bool = true
     /// The list is on the page now, so it has to be kept up or taken away.
@@ -122,22 +118,12 @@ pub fn Page.beside_charm(mut p: Page, charm_ends: f32) {
     p.corner_stale = true
 }
 
-/// What the land wishes for now. Call it when that changes.
-pub fn Page.wishing(mut p: Page, now: stage.Wishing) {
-    if p.list.is_wishing_told && now == p.list.wishing { return }
-    p.list.is_wishing_told = true
-    p.list.wishing = now
-    p.list_stale = true
-}
-
-/// One plain sentence near the top for a few seconds: what the Charm, the people or a wish say
+/// One plain sentence near the top for a few seconds: what the Charm, the people or the Hint button say
 /// when they are tapped. A new one takes the place of the old. It is read aloud too.
 pub fn Page.line(mut p: Page, words: str) {
     p.line = words.clone()
     p.line_left = std.f32.max(LINE_STAYS, words.len().to_f32() * LINE_PER_LETTER)
     p.line_stale = true
-    // The hint is on the button that was pressed, and that has just been read.
-    if p.is_on_button && p.corner.list { return }
     p.line_unread = true
 }
 
@@ -179,6 +165,14 @@ pub fn Page.helping(mut p: Page, is_there: bool, is_resting: bool) {
     p.corner.help_rests = is_resting
     p.corner_stale = true
 }
+
+/// The player is stuck and nobody else calls: the Hint button jumps a few times.
+pub fn Page.hint_calls(mut p: Page) {
+    if !p.corner.has_help { return }
+    p.corner.calls = CALLS_FOR
+    p.corner_stale = true
+}
+const CALLS_FOR: f32 = 2.6
 
 /// How much may show around the picture. Buttons that step back stay where a keyboard and a screen
 /// reader find them.
@@ -270,16 +264,6 @@ priv fn Page.pressed(mut p: Page, id: u32, mut asked: Vec<stage.Command>) {
         p.corner.quiet = !p.corner.quiet
         p.corner_stale = true
         asked.push(.QuietPeople { on: p.corner.quiet })
-    } else if id >= BUTTON_WISH && id < BUTTON_WISH + 3 {
-        let at = (id - BUTTON_WISH).to_u64()
-        let taps = p.list.wishing.wishes[at].taps
-        // The sentence is on the page already, so the first press goes straight to an ingredient.
-        p.is_on_button = true
-        for _ in std.num.min(taps, 2)..2 { asked.push(.AskWish { place: at.to_u8() }) }
-        if !p.list.is_wishing_told {
-            p.list.wishing.wishes[at].taps = 2
-            p.list_stale = true
-        }
     } else if id == BUTTON_SOUND {
         p.corner.muted = !p.corner.muted
         p.corner_stale = true
@@ -342,6 +326,10 @@ pub fn Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels
     let put_backs: u64 = 0
     for h in told { if h is .PutBack { .. } { put_backs += 1 } }
     p.holding = std.f32.max(0.0, p.holding - seconds)
+    if p.corner.calls > 0.0 {
+        p.corner.calls -= seconds
+        if p.corner.calls <= 0.0 { p.corner_stale = true }
+    }
     for h in told {
         if h is .Clash { .. } { p.holding = CLASH_HOLDS }
         if h is .Made { .. } | .Dud { .. } | .Odd { .. } { p.holding = 0.0 }
@@ -352,11 +340,6 @@ pub fn Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels
         if h is .Hinted { item } && has_sub(p.line, name_of(item)) { continue }
         if h is .Odd { id, .. } && has_sub(p.line, content.oddity_name(id)) { continue }
         let words = p.list.spoken(h, p.corner.list)
-        if h is .WishGranted { .. } {
-            if p.granted != "" { p.granted.push(" ") }
-            p.granted.push(words)
-            continue
-        }
         p.speak(words)
         // What the player just did is said at once; the island's news waits its turn.
         if words != "" && h is .Taken { .. } | .PutBack { .. } | .Made { .. } | .Dud { .. } | .Odd { .. } { p.gap = 0.0 }
@@ -365,12 +348,6 @@ pub fn Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels
         p.speak("${put_backs} items put back.")
         p.gap = 0.0
     }
-    // First what the player made, then what the island makes of it.
-    if p.granted != "" && p.holding == 0.0 {
-        let words = p.granted.clone()
-        p.speak(words)
-        p.granted = ""
-    }
     if p.line_unread {
         p.line_unread = false
         let words = p.line.clone()
@@ -378,7 +355,6 @@ pub fn Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels
         p.gap = 0.0
     }
     if p.corner.list && p.holding == 0.0 { p.speak_news() }
-    p.is_on_button = false
     if p.line_left > 0.0 {
         p.line_left -= seconds
         if p.line_left <= 0.0 {
@@ -456,7 +432,7 @@ priv fn Page.write(mut p: Page, mut out: wire.Out) {
             words(mut p.html, p.line)
             p.html.push("</p>")
         }
-        out.text(wire.OUT_REGION, [wire.REGION_WISH], p.html)
+        out.text(wire.OUT_REGION, [wire.REGION_LINE], p.html)
         p.line_stale = false
     }
     if p.say != "" && p.gap <= 0.0 {
