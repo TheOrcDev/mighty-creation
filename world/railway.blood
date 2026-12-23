@@ -25,6 +25,10 @@ const RAIL_CRUISE_SPEED: f32 = 6.8
 const RAIL_BOOST_SPEED: f32 = 11.4
 const RAIL_BRAKE_ZONE: f32 = 8.5
 const RAIL_STOP_WAIT_S: f32 = 2.6
+/// Longer dwell time in seconds at the Grand Station find (`content.ITEM_STATION`, site 64).
+const RAIL_GRAND_STOP_WAIT_S: f32 = 4.8
+const RAIL_GRAND_STATION_IDX: u64 = 5
+const RAIL_STATION_COUNT: u64 = 6
 const RAIL_PASSENGER_ID_BASE: u32 = 7000
 const RAIL_CARGO_CANDIDATES: [u8; 8] = [
     content.ITEM_GRAIN, content.ITEM_TIMBER, content.ITEM_COAL, content.ITEM_METAL
@@ -39,6 +43,16 @@ const RAIL_STATION_PLATES: [u8; 5] = [
     content.PLATE_STAR_GARDENS
 ]
 
+/// Coordinates `(x, z, yaw_deg)` of the Grand Station find (`content.ITEM_STATION`, site 64).
+priv fn grand_station_spot() -> (f32, f32, f32) {
+    for s in content.SITE_SPOTS {
+        if s.item == content.ITEM_STATION {
+            return (s.x_centi.to_f32() / 100.0, s.z_centi.to_f32() / 100.0, s.yaw.to_f32())
+        }
+    }
+    (40.1, 24.0, 270.0)
+}
+
 /// Single unlock gate deciding when each Railway feature appears from `game.Plan`.
 /// Kept in one place so future standalone finds (`Station`, etc. in `docs/MORE.md`) can be
 /// wired by editing only this function.
@@ -46,7 +60,7 @@ const RAIL_STATION_PLATES: [u8; 5] = [
 pub struct RailwayUnlocks {
     /// Main closed-loop track, stone viaducts, and moving train.
     pub train: bool
-    /// Stations along the loop (bitmask over `content.STATIONS[0..5]` whose plate has risen).
+    /// Stations along the loop (bits 0..4 for `content.STATIONS[0..5]`, bit 5 for Grand Station find).
     pub stations_mask: u8
     /// Goods siding behind Factory (`content.SIDING`).
     pub siding: bool
@@ -67,6 +81,9 @@ pub fn RailwayUnlocks.from_plan(plan: game.Plan) -> RailwayUnlocks {
         if plate_active(plan.plates, RAIL_STATION_PLATES[i]) {
             mask = mask | (1u8 << i.to_u8())
         }
+    }
+    if has_find(plan, content.ITEM_STATION) && plate_active(plan.plates, content.PLATE_STATION_SIDE) {
+        mask = mask | (1u8 << RAIL_GRAND_STATION_IDX.to_u8())
     }
     // Always keep Works Slope station active once Train exists so the train has at least one stop.
     if mask == 0u8 { mask = 1u8 }
@@ -93,8 +110,8 @@ pub struct RailwayWorld {
     pub pts: [(f32, f32); 153]
     /// Cumulative arc-length at each corner of `pts` (closing `152 -> 0`).
     cum: [f32; 154]
-    /// Loop distance (in world units) of each of the 5 stations in `content.STATIONS`.
-    pub station_dists: [f32; 5]
+    /// Loop distance (in world units) of each stop: `0..4` for `content.STATIONS`, `5` for Grand Station.
+    pub station_dists: [f32; 6]
     /// Engine distance along `content.RAILS` (0.0 .. `loop_len`).
     pub train_dist: f32
     /// Current rolling speed in world units/s (0.0 while stopped at a station).
@@ -124,12 +141,14 @@ pub fn RailwayWorld.new(seed: u32, passenger_cap: u32) -> RailwayWorld {
     let pts: [(f32, f32); 153] = [(0.0, 0.0); 153]
     let cum: [f32; 154] = [0.0; 154]
     let total = fill_raw_rail_loop(mut pts, mut cum)
-    let st_dists: [f32; 5] = [0.0; 5]
+    let st_dists: [f32; 6] = [0.0; 6]
     for i in 0..5u64 {
         let sx = content.STATIONS[i].x_centi.to_f32() / 100.0
         let sz = content.STATIONS[i].z_centi.to_f32() / 100.0
         st_dists[i] = closest_loop_dist(pts, cum, total, sx, sz).0
     }
+    let gs = grand_station_spot()
+    st_dists[RAIL_GRAND_STATION_IDX] = closest_loop_dist(pts, cum, total, gs.0, gs.1).0
     let m = forms.Mesh.new()
     let train_foot = m.build(content.ITEM_TRAIN.to_u16(), .Near).foot
     let start_dist = if total > 185.0 { 179.0 } else { 0.0 }
@@ -171,7 +190,7 @@ pub fn RailwayWorld.apply(mut rw: RailwayWorld, plan: game.Plan, t: Terrain) {
 
     // Enable each authored station only when its quarter has risen AND the active track reaches it.
     let active_mask: u8 = 0u8
-    let st_dists: [f32; 5] = [0.0; 5]
+    let st_dists: [f32; 6] = [0.0; 6]
     for i in 0..5u64 {
         let sx = content.STATIONS[i].x_centi.to_f32() / 100.0
         let sz = content.STATIONS[i].z_centi.to_f32() / 100.0
@@ -180,6 +199,12 @@ pub fn RailwayWorld.apply(mut rw: RailwayWorld, plan: game.Plan, t: Terrain) {
         if ((next.stations_mask >> i.to_u8()) & 1u8) != 0u8 && near.1 <= 4.5 {
             active_mask = active_mask | (1u8 << i.to_u8())
         }
+    }
+    let gs = grand_station_spot()
+    let gnear = closest_loop_dist(pts, cum, total, gs.0, gs.1)
+    st_dists[RAIL_GRAND_STATION_IDX] = gnear.0
+    if ((next.stations_mask >> RAIL_GRAND_STATION_IDX.to_u8()) & 1u8) != 0u8 && gnear.1 <= 4.5 {
+        active_mask = active_mask | (1u8 << RAIL_GRAND_STATION_IDX.to_u8())
     }
     next.stations_mask = active_mask
 
@@ -233,7 +258,7 @@ pub fn RailwayWorld.train_place(rw: RailwayWorld) -> Option<math.Vec3> {
 pub fn RailwayWorld.desired_pegs(rw: RailwayWorld) -> u64 {
     if !rw.unlocks.train || rw.passenger_cap == 0u32 { return 0u64 }
     let active: u64 = 0
-    for i in 0..5u64 {
+    for i in 0..RAIL_STATION_COUNT {
         if ((rw.unlocks.stations_mask >> i.to_u8()) & 1u8) != 0u8 { active += 1 }
     }
     let per_station: u64 = if rw.unlocks.busy { 2u64 } else { 1u64 }
@@ -274,7 +299,7 @@ pub fn RailwayWorld.step(mut rw: RailwayWorld, seconds: f32) {
     // Find distance ahead along the closed loop to the nearest active station.
     let best_ahead: f32 = rw.loop_len
     let best_idx: i8 = -1i8
-    for i in 0..5u64 {
+    for i in 0..RAIL_STATION_COUNT {
         if ((rw.unlocks.stations_mask >> i.to_u8()) & 1u8) == 0u8 { continue }
         let ahead = std.f32.rem_euclid(rw.station_dists[i] - rw.train_dist, rw.loop_len)
         if i.to_i8() == rw.last_station && ahead > rw.loop_len - 12.0 { continue }
@@ -296,7 +321,7 @@ pub fn RailwayWorld.step(mut rw: RailwayWorld, seconds: f32) {
             rw.train_dist = rw.station_dists[best_idx.to_u64()]
             rw.train_speed = 0.0
             rw.train_brakes = false
-            rw.train_wait = RAIL_STOP_WAIT_S
+            rw.train_wait = if best_idx == RAIL_GRAND_STATION_IDX.to_i8() { RAIL_GRAND_STOP_WAIT_S } else { RAIL_STOP_WAIT_S }
             rw.active_station = best_idx
         } else {
             rw.train_dist = std.f32.rem_euclid(rw.train_dist + step_d, rw.loop_len)
@@ -721,13 +746,14 @@ pub fn RailwayWorld.push_things(
     if peg_budget == 0u64 { return }
     let emitted: u64 = 0
     let per_station: u64 = if rw.unlocks.busy { 2u64 } else { 1u64 }
-    for si in 0..5u64 {
+    let gs = grand_station_spot()
+    for si in 0..RAIL_STATION_COUNT {
         if emitted >= peg_budget { break }
         if ((rw.unlocks.stations_mask >> si.to_u8()) & 1u8) == 0u8 { continue }
-        let st = content.STATIONS[si]
-        let sx = st.x_centi.to_f32() / 100.0
-        let sz = st.z_centi.to_f32() / 100.0
-        let yaw = st.yaw.to_f32() * (std.f32.PI / 180.0)
+        let sx = if si < 5u64 { content.STATIONS[si].x_centi.to_f32() / 100.0 } else { gs.0 }
+        let sz = if si < 5u64 { content.STATIONS[si].z_centi.to_f32() / 100.0 } else { gs.1 }
+        let yaw_deg = if si < 5u64 { content.STATIONS[si].yaw.to_f32() } else { gs.2 }
+        let yaw = yaw_deg * (std.f32.PI / 180.0)
         let fx = std.f32.sin(yaw)
         let fz = std.f32.cos(yaw)
         let rx = fz
