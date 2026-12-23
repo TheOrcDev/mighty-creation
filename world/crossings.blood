@@ -10,6 +10,10 @@ const TURN_LASTS: f32 = 5.0
 const GETS_OVER: f32 = 1.7
 /// Once people have waited this long they step off as soon as the crossing is clear, whose turn it may be.
 const PATIENCE: f32 = 6.0
+/// Where vehicles stand on the crossing and go on standing, people go round them after so long.
+const GOES_ROUND_AFTER: f32 = 9.0
+/// Seconds of amber at the end of the vehicles' turn: nobody drives on to the crossing any more.
+const AMBER_LASTS: f32 = 1.2
 /// Before a corner, in units: here a vehicle is seen coming, and here is the line for its front. Not
 /// yet so far beyond a corner, it is still on the crossing.
 pub const COMES_WITHIN: f32 = 4.0
@@ -20,6 +24,8 @@ const HONKS_MOST: u64 = 8
 
 pub struct Crossings {
     time: f32 = 0.0
+    /// By corner: it has a traffic light, and everybody goes by it, also when nobody else is there.
+    pub lit: [bool; 256] = [false; 256]
     /// By corner: somebody is on the road; somebody waits at the kerb. As of this frame.
     walks: [bool; 256] = [false; 256]
     waits: [bool; 256] = [false; 256]
@@ -67,9 +73,20 @@ fn Crossings.people_have(c: Crossings, corner: u8) -> f32 {
 /// May somebody at the kerb step off now? Whoever may not is noted as waiting.
 fn Crossings.step_off(mut c: Crossings, corner: u8) -> bool {
     let i = corner.to_u64()
-    if !c.inside[i] && (!c.comes[i] || c.people_have(corner) > GETS_OVER || c.waited[i] > PATIENCE) { return true }
+    // At a light they wait for their turn, even when the road is empty.
+    if c.lit[i] && c.waited[i] <= PATIENCE + GETS_OVER && c.people_have(corner) <= GETS_OVER {
+        c.waits[i] = true
+        return false
+    }
+    if c.waited[i] > GOES_ROUND_AFTER || !c.inside[i] && (!c.comes[i] || c.people_have(corner) > GETS_OVER || c.waited[i] > PATIENCE) { return true }
     c.waits[i] = true
     false
+}
+
+/// What the light at a corner shows the vehicles: 0 red, 1 amber, 2 green.
+pub fn Crossings.light(c: Crossings, corner: u8) -> u8 {
+    let into = std.f32.rem_euclid(c.time + corner.to_f32() * 3.7, TURN_LASTS * 2.0)
+    if into < TURN_LASTS { 0 } else if into > TURN_LASTS * 2.0 - AMBER_LASTS { 1 } else { 2 }
 }
 
 fn Crossings.on_foot(mut c: Crossings, corner: u8) { c.walks[corner.to_u64()] = true }
@@ -82,6 +99,7 @@ pub fn Crossings.approach(mut c: Crossings, corner: u8) { c.comes_now[corner.to_
 /// goes anyway, so that they can never lock each other in. People always come first.
 pub fn Crossings.may_enter(c: Crossings, corner: u8, pushes: bool) -> bool {
     let i = corner.to_u64()
+    if c.lit[i] && c.light(corner) != 2 { return false }
     !c.walks[i] && !(c.waits[i] && c.people_have(corner) > GETS_OVER) && (pushes || (!c.inside_now[i] && !c.inside[i]))
 }
 
@@ -113,12 +131,16 @@ fn Crossings.car_at(c: Crossings, x: f32, z: f32) -> Option<u64> {
 }
 
 /// Which way leads round a vehicle that stands, for somebody at (x, z) who wants to get to (gx, gz):
-/// along it to the nearer end, and there straight across.
-fn Crossings.round(c: Crossings, car: u64, x: f32, z: f32, gx: f32, gz: f32) -> (f32, f32) {
+/// along it to the nearer end, and there straight across, on the side where there is room.
+fn Crossings.round(c: Crossings, obs: ObstacleGrid, car: u64, x: f32, z: f32, gx: f32, gz: f32) -> (f32, f32) {
     let ahead = (x - c.car_x[car]) * c.car_sin[car] + (z - c.car_z[car]) * c.car_cos[car]
     if std.f32.abs(ahead) >= c.car_half[car] + 0.06 {
         let over = (gx - x) * c.car_cos[car] - (gz - z) * c.car_sin[car]
         let side: f32 = if over >= 0.0 { 1.0 } else { -1.0 }
+        let beside = (CAR_WIDE + 0.06) * side
+        let end_x = c.car_x[car] + ahead * c.car_sin[car]
+        let end_z = c.car_z[car] + ahead * c.car_cos[car]
+        if obs.hits(end_x + c.car_cos[car] * beside, end_z - c.car_sin[car] * beside, PAVEMENT_ROOM) { side = -side }
         return (c.car_cos[car] * side, -c.car_sin[car] * side)
     }
     let way: f32 = if ahead >= 0.0 { 1.0 } else { -1.0 }
