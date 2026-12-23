@@ -327,6 +327,10 @@ pub struct Crowd {
     /// The streets people can walk along, and where each of them is on their way.
     pub pavements: Pavements
     ways: Vec<Way>
+    /// Who goes first at the corners.
+    pub crossings: Crossings = Crossings {}
+    /// Who stands at a kerb and waits to cross.
+    at_kerb: [bool; 256] = [false; 256]
     rng: u32
     time: f32
     /// The era everybody is dressed for.
@@ -527,6 +531,7 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
     let dt = std.f32.clamp(seconds, 0.0, MAX_STEP_S)
     c.time += dt
     while c.ways.len() < c.walkers.len() { c.ways.push(Way {}) }
+    c.crossings.begin(dt)
 
     for i in 0..c.walkers.len() {
         let w = c.walkers[i]
@@ -556,6 +561,35 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
                 continue
             }
         }
+        if c.crossings.honk_count > 0 && !c.at_kerb[i] && !c.ways[i].off_kerb && c.crossings.is_in_the_way(w.x, w.z) {
+            // Out of the way: onto the pavement, or else just away from the wheels.
+            let aside = c.pavements.off_road(grid, obs, w.x, w.z)
+            let gx = aside.0 - w.x
+            let gz = aside.1 - w.z
+            if gx * gx + gz * gz < 0.000001 {
+                let from = c.crossings.honk_near(w.x, w.z)
+                gx = w.x - from.0
+                gz = w.z - from.1
+                if gx * gx + gz * gz < 0.0001 { gx = 1.0 }
+                let long = std.f32.hypot(gx, gz)
+                gx = gx / long
+                gz = gz / long
+            }
+            let left = std.f32.hypot(gx, gz)
+            let share = std.f32.min(1.0, w.speed * dt / left)
+            let to_x = w.x + gx * share
+            let to_z = w.z + gz * share
+            if grid.walkable_ground(to_x, to_z) && (!obs.hits(to_x, to_z, 0.0) || obs.hits(w.x, w.z, 0.0)) {
+                w.x = to_x
+                w.z = to_z
+                w.facing = std.f32.atan2(gx, gz)
+                w.phase += dt * w.speed * STRIDE
+                w.wait = 0.0
+                c.walkers[i] = w
+                continue
+            }
+            w.wait = 0.0
+        }
         if w.wait > 0.0 {
             w.wait = std.f32.max(0.0, w.wait - dt)
             c.walkers[i] = w
@@ -565,6 +599,19 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
         let way = c.ways[i]
         c.pavements.lead(mut way, w.x, w.z, w.tx, w.tz)
         c.ways[i] = way
+        if way.crosses {
+            if !way.off_kerb && !c.crossings.step_off(way.from) {
+                // At the kerb, looking over to where they want to go.
+                w.facing = std.f32.atan2(way.x - w.x, way.z - w.z)
+                c.at_kerb[i] = true
+                c.walkers[i] = w
+                continue
+            }
+            way.off_kerb = true
+            c.ways[i] = way
+            c.crossings.on_foot(way.from)
+        }
+        c.at_kerb[i] = false
         let is_last = way.to == NO_CORNER
         let dx = way.x - w.x
         let dz = way.z - w.z
@@ -577,10 +624,30 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
             let cand_x = w.x + nx * move_dist
             let cand_z = w.z + nz * move_dist
 
+            // Nobody walks into a cart: they let it pass, or go round it when it stands.
+            if c.crossings.car_at(cand_x, cand_z) is .Some(car) && c.crossings.car_at(w.x, w.z).is_none() {
+                if c.crossings.car_still[car] {
+                    let round = c.crossings.round(car, w.x, w.z)
+                    cand_x = w.x + round.0 * move_dist
+                    cand_z = w.z + round.1 * move_dist
+                } else {
+                    c.at_kerb[i] = true
+                    c.walkers[i] = w
+                    continue
+                }
+            }
+
             // Push smoothly around house/site obstacles, then verify dry land + obstacle clearance.
-            let on_street = way.from != NO_CORNER
+            // On the way there from the grass they still go round houses.
+            let near_street = !is_last && dx * dx + dz * dz < 2.25 && !obs.hits(cand_x, cand_z, PAVEMENT_ROOM)
+            // Beside a wall already, as on a pavement: out again without being pushed about.
+            let close_by = obs.hits(w.x, w.z, WALKER_RADIUS) && !obs.hits(cand_x, cand_z, PAVEMENT_ROOM)
+            let on_street = way.along || way.crosses || near_street || close_by
             let adj = if on_street { (cand_x, cand_z, false) } else { obs.push_out(cand_x, cand_z, WALKER_RADIUS) }
-            if (on_street && grid.walkable_ground(cand_x, cand_z)) || is_walkable_fast(grid, obs, adj.0, adj.1) {
+            // Head-on against a house a step leads nowhere, and never would.
+            let headway = std.f32.hypot(adj.0 - w.x, adj.1 - w.z)
+            let goes = (on_street && grid.walkable_ground(cand_x, cand_z)) || is_walkable_fast(grid, obs, adj.0, adj.1)
+            if goes && (headway > move_dist * 0.25 || move_dist < 0.002) {
                 let mx = adj.0 - w.x
                 let mz = adj.1 - w.z
                 if mx * mx + mz * mz > 0.00001 {
@@ -592,9 +659,9 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
                 if w.phase > std.f32.TAU { w.phase -= std.f32.TAU }
             } else {
                 // Blocked by shoreline, lake, or tight pinch: try sliding along perpendiculars, else retarget.
-                let slide1_x = w.x - nz * move_dist
+                let slide1_x = if on_street || goes { 1.0e6 } else { w.x - nz * move_dist }
                 let slide1_z = w.z + nx * move_dist
-                let slide2_x = w.x + nz * move_dist
+                let slide2_x = if on_street || goes { 1.0e6 } else { w.x + nz * move_dist }
                 let slide2_z = w.z - nx * move_dist
                 if is_walkable_fast(grid, obs, slide1_x, slide1_z) {
                     w.x = slide1_x
@@ -621,11 +688,14 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
             w.tx = goal.0
             w.tz = goal.1
             c.walkers[i] = w
-            c.settle_down(i)
+            let on_road = c.pavements.on_carriageway(grid, obs, w.x, w.z)
+            c.settle_down(i, on_road)
             continue
         }
         c.walkers[i] = w
     }
+
+    c.crossings.honk_count = 0
 
     // Drift clouds gently eastward across the island, wrapping cleanly.
     for cl in mut c.clouds {
@@ -636,6 +706,28 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
 
 /// Appends every moving walker, offshore boat, and drifting cloud into `things`.
 /// Allocates zero heap memory when `things` has sufficient capacity.
+/// Hears which land is there and what stands on it, and keeps doors and meeting places off the roads.
+pub fn Crowd.know_streets(mut c: Crowd, plates: u32, grid: HeightGrid, obs: ObstacleGrid) {
+    c.pavements.know(plates, grid, obs)
+    for i in 0..c.waypoints.len() {
+        let p = c.waypoints[i]
+        let q = c.pavements.off_road(grid, obs, p.x, p.z)
+        p.x = q.0
+        p.z = q.1
+        c.waypoints[i] = p
+    }
+    for i in 0..c.walkers.len() {
+        let w = c.walkers[i]
+        let door = c.pavements.off_road(grid, obs, w.home_x, w.home_z)
+        let goal = c.pavements.off_road(grid, obs, w.tx, w.tz)
+        w.home_x = door.0
+        w.home_z = door.1
+        w.tx = goal.0
+        w.tz = goal.1
+        c.walkers[i] = w
+    }
+}
+
 /// How the tool is carried on the way home.
 fn carries(kind: u8, era: u8) -> u8 { if kind == 1u8 { stage.HOLD } else if kind == 0u8 && era < 3u8 { stage.SHOULDER } else { stage.HANG } }
 
@@ -644,9 +736,15 @@ const AT_THE_DOOR: f32 = 0.9
 
 /// Somebody has come to where they wanted to be: they stay a while, talk to whoever is there, sit
 /// down in the grass, or do a bit of work.
-fn Crowd.settle_down(mut c: Crowd, i: u64) {
+fn Crowd.settle_down(mut c: Crowd, i: u64, on_road: bool) {
     if c.take_seat(i) { return }
     let w = c.walkers[i]
+    // Nobody stops to chat in the middle of the road.
+    if on_road {
+        w.wait = 0.0
+        c.walkers[i] = w
+        return
+    }
     let luck = next_f32(mut c.rng)
     // Where there is music, some dance for a while in the middle of the day.
     if c.music && luck > 0.86 && w.home_plate == content.PLATE_HOME {
@@ -765,6 +863,8 @@ pub fn Crowd.push_things_limited(c: Crowd, grid: HeightGrid, max_walkers: u64, h
             } else {
                 act = stage.pose(stage.CHEER, stage.STAND)
             }
+        } else if w.wait <= 0.0 && c.at_kerb[idx] {
+            act = stage.pose(if w.tool { carries(kind_of(idx.to_u32(), w.child), c.era) } else { stage.HANG }, stage.STAND)
         } else if w.wait <= 0.0 {
             act = stage.pose(if hush > 0.5 { stage.POINT } else if w.tool { carries(kind_of(idx.to_u32(), w.child), c.era) } else { stage.HANG }, if w.child { stage.RUN } else { stage.WALK })
         }

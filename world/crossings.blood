@@ -1,0 +1,141 @@
+/// Who goes first at a corner. While people and vehicles are both there they take turns by the
+/// clock, so nobody waits longer than one turn and nothing can jam. An empty corner is free.
+///
+/// Each frame people move first and say what they do, then the vehicles look at it.
+namespace world
+
+/// Seconds of a turn for people, and then as many for vehicles.
+const TURN_LASTS: f32 = 5.0
+/// Nobody steps off the kerb with less time than this left, in seconds.
+const GETS_OVER: f32 = 1.7
+/// Before a corner, in units: here a vehicle is seen coming, and here is the line for its front. Not
+/// yet so far beyond a corner, it is still on the crossing.
+pub const COMES_WITHIN: f32 = 4.0
+pub const STOPS_AT: f32 = 1.2
+pub const INSIDE: f32 = 1.1
+const CORNERS_MOST: u64 = 160
+const HONKS_MOST: u64 = 8
+
+pub struct Crossings {
+    time: f32 = 0.0
+    /// By corner: somebody is on the road; somebody waits at the kerb. As of this frame.
+    walks: [bool; 160] = [false; 160]
+    waits: [bool; 160] = [false; 160]
+    /// By corner: a vehicle is on the crossing; one is coming. As of the last frame.
+    inside: [bool; 160] = [false; 160]
+    comes: [bool; 160] = [false; 160]
+    inside_now: [bool; 160] = [false; 160]
+    comes_now: [bool; 160] = [false; 160]
+    /// Where a vehicle stands because somebody is in its way.
+    honk_x: [f32; 8] = [0.0; 8]
+    honk_z: [f32; 8] = [0.0; 8]
+    honk_count: u64 = 0
+    /// Where the vehicles are, as of the last frame: middle, heading and half their length.
+    car_x: [f32; 48] = [0.0; 48]
+    car_z: [f32; 48] = [0.0; 48]
+    car_sin: [f32; 48] = [0.0; 48]
+    car_cos: [f32; 48] = [0.0; 48]
+    car_half: [f32; 48] = [0.0; 48]
+    car_still: [bool; 48] = [false; 48]
+    car_count: u64 = 0
+}
+
+/// Before the people move.
+fn Crossings.begin(mut c: Crossings, seconds: f32) {
+    c.time = std.f32.rem_euclid(c.time + seconds, TURN_LASTS * 200.0)
+    for i in 0..CORNERS_MOST {
+        c.inside[i] = c.inside_now[i]
+        c.comes[i] = c.comes_now[i]
+        c.inside_now[i] = false
+        c.comes_now[i] = false
+        c.walks[i] = false
+        c.waits[i] = false
+    }
+}
+
+/// Seconds left of the people's turn at a corner, or 0 when it is the vehicles'.
+fn Crossings.people_have(c: Crossings, corner: u8) -> f32 {
+    let into = std.f32.rem_euclid(c.time + corner.to_f32() * 3.7, TURN_LASTS * 2.0)
+    std.f32.max(0.0, TURN_LASTS - into)
+}
+
+/// May somebody at the kerb step off now? Whoever may not is noted as waiting.
+fn Crossings.step_off(mut c: Crossings, corner: u8) -> bool {
+    let i = corner.to_u64()
+    if !c.inside[i] && (!c.comes[i] || c.people_have(corner) > GETS_OVER) { return true }
+    c.waits[i] = true
+    false
+}
+
+fn Crossings.on_foot(mut c: Crossings, corner: u8) { c.walks[corner.to_u64()] = true }
+
+/// A vehicle is on the crossing, or on its way to it.
+pub fn Crossings.occupy(mut c: Crossings, corner: u8) { c.inside_now[corner.to_u64()] = true }
+pub fn Crossings.approach(mut c: Crossings, corner: u8) { c.comes_now[corner.to_u64()] = true }
+
+/// May a vehicle at the line drive on? `pushes`: it has waited so long for other vehicles that it
+/// goes anyway, so that they can never lock each other in. People always come first.
+pub fn Crossings.may_enter(c: Crossings, corner: u8, pushes: bool) -> bool {
+    let i = corner.to_u64()
+    !c.walks[i] && !(c.waits[i] && c.people_have(corner) > GETS_OVER) && (pushes || (!c.inside_now[i] && !c.inside[i]))
+}
+
+/// A vehicle says where it is. `restart` with the first one.
+pub fn Crossings.stands(mut c: Crossings, x: f32, z: f32, facing: f32, half: f32, still: bool, restart: bool) {
+    if restart { c.car_count = 0 }
+    if c.car_count >= 48 { return }
+    let i = c.car_count
+    c.car_x[i] = x
+    c.car_z[i] = z
+    c.car_sin[i] = std.f32.sin(facing)
+    c.car_cos[i] = std.f32.cos(facing)
+    c.car_half[i] = half
+    c.car_still[i] = still
+    c.car_count += 1
+}
+
+/// The vehicle a spot lies in, or so close to that a shoulder would touch it.
+fn Crossings.car_at(c: Crossings, x: f32, z: f32) -> Option<u64> {
+    for i in 0..c.car_count {
+        let dx = x - c.car_x[i]
+        let dz = z - c.car_z[i]
+        if dx * dx + dz * dz > 2.0 { continue }
+        let ahead = std.f32.abs(dx * c.car_sin[i] + dz * c.car_cos[i])
+        let aside = std.f32.abs(dx * c.car_cos[i] - dz * c.car_sin[i])
+        if ahead < c.car_half[i] + 0.06 && aside < CAR_WIDE { return .Some(i) }
+    }
+    .None
+}
+
+/// Which way leads along a vehicle that stands to its nearer end.
+fn Crossings.round(c: Crossings, car: u64, x: f32, z: f32) -> (f32, f32) {
+    let ahead = (x - c.car_x[car]) * c.car_sin[car] + (z - c.car_z[car]) * c.car_cos[car]
+    let way: f32 = if ahead >= 0.0 { 1.0 } else { -1.0 }
+    (c.car_sin[car] * way, c.car_cos[car] * way)
+}
+/// Half the width of a vehicle and a shoulder, in units.
+const CAR_WIDE: f32 = 0.20
+
+/// Asks whoever stands there to move on.
+pub fn Crossings.honk(mut c: Crossings, x: f32, z: f32) {
+    if c.honk_count >= HONKS_MOST { return }
+    c.honk_x[c.honk_count] = x
+    c.honk_z[c.honk_count] = z
+    c.honk_count += 1
+}
+
+fn Crossings.is_in_the_way(c: Crossings, x: f32, z: f32) -> bool {
+    for i in 0..c.honk_count { if std.f32.hypot(c.honk_x[i] - x, c.honk_z[i] - z) < 0.8 { return true } }
+    false
+}
+
+/// The nearest place where a vehicle waits for somebody.
+fn Crossings.honk_near(c: Crossings, x: f32, z: f32) -> (f32, f32) {
+    let best = (x, z)
+    let least: f32 = 1.0e9
+    for i in 0..c.honk_count {
+        let d = std.f32.hypot(c.honk_x[i] - x, c.honk_z[i] - z)
+        if d < least { least = d; best = (c.honk_x[i], c.honk_z[i]) }
+    }
+    best
+}
