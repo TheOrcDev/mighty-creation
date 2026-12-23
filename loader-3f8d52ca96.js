@@ -2,7 +2,7 @@
 // Contract: wire/ops.blood. `./mc check` enforces size and neutrality.
 
 /* wire:begin (written by ./mc pack, do not edit) */
-const W = { OUT_MESH: 1, OUT_MESH_FREE: 2, OUT_BATCH: 3, OUT_BATCH_FREE: 4, OUT_PROGRAM: 5, OUT_UNIFORMS: 6, OUT_PASS: 7, OUT_STATE: 8, OUT_DRAW: 9, OUT_SHARPNESS: 10, PASS_SCREEN: 0, PASS_CLEAR_COLOR: 1, PASS_CLEAR_DEPTH: 2, DRAW_DEPTH_TEST: 1, DRAW_DEPTH_WRITE: 2, DRAW_BLEND: 4, DRAW_ADD: 8, DRAW_CULL: 16, OUT_SAMPLE: 20, OUT_PLAY: 21, OUT_STOP: 22, OUT_LOUDNESS: 23, OUT_REGION: 40, OUT_LABEL_TEXT: 41, OUT_LABEL_AT: 42, OUT_FOCUS: 43, OUT_COPY: 44, OUT_SHARE: 45, OUT_VIBRATE: 46, OUT_CANVAS: 47, OUT_SAVE: 60, OUT_FORGET: 61, OUT_REPORT: 62, OUT_LOSE_GRAPHICS: 63, EVENT_WORDS: 8, IN_DOWN: 1, IN_MOVE: 2, IN_UP: 3, IN_CANCEL: 4, IN_WHEEL: 5, IN_KEY: 6, IN_CLICK: 7, IN_SIZE: 8, IN_HIDDEN: 9, IN_SHOWN: 10, IN_GRAPHICS_LOST: 11, IN_FLAGS: 12, IN_SOUND_READY: 13, IN_SAVE_FAILED: 14, IN_TIMING: 16, IN_EDGES: 17, KEY_ENTER: 0x110001, KEY_ESCAPE: 0x110002, KEY_BACKSPACE: 0x110003, KEY_LEFT: 0x110004, KEY_RIGHT: 0x110005, KEY_UP: 0x110006, KEY_DOWN: 0x110007, KEY_HOME: 0x110008, KEY_TAB: 0x110009, FLAG_REDUCED_MOTION: 1, FLAG_HIGH_CONTRAST: 2, FLAG_NO_GRAPHICS: 4, FLAG_TOUCH: 8, FLAG_SELF_TEST: 16, FLAG_BENCH: 32, FLAG_RECOVERED: 64, FLAG_NAMES_TEST: 128, VERTEX_WORDS: 4, INSTANCE_WORDS: 8, UNIFORM_FLOATS: 128, };
+const W = { OUT_MESH: 1, OUT_MESH_FREE: 2, OUT_BATCH: 3, OUT_BATCH_FREE: 4, OUT_PROGRAM: 5, OUT_UNIFORMS: 6, OUT_PASS: 7, OUT_STATE: 8, OUT_DRAW: 9, OUT_SHARPNESS: 10, PASS_SCREEN: 0, PASS_CLEAR_COLOR: 1, PASS_CLEAR_DEPTH: 2, DRAW_DEPTH_TEST: 1, DRAW_DEPTH_WRITE: 2, DRAW_BLEND: 4, DRAW_ADD: 8, DRAW_CULL: 16, OUT_SAMPLE: 20, OUT_PLAY: 21, OUT_STOP: 22, OUT_LOUDNESS: 23, OUT_REGION: 40, OUT_LABEL_TEXT: 41, OUT_LABEL_AT: 42, OUT_FOCUS: 43, OUT_COPY: 44, OUT_PICTURE: 45, OUT_VIBRATE: 46, OUT_CANVAS: 47, OUT_SAVE: 60, OUT_FORGET: 61, OUT_REPORT: 62, OUT_LOSE_GRAPHICS: 63, EVENT_WORDS: 8, IN_DOWN: 1, IN_MOVE: 2, IN_UP: 3, IN_CANCEL: 4, IN_WHEEL: 5, IN_KEY: 6, IN_CLICK: 7, IN_SIZE: 8, IN_HIDDEN: 9, IN_SHOWN: 10, IN_GRAPHICS_LOST: 11, IN_FLAGS: 12, IN_SOUND_READY: 13, IN_SAVE_FAILED: 14, IN_TIMING: 16, IN_EDGES: 17, IN_KEY_OFF: 18, KEY_ENTER: 0x110001, KEY_ESCAPE: 0x110002, KEY_BACKSPACE: 0x110003, KEY_LEFT: 0x110004, KEY_RIGHT: 0x110005, KEY_UP: 0x110006, KEY_DOWN: 0x110007, KEY_HOME: 0x110008, KEY_TAB: 0x110009, FLAG_REDUCED_MOTION: 1, FLAG_HIGH_CONTRAST: 2, FLAG_NO_GRAPHICS: 4, FLAG_TOUCH: 8, FLAG_SELF_TEST: 16, FLAG_BENCH: 32, FLAG_RECOVERED: 64, FLAG_NAMES_TEST: 128, VERTEX_WORDS: 4, INSTANCE_WORDS: 8, UNIFORM_FLOATS: 128, };
 /* wire:end */
 
 const $ = (id) => document.getElementById(id);
@@ -49,7 +49,7 @@ function listen() {
   const kinds = { mouse: 0, touch: 1, pen: 2 };
   const down = new Set();
   const pointer = (kind) => (e) => {
-    if (e.button > 0 && kind !== W.IN_MOVE) return; // the other mouse buttons
+    if (e.button > 0 && kind !== W.IN_MOVE) return;
     if (kind !== W.IN_MOVE) down[kind === W.IN_DOWN ? 'add' : 'delete'](e.pointerId);
     if (kind === W.IN_DOWN) {
       try { view.setPointerCapture(e.pointerId); } catch {}
@@ -82,10 +82,12 @@ function listen() {
     wakeSound();
     const at = document.activeElement;
     const onPage = at && at !== document.body && at !== view;
-    if (e.isComposing || (onPage && e.key !== 'Escape')) return; // buttons keep their own keys
+    if (e.isComposing || (onPage && e.key !== 'Escape')) return; // buttons keep their keys
     const id = named[e.key] ?? ([...e.key].length === 1 ? e.key.codePointAt(0) : 0);
     if (id) tell(W.IN_KEY, id, 0, 0, (e.shiftKey ? 1 : 0) | (e.ctrlKey || e.metaKey ? 2 : 0) | (e.altKey ? 4 : 0));
   });
+  addEventListener('keyup', (e) => tell(W.IN_KEY_OFF, named[e.key] ?? e.key.codePointAt(0)));
+  addEventListener('blur', () => tell(W.IN_KEY_OFF));
   addEventListener('hashchange', () => location.reload());
   addEventListener('click', (e) => {
     wakeSound();
@@ -99,7 +101,7 @@ function listen() {
   document.addEventListener('visibilitychange', () => {
     tell(document.hidden ? W.IN_HIDDEN : W.IN_SHOWN);
     if (audio) (document.hidden ? audio.suspend() : audio.resume()).catch(() => {});
-    if (document.hidden && !stopped) frame(performance.now()); // one last frame, so it can save
+    if (document.hidden && !stopped) frame(performance.now()); // so it can save
     revive();
   });
   for (const setting of [calm, contrast]) setting.addEventListener('change', () => tell(W.IN_FLAGS, flags()));
@@ -150,7 +152,7 @@ function compile(vertex, fragment) {
     gl.shaderSource(s, text);
     gl.compileShader(s);
     gl.attachShader(p, s);
-    gl.deleteShader(s); // it lives on inside the program
+    gl.deleteShader(s);
     if (!gl.getShaderParameter(s, gl.COMPILE_STATUS) && !gl.isContextLost()) throw Error('shader: ' + gl.getShaderInfoLog(s));
   }
   gl.linkProgram(p);
@@ -386,12 +388,13 @@ function carryOut(count) {
       }
       case W.OUT_FOCUS: $(text(p))?.focus(); break;
       case W.OUT_COPY: copy(link(text(p))); break;
-      case W.OUT_SHARE: {
-        const url = link(text(p));
-        if (navigator.share) navigator.share({ url }).catch((e) => e.name !== 'AbortError' && copy(url));
-        else copy(url);
+      case W.OUT_PICTURE:
+        view.toBlob((b) => {
+          const files = [new File([b], 'my-town.jpg', { type: b.type })];
+          if (navigator.maxTouchPoints && navigator.canShare?.({ files })) navigator.share({ files }).catch(() => {});
+          else Object.assign(document.createElement('a'), { href: URL.createObjectURL(b), download: files[0].name }).click();
+        }, 'image/jpeg');
         break;
-      }
       case W.OUT_VIBRATE: navigator.vibrate?.(words[p]); break;
       case W.OUT_CANVAS: view.hidden = !words[p]; break;
 
