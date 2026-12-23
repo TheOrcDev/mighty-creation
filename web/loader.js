@@ -4,7 +4,7 @@
 // The contract is wire/ops.blood.
 
 /* wire:begin (written by ./mc pack, do not edit) */
-const W = { OUT_MESH: 1, OUT_MESH_FREE: 2, OUT_BATCH: 3, OUT_BATCH_FREE: 4, OUT_PROGRAM: 5, OUT_UNIFORMS: 6, OUT_PASS: 7, OUT_STATE: 8, OUT_DRAW: 9, OUT_SHARPNESS: 10, PASS_SCREEN: 0, PASS_CLEAR_COLOR: 1, PASS_CLEAR_DEPTH: 2, DRAW_DEPTH_TEST: 1, DRAW_DEPTH_WRITE: 2, DRAW_BLEND: 4, DRAW_ADD: 8, DRAW_CULL: 16, OUT_SAMPLE: 20, OUT_PLAY: 21, OUT_STOP: 22, OUT_LOUDNESS: 23, OUT_REGION: 40, OUT_LABEL_TEXT: 41, OUT_LABEL_AT: 42, OUT_FOCUS: 43, OUT_COPY: 44, OUT_SHARE: 45, OUT_VIBRATE: 46, OUT_CANVAS: 47, OUT_SAVE: 60, OUT_FORGET: 61, OUT_REPORT: 62, OUT_LOSE_GRAPHICS: 63, EVENT_WORDS: 8, IN_DOWN: 1, IN_MOVE: 2, IN_UP: 3, IN_CANCEL: 4, IN_WHEEL: 5, IN_KEY: 6, IN_CLICK: 7, IN_SIZE: 8, IN_HIDDEN: 9, IN_SHOWN: 10, IN_GRAPHICS_LOST: 11, IN_FLAGS: 12, IN_SOUND_READY: 13, IN_SAVE_FAILED: 14, IN_TIMING: 16, KEY_ENTER: 0x110001, KEY_ESCAPE: 0x110002, KEY_BACKSPACE: 0x110003, KEY_LEFT: 0x110004, KEY_RIGHT: 0x110005, KEY_UP: 0x110006, KEY_DOWN: 0x110007, KEY_HOME: 0x110008, KEY_TAB: 0x110009, FLAG_REDUCED_MOTION: 1, FLAG_HIGH_CONTRAST: 2, FLAG_NO_GRAPHICS: 4, FLAG_TOUCH: 8, FLAG_SELF_TEST: 16, FLAG_BENCH: 32, FLAG_RECOVERED: 64, FLAG_NAMES_TEST: 128, VERTEX_WORDS: 4, INSTANCE_WORDS: 8, UNIFORM_FLOATS: 128, };
+const W = { OUT_MESH: 1, OUT_MESH_FREE: 2, OUT_BATCH: 3, OUT_BATCH_FREE: 4, OUT_PROGRAM: 5, OUT_UNIFORMS: 6, OUT_PASS: 7, OUT_STATE: 8, OUT_DRAW: 9, OUT_SHARPNESS: 10, PASS_SCREEN: 0, PASS_CLEAR_COLOR: 1, PASS_CLEAR_DEPTH: 2, DRAW_DEPTH_TEST: 1, DRAW_DEPTH_WRITE: 2, DRAW_BLEND: 4, DRAW_ADD: 8, DRAW_CULL: 16, OUT_SAMPLE: 20, OUT_PLAY: 21, OUT_STOP: 22, OUT_LOUDNESS: 23, OUT_REGION: 40, OUT_LABEL_TEXT: 41, OUT_LABEL_AT: 42, OUT_FOCUS: 43, OUT_COPY: 44, OUT_SHARE: 45, OUT_VIBRATE: 46, OUT_CANVAS: 47, OUT_SAVE: 60, OUT_FORGET: 61, OUT_REPORT: 62, OUT_LOSE_GRAPHICS: 63, EVENT_WORDS: 8, IN_DOWN: 1, IN_MOVE: 2, IN_UP: 3, IN_CANCEL: 4, IN_WHEEL: 5, IN_KEY: 6, IN_CLICK: 7, IN_SIZE: 8, IN_HIDDEN: 9, IN_SHOWN: 10, IN_GRAPHICS_LOST: 11, IN_FLAGS: 12, IN_SOUND_READY: 13, IN_SAVE_FAILED: 14, IN_TIMING: 16, IN_EDGES: 17, KEY_ENTER: 0x110001, KEY_ESCAPE: 0x110002, KEY_BACKSPACE: 0x110003, KEY_LEFT: 0x110004, KEY_RIGHT: 0x110005, KEY_UP: 0x110006, KEY_DOWN: 0x110007, KEY_HOME: 0x110008, KEY_TAB: 0x110009, FLAG_REDUCED_MOTION: 1, FLAG_HIGH_CONTRAST: 2, FLAG_NO_GRAPHICS: 4, FLAG_TOUCH: 8, FLAG_SELF_TEST: 16, FLAG_BENCH: 32, FLAG_RECOVERED: 64, FLAG_NAMES_TEST: 128, VERTEX_WORDS: 4, INSTANCE_WORDS: 8, UNIFORM_FLOATS: 128, };
 /* wire:end */
 
 const $ = (id) => document.getElementById(id);
@@ -34,7 +34,7 @@ const bits = (f) => (box.setFloat32(0, f), box.getUint32(0));
 function tell(kind, id = 0, x = 0, y = 0, a = 0, b = 0) {
   const time = Math.round(performance.now() * 10) >>> 0;
   const event = [kind, id >>> 0, bits(x), bits(y), a >>> 0, b >>> 0, time, 0];
-  if (kind === W.IN_MOVE) { // only a finger's newest place matters, unless it did something since
+  if (kind === W.IN_MOVE) { // only a finger's newest place matters
     const last = waiting.findLastIndex((w) => w[1] === event[1]);
     if (waiting[last]?.[0] === kind) return void (waiting[last] = event);
   }
@@ -70,6 +70,9 @@ function listen() {
   view.addEventListener('pointercancel', pointer(W.IN_CANCEL));
   view.addEventListener('lostpointercapture', (e) => down.delete(e.pointerId) && tell(W.IN_CANCEL, e.pointerId));
   view.addEventListener('contextmenu', (e) => e.preventDefault());
+  // iPhone: no going back a page when a finger slides in from the edge, and sound when it leaves.
+  view.addEventListener('touchstart', (e) => e.cancelable && e.preventDefault(), { passive: false });
+  view.addEventListener('touchend', wakeSound);
   view.addEventListener('wheel', (e) => {
     const unit = [1, 16, innerHeight][e.deltaMode];
     tell(W.IN_WHEEL, e.ctrlKey ? 1 : 0, e.clientX, e.clientY, bits(e.deltaX * unit), bits(e.deltaY * unit));
@@ -97,32 +100,37 @@ function listen() {
     frame(performance.now()); // copying and sharing only work inside a click
   });
   addEventListener('resize', measure);
+  new ResizeObserver(measure).observe($('labels'));
   document.addEventListener('visibilitychange', () => {
     tell(document.hidden ? W.IN_HIDDEN : W.IN_SHOWN);
     if (audio) (document.hidden ? audio.suspend() : audio.resume()).catch(() => {});
     if (document.hidden && !stopped) frame(performance.now()); // one last frame, so it can save
+    revive();
   });
   for (const setting of [calm, contrast]) setting.addEventListener('change', () => tell(W.IN_FLAGS, flags()));
 }
 
-let sharpness = Math.min(devicePixelRatio || 1, 2);
+let sharpness = Math.min(devicePixelRatio || 1, 2), wide = 1, high = 1;
 function fit() { // setting a canvas size wipes it, so only when it changes, and only between frames
-  const w = Math.max(1, Math.round(innerWidth * sharpness)), h = Math.max(1, Math.round(innerHeight * sharpness));
+  const [w, h] = [wide, high].map((n) => Math.max(1, Math.round(n * sharpness)));
   if (view.width !== w) view.width = w;
   if (view.height !== h) view.height = h;
 }
 function measure() {
-  const w = innerWidth, h = innerHeight;
-  tell(W.IN_SIZE, 0, w, h, bits(devicePixelRatio || 1), bits(parseFloat(getComputedStyle(document.documentElement).fontSize) || 16));
+  // The labels lie exactly over the view, and their padding is what a notch and a home bar cover.
+  const e = $('labels'), style = getComputedStyle(e), edge = (side) => parseFloat(style['padding' + side]) || 0;
+  wide = e.offsetWidth; high = e.offsetHeight;
+  tell(W.IN_SIZE, 0, wide, high, bits(devicePixelRatio || 1), bits(parseFloat(getComputedStyle(document.documentElement).fontSize) || 16));
+  tell(W.IN_EDGES, 0, edge('Left'), edge('Top'), bits(edge('Right')), bits(edge('Bottom')));
 }
 
 // ---- Graphics: WebGL 2 --------------------------------------------------------------------
 let gl, meshes = [], batches = [], programs = [], uniforms, shadows = [];
 
-function graphics() {
+function graphics(anew) {
   gl ??= view.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance' });
   if (!gl) return;
-  if (!gl.isContextLost()) { // after a crash the old things are still there
+  if (!anew && !gl.isContextLost()) { // after a crash the old things are still there
     for (const m of meshes) gl.deleteBuffer(m?.buffer ?? null);
     for (const b of batches) { gl.deleteBuffer(b?.buffer ?? null); gl.deleteVertexArray(b?.array ?? null); }
     for (const p of programs) gl.deleteProgram(p ?? null);
@@ -130,7 +138,7 @@ function graphics() {
     gl.deleteBuffer(uniforms ?? null);
   }
   meshes = []; batches = []; programs = []; shadows = [];
-  for (const unit of [0, 1]) { // a first map of one lit point, so shaders can always look
+  for (const unit of [0, 1]) { // one lit point, so shaders can always look
     shadows[unit] = { size: 0, unit, texture: gl.createTexture(), target: gl.createFramebuffer() };
     shadowPass(shadows[unit], 1);
     gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -237,8 +245,8 @@ function wakeSound() {
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
     audio = new Context();
     master = audio.createGain();
-    master.gain.value = volume; // it may have been turned down before the first touch
-    // Two hard knocks at once would crackle on a phone's speaker; this rounds them off.
+    master.gain.value = volume; // perhaps turned down before the first touch
+    // Two hard knocks at once would crackle on a phone's speaker.
     master.connect(audio.createDynamicsCompressor()).connect(audio.destination);
     audio.onstatechange = soundReady;
     soundReady();
@@ -510,6 +518,11 @@ function trouble() {
   };
 }
 
+// A phone may take a hidden tab's graphics and never give them back.
+const revive = () => setTimeout(() => {
+  if (gl?.isContextLost() && !document.hidden && performance.now() > 2e4 && (stored(0) || stored(1))) location.reload();
+}, 3000);
+
 function loop(now) {
   if (stopped) return;
   frame(now);
@@ -518,13 +531,13 @@ function loop(now) {
 
 (async () => {
   try {
-    // Only asked for in this way do Safari, Firefox and Chrome all use the copy the page preloads.
+    // Only this way do Safari, Firefox and Chrome all use the preloaded copy.
     const answer = await fetch(document.querySelector('script[data-game]').dataset.game, { mode: 'no-cors', credentials: 'include' });
     if (!answer.ok) throw Error('download ' + answer.status);
     program = await WebAssembly.compile(await answer.arrayBuffer());
     graphics();
-    view.addEventListener('webglcontextlost', (e) => e.preventDefault());
-    view.addEventListener('webglcontextrestored', () => { graphics(); tell(W.IN_GRAPHICS_LOST); });
+    view.addEventListener('webglcontextlost', (e) => { e.preventDefault(); revive(); });
+    view.addEventListener('webglcontextrestored', () => { graphics(true); tell(W.IN_GRAPHICS_LOST); });
     start(0);
     listen();
     $('wait').hidden = true;

@@ -5,6 +5,7 @@ The whole game is written in **Blood**. The plan is `docs/PLAN.md`: read section
 ```sh
 ./mc test          # tests, in under a second
 ./mc check         # everything must pass before a push to main
+./mc engines       # the self-test in Firefox and in Safari's engine, on Warchief; after a change to the loader, wire/ or a shader
 ./mc serve         # build and open http://localhost:8080 (add --lan to try it on a phone)
 ./mc blood …       # the pinned compiler, for example ./mc blood map --sig 'math.*'
 ```
@@ -98,7 +99,7 @@ One frame in `app`:
 4. `draw.told`, then `hand.things` and `draw.draw`.
 5. `sound.step` and `page.step`, with the same list.
 
-Shared words live in `stage/`: `View` (where we look from, and **hand space**, which is fixed to the camera and is where held things live), `Thing` (what to draw), `Label`, `Ground`, `Happening`, `Command`. Read its three short files first. If a word is missing, ask for it.
+Shared words live in `stage/`: `View` (where we look from; `edges`, what a notch and a home bar cover; and **hand space**, which is fixed to the camera and is where held things live), `Thing` (what to draw), `Label`, `Ground`, `Happening`, `Command`. Read its three short files first. If a word is missing, ask for it.
 
 `?bench` is joined by `app`: it opens the test island, flies `bench_gaze`, times every frame and writes the verdict with OUT_REPORT. `?names` opens the "can you find it?" test; `hand` owns that test as a plain value and `app` shows its text.
 
@@ -197,7 +198,7 @@ If something looks impossible, suspect the compiler: cut it down to the smallest
 - A `///` line above every public thing: what it is for, and its units. World units, seconds, radians, CSS pixels.
 - Numbers that shape the feel (springs, timings, sizes) are named constants at the top of their file, so OrcDev can ask for "a bit heavier".
 - Rules (`game/`) use whole numbers only: no `f32`, no time, no randomness except the seed.
-- Works on a phone means: two fingers, a finger that is taken away (`IN_CANCEL`), a pause of a minute, a lost graphics context, reduced motion.
+- Works on a phone means: two fingers, a finger that is taken away (`IN_CANCEL`), a pause of a minute, a lost graphics context, reduced motion, a notch and a home bar (`view.edges`). `docs/ENGINES.md` has the list for a real iPhone.
 
 ## Upgrading Blood
 

@@ -13,9 +13,51 @@ const BROWSERS: [str; 4] = ["chromium", "google-chrome", "google-chrome-stable",
 
 pub fn self_test() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Problem } {
     let browser = find_browser()?
-    let port = "${port_of(std.sys.Env.var("PWD") ?? "")}"
-    let profile = ".blood/chrome"
+    let profile = fresh_profile("chrome")?
+    // A machine without a graphics chip (GitHub's) draws in software; everything else is the same.
+    let software = std.sys.Env.var("CI").is_some()
+    let args: Vec<str> = ["--headless=new", "--user-data-dir=$profile", "--no-first-run", "--window-size=500,900"]
+    if software {
+        for a in ["--no-sandbox", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] { args.push(a.clone()) }
+    } else {
+        for a in ["--use-angle=vulkan", "--enable-features=Vulkan", "--enable-gpu", "--ignore-gpu-blocklist"] { args.push(a.clone()) }
+    }
+    open_self_test(browser, args)?
+}
+
+/// The same page in Firefox and in WebKit, the engine of Safari, on a machine that has them. They
+/// are far too big to fetch for everybody, so `./mc check` does without. In the folder MC_ENGINES
+/// stand two programs, `firefox` and `webkit`; each opens the address in its second argument with
+/// the folder in its first as its profile, and stops when its input closes.
+pub fn other_engines() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Problem } {
+    let home = std.sys.Env.var("HOME") ?? ""
+    let folder = std.sys.Env.var("MC_ENGINES") ?? "$home/.local/share/mighty-creation/engines"
+    let tried: u32 = 0
+    for name in ENGINES {
+        let program = "$folder/$name"
+        if !std.sys.Fs.exists(program)? {
+            say("- no $name in $folder")
+            continue
+        }
+        say("$name")
+        open_self_test(program, [fresh_profile(name)?])?
+        tried += 1
+    }
+    if tried == 0 { fail Problem { why: "neither Firefox nor WebKit is here; docs/ENGINES.md says how to get them" } }
+    say("✓ the game runs in $tried more engines")
+}
+
+const ENGINES: [str; 2] = ["firefox", "webkit"]
+
+fn fresh_profile(name: str) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let profile = "${std.sys.Env.var("PWD") ?? "."}/.blood/$name"
     if std.sys.Fs.exists(profile)? { std.sys.Fs.remove_tree(profile)? }
+    profile
+}
+
+/// Serves dist/, opens the self-test page in it with `browser args.. address`, and reads the verdict.
+fn open_self_test(browser: str, args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, Problem } {
+    let port = "${port_of(std.sys.Env.var("PWD") ?? "")}"
     if std.sys.Fs.exists(REPORT)? { std.sys.Fs.remove(REPORT)? }
     let me = std.sys.command(std.sys.Process.self_path()?)
     me.args = ["serve-only", port.clone()]
@@ -24,15 +66,8 @@ pub fn self_test() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Proce
     defer std.sys.PipeChild.abort(move server)
     std.sys.Clock.sleep(std.time.millis(200))
 
-    // A machine without a graphics chip (GitHub's) draws in software; everything else is the same.
-    let software = std.sys.Env.var("CI").is_some()
     let c = std.sys.command(browser)
-    c.args = ["--headless=new", "--user-data-dir=$profile", "--no-first-run", "--window-size=500,900"]
-    if software {
-        for a in ["--no-sandbox", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] { c.args.push(a.clone()) }
-    } else {
-        for a in ["--use-angle=vulkan", "--enable-features=Vulkan", "--enable-gpu", "--ignore-gpu-blocklist"] { c.args.push(a.clone()) }
-    }
+    c.args = args.clone()
     c.args.push("http://localhost:$port/?selftest")
     c.stdout = .Null
     c.stderr = .Null
