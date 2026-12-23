@@ -1,0 +1,702 @@
+/// The Keystone: it rises with the first people, lights its gems as the island fills, hums when it
+/// is full, and then waits for ever to be lifted and smashed. From the impact on it keeps the clock
+/// of the Turning (`stage.BEAT_*`).
+///
+/// It lives in the world, not in the hand: it hangs heavily under the finger and throws its shadow
+/// where it is going to land. `app` offers it every touch before `hand` sees it.
+namespace turning
+
+@derive(Copy, Eq)
+pub enum Stage {
+    /// No people yet, so no stone.
+    Hidden
+    /// Coming up out of the ground.
+    Rising
+    Standing
+    /// Under a finger.
+    Held
+    /// Lifted with a tap, or let go gently: it waits in the air for the second tap.
+    Hovering
+    /// On its way back home without a smash.
+    Lowering
+    /// On its way down.
+    Falling
+    /// It lies where it struck, and the island turns.
+    Struck
+    /// The last jump, back to its place by the lake.
+    Leaping
+}
+
+// ---- How it looks and feels ------------------------------------------------------------------
+/// Its size when it stands by the lake.
+pub const STANDS: f32 = 1.2
+/// How tall it looks in the hand, in CSS pixels, and never more than this share of the window.
+const HELD_PIXELS: f32 = 158.0
+const HELD_SHARE: f32 = 0.19
+/// Its size in the hand stays between these, however near or far the island is.
+const HELD_LEAST: f32 = 1.5
+const HELD_MOST: f32 = 6.5
+/// How high its foot hangs above the ground, in units, and for each unit of its size.
+const HANG: f32 = 1.6
+const HANG_BY_SIZE: f32 = 0.9
+/// The spring under the finger, in 1/s2, and its damping, in 1/s. Things in the hand have 260 and 24:
+/// this one is three times as heavy, so it lags behind and swings.
+const PULL: f32 = 88.0
+const DRAG: f32 = 12.5
+/// How far it leans for each unit a second, and the most, in radians.
+const LEAN: f32 = 0.042
+const LEAN_MOST: f32 = 0.5
+/// How quickly it grows and shrinks, turns to the player and leans, per second.
+const EASE: f32 = 7.0
+/// A finger sees the stone this far above itself, in CSS pixels.
+const LIFTED: f32 = 58.0
+
+// ---- What the fingers must do ------------------------------------------------------------------
+/// A finger this close to its middle takes it, in CSS pixels, however small it is on the screen.
+const REACH: f32 = 34.0
+/// Moving this far, in CSS pixels, or waiting this long, in seconds, lifts it. Less is a tap.
+const DRAG_FROM: f32 = 9.0
+const HOLD_FROM: f32 = 0.22
+/// A swing downward this fast, in CSS pixels a second, smashes it even before the finger lets go.
+const SWING: f32 = 1500.0
+/// Letting go while moving down this fast smashes it wherever the finger is.
+const FLICK: f32 = 420.0
+/// Let go farther than this from the lake, in units, it goes home: that is over the sea.
+const TOO_FAR: f32 = 15.0
+/// It strikes at most this far from the lake, in units.
+const STRIKES_WITHIN: f32 = 5.5
+/// Where it waits for the second tap, from the top of the window, as a share of its height.
+const HOVERS: f32 = 0.27
+/// Nobody touches it: after so many seconds in the air it goes home by itself.
+const PATIENCE: f32 = 14.0
+
+// ---- Times, in seconds --------------------------------------------------------------------------
+/// It waits for the people to climb out of the mud first.
+const AFTER_FOLK: f32 = 1.6
+const RISES: f32 = 2.3
+/// Draws back, and comes down.
+const WINDS_UP: f32 = 0.17
+const DROPS: f32 = 0.15
+/// The longer way, when it is smashed without a hand.
+const WINDS_UP_ALONE: f32 = 0.75
+const LOWERS: f32 = 0.6
+const LEAPS: f32 = 0.95
+/// The new band closes round it this long after it has landed.
+const BAND_AFTER: f32 = 0.42
+/// A gem takes this long to light.
+const GEM_TAKES: f32 = 0.5
+/// How fast the rest goes by once the player taps, and from when a tap counts.
+const HURRY: f32 = 3.0
+const HURRY_FROM: f32 = 2.0
+/// With reduced motion: covered at this beat, and then straight on to this one.
+const CALM_COVERED: f32 = 0.8
+const CALM_RESUMES: f32 = stage.BEAT_BOATS
+
+const LONGEST_STEP: f32 = 0.05
+const STEP: f32 = 1.0 / 120.0
+/// The era after the last one that can be reached.
+const LAST_ERA: u8 = 5
+
+pub struct Keystone {
+    calm: bool
+    pub stage: Stage = .Hidden
+    /// Seconds in this stage.
+    since: f32 = 0.0
+    time: f32 = 0.0
+    /// The first people have landed; seconds until the stone follows them.
+    waits: f32 = -1.0
+
+    /// Where it belongs: the ground under its base.
+    spot: math.Vec3 = math.Vec3.ZERO
+    /// The middle of the slab, and how it moves.
+    place: math.Vec3 = math.Vec3.ZERO
+    speed: math.Vec3 = math.Vec3.ZERO
+    size: f32 = STANDS
+    /// Leaning, in radians: about x toward the player, and about z to the left.
+    lean_x: f32 = 0.0
+    lean_z: f32 = 0.0
+    /// Its gems' side, in radians about the upright axis.
+    around: f32 = 0.0
+    /// 1 is its own height; less while it is squashed.
+    squash: f32 = 1.0
+    squash_speed: f32 = 0.0
+    /// A poke before it is ready makes it hop.
+    hop: f32 = 0.0
+    hop_speed: f32 = 0.0
+
+    /// How bright each gem is, 0 to 1, lowest first, and its little jump when it lights.
+    gems: [f32; 3] = [0.0, 0.0, 0.0]
+    /// How many are meant to be lit.
+    lit: u8 = 0
+    /// The glow in its cracks, 0 to 1.
+    hum: f32 = 0.0
+    /// White heat right after the impact, 1 to 0.
+    flash: f32 = 0.0
+    /// One band for each era gone by, and how far the newest still is from its place, 1 to 0.
+    pub bands: u8 = 0
+    band_falls: f32 = 0.0
+    band_waits: f32 = -1.0
+
+    finger: Finger = Finger {}
+    /// Where the present movement began, how large it was, and where it ends.
+    from: math.Vec3 = math.Vec3.ZERO
+    from_size: f32 = STANDS
+    aim: math.Vec3 = math.Vec3.ZERO
+    /// Smashed from the list or a key, without a finger.
+    alone: bool = false
+
+    /// The Turning runs.
+    pub on: bool = false
+    /// The era that begins, or `stage.ERA_LANTERNS`.
+    pub era: u8 = 0
+    /// Seconds since the impact.
+    pub clock: f32 = 0.0
+    hurried: bool = false
+    /// Beats already told or shown.
+    revealed: bool = false
+    named: bool = false
+    /// The new plan is to be shown in this very frame.
+    reveal_now: bool = false
+
+    dimmed: f32 = 0.0
+    /// How hard the picture shakes, in CSS pixels, and CSS pixels per unit where the stone is.
+    jolt: f32 = 0.0
+    pixels: f32 = 20.0
+    flight: Flight = Flight {}
+    chips: Chips
+}
+
+pub fn Keystone.new(flags: u32) -> Keystone {
+    Keystone { calm: flags & wire.FLAG_REDUCED_MOTION != 0, chips: Chips.new() }
+}
+
+/// Puts it as it is on this island, at once: a loaded save, a new island, a visited one.
+/// `lanterns` says that the last smash was made as well.
+pub fn Keystone.settle(mut k: Keystone, asking: stage.Asking, lanterns: bool, spot: math.Vec3) {
+    k.spot = spot
+    k.on = false
+    k.finger = Finger {}
+    k.waits = -1.0
+    k.bands = if asking.era > 1 { asking.era - 1 } else { 0 }
+    if lanterns { k.bands += 1 }
+    k.lit = asking.gems
+    for i in 0..3u64 { k.gems[i] = if i < asking.gems.to_u64() { 1.0 } else { 0.0 } }
+    k.hum = if asking.ready { 1.0 } else { 0.0 }
+    k.dimmed = 0.0
+    k.go(if asking.era == 0 { .Hidden } else { .Standing })
+    k.stand()
+}
+
+fn Keystone.go(mut k: Keystone, stage: Stage) {
+    k.stage = stage
+    k.since = 0.0
+}
+
+/// The middle of the slab when it stands in its socket.
+fn Keystone.home(k: Keystone) -> math.Vec3 { up(k.spot, (forms.SLAB_FOOT + forms.SLAB_TALL * 0.5) * STANDS) }
+
+fn Keystone.stand(mut k: Keystone) {
+    k.place = k.home()
+    k.speed = math.Vec3.ZERO
+    k.size = STANDS
+    k.lean_x = 0.0
+    k.lean_z = 0.0
+    k.around = 0.0
+}
+
+fn up(p: math.Vec3, by: f32) -> math.Vec3 { math.Vec3 { x: p.x, y: p.y + by, z: p.z } }
+
+/// 0 to 1 and slow at both ends, while `t` goes from `a` to `b`.
+fn eased(a: f32, b: f32, t: f32) -> f32 { std.f32.smoothstep(a, b, t) }
+
+// ---- Fingers ------------------------------------------------------------------------------------
+
+@derive(Copy, Eq)
+priv struct Finger {
+    /// It is ours: `hand` never hears of it.
+    ours: bool = false
+    /// Its work is done, but it is still on the glass.
+    spent: bool = false
+    id: u32 = 0
+    touch: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+    from_x: f32 = 0.0
+    from_y: f32 = 0.0
+    held: f32 = 0.0
+    /// CSS pixels a second, evened out over the last few moves.
+    speed_y: f32 = 0.0
+    time: u32 = 0
+}
+
+/// Offers it a touch. True means the touch is the stone's, and nobody else may have it.
+pub fn Keystone.touched(mut k: Keystone, e: wire.Event, view: stage.View, asking: stage.Asking) -> bool {
+    if e.kind == wire.IN_FLAGS { k.calm = e.id & wire.FLAG_REDUCED_MOTION != 0 }
+    if e.kind == wire.IN_HIDDEN { k.let_go_gently() }
+    if e.kind == wire.IN_KEY && e.id == wire.KEY_ESCAPE && k.in_the_air() {
+        k.lower()
+        return true
+    }
+    if e.kind == wire.IN_DOWN {
+        if k.on && k.clock > HURRY_FROM { k.hurried = true }
+        if k.finger.ours || !k.is_under(e.x, e.y, view) { return false }
+        if k.stage == .Standing && !asking.ready {
+            k.poke()
+            // Nothing to lift yet, but the finger is not for the camera either.
+            k.finger = Finger { ours: true, spent: true, id: e.id }
+            return true
+        }
+        if k.stage != .Standing && k.stage != .Hovering { return false }
+        k.finger = Finger { ours: true, id: e.id, touch: e.a == 1, x: e.x, y: e.y, from_x: e.x, from_y: e.y, time: e.time }
+        return true
+    }
+    if !k.finger.ours || e.id != k.finger.id { return false }
+    if e.kind == wire.IN_MOVE {
+        k.moved(e)
+        return true
+    }
+    if e.kind == wire.IN_UP {
+        k.moved(e)
+        k.let_go(view)
+        return true
+    }
+    if e.kind == wire.IN_CANCEL {
+        k.let_go_gently()
+        return true
+    }
+    false
+}
+
+fn Keystone.in_the_air(k: Keystone) -> bool { k.stage == .Held || k.stage == .Hovering }
+
+/// Whether a spot on the screen is on the stone, or near enough for a thumb.
+pub fn Keystone.is_under(k: Keystone, x: f32, y: f32, view: stage.View) -> bool {
+    if k.stage == .Hidden || k.stage == .Rising { return false }
+    let .Some(at) = view.on_screen(k.place) else { return false }
+    let tall = pixels_at(view, k.place) * k.size * forms.SLAB_TALL * 0.5
+    let across = std.f32.abs(x - at.0)
+    let along = std.f32.abs(y - at.1)
+    across < std.f32.max(REACH, tall * 0.6) && along < std.f32.max(REACH, tall + 10.0)
+}
+
+/// CSS pixels per unit at a place in the world.
+pub fn pixels_at(view: stage.View, place: math.Vec3) -> f32 {
+    let reach = view.eye.sub(view.middle).length()
+    let far = std.f32.max(1.0, view.eye.sub(place).dot(view.toward))
+    view.width / view.plane_width * reach / far
+}
+
+fn Keystone.moved(mut k: Keystone, e: wire.Event) {
+    let f = k.finger
+    let seconds = if e.time > f.time { (e.time - f.time).to_f32() / 10000.0 } else { 0.0 }
+    if seconds > 0.0 {
+        let now = (e.y - f.y) / seconds
+        let share: f32 = 1.0 - std.f32.exp(-seconds / 0.03)
+        f.speed_y += (now - f.speed_y) * share
+    }
+    f.x = e.x
+    f.y = e.y
+    f.time = e.time
+    k.finger = f
+    if f.spent { return }
+    if std.f32.hypot(f.x - f.from_x, f.y - f.from_y) > DRAG_FROM { k.take() }
+    // Swung down hard: it leaves the hand by itself, as a hammer would.
+    if k.stage == .Held && k.since > 0.15 && f.speed_y > SWING {
+        k.finger.spent = true
+        k.smash(false)
+    }
+}
+
+fn Keystone.take(mut k: Keystone) { if k.stage == .Standing || k.stage == .Hovering { k.go(.Held) } }
+
+fn Keystone.let_go(mut k: Keystone, view: stage.View) {
+    let f = k.finger
+    k.finger = Finger {}
+    if f.spent { return }
+    if k.stage == .Held {
+        let low = f.y > view.height * RING_FROM
+        if f.speed_y > FLICK {
+            k.smash(false)
+        } else if low || std.f32.hypot(k.place.x, k.place.z) > TOO_FAR {
+            k.lower()
+        } else {
+            k.smash(false)
+        }
+    } else if k.stage == .Standing {
+        // The first of two taps.
+        k.go(.Hovering)
+    } else if k.stage == .Hovering {
+        k.smash(false)
+    }
+}
+/// Below this share of the window's height is the Ring.
+const RING_FROM: f32 = 0.7
+
+/// The finger was taken away: nothing the player decided, so nothing happens.
+fn Keystone.let_go_gently(mut k: Keystone) {
+    k.finger = Finger {}
+    if k.stage == .Held { k.lower() }
+}
+
+fn Keystone.lower(mut k: Keystone) {
+    k.finger.spent = true
+    k.from = k.place
+    k.from_size = k.size
+    k.go(.Lowering)
+}
+
+/// Not ready: it hops in its socket and shows how far the island has come.
+fn Keystone.poke(mut k: Keystone) {
+    if k.hop > 0.0 { return }
+    k.hop_speed = 3.4
+    k.hop = 0.001
+    for i in 0..3u64 { if i < k.lit.to_u64() { k.gems[i] = 0.35 } }
+}
+
+/// Brings it down. `alone`: from the plain list, where it first leaps up by itself. Only `app`
+/// knows whether the rules allow it, and asks for it only then.
+pub fn Keystone.smash(mut k: Keystone, alone: bool) {
+    if k.on || k.stage == .Falling || k.stage == .Hidden || k.stage == .Rising { return }
+    k.alone = alone && k.stage == .Standing
+    k.from = k.place
+    k.from_size = k.size
+    let to = math.Vec3 { x: k.place.x + k.speed.x * 0.06, y: 0.0, z: k.place.z + k.speed.z * 0.06 }
+    if k.alone { to = math.Vec3 { x: -1.2, y: 0.0, z: 2.6 } }
+    let far = std.f32.hypot(to.x, to.z)
+    let share: f32 = if far > STRIKES_WITHIN { STRIKES_WITHIN / far } else { 1.0 }
+    k.aim = math.Vec3 { x: to.x * share, y: k.spot.y, z: to.z * share }
+    k.go(.Falling)
+}
+
+/// The rules said no after all: it goes home, and nothing turns.
+pub fn Keystone.refuse(mut k: Keystone) {
+    k.on = false
+    k.reveal_now = false
+    k.lower()
+}
+
+/// The rules raised the era. `plates` is the land of the new one, a bit each.
+pub fn Keystone.turned(mut k: Keystone, plates: u32, view: stage.View, now: stage.Gaze) {
+    k.flight = Flight.over(plates, k.era, view.width / view.height, now)
+}
+
+// ---- Time ---------------------------------------------------------------------------------------
+
+/// How fast the island's time runs, for `app` to hand to everyone but the hand and the page: 0 in
+/// the freeze, more than 1 once the player taps.
+pub fn Keystone.pace(k: Keystone) -> f32 {
+    if !k.on { 1.0 } else if k.clock < stage.BEAT_FREEZE { 0.0 } else if k.hurried { HURRY } else { 1.0 }
+}
+
+/// The frame in which the island of the new era is to be shown.
+pub fn Keystone.land_now(k: Keystone) -> bool { k.reveal_now }
+
+/// Moves it on by one frame. `spot` is the ground under its base.
+pub fn Keystone.step(mut k: Keystone, seconds: f32, view: stage.View, asking: stage.Asking, spot: math.Vec3, mut told: Vec<stage.Happening>) {
+    if !std.f32.is_finite(seconds) || seconds < 0.0 { return }
+    let dt = std.f32.min(seconds, LONGEST_STEP)
+    k.time = std.f32.rem_euclid(k.time + dt, 1000.0)
+    k.since += dt
+    if k.finger.ours { k.finger.held += dt }
+    k.reveal_now = false
+    if spot.sub(k.spot).length_sq() > 0.0001 {
+        let by = spot.sub(k.spot)
+        k.spot = spot
+        if k.stage == .Standing || k.stage == .Rising { k.place = k.place.add(by) }
+    }
+    k.pixels = pixels_at(view, k.place)
+    match k.stage {
+        .Hidden => k.wait_for_people(dt, asking)
+        .Rising => k.rise(dt, mut told)
+        .Standing => k.wait(dt, mut told)
+        .Held | .Hovering => k.hang(dt, view, mut told)
+        .Lowering => k.come_home(mut told)
+        .Falling => k.fall(asking, mut told)
+        .Struck => k.lie(dt)
+        .Leaping => k.leap(mut told)
+    }
+    if k.on { k.turn(dt, mut told) }
+    k.shine(dt, asking, mut told)
+    let dark: f32 = if k.in_the_air() || k.stage == .Falling { 1.0 } else { 0.0 }
+    k.dimmed += (dark - k.dimmed) * (1.0 - std.f32.exp(-6.0 * dt))
+    k.jolt = if k.jolt > 0.3 { k.jolt * std.f32.exp(-5.5 * dt) } else { 0.0 }
+    k.spring_back(dt)
+    k.chips.step(if k.pace() == 0.0 { 0.0 } else { dt }, k.spot.y)
+}
+
+fn Keystone.spring_back(mut k: Keystone, dt: f32) {
+    let steps = std.f32.ceil(dt / STEP).to_u32()
+    for _ in 0..steps {
+        k.squash_speed += ((1.0 - k.squash) * 420.0 - k.squash_speed * 17.0) * STEP
+        k.squash = std.f32.clamp(k.squash + k.squash_speed * STEP, 0.5, 1.4)
+    }
+}
+
+fn Keystone.wait_for_people(mut k: Keystone, dt: f32, asking: stage.Asking) {
+    if asking.era == 0 { return }
+    if k.waits < 0.0 { k.waits = AFTER_FOLK }
+    k.waits -= dt
+    if k.waits > 0.0 { return }
+    k.waits = -1.0
+    k.go(.Rising)
+    k.place = up(k.home(), -buried())
+}
+
+/// So far below the ground its top is hidden.
+fn buried() -> f32 { (forms.SLAB_TALL + forms.SLAB_FOOT) * STANDS + 0.2 }
+
+fn Keystone.rise(mut k: Keystone, dt: f32, mut told: Vec<stage.Happening>) {
+    let t = std.f32.clamp(k.since / RISES, 0.0, 1.0)
+    // In three heaves, each a little shorter than the last.
+    let heave = t + 0.09 * std.f32.sin(t * std.f32.TAU * 3.0) * (1.0 - t)
+    let shiver: f32 = if k.calm { 0.0 } else { (1.0 - t) * 0.05 }
+    k.place = up(k.home(), -buried() * (1.0 - std.f32.clamp(heave, 0.0, 1.0)))
+    k.place.x = k.place.x + std.f32.sin(k.time * 71.0) * shiver
+    k.lean_z = std.f32.sin(k.time * 53.0) * shiver * 0.6
+    if !k.calm {
+        k.jolt = std.f32.max(k.jolt, 2.2 * (1.0 - t))
+        if k.since % 0.09 < dt { k.chips.crumble(k.spot, 1.0, 2, .Soil) }
+    }
+    if t < 1.0 { return }
+    k.stand()
+    k.go(.Standing)
+    k.squash = 0.86
+    if !k.calm { k.jolt = 5.0 }
+    k.chips.crumble(k.spot, 1.2, 12, .Soil)
+    told.push(.Knock { a: content.ITEM_STONE, b: stage.GROUND, speed: 11.0, place: k.spot })
+}
+
+fn Keystone.wait(mut k: Keystone, dt: f32, mut told: Vec<stage.Happening>) {
+    if k.finger.ours && !k.finger.spent && k.finger.held > HOLD_FROM {
+        k.take()
+        return
+    }
+    if k.hop > 0.0 {
+        k.hop_speed -= 20.0 * dt
+        k.hop += k.hop_speed * dt
+        if k.hop <= 0.0 {
+            k.hop = 0.0
+            k.squash = 0.9
+            told.push(.Knock { a: content.ITEM_STONE, b: stage.GROUND, speed: 4.5, place: k.spot })
+        }
+    }
+    // Full, it can hardly keep still.
+    let eager: f32 = if k.calm { 0.0 } else { k.hum }
+    let strain = std.f32.max(0.0, std.f32.sin(k.time * 2.6))
+    k.lean_z = std.f32.sin(k.time * 47.0) * 0.012 * eager * strain
+    k.place = up(k.home(), k.hop + 0.07 * eager * strain)
+}
+
+/// How high its middle hangs when it is this large.
+fn Keystone.height(k: Keystone, size: f32) -> f32 { k.spot.y + HANG + HANG_BY_SIZE * size + forms.SLAB_TALL * 0.5 * size }
+
+fn Keystone.hang(mut k: Keystone, dt: f32, view: stage.View, mut told: Vec<stage.Happening>) {
+    if k.since <= dt * 1.5 && k.size < STANDS * 1.02 {
+        // Out of its socket, with a jerk.
+        told.push(.StoneLifted { place: k.spot })
+        k.chips.crumble(k.spot, 1.2, 16, .Soil)
+        k.squash = 1.16
+        k.speed = math.Vec3 { x: 0.0, y: 5.0, z: 0.0 }
+        if !k.calm { k.jolt = std.f32.max(k.jolt, 5.0) }
+    }
+    let tall = std.f32.min(HELD_PIXELS, view.height * HELD_SHARE)
+    let size_goal = std.f32.clamp(tall / (k.pixels * forms.SLAB_TALL), HELD_LEAST, HELD_MOST)
+    let ease: f32 = 1.0 - std.f32.exp(-EASE * dt)
+    k.size += (size_goal - k.size) * ease
+    let high = k.height(k.size)
+    // Its top never leaves the window.
+    let half = tall * 0.5 + 14.0
+    let goal = math.Vec3.ZERO
+    if k.stage == .Held {
+        let lifted: f32 = if k.finger.touch { LIFTED } else { 0.0 }
+        goal = under(view, k.finger.x, std.f32.max(half, k.finger.y - lifted), high)
+    } else {
+        // It drifts over the middle of the island, where a tap will bring it down.
+        goal = under(view, view.width * 0.47, std.f32.max(half, view.height * HOVERS), high)
+        goal.y += std.f32.sin(k.time * 2.1) * 0.12 * k.size
+        if k.since > PATIENCE && !k.finger.ours {
+            k.lower()
+            return
+        }
+    }
+    let steps = std.num.max(1u32, std.f32.round(dt / STEP).to_u32())
+    let bit = dt / steps.to_f32()
+    let loose: f32 = if k.stage == .Held { 1.0 } else { 0.32 }
+    for _ in 0..steps {
+        let push = goal.sub(k.place).scale(PULL * loose).sub(k.speed.scale(DRAG * std.f32.sqrt(loose)))
+        k.speed = k.speed.add(push.scale(bit))
+        k.place = k.place.add(k.speed.scale(bit))
+    }
+    // Its foot trails behind, and it shows its gems to the player.
+    let swing: f32 = LEAN / std.f32.max(1.0, k.size * 0.6)
+    let to_z = std.f32.clamp(-k.speed.x * swing, -LEAN_MOST, LEAN_MOST) + std.f32.sin(k.time * 1.7) * 0.035
+    let to_x = std.f32.clamp(k.speed.z * swing, -LEAN_MOST, LEAN_MOST) + 0.16
+    k.lean_z += (to_z - k.lean_z) * ease
+    k.lean_x += (to_x - k.lean_x) * ease
+    let facing = std.f32.atan2(view.toward.x, view.toward.z)
+    k.around += (facing - k.around) * ease
+}
+
+/// Where the finger's ray meets the air at this height.
+fn under(view: stage.View, x: f32, y: f32, high: f32) -> math.Vec3 {
+    let ray = view.ray(x, y)
+    let down = std.f32.min(-0.05, ray.1.y)
+    let far = std.f32.clamp((high - ray.0.y) / down, 0.0, 1000.0)
+    let at = ray.0.add(ray.1.scale(far))
+    math.Vec3 { x: std.f32.clamp(at.x, -60.0, 60.0), y: high, z: std.f32.clamp(at.z, -60.0, 60.0) }
+}
+
+fn Keystone.come_home(mut k: Keystone, mut told: Vec<stage.Happening>) {
+    let t = std.f32.clamp(k.since / LOWERS, 0.0, 1.0)
+    let e = t * t * (3.0 - 2.0 * t)
+    let home = k.home()
+    k.place = k.from.lerp(home, e)
+    // First over its socket, then down into it.
+    k.place.y = std.f32.lerp(std.f32.max(k.from.y, home.y + 1.0), home.y, t * t * t)
+    k.size = std.f32.lerp(k.from_size, STANDS, e)
+    k.lean_x = k.lean_x * (1.0 - e)
+    k.lean_z = k.lean_z * (1.0 - e)
+    k.around = k.around * (1.0 - e)
+    if t < 1.0 { return }
+    k.stand()
+    k.go(.Standing)
+    k.finger = Finger {}
+    k.squash = 0.85
+    k.chips.crumble(k.spot, 1.2, 8, .Soil)
+    told.push(.StoneLowered { place: k.spot })
+}
+
+/// Back, and down with everything it has.
+fn Keystone.fall(mut k: Keystone, asking: stage.Asking, mut told: Vec<stage.Happening>) {
+    let winds: f32 = if k.alone { WINDS_UP_ALONE } else { WINDS_UP }
+    if k.alone && k.since < 0.03 {
+        told.push(.StoneLifted { place: k.spot })
+        k.chips.crumble(k.spot, 1.2, 16, .Soil)
+    }
+    if k.alone { k.size = std.f32.lerp(STANDS, HELD_LEAST * 1.4, eased(0.0, winds, k.since)) }
+    let lands = up(k.aim, forms.SLAB_TALL * 0.5 * k.size * SINKS)
+    let top = up(k.from, if k.alone { 5.5 } else { 0.55 * k.size })
+    top.x = std.f32.lerp(top.x, k.aim.x, 0.35)
+    top.z = std.f32.lerp(top.z, k.aim.z, 0.35)
+    if k.since < winds {
+        let e = eased(0.0, winds, k.since)
+        k.place = k.from.lerp(top, e)
+        k.lean_x = std.f32.lerp(k.lean_x, -0.32, e)
+        k.lean_z = std.f32.lerp(k.lean_z, 0.0, e)
+        k.squash = 1.0 + 0.14 * e
+        return
+    }
+    let t = std.f32.clamp((k.since - winds) / DROPS, 0.0, 1.0)
+    k.place = top.lerp(lands, t * t)
+    k.lean_x = std.f32.lerp(-0.32, 0.1, t)
+    k.squash = 1.14
+    if t < 1.0 { return }
+    k.go(.Struck)
+    k.place = lands
+    k.lean_z = 0.09
+    k.squash = 0.72
+    k.on = true
+    k.era = if asking.era >= LAST_ERA { stage.ERA_LANTERNS } else { asking.era + 1 }
+    k.clock = 0.0
+    k.hurried = false
+    k.revealed = false
+    k.named = false
+    k.flash = 1.0
+    if !k.calm { k.jolt = 26.0 }
+    k.chips.blast(k.aim, k.size, k.calm)
+    told.push(.StoneSmashed { era: k.era, place: k.aim })
+}
+/// The part of it that stays above the ground it struck.
+const SINKS: f32 = 0.8
+
+/// The light runs out of it into the island, and it cools.
+fn Keystone.lie(mut k: Keystone, dt: f32) {
+    k.lit = 0
+    k.speed = math.Vec3.ZERO
+    k.lean_x += (0.06 - k.lean_x) * (1.0 - std.f32.exp(-5.0 * dt))
+}
+
+fn Keystone.turn(mut k: Keystone, dt: f32, mut told: Vec<stage.Happening>) {
+    k.clock += dt * (if k.hurried { HURRY } else { 1.0 })
+    if !k.revealed && k.clock >= (if k.calm { CALM_COVERED } else { stage.BEAT_LAND }) {
+        k.revealed = true
+        k.reveal_now = true
+        // Nothing heaves or races with reduced motion: it is simply there when the picture returns.
+        if k.calm { k.clock = CALM_RESUMES }
+    }
+    if !k.named && k.clock >= stage.BEAT_CHEER {
+        k.named = true
+        told.push(.EraNamed { era: k.era, place: up(k.spot, 4.0) })
+    }
+    if k.stage == .Struck && k.clock >= stage.BEAT_RETURN - LEAPS {
+        k.go(.Leaping)
+        k.from = k.place
+        k.from_size = k.size
+        k.squash = 1.2
+        k.chips.crumble(k.aim, k.size, 10, .Rock)
+    }
+    if k.clock >= stage.BEAT_OVER && k.stage != .Leaping { k.on = false }
+}
+
+/// Up in a high arc, once round itself, and into its socket.
+fn Keystone.leap(mut k: Keystone, mut told: Vec<stage.Happening>) {
+    let begins = stage.BEAT_RETURN - LEAPS
+    let t = std.f32.clamp((k.clock - begins) / LEAPS, 0.0, 1.0)
+    let home = k.home()
+    k.place = k.from.lerp(home, t)
+    let arc: f32 = if k.calm { 0.0 } else { 4.0 * t * (1.0 - t) }
+    k.place.y = std.f32.lerp(k.from.y, home.y, t) + arc * (2.6 + 1.5 * k.from_size)
+    k.size = std.f32.lerp(k.from_size, STANDS, t)
+    k.lean_x = 0.1 * (1.0 - t)
+    k.lean_z = 0.09 * (1.0 - t)
+    k.around = if k.calm { 0.0 } else { std.f32.TAU * eased(0.05, 0.95, t) }
+    if t < 1.0 { return }
+    k.stand()
+    k.go(.Standing)
+    k.squash = 0.72
+    k.band_waits = BAND_AFTER
+    if !k.calm { k.jolt = 8.0 }
+    k.chips.crumble(k.spot, 1.3, 14, .Soil)
+    told.push(.StoneReturned { place: k.spot })
+}
+
+/// Gems, cracks and bands.
+fn Keystone.shine(mut k: Keystone, dt: f32, asking: stage.Asking, mut told: Vec<stage.Happening>) {
+    k.flash = std.f32.max(0.0, k.flash - dt * 1.1)
+    // During a Turning they stay dark, whatever the new era already has.
+    let quiet = k.on || k.band_waits > 0.0 || k.band_falls > 0.0 || k.stage == .Hidden || k.stage == .Rising
+    if !quiet && k.lit != asking.gems {
+        if asking.gems > k.lit {
+            // One at a time, even when several are due.
+            let before = k.lit
+            if before == 0 || k.gems[before.to_u64() - 1] > 0.95 {
+                k.lit = before + 1
+                told.push(.GemLit { gem: k.lit, place: k.gem_place(before.to_u64()) })
+            }
+        } else {
+            k.lit = asking.gems
+        }
+    }
+    for i in 0..3u64 {
+        let goal: f32 = if i < k.lit.to_u64() { 1.0 } else { 0.0 }
+        let by = dt / GEM_TAKES
+        k.gems[i] = if goal > k.gems[i] { std.f32.min(goal, k.gems[i] + by) } else { std.f32.max(goal, k.gems[i] - by) }
+    }
+    let glow: f32 = if k.stage == .Struck { std.f32.max(0.0, 1.0 - k.clock * 0.22) } else if k.on { 0.0 } else if asking.ready && k.lit == 3 { 1.0 } else { 0.0 }
+    k.hum += (glow - k.hum) * (1.0 - std.f32.exp(-3.0 * dt))
+    if k.band_waits > 0.0 {
+        k.band_waits -= dt
+        if k.band_waits <= 0.0 {
+            k.bands += 1
+            k.band_falls = 1.0
+        }
+    }
+    if k.band_falls > 0.0 {
+        k.band_falls -= dt / 0.24
+        if k.band_falls <= 0.0 {
+            k.band_falls = 0.0
+            k.squash = 0.9
+            told.push(.Knock { a: content.ITEM_METAL, b: stage.GROUND, speed: 9.0, place: k.spot })
+        }
+    }
+}

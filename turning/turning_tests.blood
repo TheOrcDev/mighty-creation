@@ -1,0 +1,325 @@
+/// A whole Turning without a browser: fingers and seconds in, happenings out.
+namespace turning
+
+const PHONE_WIDE: f32 = 390.0
+const PHONE_HIGH: f32 = 844.0
+const FRAME: f32 = 1.0 / 60.0
+
+fn ground() -> math.Vec3 { math.Vec3 { x: -5.55, y: 0.6, z: 4.22 } }
+
+fn looks() -> stage.View {
+    // As the camera of `draw` sees a small island on a phone.
+    stage.View.looking(math.Vec3 { x: 0.0, y: 47.0, z: 62.0 }, math.Vec3.ZERO, 0.6, 22.0, PHONE_WIDE, PHONE_HIGH)
+}
+
+fn full() -> stage.Asking { stage.Asking { era: 1, people: 15, full_at: 15, gems: 3, ready: true } }
+
+fn standing(flags: u32, asking: stage.Asking) -> Keystone {
+    let k = Keystone.new(flags)
+    k.settle(asking, false, ground())
+    k
+}
+
+fn play(mut k: Keystone, frames: u32, asking: stage.Asking, mut told: Vec<stage.Happening>) {
+    let view = looks()
+    for _ in 0..frames { k.step(FRAME, view, asking, ground(), mut told) }
+}
+
+fn finger(mut k: Keystone, kind: u32, x: f32, y: f32, ms: u32, asking: stage.Asking) -> bool {
+    k.touched(wire.Event { kind, id: 4, x, y, a: 1, time: ms * 10 }, looks(), asking)
+}
+
+fn on_screen(k: Keystone) -> (f32, f32) { looks().on_screen(k.place) ?? (0.0, 0.0) }
+
+/// Drags it up to the middle of the screen and leaves the finger down.
+fn lifted(mut k: Keystone, mut told: Vec<stage.Happening>) {
+    let at = on_screen(k)
+    assert finger(mut k, wire.IN_DOWN, at.0, at.1, 100, full())
+    for i in 1..11u32 {
+        assert finger(mut k, wire.IN_MOVE, at.0 + (200.0 - at.0) * i.to_f32() / 10.0, at.1 + (300.0 - at.1) * i.to_f32() / 10.0, 100 + i * 40, full())
+        play(mut k, 2, full(), mut told)
+    }
+    play(mut k, 60, full(), mut told)
+}
+
+fn smashes(told: [stage.Happening]) -> u32 {
+    let n: u32 = 0
+    for t in told { if t is .StoneSmashed { .. } { n += 1 } }
+    n
+}
+
+test "no people, no stone; it rises after them and lights its gems one by one" {
+    let k = standing(0, stage.Asking {})
+    let told: Vec<stage.Happening> = []
+    play(mut k, 300, stage.Asking {}, mut told)
+    assert k.stage == .Hidden
+    let few = stage.Asking { era: 1, people: 3, full_at: 15 }
+    play(mut k, 60, few, mut told)
+    assert k.stage == .Hidden
+    play(mut k, 60, few, mut told)
+    assert k.stage == .Rising
+    play(mut k, 180, few, mut told)
+    assert k.stage == .Standing
+    told.clear()
+    play(mut k, 120, full(), mut told)
+    let next: u8 = 1
+    for t in told {
+        if t is .GemLit { gem, .. } {
+            assert gem == next
+            next += 1
+        }
+    }
+    assert next == 4
+}
+
+test "a loaded island has its stone, gems and bands at once and tells nothing" {
+    let now = stage.Asking { era: 3, gems: 2 }
+    let k = standing(0, now)
+    let told: Vec<stage.Happening> = []
+    play(mut k, 60, now, mut told)
+    assert k.stage == .Standing
+    assert k.bands == 2
+    assert k.gems[1] == 1.0 && k.gems[2] == 0.0
+    assert told.len() == 0
+}
+
+test "before it is ready it hops and stays" {
+    let few = stage.Asking { era: 1, people: 6, full_at: 15, gems: 1 }
+    let k = standing(0, few)
+    let told: Vec<stage.Happening> = []
+    let at = on_screen(k)
+    assert finger(mut k, wire.IN_DOWN, at.0, at.1, 100, few)
+    let _ = finger(mut k, wire.IN_MOVE, at.0, at.1 - 200.0, 300, few)
+    play(mut k, 60, few, mut told)
+    let _ = finger(mut k, wire.IN_UP, at.0, at.1 - 200.0, 900, few)
+    play(mut k, 60, few, mut told)
+    assert k.stage == .Standing
+    for t in told { assert !(t is .StoneLifted { .. }) }
+}
+
+test "a finger beside it belongs to somebody else" {
+    let k = standing(0, full())
+    let at = on_screen(k)
+    assert !finger(mut k, wire.IN_DOWN, at.0 + 90.0, at.1, 100, full())
+    assert !finger(mut k, wire.IN_MOVE, at.0, at.1, 120, full())
+}
+
+test "lifted and let go over the island it strikes near the lake" {
+    let k = standing(0, full())
+    let told: Vec<stage.Happening> = []
+    lifted(mut k, mut told)
+    assert k.stage == .Held
+    assert k.dim() > 0.9
+    // As tall as a thumb is long, wherever the camera is.
+    assert k.size * forms.SLAB_TALL * k.pixels > 110.0
+    assert finger(mut k, wire.IN_UP, 200.0, 300.0, 3000, full())
+    play(mut k, 40, full(), mut told)
+    assert k.on
+    let lifts: u32 = 0
+    for t in told {
+        if t is .StoneLifted { .. } { lifts += 1 }
+        if t is .StoneSmashed { era, place } {
+            assert era == 2
+            assert std.f32.hypot(place.x, place.z) <= STRIKES_WITHIN + 0.01
+        }
+    }
+    assert lifts == 1
+    assert smashes(told) == 1
+}
+
+test "a hard swing down smashes it before the finger lets go" {
+    let k = standing(0, full())
+    let told: Vec<stage.Happening> = []
+    lifted(mut k, mut told)
+    for i in 1..8u32 { let _ = finger(mut k, wire.IN_MOVE, 200.0, 300.0 + i.to_f32() * 32.0, 3000 + i * 12, full()) }
+    play(mut k, 40, full(), mut told)
+    assert smashes(told) == 1
+}
+
+test "two taps do it as well" {
+    let k = standing(0, full())
+    let told: Vec<stage.Happening> = []
+    for round in 0..2u32 {
+        let at = on_screen(k)
+        assert finger(mut k, wire.IN_DOWN, at.0, at.1, 1000 * round + 100, full())
+        play(mut k, 3, full(), mut told)
+        assert finger(mut k, wire.IN_UP, at.0, at.1, 1000 * round + 150, full())
+        play(mut k, 70, full(), mut told)
+        assert k.stage == (if round == 0 { Stage.Hovering } else { Stage.Struck })
+    }
+    assert smashes(told) == 1
+}
+
+test "a finger that is taken away, a drop on the Ring, Escape and patience put it back" {
+    for way in 0..4u32 {
+        let k = standing(0, full())
+        let told: Vec<stage.Happening> = []
+        lifted(mut k, mut told)
+        if way == 0 { let _ = finger(mut k, wire.IN_CANCEL, 0.0, 0.0, 3000, full()) }
+        if way == 1 {
+            for i in 1..21u32 { let _ = finger(mut k, wire.IN_MOVE, 200.0, 300.0 + i.to_f32() * 20.0, 3000 + i * 100, full()) }
+            let _ = finger(mut k, wire.IN_UP, 200.0, 700.0, 6000, full())
+        }
+        if way == 2 { assert k.touched(wire.Event { kind: wire.IN_KEY, id: wire.KEY_ESCAPE }, looks(), full()) }
+        if way == 3 {
+            k.finger = Finger {}
+            k.go(.Hovering)
+            play(mut k, 900, full(), mut told)
+        }
+        play(mut k, 60, full(), mut told)
+        assert k.stage == .Standing
+        assert smashes(told) == 0
+        let lowered: u32 = 0
+        for t in told { if t is .StoneLowered { .. } { lowered += 1 } }
+        assert lowered == 1
+    }
+}
+
+/// Smashes it and counts the seconds until the Turning is over. `tap_at` hurries it from there.
+fn turns(mut k: Keystone, tap_at: f32, mut told: Vec<stage.Happening>) -> f32 {
+    let view = looks()
+    k.smash(true)
+    let seconds: f32 = 0.0
+    let reveals: u32 = 0
+    let tapped = false
+    for _ in 0..1200 {
+        k.step(FRAME, view, full(), ground(), mut told)
+        if !k.on { if seconds > 0.0 { break } else { continue } }
+        if seconds == 0.0 { k.turned(1 | (1u32 << 6), view, stage.Gaze { target: math.Vec3.ZERO, across: 24.0 }) }
+        seconds += FRAME
+        if k.land_now() { reveals += 1 }
+        if !tapped && tap_at > 0.0 && seconds > tap_at {
+            tapped = true
+            let _ = finger(mut k, wire.IN_DOWN, 5.0, 100.0, 90000, full())
+        }
+    }
+    assert reveals == 1
+    seconds
+}
+
+test "a Turning tells its beats in order, shows the land once, and leaves one more band" {
+    let k = standing(0, full())
+    let told: Vec<stage.Happening> = []
+    let seconds = turns(mut k, 0.0, mut told)
+    assert std.f32.abs(seconds - stage.BEAT_OVER) < 0.1
+    let beats: Vec<u8> = []
+    for t in told {
+        match t {
+            .StoneLifted { .. } => beats.push(0)
+            .StoneSmashed { .. } => beats.push(1)
+            .EraNamed { era, .. } => { assert era == 2; beats.push(2) }
+            .StoneReturned { .. } => beats.push(3)
+            _ => {}
+        }
+    }
+    assert beats == [0, 1, 2, 3]
+    assert k.stage == .Standing
+    assert k.bands == 1
+    let dark = stage.Asking { era: 2, people: 25, full_at: 60 }
+    play(mut k, 60, dark, mut told)
+    assert k.gems[0] == 0.0
+}
+
+test "a tap before two seconds changes nothing, and a later one hurries the rest" {
+    let early = standing(0, full())
+    let late = standing(0, full())
+    let told: Vec<stage.Happening> = []
+    assert turns(mut early, 1.0, mut told) > stage.BEAT_OVER - 0.1
+    assert turns(mut late, 2.2, mut told) < 5.2
+    assert late.stage == .Standing
+}
+
+test "after the last era come the lanterns" {
+    let last = stage.Asking { era: 5, people: 300, full_at: 300, gems: 3, ready: true }
+    let k = standing(0, last)
+    let told: Vec<stage.Happening> = []
+    k.smash(true)
+    play(mut k, 120, last, mut told)
+    assert k.era == stage.ERA_LANTERNS
+    assert k.bands == 4
+}
+
+test "with reduced motion the picture is covered before the land changes, and nothing shakes" {
+    let k = standing(wire.FLAG_REDUCED_MOTION, full())
+    let told: Vec<stage.Happening> = []
+    let view = looks()
+    k.smash(true)
+    let covered: f32 = 0.0
+    let seen = false
+    for _ in 0..900 {
+        k.step(FRAME, view, full(), ground(), mut told)
+        if k.on && !seen { covered = k.cover() }
+        if k.land_now() { seen = true; assert covered > 0.95 }
+        assert k.shake() == 0.0
+        assert k.ebb().2 == 0.0
+    }
+    assert seen
+    assert k.cover() == 0.0
+    assert k.stage == .Standing
+}
+
+test "the camera goes from the player's view to the whole island and close to the quarter" {
+    for era in 2..6u8 {
+        let plates: u32 = 0x7FFFF
+        for aspect in [0.46f32, 1.6f32] {
+            let now = stage.Gaze { target: math.Vec3 { x: 3.0, y: 0.0, z: 1.0 }, across: 45.0, turn: 0.4 }
+            let f = Flight.over(plates, era, aspect, now)
+            assert f.shore_reach > 7.0
+            let first = f.at(stage.BEAT_CAMERA - 0.35, false)
+            assert std.f32.abs(first.across - 45.0) < 0.01 && std.f32.abs(first.turn - 0.4) < 0.01
+            assert f.at(stage.BEAT_LAND, false).across > 90.0
+            let near = f.at(stage.BEAT_BOATS, false)
+            assert near.across < 60.0
+            assert std.f32.hypot(near.target.x - f.shore.x, near.target.z - f.shore.z) < f.shore_reach
+        }
+    }
+}
+
+test "every era has a name that fits the smallest phone, and it is gone at the end" {
+    let small = stage.View.looking(math.Vec3 { x: 0.0, y: 47.0, z: 62.0 }, math.Vec3.ZERO, 0.6, 22.0, 320.0, 568.0)
+    for view in [looks(), small] {
+        for era in 1..6u8 {
+            let things: Vec<stage.Thing> = []
+            name_things(era, stage.BEAT_CRUMBLE - 0.1, view, false, mut things)
+            assert things.len() > 25 && things.len() < 90
+            for t in things {
+                let .Some(at) = view.on_screen(t.place) else { assert false; return }
+                assert at.0 > 4.0 && at.0 < view.width - 4.0
+                assert at.1 > 30.0 && at.1 < view.height * 0.5
+            }
+            things.clear()
+            name_things(era, stage.BEAT_OVER + 0.2, view, false, mut things)
+            assert things.len() < 4
+        }
+    }
+    assert era_name(stage.ERA_LANTERNS) == ""
+}
+
+test "a long pause and numbers that are not numbers do it no harm" {
+    let k = standing(0, full())
+    let told: Vec<stage.Happening> = []
+    lifted(mut k, mut told)
+    k.step(std.f32.NAN, looks(), full(), ground(), mut told)
+    k.step(60.0, looks(), full(), ground(), mut told)
+    assert k.place.is_finite()
+    let things: Vec<stage.Thing> = []
+    k.things(looks(), mut things)
+    for t in things { assert t.place.is_finite() && std.f32.is_finite(t.wide) && std.f32.is_finite(t.tall) }
+}
+
+test "a whole Turning takes no memory" {
+    let k = standing(0, full())
+    let told: Vec<stage.Happening> = Vec.with_capacity(64)
+    let things: Vec<stage.Thing> = Vec.with_capacity(256)
+    let view = looks()
+    k.smash(true)
+    let before = std.perf.heap_allocs()
+    for _ in 0..700 {
+        told.clear()
+        things.clear()
+        k.step(FRAME, view, full(), ground(), mut told)
+        k.things(view, mut things)
+    }
+    assert std.perf.heap_allocs() == before
+    assert things.len() > 0
+}
