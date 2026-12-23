@@ -52,6 +52,8 @@ priv fn is_scattered(form: u16) -> bool { form >= forms.FORM_TREE && form <= for
 
 priv fn part_of_plate(plate: u8) -> u64 { if plate.to_u64() < PART_OF.len() { PART_OF[plate.to_u64()].to_u64() } else { 0 } }
 
+const NOT_THERE: u64 = 0xFFFFFFFF
+
 /// Everything `draw` works out about the still things of one island.
 pub struct Stills {
     /// Which of the lands each thing stands on.
@@ -80,6 +82,9 @@ pub struct Stills {
     apart: Vec<u32>
     /// Things that stand still but are in no shared mesh yet. They keep a place in a batch until then.
     loose: Vec<bool>
+    /// What is out for a moment, and which of the things those are, or NOT_THERE.
+    out: [stage.Out; 2] = [stage.Out {}; 2]
+    gone: [u64; 2] = [NOT_THERE; 2]
     /// Forms on their way that share the mesh made anew each frame, for each of the two layers.
     shares: Vec<bool>
     stirring: [u32; 2] = [0, 0]
@@ -98,6 +103,34 @@ pub struct Stills {
 
 pub fn Stills.new() -> Stills {
     Stills { home_of: [], order: [], first: Vec.filled((FORMS + 1).to_u64(), 0u32), few: Vec.filled(FORMS.to_u64(), false), newly_few: Vec.filled(FORMS.to_u64(), false), apart: [], loose: [], shares: Vec.filled((FORMS * 2).to_u64(), false), weights: Vec.filled(FORMS.to_u64(), 0u32), stirs: Vec.filled(FORMS.to_u64(), false) }
+}
+
+/// Leaves the usual places of these things empty until they are not listed any more. Call it once a frame.
+pub fn Scene.out(mut s: Scene, out: [stage.Out; 2]) {
+    if s.stills.out == out { return }
+    s.stills.out = out
+    let before = s.stills.gone
+    s.find_gone()
+    for i in before {
+        // Back again: it keeps a place of its own until the shared mesh has it.
+        if i != NOT_THERE && i < s.stills.loose.len() && !s.is_out(i) { s.stills.loose[i] = true }
+    }
+    if before == s.stills.gone { return }
+    s.things_due = true
+}
+
+fn Scene.is_out(s: Scene, i: u64) -> bool { i == s.stills.gone[0] || i == s.stills.gone[1] }
+
+fn Scene.find_gone(mut s: Scene) {
+    for k in 0..2u64 {
+        s.stills.gone[k] = NOT_THERE
+        let which = s.stills.out[k]
+        if which.form == stage.NOBODY { continue }
+        for i in 0..s.kept.things.len() {
+            let t = s.kept.things[i].thing
+            if t.form == which.form && std.f32.abs(t.place.x - which.place.x) < 0.1 && std.f32.abs(t.place.z - which.place.z) < 0.1 { s.stills.gone[k] = i }
+        }
+    }
 }
 
 /// Keeps the island that stands still. Costs nothing while its version is the one kept.
@@ -260,6 +293,7 @@ fn Scene.sort_things(mut s: Scene) {
     // Now each entry holds where its own form begins, one place too far on.
     for f in 0..FORMS.to_u64() { s.stills.first[f] = s.stills.first[f + 1] }
     s.stills.first[FORMS.to_u64()] = s.kept.things.len().to_u32()
+    s.find_gone()
 }
 
 priv fn land_slot(plate: u8) -> u64 { std.num.min(plate.to_u64(), 31u64) }
@@ -573,6 +607,7 @@ fn Scene.draw_stirring(mut s: Scene, mut out: wire.Out, program: u32, which: u64
 }
 
 fn Scene.wanted(s: Scene, i: u64, layer: u32) -> bool {
+    if s.is_out(i) { return false }
     if layer == LAYER_STILL_SHADOW { s.kept.things[i].thing.shadow } else { (s.seen >> s.stills.home_of[i].to_u32()) & 1 == 1 && !(s.distant && s.kept.things[i].fine) }
 }
 
@@ -623,7 +658,7 @@ fn Scene.bake_next(mut s: Scene, mut out: wire.Out) {
     }
 }
 
-fn Scene.is_baked(s: Scene, i: u64) -> bool { s.stills.few[known(s.kept.things[i].thing.form).to_u64()] && !s.growth.unsettled(i) }
+fn Scene.is_baked(s: Scene, i: u64) -> bool { s.stills.few[known(s.kept.things[i].thing.form).to_u64()] && !s.growth.unsettled(i) && !s.is_out(i) }
 
 /// Writes the corners of one part and answers how many triangles they are.
 fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, detail: forms.Detail, shade: bool) -> u32 {
