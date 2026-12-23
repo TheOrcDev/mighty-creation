@@ -1,0 +1,184 @@
+/// A building going up on its lot: timber scaffold of poles and planks, walls rising storey by
+/// storey in ~1.6 s, puffs of dust at the foot, hammer sparks, a finishing hop, and the scaffold
+/// sinking away.
+namespace draw
+
+/// How long a building takes from first pole to finishing hop, in seconds.
+const BUILD_SECONDS: f32 = 1.60
+/// Share of `BUILD_SECONDS` over which the scaffold poles pop up from the lot.
+const SCAFFOLD_UP_END: f32 = 0.12
+/// Share of `BUILD_SECONDS` at which the walls and roof finish climbing.
+const WALLS_DONE: f32 = 0.78
+/// Share of `BUILD_SECONDS` by which the scaffold has sunk completely back into the ground.
+const SCAFFOLD_GONE: f32 = 0.96
+/// Height of the finishing hop once the building is complete, in world units.
+const FINISH_HOP: f32 = 0.24
+/// How much wider than the building's footprint the scaffold poles stand, as a scale factor.
+const SCAFFOLD_MARGIN: f32 = 1.00
+/// Height of the scaffold relative to the building's full height.
+const SCAFFOLD_HEIGHT: f32 = 0.96
+/// Wave speed outward from each quarter's middle across its lots, in units a second.
+const QUARTER_WAVE_SPEED: f32 = 5.5
+/// Share of each storey's beat spent climbing (the rest is a brief hammer pause).
+const STOREY_CLIMB_SHARE: f32 = 0.66
+/// Warm golden-orange sparks flying from hammers on the scaffold.
+const HAMMER_SPARK: [u8; 3] = [255, 214, 108]
+
+/// True for every house, shop, office, barn, dome and clay hut that rises inside a scaffold.
+fn is_rising_house(form: u16) -> bool {
+    is_house(form)
+        || (form >= forms.HOUSES_END && form < forms.BUILDINGS_END)
+        || form == forms.FORM_ROW_COTTAGE
+        || form == forms.FORM_ROW_STALL
+}
+
+/// How many storey beats a rising building takes.
+fn storeys_for(form: u16) -> u8 {
+    match form {
+        forms.FORM_STAR_TOWER | forms.FORM_CITY_TOWER | forms.FORM_OFFICE | forms.FORM_OFFICE_GLASS
+        | forms.FORM_TOWER_STEPPED | forms.FORM_TOWER_GLASS | forms.FORM_CITY_SLAB
+        | forms.FORM_CITY_HALL_TOWER | forms.FORM_CITY_SETBACK | forms.FORM_CITY_BRICK
+        | forms.FORM_STAR_TERRACES | forms.FORM_STAR_DOME => 4u8
+        forms.FORM_LEAN_TO | forms.FORM_HOMESTEAD | forms.FORM_CLAY_HUT | forms.FORM_CLAY_TWIN
+        | forms.FORM_CLAY_FLAT | forms.FORM_CLAY_TALL | forms.FORM_COTTAGE | forms.FORM_FARMHOUSE
+        | forms.FORM_VILLAGE_WING | forms.FORM_VILLAGE_PORCH | forms.FORM_BARN
+        | forms.FORM_ROW_COTTAGE | forms.FORM_ROW_STALL => 2u8
+        _ => 3u8
+    }
+}
+
+/// True when reduced motion or lowest quality asks for the plain rise with no scaffold.
+fn Scene.plain_rise(s: Scene) -> bool { s.calm() || s.softer >= SOFTEST }
+
+/// Pose of a building `u` seconds into its `BUILD_SECONDS` rise: walls climbing storey by storey
+/// with a subtle thump on each beat, then a celebratory hop and settle.
+fn building_pose(thing: stage.Thing, u: f32, storeys: u8) -> stage.Thing {
+    if u >= BUILD_SECONDS { return thing }
+    let now = thing
+    let p = std.f32.clamp(u / BUILD_SECONDS, 0.0, 1.0)
+    if p < WALLS_DONE {
+        let climb = p / WALLS_DONE
+        let count = std.f32.max(2.0, storeys.to_f32())
+        let scaled = climb * count
+        let done = std.f32.floor(scaled)
+        let frac = scaled - done
+        let step_lift = if frac < STOREY_CLIMB_SHARE {
+            let q = frac / STOREY_CLIMB_SHARE
+            let inv = 1.0 - q
+            1.0 - inv * inv * (1.0 - 0.16 * q)
+        } else {
+            1.0
+        }
+        let height_frac = std.f32.clamp((done + step_lift) / count, 0.06, 1.0)
+        // Brief outward settle pulse as each storey lands into place.
+        let thump = if frac > 0.56 && frac < 0.86 { std.f32.sin((frac - 0.56) / 0.30 * std.f32.PI) } else { 0.0 }
+        now.wide = thing.wide * (1.0 + 0.055 * thump)
+        now.tall = thing.tall * height_frac
+    } else {
+        let h = std.f32.clamp((p - WALLS_DONE) / (1.0 - WALLS_DONE), 0.0, 1.0)
+        now.place.y = thing.place.y + FINISH_HOP * std.f32.sin(h * std.f32.PI)
+        let stretch = if h < 0.5 { 0.09 * std.f32.sin(h * std.f32.TAU) } else { -0.07 * std.f32.sin((h - 0.5) * std.f32.TAU) }
+        now.wide = thing.wide * (1.0 - stretch * 0.65)
+        now.tall = thing.tall * (1.0 + stretch)
+    }
+    now
+}
+
+/// The wooden scaffold cage around a rising building `u` seconds into its rise, or `.None` before
+/// it begins or once it has sunk away.
+fn scaffold_thing(thing: stage.Thing, shape: forms.Shape, u: f32) -> Option<stage.Thing> {
+    if u <= 0.0 { return .None }
+    let p = u / BUILD_SECONDS
+    if p >= SCAFFOLD_GONE { return .None }
+    let sy = if p < SCAFFOLD_UP_END {
+        let q = p / SCAFFOLD_UP_END
+        q * (2.0 - q) * (1.0 + 0.06 * std.f32.sin(q * std.f32.PI))
+    } else if p < WALLS_DONE {
+        1.0
+    } else {
+        let d = std.f32.clamp((p - WALLS_DONE) / (SCAFFOLD_GONE - WALLS_DONE), 0.0, 1.0)
+        (1.0 - d) * (1.0 - d)
+    }
+    if sy <= 0.01 { return .None }
+    let base_w = if shape.half_wide > 0.05 { shape.half_wide * 2.0 } else { 1.6 }
+    let base_h = if shape.half_tall > 0.1 { shape.half_tall } else { 1.8 }
+    .Some(stage.Thing {
+        form: forms.FORM_SCAFFOLD
+        place: thing.place
+        turn: thing.turn
+        wide: base_w * thing.wide * SCAFFOLD_MARGIN
+        tall: base_h * thing.tall * SCAFFOLD_HEIGHT * sy
+        shadow: false
+    })
+}
+
+/// Adds active wooden scaffolds around rising buildings into `s.all` (all share one draw call).
+/// Skipped under reduced motion or low quality.
+fn Scene.push_scaffolds(mut s: Scene, view: stage.View) {
+    if !s.growth.busy() || s.plain_rise() { return }
+    let n = std.num.min(s.growth.coming.len(), s.kept.things.len())
+    for i in 0..n {
+        let begin = match s.growth.coming[i] {
+            .Builds { begin, .. } => begin
+            _ => continue
+        }
+        let u = s.growth.age - begin
+        if u <= 0.0 || u >= BUILD_SECONDS * SCAFFOLD_GONE { continue }
+        if (s.seen >> s.stills.home_of[i].to_u32()) & 1 == 0 { continue }
+        let t = s.kept.things[i].thing
+        if !may_show(view, t.place, 2.5 * t.wide + 1.0) { continue }
+        let form = known(t.form).to_u64()
+        let shape = s.shapes[form]
+        if scaffold_thing(t, shape, u) is .Some(sc) { s.all.push(sc) }
+    }
+}
+
+/// Emits foot dust puffs and hammer sparks as each rising building crosses its storey beats and
+/// finishing hop. Deterministic per frame step, with zero heap allocation.
+fn Scene.show_building_effects(mut s: Scene) {
+    if !s.growth.busy() || s.plain_rise() { return }
+    let n = std.num.min(s.growth.coming.len(), s.kept.things.len())
+    for i in 0..n {
+        if s.sprites.count() >= AMBIENT_MOST { break }
+        let (begin, storeys) = match s.growth.coming[i] {
+            .Builds { begin, storeys } => (begin, storeys)
+            _ => continue
+        }
+        let u0 = s.growth.before - begin
+        let u1 = s.growth.age - begin
+        if u1 <= 0.0 || u0 >= BUILD_SECONDS { continue }
+        if (s.seen >> s.stills.home_of[i].to_u32()) & 1 == 0 { continue }
+        let t = s.kept.things[i].thing
+        let shape = s.shapes[known(t.form).to_u64()]
+        let radius = (if shape.half_wide > 0.05 { shape.half_wide } else { 0.8 }) * t.wide
+        let full_h = (if shape.half_tall > 0.1 { shape.half_tall } else { 1.8 }) * t.tall
+        let foot = math.Vec3 { x: t.place.x, y: t.place.y + 0.08, z: t.place.z }
+
+        // Foot dust when the scaffold poles plant onto the lot.
+        let plant_u: f32 = 0.02
+        if u0 < plant_u && u1 >= plant_u {
+            s.sprites.puffs(3, foot, DUST, 2.2, 0.28 + 0.06 * radius, true, false)
+        }
+
+        // Dust at the foot and hammer sparks at the rising storey eaves on every storey beat.
+        let count = std.num.max(2u8, storeys)
+        for k in 0..count {
+            let beat_u = BUILD_SECONDS * WALLS_DONE * (k.to_f32() + 0.62) / count.to_f32()
+            if u0 < beat_u && u1 >= beat_u {
+                let side = if k % 2 == 0 { 1.0f32 } else { -1.0f32 }
+                let corner = t.turn.mul_vec3(math.Vec3 { x: side * radius * 0.85, y: 0.0, z: radius * 0.75 })
+                let spark_y = full_h * (k.to_f32() + 0.85) / count.to_f32()
+                let at = math.Vec3 { x: t.place.x + corner.x, y: t.place.y + spark_y, z: t.place.z + corner.z }
+                s.sprites.puffs(2, foot, DUST, 2.4, 0.26 + 0.05 * radius, true, false)
+                s.sprites.burst(3, at, HAMMER_SPARK, 3.8, 0.0, false)
+            }
+        }
+
+        // Finishing hop burst as the roof settles and the scaffold sinks away.
+        let finish_u = BUILD_SECONDS * WALLS_DONE
+        if u0 < finish_u && u1 >= finish_u {
+            s.sprites.puffs(4, foot, DUST, 3.0, 0.34 + 0.06 * radius, true, false)
+            s.sprites.burst(4, math.Vec3 { x: t.place.x, y: t.place.y + full_h * 0.7, z: t.place.z }, GOLD, 4.4, 0.0, false)
+        }
+    }
+}

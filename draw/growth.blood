@@ -56,6 +56,8 @@ pub enum Coming {
     Rides { from: f32, begin: f32, deep: bool }
     /// It is new.
     Pops { begin: f32 }
+    /// A house, shop, office or home rising storey by storey inside a scaffold.
+    Builds { begin: f32, storeys: u8 }
     /// A rock: it drops from the sky.
     Drops { begin: f32 }
 }
@@ -202,8 +204,9 @@ fn from_the_sea(from: f32, to: f32) -> bool { from < -0.2 && to > 0.0 }
 priv fn Growth.lasts(g: Growth, deep: bool) -> f32 { if deep { g.rise } else { SWELL } }
 
 /// Compares a new island with the one remembered and begins to grow. `old` are the things that
-/// stood there; `calm` keeps the change and leaves out the movement.
-pub fn Growth.begin(mut g: Growth, next: stage.Scenery, old: Vec<stage.Still>, grown: stage.Grown, calm: bool) {
+/// stood there; `calm` keeps the change and leaves out the movement; `plain` uses the plain rise
+/// for buildings (low quality or reduced motion).
+pub fn Growth.begin(mut g: Growth, next: stage.Scenery, old: Vec<stage.Still>, grown: stage.Grown, calm: bool, plain: bool) {
     g.settle()
     let place = grown.place
     g.place = place
@@ -218,7 +221,7 @@ pub fn Growth.begin(mut g: Growth, next: stage.Scenery, old: Vec<stage.Still>, g
     for i in 0..next.lands.len() { g.compare(next.lands[i].corners, false) }
     g.compare(next.pools, true)
     g.find_new_plates(next)
-    g.place_things(next.things, old)
+    g.place_things(next, old, calm, plain)
 }
 
 /// Works out one surface. If nothing about it changes, it stays out of the way.
@@ -287,7 +290,16 @@ priv fn Growth.find_new_plates(mut g: Growth, next: stage.Scenery) {
 /// Things are known by what they are and where they stand.
 priv fn thing_key(t: stage.Thing) -> u32 { stirred(stirred(t.place.x.to_bits(), t.place.z.to_bits()), t.form.to_u32() + 1) }
 
-priv fn Growth.place_things(mut g: Growth, next: Vec<stage.Still>, old: Vec<stage.Still>) {
+priv fn Growth.place_things(mut g: Growth, scenery: stage.Scenery, old: Vec<stage.Still>, calm: bool, plain: bool) {
+    let next = scenery.things
+    // Each quarter's middle, so a quarter's buildings rise as a wave from its heart outward.
+    let plate_mid: [math.Vec3; 32] = [math.Vec3.ZERO; 32]
+    let has_plate: [bool; 32] = [false; 32]
+    for land in scenery.lands {
+        let p = std.num.min(land.plate.to_u64(), 31u64)
+        plate_mid[p] = land.middle
+        has_plate[p] = true
+    }
     // The old things, by key: `y` where each stands, and the number of the thing in the two lower
     // bytes of its colour.
     make_room(mut g.triangles, old.len())
@@ -311,9 +323,23 @@ priv fn Growth.place_things(mut g: Growth, next: Vec<stage.Still>, old: Vec<stag
             }
             continue
         }
-        let begin = g.reaches(p.x, p.z) + 0.2 + 0.3 * chance((p.x * 16.0).to_i32(), (p.z * 16.0).to_i32(), 9)
+        let house = !s.fine && is_rising_house(s.thing.form)
+        let begin = if house && !calm {
+            let slot = std.num.min(s.plate.to_u64(), 31u64)
+            let mid = if has_plate[slot] { plate_mid[slot] } else { g.place }
+            let away = std.f32.hypot(p.x - mid.x, p.z - mid.z)
+            g.reaches(mid.x, mid.z) + 0.15 + away / QUARTER_WAVE_SPEED + 0.08 * chance((p.x * 16.0).to_i32(), (p.z * 16.0).to_i32(), 9)
+        } else {
+            g.reaches(p.x, p.z) + 0.2 + 0.3 * chance((p.x * 16.0).to_i32(), (p.z * 16.0).to_i32(), 9)
+        }
         if !g.dry[dry_square(p.x, p.z)] { begin += g.rise + WET }
-        if s.thing.form == forms.FORM_ROCK { g.coming.push(.Drops { begin }) } else { g.coming.push(.Pops { begin }) }
+        if s.thing.form == forms.FORM_ROCK {
+            g.coming.push(.Drops { begin })
+        } else if house && !plain {
+            g.coming.push(.Builds { begin, storeys: storeys_for(s.thing.form) })
+        } else {
+            g.coming.push(.Pops { begin })
+        }
         if !s.fine { if is_built(s.thing.form) { homes += 1 } else { trees += 1 } }
     }
     for i in 0..old.len() {
@@ -325,7 +351,7 @@ priv fn Growth.place_things(mut g: Growth, next: Vec<stage.Still>, old: Vec<stag
     g.keep_apart(next, is_built, std.f32.min(HOME_GAP, HOMES_WITHIN / std.f32.max(1.0, homes.to_f32())))
     g.keep_apart(next, is_planted, std.f32.min(TREE_GAP, TREES_WITHIN / std.f32.max(1.0, trees.to_f32())))
     if g.homes_over > 0.0 { g.space_out(next, homes) }
-    for c in g.coming { if begins(c) >= 0.0 { g.ends = std.f32.max(g.ends, begins(c) + POP) } }
+    for c in g.coming { if begins(c) >= 0.0 { g.ends = std.f32.max(g.ends, begins(c) + lasts_for(c)) } }
 }
 
 /// Homes and landmarks, as opposed to what grows.
@@ -363,19 +389,38 @@ priv fn Growth.keep_apart(mut g: Growth, next: Vec<stage.Still>, which: fn(u16) 
     }
 }
 
-/// A Turning's homes come one by one, evenly over the time it asks for.
+/// A Turning's homes come one by one in outward-wave order, evenly over the time it asks for.
 priv fn Growth.space_out(mut g: Growth, next: Vec<stage.Still>, homes: u32) {
     let nth: u32 = 0
-    for i in 0..next.len() {
-        if next[i].fine || !is_built(next[i].thing.form) || begins(g.coming[i]) < 0.0 { continue }
-        g.coming[i] = at_time(g.coming[i], g.homes_after + g.homes_over * nth.to_f32() / std.f32.max(1.0, homes.to_f32()))
+    let done: f32 = -1.0
+    loop {
+        let best: Option<u64> = .None
+        let least: f32 = 1.0e9
+        for i in 0..next.len() {
+            if next[i].fine || !is_built(next[i].thing.form) { continue }
+            let begin = begins(g.coming[i])
+            if begin > done && begin < least {
+                least = begin
+                best = .Some(i)
+            }
+        }
+        let .Some(i) = best else { break }
+        done = least
+        let scheduled = std.f32.max(0.001, g.homes_after + g.homes_over * nth.to_f32() / std.f32.max(1.0, homes.to_f32()))
+        g.coming[i] = at_time(g.coming[i], -scheduled)
         nth += 1
+    }
+    for i in 0..g.coming.len() {
+        if next[i].fine || !is_built(next[i].thing.form) { continue }
+        let begin = begins(g.coming[i])
+        if g.coming[i] != .Stands && begin < 0.0 { g.coming[i] = at_time(g.coming[i], -begin) }
     }
 }
 
 priv fn at_time(c: Coming, begin: f32) -> Coming {
     match c {
         .Pops { .. } => .Pops { begin }
+        .Builds { storeys, .. } => .Builds { begin, storeys }
         .Drops { .. } => .Drops { begin }
         other => other
     }
@@ -384,8 +429,16 @@ priv fn at_time(c: Coming, begin: f32) -> Coming {
 /// When a new thing begins, or -1 for one that stood there.
 priv fn begins(c: Coming) -> f32 {
     match c {
-        .Pops { begin } | .Drops { begin } => begin
+        .Pops { begin } | .Builds { begin, .. } | .Drops { begin } => begin
         _ => -1.0
+    }
+}
+
+/// How long this entry animates once begun, in seconds.
+priv fn lasts_for(c: Coming) -> f32 {
+    match c {
+        .Builds { .. } => BUILD_SECONDS
+        _ => POP
     }
 }
 
@@ -507,6 +560,10 @@ pub fn Growth.thing(g: Growth, thing: stage.Thing, i: u64) -> Option<stage.Thing
             now.tall = thing.tall * std.f32.clamp(size + lean, 0.02, 2.0)
             // Its middle stays above its foot when it is not one that stands on y = 0.
             if thing.form < forms.FORM_PERSON { now.place.y = thing.place.y - thing.tall * 0.5 * (1.0 - std.f32.min(1.0, now.tall / thing.tall)) }
+        }
+        .Builds { begin, storeys } => {
+            if g.age <= begin { return .None }
+            return .Some(building_pose(thing, g.age - begin, storeys))
         }
         .Drops { begin } => {
             if g.age <= begin { return .None }
