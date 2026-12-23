@@ -35,14 +35,19 @@ const NAME_UP: f32 = 11.0
 /// A finger this far above a token still counts as on the Ring.
 const ABOVE: f32 = 6.0
 
-/// The circle's radius, as a part of the window's width, and how far it leans toward the player.
+/// The circle's radius, as a part of the window's width, on a phone and on a wide screen, where
+/// the same curve would push the outer tokens together.
 const CIRCLE_PART: f32 = 0.85
+const WIDE_CIRCLE_PART: f32 = 1.5
+/// How far it leans toward the player, in radians.
 const LEAN: f32 = 0.5
 
 /// Everything about one window size.
 @derive(Copy, Eq)
 pub struct RingLayout {
     width: f32
+    /// Radius of the big circle.
+    circle: f32
     /// From one token to the next.
     pub place: f32
     /// Radius of the ball a token fits in.
@@ -50,8 +55,6 @@ pub struct RingLayout {
     /// Height on the screen of the token in the middle, and of the names under it.
     pub token_y: f32
     pub name_y: f32
-    /// Above this is not the Ring.
-    pub top: f32
     pub stones_top: f32
     stones_left: f32
     stone_room: f32
@@ -70,9 +73,9 @@ pub fn RingLayout.of(view: stage.View) -> RingLayout {
     let token_y = stones_top - NAME_ROOM - token
     RingLayout {
         width: view.width
+        circle: view.width * (if wide { WIDE_CIRCLE_PART } else { CIRCLE_PART })
         place, token, token_y
         name_y: stones_top - NAME_UP
-        top: token_y - token - ABOVE
         stones_top
         stones_left: (view.width - across * stone_room) * 0.5
         stone_room
@@ -84,17 +87,15 @@ pub fn RingLayout.of(view: stage.View) -> RingLayout {
 pub fn RingLayout.fit(l: RingLayout) -> u32 { (l.width / l.place).to_u32() }
 
 /// How many places from the middle a token can be and still be seen.
-pub fn RingLayout.reach(l: RingLayout) -> f32 { l.width * 0.5 / l.place + 0.6 }
-
-fn RingLayout.circle(l: RingLayout) -> f32 { l.width * CIRCLE_PART }
+pub fn RingLayout.reach(l: RingLayout) -> f32 { l.width * 0.55 / l.place + 0.6 }
 
 /// A spot on the groove in hand space, `offset` places right of the middle and `up` pixels above it.
 pub fn RingLayout.spot(l: RingLayout, view: stage.View, offset: f32, up: f32) -> math.Vec3 {
-    let angle = offset * l.place / l.circle()
-    let back = l.circle() * (1.0 - std.f32.cos(angle))
+    let angle = offset * l.place / l.circle
+    let back = l.circle * (1.0 - std.f32.cos(angle))
     let middle = view.on_plane(l.width * 0.5, l.token_y)
     math.Vec3 {
-        x: view.units(l.circle() * std.f32.sin(angle))
+        x: view.units(l.circle * std.f32.sin(angle))
         y: middle.y + view.units(back * std.f32.sin(LEAN) + up)
         z: -view.units(back * std.f32.cos(LEAN))
     }
@@ -103,13 +104,27 @@ pub fn RingLayout.spot(l: RingLayout, view: stage.View, offset: f32, up: f32) ->
 /// The turn of something standing in the groove `offset` places from the middle. `lean` is 1 for
 /// what lies flat in it and less for what stands up.
 pub fn RingLayout.turn(l: RingLayout, offset: f32, lean: f32) -> math.Quat {
-    math.Quat.from_rotation_x(LEAN * lean).mul(math.Quat.from_rotation_y(offset * l.place / l.circle()))
+    math.Quat.from_rotation_x(LEAN * lean).mul(math.Quat.from_rotation_y(offset * l.place / l.circle))
 }
 
-/// How many places right of the middle a finger is.
-pub fn RingLayout.offset_at(l: RingLayout, x: f32) -> f32 {
-    let across = std.f32.clamp((x - l.width * 0.5) / l.circle(), -0.95, 0.95)
-    std.f32.asin(across) * l.circle() / l.place
+/// How many places right of the middle a finger is. The opposite of `spot`, seen on the screen.
+pub fn RingLayout.offset_at(l: RingLayout, view: stage.View, x: f32) -> f32 {
+    let away = view.eye.distance(view.middle) / view.units(1.0)
+    let angle: f32 = 0.0
+    // What lies further back looks closer to the middle. A few rounds are exact enough.
+    for _ in 0..4 {
+        let back = l.circle * (1.0 - std.f32.cos(angle)) * std.f32.cos(LEAN)
+        let across = (x - l.width * 0.5) * (1.0 + back / away) / l.circle
+        angle = std.f32.asin(std.f32.clamp(across, -0.95, 0.95))
+    }
+    angle * l.circle / l.place
+}
+
+/// How high the Ring reaches at `x`. Above this is not the Ring. It follows the curve of the groove.
+pub fn RingLayout.top_at(l: RingLayout, view: stage.View, x: f32) -> f32 {
+    let edge = l.spot(view, l.offset_at(view, x), l.token + ABOVE)
+    let highest = l.token_y - l.token - ABOVE
+    if view.on_screen(view.hand_to_world(edge)) is .Some(spot) { std.f32.min(spot.1, highest) } else { highest }
 }
 
 /// The middle of a family stone.
