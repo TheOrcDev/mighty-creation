@@ -306,9 +306,8 @@ fn Ring.leaf(mut r: Ring, x: f32, layout: RingLayout) {
 pub fn Ring.hint(mut r: Ring, item: u8) -> bool {
     if !r.show(item) { return false }
     let i = find(r.tokens, item).to_u64()
-    r.tokens[i].hop = HOP_TIME * 3.0
-    r.tokens[i].hop_high = HINT_HIGH
-    r.tokens[i].hop_wait = if std.f32.abs(r.offset(i)) > 1.5 { 0.5 } else { 0.0 }
+    let wait: f32 = if std.f32.abs(r.offset(i)) > 1.5 { 0.5 } else { 0.0 }
+    r.tokens[i].hops(HOP_TIME * 3.0, HINT_HIGH, wait)
     true
 }
 
@@ -546,9 +545,60 @@ fn Ring.unpress(mut r: Ring, i: u64) {
 }
 
 fn Ring.empty(mut r: Ring, token: u64) {
-    r.tokens[token].size = 0.0
-    r.tokens[token].size_speed = 0.0
-    r.tokens[token].wait = EMPTY_FOR
+    r.tokens[token].grows(0.0, 0.0, EMPTY_FOR)
+}
+
+// Several numbers of one token in one call: written one by one into the list, each costs a check of
+// the whole list, fifty bytes of the first download.
+
+fn Token.hops(mut t: Token, time: f32, high: f32, wait: f32) {
+    t.hop = time
+    t.hop_high = high
+    t.hop_wait = wait
+}
+
+fn Token.grows(mut t: Token, size: f32, speed: f32, wait: f32) {
+    t.size = size
+    t.size_speed = speed
+    t.wait = wait
+}
+
+fn Token.falls(mut t: Token, wait: f32) {
+    t.drop_wait = wait
+    t.drop = DROP_TIME
+    t.size = 1.0
+}
+
+/// Moves a falling token on. True when it lands now.
+fn Token.falls_on(mut t: Token, time: f32) -> bool {
+    if t.drop <= 0.0 { return false }
+    if t.drop_wait > 0.0 {
+        t.drop_wait -= time
+        return false
+    }
+    t.drop -= time
+    if t.drop > 0.0 { return false }
+    t.drop = 0.0
+    true
+}
+
+/// One tick of its own spring: `speed` and `slip` sideways, and how it grows.
+fn Token.springs(mut t: Token, speed: f32, slip: f32, tick: f32) {
+    t.slip_speed = speed
+    t.slip = std.f32.clamp(slip, -MOST_SLIP, MOST_SLIP)
+    if t.wait > 0.0 {
+        t.wait = t.wait - tick
+        return
+    }
+    let goal: f32 = if t.pressed { PRESSED } else { 1.0 }
+    let grow = t.size_speed + (GROW * (goal - t.size) - GROW_CALM * t.size_speed) * tick
+    t.size_speed = grow
+    t.size = std.f32.max(0.0, t.size + grow * tick)
+}
+
+fn Token.pushed(mut t: Token, slip: f32, speed: f32) {
+    t.slip += slip
+    t.slip_speed = speed
 }
 
 /// Something held goes back. It flies from where it is, in hand space, into its own place.
@@ -620,9 +670,7 @@ pub fn Ring.step(mut r: Ring, seconds: f32, view: stage.View, mut told: Vec<stag
 /// after so many seconds.
 pub fn Ring.drop_in(mut r: Ring, after: f32) {
     for i in 0..r.tokens.len() {
-        r.tokens[i].drop_wait = after + i.to_f32() * NEXT_DROP
-        r.tokens[i].drop = DROP_TIME
-        r.tokens[i].size = 1.0
+        r.tokens[i].falls(after + i.to_f32() * NEXT_DROP)
     }
 }
 
@@ -640,9 +688,7 @@ pub fn Ring.item_at(r: Ring, token: u64) -> Option<u8> { if token < r.tokens.len
 pub fn Ring.nudge(mut r: Ring, item: u8) {
     let i = find(r.tokens, item)
     if i == NO_TOKEN || r.calm { return }
-    r.tokens[i.to_u64()].hop = HOP_TIME
-    r.tokens[i.to_u64()].hop_high = HOP_HIGH
-    r.tokens[i.to_u64()].hop_wait = 0.0
+    r.tokens[i.to_u64()].hops(HOP_TIME, HOP_HIGH, 0.0)
 }
 
 /// Puts everything in its place at once.
@@ -658,14 +704,7 @@ pub fn Ring.be_ready(mut r: Ring) {
 /// Moves falling tokens on. Each is heard when it lands.
 fn Ring.fall_in(mut r: Ring, time: f32, layout: RingLayout, view: stage.View, mut told: Vec<stage.Happening>) {
     for i in 0..r.tokens.len() {
-        if r.tokens[i].drop <= 0.0 { continue }
-        if r.tokens[i].drop_wait > 0.0 {
-            r.tokens[i].drop_wait -= time
-            continue
-        }
-        r.tokens[i].drop -= time
-        if r.tokens[i].drop > 0.0 { continue }
-        r.tokens[i].drop = 0.0
+        if !r.tokens[i].falls_on(time) { continue }
         r.land(i)
         r.tokens[i].size_speed = -5.0
         let item = r.tokens[i].item
@@ -684,9 +723,7 @@ fn Ring.fidget(mut r: Ring, time: f32, layout: RingLayout) {
     let offset = ((r.pick >> 8) % across).to_f32() - ((across - 1) / 2).to_f32()
     let i = r.token_at(offset, (r.pick >> 20) % r.rows)
     if i == NO_TOKEN || r.resting.has(r.tokens[i.to_u64()].item) || r.tokens[i.to_u64()].hop > 0.0 { return }
-    r.tokens[i.to_u64()].hop = HOP_TIME
-    r.tokens[i.to_u64()].hop_high = FIDGET_HIGH
-    r.tokens[i.to_u64()].hop_wait = 0.0
+    r.tokens[i.to_u64()].hops(HOP_TIME, FIDGET_HIGH, 0.0)
 }
 
 /// How far a falling token is above its place, in CSS pixels.
@@ -744,16 +781,7 @@ fn Ring.settle(mut r: Ring, time: f32, push: f32, layout: RingLayout, view: stag
             let pull = -HOLD * t.slip - CALM * t.slip_speed - NUDGE * (2.0 * t.slip - left - right)
             let speed = t.slip_speed + pull * tick - push / ticks.to_f32() * LAG * loose
             let slip = t.slip + speed * tick
-            r.tokens[i].slip_speed = speed
-            r.tokens[i].slip = std.f32.clamp(slip, -MOST_SLIP, MOST_SLIP)
-            if t.wait > 0.0 {
-                r.tokens[i].wait = t.wait - tick
-                continue
-            }
-            let goal: f32 = if t.pressed { PRESSED } else { 1.0 }
-            let grow = t.size_speed + (GROW * (goal - t.size) - GROW_CALM * t.size_speed) * tick
-            r.tokens[i].size_speed = grow
-            r.tokens[i].size = std.f32.max(0.0, t.size + grow * tick)
+            r.tokens[i].springs(speed, slip, tick)
         }
         for i in 0..count {
             let after = r.neighbour(i, true)
@@ -789,16 +817,14 @@ fn Ring.neighbour(r: Ring, token: u64, right: bool) -> u32 {
 fn Ring.knock(mut r: Ring, a: u64, b: u64) -> f32 {
     let deep = CLOSEST - (1.0 + r.tokens[b].slip - r.tokens[a].slip)
     if deep <= 0.0 { return 0.0 }
-    r.tokens[a].slip -= deep * 0.5
-    r.tokens[b].slip += deep * 0.5
     let left = r.tokens[a].slip_speed
     let right = r.tokens[b].slip_speed
     let closing = left - right
-    if closing <= 0.0 { return 0.0 }
-    // They swap most of their speed, like two pebbles.
-    r.tokens[a].slip_speed = left - closing * 0.8
-    r.tokens[b].slip_speed = right + closing * 0.8
-    closing
+    // They swap most of their speed, like two pebbles, unless they part already.
+    let swap: f32 = if closing <= 0.0 { 0.0 } else { closing * 0.8 }
+    r.tokens[a].pushed(-(deep * 0.5), left - swap)
+    r.tokens[b].pushed(deep * 0.5, right + swap)
+    std.f32.max(0.0, closing)
 }
 
 fn Ring.fly(mut r: Ring, time: f32, layout: RingLayout, view: stage.View) {
@@ -838,9 +864,8 @@ fn Ring.home_of(r: Ring, item: u8, layout: RingLayout, view: stage.View) -> math
 
 /// Something dropped into this place: the token gives, and pushes its neighbours aside.
 fn Ring.land(mut r: Ring, token: u64) {
-    r.tokens[token].wait = 0.0
-    r.tokens[token].size = std.f32.max(1.0, r.tokens[token].size)
-    r.tokens[token].size_speed = -3.0
+    let size = std.f32.max(1.0, r.tokens[token].size)
+    r.tokens[token].grows(size, -3.0, 0.0)
     if r.tokens.len() < 2 { return }
     let right = r.neighbour(token, true)
     let left = r.neighbour(token, false)
