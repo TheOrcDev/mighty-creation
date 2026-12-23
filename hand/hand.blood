@@ -1,4 +1,859 @@
-/// Placeholder so the workspace loads. The owner of this folder replaces it.
+/// Everything the fingers touch: gestures, held and hovering objects, the 120 Hz ball solver,
+/// clash freeze/chips/shake, and (next) the Ring.
 namespace hand
 
-pub const READY: bool = false
+/// Maximum number of crafting objects hovering at once on the crafting plane.
+pub const MAX_HOVERING: u64 = 4
+/// Maximum number of tumbling clash chips alive at once.
+pub const MAX_CHIPS: u64 = 48
+/// Number of chips burst on a clash impact.
+const CLASH_CHIP_BURST: u64 = 24
+/// Hit-stop freeze length on clash contact, in seconds.
+pub const CLASH_FREEZE_SECONDS: f32 = 0.060
+/// Delay from clash contact until a brand-new item pops into view, in seconds.
+pub const CLASH_MADE_FIRST_SECONDS: f32 = 0.700
+/// Delay from clash contact until an already-known item pops into view, in seconds.
+pub const CLASH_MADE_KNOWN_SECONDS: f32 = 0.420
+/// Camera shake amplitude on clash impact, in world units.
+pub const CLASH_SHAKE_AMOUNT: f32 = 0.20
+/// Camera shake decay rate, in 1/s.
+const SHAKE_DECAY_RATE: f32 = 12.0
+/// Scale boost when a newly made item pops into view.
+const MADE_POP_SCALE: f32 = 1.25
+/// Cooldown after a dud bounce before the same bodies can clash again, in seconds.
+const DUD_COOLDOWN_SECONDS: f32 = 0.45
+/// Vertical position of the resting shelf as a fraction of `view.plane_height` below centre.
+const SHELF_Y_FRACTION: f32 = 0.34
+/// Scale of resting items sitting along the bottom shelf.
+const SHELF_SCALE: f32 = 0.38
+/// Radians of camera orbit per CSS pixel dragged on empty space.
+pub const ORBIT_RADIANS_PER_PIXEL: f32 = 0.0065
+/// Distance multiplier per CSS pixel of mouse wheel scroll.
+pub const WHEEL_ZOOM_PER_PIXEL: f32 = 0.0012
+/// Pick radius around a crafting or shelf object, in world units.
+const PICK_MARGIN: f32 = 0.28
+/// Lifetime of a clash chip before it vanishes, in seconds.
+const CHIP_LIFETIME: f32 = 1.8
+
+/// One flying material chip burst by a clash (world space; <= 64 bytes -> Copy).
+@derive(Copy, Eq)
+priv struct Chip {
+    active: bool = false
+    place: math.Vec3 = math.Vec3.ZERO
+    velocity: math.Vec3 = math.Vec3.ZERO
+    turn: math.Quat = math.Quat.IDENTITY
+    spin_y: f32 = 0.0
+    age: f32 = 0.0
+    size: f32 = 0.14
+}
+
+/// Active clash state between contact, `Hand.answer`, chip burst and discovery pop.
+@derive(Copy, Eq)
+priv struct ClashState {
+    active: bool = false
+    answered: bool = false
+    index_a: u64 = 0
+    index_b: u64 = 0
+    item_a: u8 = 0
+    item_b: u8 = 0
+    made: Option<u8> = .None
+    first: bool = false
+    made_emitted: bool = false
+    chips_burst: bool = false
+    elapsed: f32 = 0.0
+    speed: f32 = 0.0
+    place: math.Vec3 = math.Vec3.ZERO
+}
+
+/// Complete hand, gesture and physics state. Held by `app` and stepped once a frame.
+pub struct Hand {
+    /// Deterministic RNG state for chip bursts and tumble kicks.
+    rng: u32
+    /// Reduced-motion preference from `wire.FLAG_REDUCED_MOTION`.
+    pub reduced_motion: bool = false
+    /// Active family index shown on the Ring / shelf.
+    pub family: u8 = 0
+    /// Items currently resting on the Ring / shelf.
+    ring_items: Vec<u8>
+    /// Two-finger gesture tracker.
+    pub tracker: GestureTracker
+    /// Pre-allocated rigid-body pool (`MAX_BODIES` slots).
+    pub bodies: Vec<Body>
+    /// Pre-allocated contact buffer reused every fixed step.
+    contacts: Vec<Contact>
+    /// Pre-allocated per-frame knock reports.
+    knocks: Vec<KnockReport>
+    /// Queued happenings from `touched` / `take` flushed into `told` during `step`.
+    pending_told: Vec<stage.Happening>
+    /// Pre-allocated tumbling chip pool.
+    chips: Vec<Chip>
+    /// Camera movement accumulated from empty-space gestures since the last `step`.
+    look: stage.Look
+    /// Leftover seconds waiting for the next 120 Hz step.
+    accumulator: f32 = 0.0
+    /// Remaining hit-stop freeze duration, in seconds.
+    freeze_left: f32 = 0.0
+    /// Current camera shake magnitude, in world units.
+    shake_amount: f32 = 0.0
+    /// Optional world-space bounding box half-width for `Free` wall tests (0 = open).
+    pub world_wall_half: f32 = 0.0
+    /// Active clash timeline state.
+    clash: ClashState
+}
+
+/// Creates a fresh `Hand` with all pools pre-sized so steady play allocates no memory.
+pub fn Hand.new(seed: u32) -> Hand {
+    let bodies: Vec<Body> = Vec.with_capacity(MAX_BODIES)
+    for _ in 0..MAX_BODIES { bodies.push(empty_body()) }
+    let chips: Vec<Chip> = Vec.with_capacity(MAX_CHIPS)
+    for _ in 0..MAX_CHIPS { chips.push(Chip {}) }
+    let ring_items: Vec<u8> = Vec.with_capacity(160)
+    Hand {
+        rng: if seed == 0 { 0x9E37_79B9 } else { seed }
+        ring_items
+        tracker: GestureTracker.new()
+        bodies
+        contacts: Vec.with_capacity(MAX_CONTACTS)
+        knocks: Vec.with_capacity(32)
+        pending_told: Vec.with_capacity(16)
+        chips
+        look: stage.Look {}
+        clash: ClashState {}
+    }
+}
+
+/// Sets the family and items resting on the Ring / shelf.
+pub fn Hand.set_ring(mut h: Hand, family: u8, items: [u8]) {
+    h.family = family
+    h.ring_items.clear()
+    let cap: u64 = 160
+    let count = if items.len() < cap { items.len() } else { cap }
+    for i in 0..count {
+        h.ring_items.push(items[i])
+    }
+}
+
+/// Feeds one pointer, wheel or lifecycle event into `Hand`.
+pub fn Hand.touched(mut h: Hand, e: wire.Event, view: stage.View) {
+    if e.kind == wire.IN_FLAGS {
+        h.reduced_motion = (e.id & wire.FLAG_REDUCED_MOTION) != 0
+        return
+    }
+    if e.kind == wire.IN_KEY {
+        if e.id == wire.KEY_HOME {
+            h.look.whole = true
+        } else if e.id == wire.KEY_ESCAPE {
+            // Put back the most recently active crafting body.
+            if h.find_any_crafting_body() is .Some(bi) {
+                let item = h.bodies[bi].item
+                h.detach_body_finger(bi)
+                h.bodies[bi].active = false
+                h.queue_happening(stage.Happening.PutBack { item })
+            }
+        }
+        return
+    }
+    if e.kind == wire.IN_HIDDEN {
+        h.release_all_fingers(true, view)
+        let _ = h.tracker.on_event(e)
+        return
+    }
+
+    if e.kind == wire.IN_DOWN {
+        let .Some(slot) = h.tracker.on_event(e) else { return }
+        let touch = h.tracker.fingers[slot].touch
+        let lifted = lifted_pixels(e.x, e.y, touch)
+        let spot = view.on_plane(lifted.0, lifted.1)
+        let raw_spot = view.on_plane(e.x, e.y)
+
+        // 1. Try picking an already-active crafting body first.
+        let picked = h.pick_body(spot)
+        if picked.is_some() {
+            let .Some(bi) = picked else { return }
+            h.attach_finger_to_body(slot, bi, spot)
+            h.queue_happening(stage.Happening.Taken { item: h.bodies[bi].item, place: view.hand_to_world(h.bodies[bi].place) })
+            return
+        }
+        // 2. Otherwise check if the finger landed on a resting shelf item (using raw finger spot).
+        let shelf_hit = h.pick_shelf_item(raw_spot, view)
+        if shelf_hit.is_some() {
+            let .Some(item) = shelf_hit else { return }
+            let spawned = h.spawn_crafting_body(item, spot, math.Vec3.ZERO, BodyMode.Held)
+            if spawned.is_some() {
+                let .Some(bi) = spawned else { return }
+                h.attach_finger_to_body(slot, bi, spot)
+                h.queue_happening(stage.Happening.Taken { item, place: view.hand_to_world(spot) })
+            }
+        }
+        return
+    }
+
+    if e.kind == wire.IN_MOVE {
+        let prev_gestures = h.tracker.emitted.len()
+        let .Some(slot) = h.tracker.on_event(e) else { return }
+        let bi_i = h.tracker.fingers[slot].grabbed_body
+        if bi_i >= 0 {
+            let bi = bi_i.to_u64()
+            if bi < h.bodies.len() && h.bodies[bi].active {
+                let lifted = lifted_pixels(e.x, e.y, h.tracker.fingers[slot].touch)
+                let spot = view.on_plane(lifted.0, lifted.1)
+                h.bodies[bi].target = clamp_to_hand_view(spot, view)
+                h.bodies[bi].mode = BodyMode.Held
+                h.bodies[bi].sleeping = false
+            }
+        } else {
+            // Finger on empty space moves the camera (`stage.Look`): drag orbits, two-finger pinch zooms.
+            for gi in prev_gestures..h.tracker.emitted.len() {
+                match h.tracker.emitted[gi] {
+                    .DragMove { dx, .. } => {
+                        if !(h.tracker.fingers[0].active && h.tracker.fingers[1].active) {
+                            h.look.turn += dx * ORBIT_RADIANS_PER_PIXEL
+                        }
+                    }
+                    .Pinch { scale_delta, .. } => {
+                        if std.f32.is_finite(scale_delta) && scale_delta > 0.1 {
+                            h.look.zoom = std.f32.clamp(h.look.zoom / scale_delta, 0.25, 4.0)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        return
+    }
+
+    if e.kind == wire.IN_UP {
+        let .Some(slot) = h.tracker.find_slot(e.id) else { return }
+        let bi_i = h.tracker.fingers[slot].grabbed_body
+        let vel_px = h.tracker.velocity_pixels(slot, e.time)
+        let prev_gestures = h.tracker.emitted.len()
+        let _ = h.tracker.on_event(e)
+
+        let was_tap = false
+        let was_double_tap = false
+        let flick_down = false
+        for gi in prev_gestures..h.tracker.emitted.len() {
+            match h.tracker.emitted[gi] {
+                .Tap { .. } => { was_tap = true }
+                .DoubleTap { .. } => { was_double_tap = true }
+                .DragEnd { flick_down: fd, .. } => { flick_down = fd }
+                _ => {}
+            }
+        }
+
+        if bi_i >= 0 {
+            let bi = bi_i.to_u64()
+            if bi < h.bodies.len() && h.bodies[bi].active {
+                let item = h.bodies[bi].item
+                h.bodies[bi].finger_slot = -1
+                if was_tap {
+                    let other = h.find_other_crafting_body(bi)
+                    if other.is_some() {
+                        h.bodies[bi].mode = BodyMode.Hovering
+                        h.bodies[bi].magnet_seeking = true
+                    } else {
+                        h.bodies[bi].mode = BodyMode.Hovering
+                        h.bodies[bi].velocity = math.Vec3 { x: 0.0, y: 0.8, z: 0.0 }
+                    }
+                    h.queue_happening(stage.Happening.LetGo { item, place: view.hand_to_world(h.bodies[bi].place) })
+                } else {
+                    let in_shelf_zone = h.bodies[bi].place.y < -view.plane_height * (SHELF_Y_FRACTION - 0.05)
+                    if flick_down || in_shelf_zone {
+                        h.bodies[bi].active = false
+                        h.queue_happening(stage.Happening.PutBack { item })
+                    } else {
+                        let vx = view.units(vel_px.0)
+                        let vy = -view.units(vel_px.1)
+                        let throw_vel = clamp_speed(math.Vec3 { x: vx, y: vy, z: 0.0 }, MAX_THROW_SPEED)
+                        h.bodies[bi].mode = BodyMode.Hovering
+                        h.bodies[bi].velocity = throw_vel
+                        h.bodies[bi].magnet_seeking = false
+                        h.queue_happening(stage.Happening.LetGo { item, place: view.hand_to_world(h.bodies[bi].place) })
+                    }
+                }
+            }
+        } else if was_double_tap {
+            // Double-tap on empty space toggles whole-island view.
+            h.look.whole = true
+        }
+        return
+    }
+
+    if e.kind == wire.IN_CANCEL {
+        let .Some(slot) = h.tracker.find_slot(e.id) else { return }
+        let bi_i = h.tracker.fingers[slot].grabbed_body
+        let _ = h.tracker.on_event(e)
+        if bi_i >= 0 {
+            h.release_body_gently(bi_i.to_u64(), view)
+        }
+        return
+    }
+
+    let prev_gestures = h.tracker.emitted.len()
+    let _ = h.tracker.on_event(e)
+    for gi in prev_gestures..h.tracker.emitted.len() {
+        if h.tracker.emitted[gi] is .Wheel { delta } {
+            let factor = std.f32.clamp(1.0 + delta * WHEEL_ZOOM_PER_PIXEL, 0.5, 2.0)
+            h.look.zoom = std.f32.clamp(h.look.zoom * factor, 0.25, 4.0)
+        }
+    }
+}
+
+/// Lets an item hover at a given spot in hand space (used by first light and tests).
+pub fn Hand.rest(mut h: Hand, item: u8, place: math.Vec3) {
+    let _ = h.spawn_crafting_body(item, place, math.Vec3.ZERO, BodyMode.Hovering)
+}
+
+/// How fingers on empty space, the wheel or keys moved the view since the previous `step`.
+pub fn Hand.looked(h: Hand) -> stage.Look { h.look }
+
+/// Takes an item into hand (from a key, plain list mode, or quick-clash tap). With one already
+/// hovering, launches the new one toward it so they clash.
+pub fn Hand.take(mut h: Hand, item: u8) {
+    let partner = h.find_any_crafting_body()
+    if partner.is_some() {
+        let .Some(pi) = partner else { return }
+        let p_pos = h.bodies[pi].place
+        let side: f32 = if p_pos.x >= 0.0 { -1.15 } else { 1.15 }
+        let start = math.Vec3 { x: p_pos.x + side, y: p_pos.y, z: 0.0 }
+        let toward = p_pos.sub(start).normalize_or_zero().scale(5.5)
+        let spawned = h.spawn_crafting_body(item, start, toward, BodyMode.Hovering)
+        if spawned.is_some() {
+            let .Some(bi) = spawned else { return }
+            h.bodies[bi].magnet_seeking = true
+        }
+    } else {
+        let _ = h.spawn_crafting_body(item, math.Vec3 { x: -0.45, y: 0.15, z: 0.0 }, math.Vec3.ZERO, BodyMode.Hovering)
+    }
+}
+
+/// Steps gestures, clash freeze/timeline, 120 Hz fixed physics and chips, appending happenings
+/// to `told`.
+pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Ground, mut told: Vec<stage.Happening>) {
+    h.look = stage.Look {}
+    for ev in h.pending_told {
+        told.push(ev)
+    }
+    h.pending_told.clear()
+    h.tracker.clear_gestures()
+    if !std.f32.is_finite(seconds) || seconds < 0.0 { return }
+    let dt = std.f32.clamp(seconds, 0.0, LONGEST_STEP)
+
+    h.tracker.step_timers(dt)
+
+    // Decay camera shake.
+    if h.shake_amount > 0.001 {
+        h.shake_amount = h.shake_amount * std.f32.exp(-SHAKE_DECAY_RATE * dt)
+    } else {
+        h.shake_amount = 0.0
+    }
+
+    // If a clash was emitted last frame and nobody called `answer`, let the pair bounce cleanly.
+    if h.clash.active && !h.clash.answered {
+        h.resolve_as_dud(view, mut told)
+    }
+
+    // Advance active clash timeline (hit-stop freeze -> chip burst -> made pop).
+    if h.clash.active {
+        h.clash.elapsed += dt
+        if h.freeze_left > 0.0 {
+            h.freeze_left = std.f32.max(0.0, h.freeze_left - dt)
+        }
+        if !h.clash.chips_burst && h.freeze_left <= 0.0 {
+            h.clash.chips_burst = true
+            let world_mid = view.hand_to_world(h.clash.place)
+            h.burst_chips(world_mid, h.clash.speed)
+            if !h.reduced_motion {
+                h.shake_amount = CLASH_SHAKE_AMOUNT
+            }
+        }
+        let made_delay: f32 = if h.clash.first { CLASH_MADE_FIRST_SECONDS } else { CLASH_MADE_KNOWN_SECONDS }
+        if h.clash.made.is_some() && !h.clash.made_emitted && h.clash.elapsed >= made_delay {
+            let .Some(made_item) = h.clash.made else { return }
+            h.clash.made_emitted = true
+            let mid = h.clash.place
+            let world_mid = view.hand_to_world(mid)
+            let ia = h.clash.index_a
+            let ib = h.clash.index_b
+            if ia < h.bodies.len() { h.bodies[ia].active = false }
+            if ib < h.bodies.len() { h.bodies[ib].active = false }
+            let spawned = h.spawn_crafting_body(made_item, mid, math.Vec3 { x: 0.0, y: 1.4, z: 0.0 }, BodyMode.Hovering)
+            if spawned.is_some() {
+                let .Some(bi) = spawned else { return }
+                h.bodies[bi].scale = MADE_POP_SCALE
+                h.bodies[bi].squash = 0.78
+                h.bodies[bi].squash_speed = 4.2
+                h.bodies[bi].spin = math.Vec3 { x: 0.8, y: 3.4, z: 0.4 }
+                h.bodies[bi].clash_cooldown = DUD_COOLDOWN_SECONDS
+            }
+            told.push(stage.Happening.Made { item: made_item, first: h.clash.first, place: world_mid })
+            h.clash.active = false
+        }
+    }
+
+    // Step flying chips in world space (even while crafting bodies finish settling).
+    h.step_chips(dt, ground)
+
+    // Hold physics still during the 60 ms clash hit-stop freeze.
+    if h.freeze_left > 0.0 {
+        return
+    }
+
+    // 120 Hz fixed-step accumulator: frame-rate independent feel across 30 / 60 / 120 / 144 Hz.
+    h.accumulator += dt
+    let hand_half_x = std.f32.max(0.6, view.plane_width * 0.48)
+    let hand_half_y = std.f32.max(0.6, view.plane_height * 0.48)
+    h.knocks.clear()
+    let met: Option<MetPair> = .None
+    let steps_run: u32 = 0
+
+    while h.accumulator >= FIXED_STEP && steps_run < 8 {
+        h.accumulator -= FIXED_STEP
+        steps_run += 1
+        let detect = !h.clash.active
+        let hit = step_bodies(
+            mut h.bodies, mut h.contacts, mut h.knocks,
+            ground, hand_half_x, hand_half_y, h.world_wall_half, detect,
+        )
+        if met.is_none() && hit.is_some() {
+            met = hit
+        }
+    }
+    if h.accumulator > FIXED_STEP * 2.0 {
+        h.accumulator = 0.0
+    }
+
+    // Emit physical knocks to `told`.
+    for k in h.knocks {
+        let world_place = if k.in_hand { view.hand_to_world(k.place) } else { k.place }
+        told.push(stage.Happening.Knock { a: k.a, b: k.b, speed: k.speed, place: world_place })
+    }
+
+    // If two crafting bodies met, start the clash freeze and ask `app` via `stage.Happening.Clash`.
+    if met.is_some() {
+        let .Some(pair) = met else { return }
+        let ia = pair.index_a
+        let ib = pair.index_b
+        let item_a = h.bodies[ia].item
+        let item_b = h.bodies[ib].item
+        // Release any fingers holding these two bodies so the clash plays cleanly.
+        h.detach_body_finger(ia)
+        h.detach_body_finger(ib)
+        h.bodies[ia].squash = 0.72
+        h.bodies[ib].squash = 0.72
+        h.bodies[ia].squash_speed = -3.0
+        h.bodies[ib].squash_speed = -3.0
+        h.bodies[ia].magnet_seeking = false
+        h.bodies[ib].magnet_seeking = false
+        h.clash = ClashState {
+            active: true
+            answered: false
+            index_a: ia
+            index_b: ib
+            item_a
+            item_b
+            made: .None
+            first: false
+            made_emitted: false
+            chips_burst: false
+            elapsed: 0.0
+            speed: pair.speed
+            place: pair.place
+        }
+        h.freeze_left = if h.reduced_motion { 0.0 } else { CLASH_FREEZE_SECONDS }
+        let world_mid = view.hand_to_world(pair.place)
+        told.push(stage.Happening.Clash { a: item_a, b: item_b, speed: pair.speed, place: world_mid })
+    }
+}
+
+/// Called by `app` immediately after `stage.Happening.Clash` with what `game.resolve` decided.
+pub fn Hand.answer(mut h: Hand, made: Option<u8>, first: bool) {
+    if !h.clash.active { return }
+    h.clash.answered = true
+    h.clash.made = made
+    h.clash.first = first
+    if made.is_none() {
+        // Dud: bounce apart immediately after any hit-stop, keep both bodies alive in the air.
+        let ia = h.clash.index_a
+        let ib = h.clash.index_b
+        let sep = h.bodies[ib].place.sub(h.bodies[ia].place)
+        let dir = if sep.length_sq() > 1e-6 { sep.normalize_or_zero() } else { math.Vec3.X }
+        h.bodies[ia].mode = BodyMode.Hovering
+        h.bodies[ib].mode = BodyMode.Hovering
+        h.bodies[ia].velocity = dir.scale(-3.8)
+        h.bodies[ib].velocity = dir.scale(3.8)
+        h.bodies[ia].spin = math.Vec3 { x: 1.5, y: -3.2, z: 2.0 }
+        h.bodies[ib].spin = math.Vec3 { x: -1.5, y: 3.2, z: -2.0 }
+        h.bodies[ia].clash_cooldown = DUD_COOLDOWN_SECONDS
+        h.bodies[ib].clash_cooldown = DUD_COOLDOWN_SECONDS
+        h.freeze_left = 0.0
+        h.clash.active = false
+    }
+}
+
+/// Appends every visible object owned by `Hand` (shelf items, held/hovering/free bodies, chips)
+/// into `things` in world space.
+pub fn Hand.things(h: Hand, view: stage.View, mut things: Vec<stage.Thing>) {
+    let hand_rot = view.hand_turn()
+
+    // 1. Resting shelf items along the bottom ledge of hand space.
+    let shelf_n = h.ring_items.len()
+    let shown = if shelf_n > 5 { 5u64 } else { shelf_n }
+    for i in 0..shown {
+        let p = shelf_slot_place(i, shown, view)
+        things.push(stage.Thing {
+            form: h.ring_items[i].to_u16()
+            place: view.hand_to_world(p)
+            turn: hand_rot
+            wide: SHELF_SCALE
+            tall: SHELF_SCALE
+            in_hand: true
+            shadow: false
+        })
+    }
+
+    // 2. Active rigid bodies (held, hovering, or free in world space).
+    for i in 0..h.bodies.len() {
+        if !h.bodies[i].active { continue }
+        let sq = h.bodies[i].squash
+        let sc = h.bodies[i].scale
+        let wide = sc / std.f32.sqrt(std.f32.max(0.25, sq))
+        let tall = sc * sq
+        if h.bodies[i].mode == BodyMode.Free {
+            things.push(stage.Thing {
+                form: h.bodies[i].item.to_u16()
+                place: h.bodies[i].place
+                turn: h.bodies[i].turn
+                wide
+                tall
+                in_hand: false
+                shadow: true
+            })
+        } else {
+            let bob: f32 = if h.bodies[i].mode == BodyMode.Hovering {
+                std.f32.sin(h.bodies[i].bob_phase) * HOVER_BOB_AMPLITUDE
+            } else {
+                0.0
+            }
+            let p = math.Vec3 { x: h.bodies[i].place.x, y: h.bodies[i].place.y + bob, z: h.bodies[i].place.z }
+            things.push(stage.Thing {
+                form: h.bodies[i].item.to_u16()
+                place: view.hand_to_world(p)
+                turn: hand_rot.mul(h.bodies[i].turn)
+                wide
+                tall
+                in_hand: true
+                shadow: false
+            })
+        }
+    }
+
+    // 3. Tumbling clash chips in world space.
+    for c in h.chips {
+        if !c.active { continue }
+        let fade = std.f32.clamp(1.0 - c.age / CHIP_LIFETIME, 0.0, 1.0)
+        let sz = c.size * (0.4 + 0.6 * fade)
+        things.push(stage.Thing {
+            form: stage.FORM_CHIP
+            place: c.place
+            turn: c.turn
+            wide: sz
+            tall: sz
+            alpha: (fade * 255.0).to_u8()
+            in_hand: false
+            shadow: false
+        })
+    }
+}
+
+/// Appends floating labels for shelf tokens and hovering items into `labels`, in CSS pixels.
+pub fn Hand.labels(h: Hand, view: stage.View, mut labels: Vec<stage.Label>) {
+    let shelf_n = h.ring_items.len()
+    let shown = if shelf_n > 5 { 5u64 } else { shelf_n }
+    let ring_room: f32 = if shown > 0 { std.f32.min(110.0, view.width / shown.to_f32() - 8.0) } else { 110.0 }
+    for i in 0..shown {
+        let p = shelf_slot_place(i, shown, view)
+        let under = math.Vec3 { x: p.x, y: p.y - SHELF_SCALE * 0.95, z: p.z }
+        if view.on_screen(view.hand_to_world(under)) is .Some(screen) {
+            labels.push(stage.Label {
+                item: h.ring_items[i]
+                x: screen.0
+                y: screen.1
+                room: std.f32.max(48.0, ring_room)
+                on_ring: true
+                opacity: 1.0
+                size: 0.92
+            })
+        }
+    }
+    for i in 0..h.bodies.len() {
+        if !h.bodies[i].active || h.bodies[i].mode == BodyMode.Free { continue }
+        let p = h.bodies[i].place
+        let under = math.Vec3 { x: p.x, y: p.y - h.bodies[i].shape.bound_radius() * 1.15, z: p.z }
+        if view.on_screen(view.hand_to_world(under)) is .Some(screen) {
+            labels.push(stage.Label {
+                item: h.bodies[i].item
+                x: screen.0
+                y: screen.1
+                room: 140.0
+                on_ring: false
+                opacity: 1.0
+                size: 1.0
+            })
+        }
+    }
+}
+
+/// Current camera shake magnitude, in world units (0 when reduced motion is on).
+pub fn Hand.shake(h: Hand) -> f32 {
+    if h.reduced_motion { 0.0 } else { h.shake_amount }
+}
+
+/// Spawns a free-falling body in world space (for tumbling props, results and physics tests).
+pub fn Hand.spawn_free(mut h: Hand, item: u8, shape: Shape, place: math.Vec3, velocity: math.Vec3) -> Option<u64> {
+    let .Some(slot) = h.find_free_body_slot() else { return .None }
+    init_body(mut h.bodies, slot, item, shape, BodyMode.Free, place, velocity, 1.4)
+    .Some(slot)
+}
+
+/// Spawns a hovering crafting body directly on the hand-space crafting plane.
+pub fn Hand.spawn_hovering(mut h: Hand, item: u8, shape: Shape, place: math.Vec3) -> Option<u64> {
+    let .Some(slot) = h.find_free_body_slot() else { return .None }
+    init_body(mut h.bodies, slot, item, shape, BodyMode.Hovering, place, math.Vec3.ZERO, 1.2)
+    .Some(slot)
+}
+
+/// Counts active rigid bodies in the solver.
+pub fn Hand.active_body_count(h: Hand) -> u64 {
+    let count: u64 = 0
+    for i in 0..h.bodies.len() {
+        if h.bodies[i].active { count += 1 }
+    }
+    count
+}
+
+/// Counts active clash chips currently flying.
+pub fn Hand.active_chip_count(h: Hand) -> u64 {
+    let count: u64 = 0
+    for c in h.chips {
+        if c.active { count += 1 }
+    }
+    count
+}
+
+// ---- Private helpers -----------------------------------------------------------------------
+
+priv fn shelf_slot_place(index: u64, shown: u64, view: stage.View) -> math.Vec3 {
+    let span = std.f32.min(view.plane_width * 0.78, (shown.to_f32() - 1.0) * 0.85)
+    let x: f32 = if shown <= 1 {
+        0.0
+    } else {
+        -span * 0.5 + span * (index.to_f32() / (shown - 1).to_f32())
+    }
+    math.Vec3 { x, y: -view.plane_height * SHELF_Y_FRACTION, z: 0.0 }
+}
+
+priv fn clamp_to_hand_view(p: math.Vec3, view: stage.View) -> math.Vec3 {
+    let hx = std.f32.max(0.5, view.plane_width * 0.46)
+    let hy = std.f32.max(0.5, view.plane_height * 0.46)
+    math.Vec3 {
+        x: std.f32.clamp(p.x, -hx, hx)
+        y: std.f32.clamp(p.y, -hy, hy)
+        z: 0.0
+    }
+}
+
+priv fn Hand.find_free_body_slot(h: Hand) -> Option<u64> {
+    for i in 0..h.bodies.len() {
+        if !h.bodies[i].active { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Hand.spawn_crafting_body(mut h: Hand, item: u8, place: math.Vec3, velocity: math.Vec3, mode: BodyMode) -> Option<u64> {
+    // Keep at most MAX_HOVERING crafting bodies alive by recycling the oldest ungrabbed one if full.
+    let crafting_count: u64 = 0
+    let oldest_ungrabbed: Option<u64> = .None
+    for i in 0..h.bodies.len() {
+        if h.bodies[i].active && h.bodies[i].mode != BodyMode.Free {
+            crafting_count += 1
+            if h.bodies[i].finger_slot < 0 && oldest_ungrabbed.is_none() {
+                oldest_ungrabbed = .Some(i)
+            }
+        }
+    }
+    let slot = if crafting_count >= MAX_HOVERING && oldest_ungrabbed.is_some() {
+        oldest_ungrabbed
+    } else {
+        h.find_free_body_slot()
+    }
+    let .Some(idx) = slot else { return .None }
+    let shape = Shape.for_item(item)
+    init_body(mut h.bodies, idx, item, shape, mode, place, velocity, 1.2)
+    .Some(idx)
+}
+
+priv fn Hand.pick_body(h: Hand, spot: math.Vec3) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_d: f32 = 1e9
+    for i in 0..h.bodies.len() {
+        if !h.bodies[i].active || h.bodies[i].mode == BodyMode.Free || h.bodies[i].finger_slot >= 0 { continue }
+        let d = h.bodies[i].place.distance(spot)
+        let limit = h.bodies[i].shape.bound_radius() + PICK_MARGIN
+        if d <= limit && d < best_d {
+            best_d = d
+            best = .Some(i)
+        }
+    }
+    best
+}
+
+priv fn Hand.pick_shelf_item(h: Hand, spot: math.Vec3, view: stage.View) -> Option<u8> {
+    let shelf_n = h.ring_items.len()
+    let shown = if shelf_n > 5 { 5u64 } else { shelf_n }
+    let best: Option<u8> = .None
+    let best_d: f32 = SHELF_SCALE + PICK_MARGIN
+    for i in 0..shown {
+        let p = shelf_slot_place(i, shown, view)
+        let d = p.distance(spot)
+        if d < best_d {
+            best_d = d
+            best = .Some(h.ring_items[i])
+        }
+    }
+    best
+}
+
+priv fn Hand.attach_finger_to_body(mut h: Hand, slot: u64, bi: u64, target: math.Vec3) {
+    h.tracker.fingers[slot].grabbed_body = bi.to_i32()
+    h.bodies[bi].finger_slot = slot.to_i32()
+    h.bodies[bi].mode = BodyMode.Held
+    h.bodies[bi].target = target
+    h.bodies[bi].sleeping = false
+    h.bodies[bi].magnet_seeking = false
+    h.bodies[bi].squash_speed -= 2.2
+}
+
+priv fn Hand.detach_body_finger(mut h: Hand, bi: u64) {
+    let fs = h.bodies[bi].finger_slot
+    if fs >= 0 && fs.to_u64() < MAX_FINGERS {
+        h.tracker.fingers[fs.to_u64()].grabbed_body = -1
+    }
+    h.bodies[bi].finger_slot = -1
+}
+
+priv fn Hand.queue_happening(mut h: Hand, ev: stage.Happening) {
+    if h.pending_told.len() < 16 {
+        h.pending_told.push(ev)
+    }
+}
+
+priv fn Hand.release_body_gently(mut h: Hand, bi: u64, view: stage.View) {
+    if bi >= h.bodies.len() || !h.bodies[bi].active { return }
+    let item = h.bodies[bi].item
+    h.bodies[bi].finger_slot = -1
+    h.bodies[bi].mode = BodyMode.Hovering
+    let damped = h.bodies[bi].velocity.scale(CANCEL_VELOCITY_KEEP)
+    h.bodies[bi].velocity = clamp_speed(damped, CANCEL_MAX_SPEED)
+    h.bodies[bi].spin = h.bodies[bi].spin.scale(0.1)
+    h.bodies[bi].magnet_seeking = false
+    h.queue_happening(stage.Happening.LetGo { item, place: view.hand_to_world(h.bodies[bi].place) })
+}
+
+priv fn Hand.release_all_fingers(mut h: Hand, gentle: bool, view: stage.View) {
+    for i in 0..MAX_FINGERS {
+        let bi_i = h.tracker.fingers[i].grabbed_body
+        if bi_i >= 0 {
+            if gentle {
+                h.release_body_gently(bi_i.to_u64(), view)
+            } else {
+                h.detach_body_finger(bi_i.to_u64())
+            }
+        }
+        h.tracker.fingers[i].grabbed_body = -1
+    }
+}
+
+priv fn Hand.find_any_crafting_body(h: Hand) -> Option<u64> {
+    for i in 0..h.bodies.len() {
+        if h.bodies[i].active && h.bodies[i].mode != BodyMode.Free { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Hand.find_other_crafting_body(h: Hand, except: u64) -> Option<u64> {
+    for i in 0..h.bodies.len() {
+        if i != except && h.bodies[i].active && h.bodies[i].mode != BodyMode.Free { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Hand.resolve_as_dud(mut h: Hand, view: stage.View, mut told: Vec<stage.Happening>) {
+    let world_mid = view.hand_to_world(h.clash.place)
+    let a = h.clash.item_a
+    let b = h.clash.item_b
+    h.answer(.None, false)
+    told.push(stage.Happening.Dud { a, b, place: world_mid })
+}
+
+@overflow(wrap)
+priv fn next_random(mut state: u32) -> f32 {
+    state = state ^ (state << 13)
+    state = state ^ (state >> 17)
+    state = state ^ (state << 5)
+    (state & 0xFFFF).to_f32() / 65536.0
+}
+
+priv fn Hand.burst_chips(mut h: Hand, world_origin: math.Vec3, impact_speed: f32) {
+    let speed_boost = std.f32.clamp(impact_speed * 0.25, 0.8, 2.4)
+    let spawned: u64 = 0
+    for i in 0..h.chips.len() {
+        if spawned >= CLASH_CHIP_BURST { break }
+        if h.chips[i].active { continue }
+        let angle = next_random(mut h.rng) * std.f32.PI * 2.0
+        let out_speed = (1.6 + next_random(mut h.rng) * 3.4) * speed_boost
+        let up_speed = (2.5 + next_random(mut h.rng) * 4.0) * speed_boost
+        let spin_y = (next_random(mut h.rng) - 0.5) * 14.0
+        let size = 0.10 + next_random(mut h.rng) * 0.08
+        h.chips[i] = Chip {
+            active: true
+            place: world_origin
+            velocity: math.Vec3 { x: std.f32.cos(angle) * out_speed, y: up_speed, z: std.f32.sin(angle) * out_speed }
+            turn: math.Quat.from_rotation_y(angle)
+            spin_y
+            age: 0.0
+            size
+        }
+        spawned += 1
+    }
+}
+
+priv fn Hand.step_chips(mut h: Hand, dt: f32, ground: stage.Ground) {
+    for i in 0..h.chips.len() {
+        if !h.chips[i].active { continue }
+        let c = h.chips[i]
+        let next_age = c.age + dt
+        if next_age >= CHIP_LIFETIME {
+            h.chips[i].active = false
+            continue
+        }
+        let next_vel = math.Vec3 { x: c.velocity.x * 0.99, y: c.velocity.y - GRAVITY * dt, z: c.velocity.z * 0.99 }
+        let next_place = c.place.add(next_vel.scale(dt))
+        let floor_y = ground.at(next_place.x, next_place.z) + c.size * 0.5
+        let final_place = next_place
+        let final_vel = next_vel
+        if final_place.y < floor_y {
+            final_place = math.Vec3 { x: final_place.x, y: floor_y, z: final_place.z }
+            final_vel = math.Vec3 { x: final_vel.x * 0.65, y: if final_vel.y < -1.0 { -final_vel.y * 0.35 } else { 0.0 }, z: final_vel.z * 0.65 }
+        }
+        h.chips[i] = Chip {
+            active: true
+            place: final_place
+            velocity: final_vel
+            turn: c.turn.integrate(math.Vec3 { x: c.spin_y * 0.4, y: c.spin_y, z: -c.spin_y * 0.3 }, dt).normalize_or_identity()
+            spin_y: c.spin_y * 0.985
+            age: next_age
+            size: c.size
+        }
+    }
+}
