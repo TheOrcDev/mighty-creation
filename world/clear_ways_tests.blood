@@ -1,0 +1,96 @@
+/// Nothing small stands on wheels, on rails or in a doorway: measured on the real models.
+namespace world
+
+/// Lower than this a wheel rolls over it, and higher than this it hangs over everybody's head, in units.
+const TRIPS_FROM: f32 = 0.1
+const TRIPS_TO: f32 = 0.9
+/// The last twig may hang this far over the edge, in units.
+const TWIG: f32 = 0.08
+
+/// Whether it is there because of the street or the rails, is as big as a house, or is a find, which has its lasting place.
+fn may_be_there(form: u16) -> bool {
+    form < 200 || form >= forms.FORM_FINDS || forms.is_house(form) || (form >= forms.FORM_BUILDINGS && form <= forms.FORM_AWNING) || (form >= forms.FORM_TRACK_SEG && form <= forms.FORM_BUFFER_STOP) || form == forms.FORM_SCAFFOLD
+}
+
+/// The corners of a model and the middles of its edges, near enough together to find every overlap.
+fn points_of(form: u16, mut m: forms.Mesh, mut out: Vec<math.Vec3>) {
+    out.clear()
+    m.build(form, .Near)
+    for k in 0..m.corners.len() {
+        let a = m.corners[k]
+        let b = m.corners[if k % 3 == 2 { k - 2 } else { k + 1 }]
+        let steps = std.f32.ceil((std.f32.hypot(b.x - a.x, b.z - a.z) + std.f32.abs(b.y - a.y)) / 0.15)
+        for s in 0..steps.to_u32() {
+            let u = s.to_f32() / steps
+            out.push(math.Vec3 { x: std.f32.lerp(a.x, b.x, u), y: std.f32.lerp(a.y, b.y, u), z: std.f32.lerp(a.z, b.z, u) })
+        }
+    }
+}
+
+/// Looks at everything small on an island and stops at the first thing in the way.
+fn nothing_in_the_way(count: u64, era: u8, seed: u32, cap: u32) {
+    let w = World.living(seed, cap)
+    w.apply(game.plan(game.Found.first_items(count), era, seed))
+    let m = forms.Mesh.new()
+    assert m.pack.load(extra.build_pack())
+    let still = w.scenery().things
+    let doors = doorways(w.scenery_data.things)
+    assert w.roads.roads.len() > 20 && doors.len() > 10
+    let points: Vec<math.Vec3> = []
+    let seen: u32 = 0
+    for form in 200..forms.FORM_FINDS {
+        if may_be_there(form) { continue }
+        let known = false
+        // Floors and what hangs beside a door belong to it.
+        let at_door = form == forms.FORM_SLAB || form == forms.FORM_ERA_POT || (form >= FORM_FLOWER_0 && form <= FORM_FLOWER_2)
+        for s in still {
+            let t = s.thing
+            // The steps of the bridge are part of the lane.
+            if t.form != form || (form == forms.FORM_SLAB && t.place.z == BRIDGE_Z) { continue }
+            if !known { points_of(form, mut m, mut points); known = true }
+            if w.roads.free_round(doors, s.plate, t.place.x, t.place.z) > 2.6 * t.wide { continue }
+            seen += 1
+            for p in points {
+                let q = t.turn.mul_vec3(math.Vec3 { x: p.x * t.wide, y: p.y * t.tall, z: p.z * t.wide })
+                let x = t.place.x + q.x
+                let z = t.place.z + q.z
+                let up = t.place.y + q.y - w.height_grid.height(x, z)
+                if up < TRIPS_FROM || up > TRIPS_TO { continue }
+                let free = if at_door { w.roads.free_round([], s.plate, x, z) } else { w.roads.free_round(doors, s.plate, x, z) }
+                if free <= -TWIG { let _ = dbg("model $form at ${t.place.x}, ${t.place.z} on plate ${s.plate} stands ${-free} in the way") }
+                assert free > -TWIG
+            }
+        }
+    }
+    assert seen > 40
+}
+
+test "nothing small stands on a road, on the rails or before a door in a young village" { nothing_in_the_way(75, content.ERA_CLAY, 5, 240) }
+test "nothing small stands on a road, on the rails or before a door in a town" { nothing_in_the_way(140, content.ERA_BRASS, 777, 240) }
+test "nothing small stands on a road, on the rails or before a door with everything found" { nothing_in_the_way(content.item_count(), content.ERA_STARS, 5, 240) }
+test "nothing small stands on a road, on the rails or before a door on a phone" { nothing_in_the_way(content.item_count(), content.ERA_STARS, 777, PHONE_PEOPLE_CAP) }
+
+test "a pot on the kerb steps aside, rocks in the middle of the crossing go, and a floor gets smaller" {
+    let w = World.living(5, 240)
+    w.apply(game.plan(game.Found.first_items(140), content.ERA_BRASS, 5))
+    let r = w.roads.roads[0]
+    let long = std.f32.hypot(r.bx - r.ax, r.bz - r.az)
+    let side = (-(r.bz - r.az) / long, (r.bx - r.ax) / long)
+    let plate = w.terrain.nearest_plate(r.ax, r.az)
+    let still: Vec<stage.Still> = []
+    let x = (r.ax + r.bx) * 0.5 + side.0 * (r.wheels + 0.1)
+    let z = (r.az + r.bz) * 0.5 + side.1 * (r.wheels + 0.1)
+    let y = w.height(x, z)
+    stage.set(mut still, plate, true, forms.FORM_ERA_POT, x, y, z, 0.0, 1.0, 1.0, 0xFFFFFF, 0, false)
+    stage.set(mut still, plate, true, forms.FORM_SLAB, x, y, z, 0.0, 1.0, 0.1, 0xFFFFFF, 0, false)
+    // Rocks as wide as the street find no place near its middle.
+    stage.set(mut still, plate, true, forms.FORM_ROCKS, r.ax, w.height(r.ax, r.az), r.az, 0.0, 2.0, 1.0, 0xFFFFFF, 0, false)
+    clear_ways(w.roads, w.height_grid, ObstacleGrid.build([]), mut still)
+    for s in still {
+        assert s.thing.form != forms.FORM_ROCKS
+        if s.thing.form == forms.FORM_ERA_POT {
+            assert std.f32.hypot(s.thing.place.x - x, s.thing.place.z - z) < 0.2
+            assert w.roads.free_round([], plate, s.thing.place.x, s.thing.place.z) > 0.12
+        } else { assert s.thing.wide < 0.2 }
+    }
+}
