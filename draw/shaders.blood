@@ -25,6 +25,7 @@ const FRAME: str = """
       vec4 ebb;       // where the sea draws back: x, z, how far around, how much
       vec4 disc;      // toward the sun or moon whose light lies on the water; w: how lively the sea is
       vec4 glint;     // the colour of that light on the water; w: how far the lamps are lit
+      vec4 weather;   // how wet the ground is; how hard drops fall into its puddles; how rough the sea is, 0 to 1
     };
     float ring_at(vec2 p) { float d = (distance(p, ring.xy) - ring.z) / 2.4; return ring.w * exp(-d * d); }
     """
@@ -78,8 +79,47 @@ const RINGING: str = "float ringing = ring_at(spot_of(p)); p.y += ringing * hand
 const PANE_FIRST: str = "2.0"
 const PANE_KINDS: str = "16.0"
 
+/// Rain darkens whatever lies open to it, streets most of all. Puddles stand on flat stone and on trodden earth,
+/// never on grass or sand, which drink them.
+const WETTED: str = """
+    float open = weather.x * step(0.5, i_extra.w);
+          float grey = max(a_color.r, max(a_color.g, a_color.b)) - min(a_color.r, min(a_color.g, a_color.b));
+          float holds = max(1.0 - smoothstep(0.12, 0.24, grey), smoothstep(0.02, 0.12, a_color.r - a_color.g) * (1.0 - smoothstep(0.80, 0.92, a_color.r))) * smoothstep(0.95, 0.99, n.y) * step(0.9, i_extra.x);
+          v_wet = vec3(p.xz, open * holds);
+          base *= 1.0 - open * (0.14 * max(n.y, 0.0) + 0.30 * holds);
+    """
+
+/// Puddles: crisp patches that shrink as they dry, with the sky in them and rings while it still rains.
+const PUDDLES: str = """
+    if (v_wet.z > 0.01) {
+            vec2 p = v_wet.xy;
+            float h = sin(p.x * 3.1 + 1.1 * sin(p.y * 2.3)) * sin(p.y * 3.4 + 1.3 * sin(p.x * 1.9)) + 0.35 * sin(p.x * 0.9 - p.y * 1.3);
+            float edge = min(fwidth(h), 0.3) + 0.02;
+            float level = mix(1.3, 0.42, v_wet.z);
+            float pool = smoothstep(level - edge, level + edge, h) * smoothstep(0.0, 0.2, v_wet.z);
+            vec3 way = normalize(vec3(p.x, 0.6, p.y) - eye.xyz);
+            float low = 1.0 + way.y;
+            vec3 above = mix(sky.rgb * 1.3, haze.rgb, 0.35 + 0.65 * low);
+            // A brighter patch of sky lies in the deeper part, a little nearer to the sun.
+            above *= 0.86 + 0.34 * smoothstep(level + 0.24 - edge, level + 0.24 + edge, h);
+            // After dark lamps and windows lie in the wet street as soft streaks.
+            above += glint.w * vec3(0.55, 0.30, 0.09) * smoothstep(0.35, 1.0, sin(p.x * 5.3 + 0.8 * sin(p.y * 0.9)) * sin(p.x * 1.7 + p.y * 0.6 + 1.0));
+            float shine = pow(max(dot(vec3(way.x, -way.y, way.z), sun.xyz), 0.0), 40.0) * sunny;
+            // Drops: a ring in every other square of the net, each at its own moment.
+            vec2 q = p / 0.7, c = floor(q);
+            float own = fract(sin(dot(mod(c, 97.0), vec2(12.99, 78.23))) * 437.58);
+            float beat = fract(eye.w * 1.25 + own);
+            float ring = 1.0 - smoothstep(0.03, 0.07, abs(length(q - c - 0.3 - 0.4 * vec2(own, fract(own * 7.3))) - beat * 0.3));
+            above += (0.25 * haze.rgb + 0.05) * ring * (1.0 - beat) * weather.y;
+            l = mix(l, above, pool * (0.42 + 0.45 * low) + (1.0 - pool) * v_wet.z * 0.22 * low);
+            l += sun_color.rgb * shine * (0.12 + 0.6 * pool) * v_wet.z;
+          }
+    """
+
 /// Things on the island and in the hand. The hand has its own sun and no haze.
 fn solid_vertex(hand: bool) -> str {
+    let wet = if hand { "" } else { WETTED }
+    let wet_out = if hand { "" } else { "out vec3 v_wet;" }
     let sun = if hand { "hand_sun.xyz" } else { "sun.xyz" }
     let wind = if hand { "0.5" } else { "foam.w" }
     let color = if hand { "hand_color.rgb" } else { "sun_color.rgb" }
@@ -99,6 +139,7 @@ fn solid_vertex(hand: bool) -> str {
     out vec4 v_glow;
     out vec4 v_shadow;
     out vec3 v_haze;
+    $wet_out
     void main() {
       vec3 p = world($wind);
       $wave
@@ -107,6 +148,7 @@ fn solid_vertex(hand: bool) -> str {
       // With `frost` set, the tint is a coat of paint for the marked corners only.
       bool plain = i_extra.z > 0.5 && !(a_color.a > 0.002 && a_color.a < 0.006);
       vec3 base = linear(a_color.rgb * (is_person() ? g_paint : plain ? vec3(1.0) : i_tint.rgb));
+      $wet
       float up = n.y * 0.5 + 0.5;
       v_shade = base * mix($below, $above, up);
       v_sun = base * $color * max(dot(n, $sun), 0.0);
@@ -136,6 +178,8 @@ fn solid_vertex(hand: bool) -> str {
 
 fn solid_fragment(hand: bool) -> str {
     let map = if hand { "u_shadow_hand" } else { "u_shadow" }
+    let wet_in = if hand { "" } else { "in vec3 v_wet;" }
+    let puddles = if hand { "" } else { PUDDLES }
     // In the hand a shadow also takes some of the sky's light, so things sit firmly on the Ring.
     let dim = if hand { "mix(0.58, 1.0, sunny)" } else { "1.0" }
     """
@@ -145,6 +189,7 @@ fn solid_fragment(hand: bool) -> str {
     in vec4 v_glow;
     in vec4 v_shadow;
     in vec3 v_haze;
+    $wet_in
     uniform sampler2DShadow $map;
     out vec4 color;
     float tap(vec2 off) { return texture($map, vec3(v_shadow.xy + off, v_shadow.z - 0.0008)); }
@@ -155,6 +200,7 @@ fn solid_fragment(hand: bool) -> str {
     void main() {
       float sunny = lit();
       vec3 l = v_shade * $dim + v_sun * sunny + v_glow.rgb;
+      $puddles
       l = mix(mix(l, v_haze, v_shadow.w), haze.rgb, hand_sky.w);
       color = vec4(pow(min(l, vec3(1.0)), vec3(1.0 / 2.2)), v_glow.a);
     }
@@ -224,10 +270,12 @@ fn sea_fragment() -> str {
     in float v_lake;
     uniform sampler2DShadow u_shadow;
     out vec4 color;
+    float rough;
     // The surface is a net of triangles that heave slowly, like everything else in this world.
     // Every number before `t` is a whole number of hundredths, so the clock can start over unseen.
+    // A storm adds short steep waves; their share grows, never their speed, so nothing jumps.
     float heave(vec2 q, float t) {
-      return sin(q.x * 0.31 + q.y * 0.52 + t * 0.55) + 0.8 * sin(q.y * 0.83 - q.x * 0.27 - t * 0.42) + 0.22 * sin(q.x * 2.3 - q.y * 1.7 + t * 0.6);
+      return 1.5 * rough * sin(q.x * 1.31 + q.y * 1.83 + t * 1.7) + 1.1 * rough * sin(q.y * 2.07 - q.x * 1.12 - t * 1.4) + sin(q.x * 0.31 + q.y * 0.52 + t * 0.55) + 0.8 * sin(q.y * 0.83 - q.x * 0.27 - t * 0.42) + 0.22 * sin(q.x * 2.3 - q.y * 1.7 + t * 0.6);
     }
     vec3 facet(vec2 p, float t) {
       vec2 s = vec2(p.x + p.y * 0.57735, p.y * 1.1547) / ${WATER_CELL};
@@ -235,7 +283,7 @@ fn sea_fragment() -> str {
       vec2 f = s - c;
       float over = step(1.0, f.x + f.y);
       float a = heave(c + over, t), b = heave(c + vec2(1.0, 0.0), t), d = heave(c + vec2(0.0, 1.0), t);
-      vec2 g = mix(vec2(b - a, d - a), vec2(a - d, a - b), over) * ${WATER_STEEP};
+      vec2 g = mix(vec2(b - a, d - a), vec2(a - d, a - b), over) * ${WATER_STEEP} * (1.0 + 0.45 * rough);
       return normalize(vec3(-g.x, 1.0, -g.x * 0.57735 - g.y * 1.1547));
     }
     void main() {
@@ -243,6 +291,10 @@ fn sea_fragment() -> str {
       // Before Ocean the sea is white fog. A lake is water all the same.
       float clear = v_lake * smoothstep(0.1, 0.3, sea.r);
       vec3 deep = mix(sea.rgb, vec3(0.02, 0.36, 0.72) * sea.g * 1.7, clear), low = mix(shallow.rgb, vec3(0.10, 0.60, 0.80) * sea.g * 1.7, clear);
+      // The storm is out on the open sea and never on a lake.
+      rough = weather.z * (1.0 - v_lake) * disc.w;
+      deep *= 1.0 - rough * vec3(0.30, 0.52, 0.46);
+      low *= 1.0 - rough * vec3(0.24, 0.40, 0.34);
       vec2 p = v_place.xy;
       float lively = disc.w;
       float lap = 0.22 * sin(t * 0.9 + p.x * 0.5 + p.y * 0.4) + 0.12 * sin(p.x * 1.3 - p.y * 1.1);
@@ -265,12 +317,23 @@ fn sea_fragment() -> str {
       float own = fract(sin(dot(mod(c, 97.0), vec2(12.99, 78.23))) * 437.58);
       float lit = pow(0.5 + 0.5 * sin(t * (1.0 + floor(own * 9.0) * 0.1) + own * 40.0), 9.0);
       float sliver = smoothstep(0.5, 0.36, f.x + f.y * 1.4) * lit * (1.0 - smoothstep(0.12, 0.5, fwidth(s.x)));
-      l += glint.rgb * road * (0.15 + 0.85 * sliver);
+      l += glint.rgb * road * (0.15 + 0.85 * sliver) * (1.0 - 0.7 * rough);
+      // White crests break here and there, each slowly: thin bows that swell, drift and sink.
+      if (rough > 0.01) {
+        vec2 w = vec2(p.x * 0.42 + 0.3 * sin(p.y * 0.4), p.y * 0.95 - t * 0.25), k = floor(w);
+        float luck = fract(sin(dot(mod(k, 97.0), vec2(39.35, 11.14))) * 437.58);
+        vec2 at = w - k - vec2(0.36 + 0.28 * luck, 0.5 + 0.2 * sin(luck * 40.0));
+        float swell = smoothstep(0.1, 0.95, sin(t * (0.5 + floor(luck * 5.0) * 0.1) + luck * 40.0));
+        float body = 0.13 * swell * (1.0 - at.x * at.x * 9.5);
+        float soft = fwidth(w.y) + 0.01;
+        float crest = smoothstep(0.0, soft, body - abs(at.y - at.x * at.x * 1.6)) * step(0.35, luck) * step(abs(at.x), 0.325);
+        l = mix(l, foam.rgb, crest * rough * 0.9 * smoothstep(0.8, 2.6, v_shore) * (1.0 - smoothstep(0.35, 0.9, soft)));
+      }
       // Small waves come in one after the other, and the foam at the beach breathes with them.
       float beat = fract(t * 0.119366 + 0.5 * sin(p.x * 0.13) + 0.5 * sin(p.y * 0.17));
       float wave = 1.0 - smoothstep(0.045, 0.045 + edge * 1.5, abs(v_shore + lap * 0.6 - mix(2.2, 0.2, beat)));
       l = mix(l, foam.rgb, wave * lively * 0.6 * sin(3.14159 * beat));
-      float wide = sun_color.w * (1.0 + lively * (0.25 + 0.6 * cos(6.28318 * beat)));
+      float wide = sun_color.w * (1.0 + 0.9 * rough + lively * (0.25 + 0.6 * cos(6.28318 * beat)));
       l = mix(l, foam.rgb, (1.0 - smoothstep(wide - edge, wide + edge, v_shore + lap * 2.0 * sun_color.w)) * smoothstep(-1.5, -0.7, v_shore));
       // Where the bed is about to break the surface the water boils.
       float boil = (1.0 - smoothstep(-2.2, -1.2, v_shore)) * (0.5 + 0.5 * sin(p.x * 2.1 + sin(p.y * 1.7 + t * 5.0) * 1.8 + t * 3.0));
@@ -310,6 +373,10 @@ fn sprite_vertex() -> str {
         float fast = look == 1 ? i_turn.w * length(way) : 0.0;
         way = fast > 0.001 ? normalize(way) : vec2(0.0, 1.0);
         vec2 q = vec2(at.x * (1.0 - 0.45 * fast), at.y * (1.0 + 2.4 * fast)) * size;
+        if (look == 10) {
+          way = normalize(vec2(dot(i_turn.xyz, right), dot(i_turn.xyz, up)) + 0.00001);
+          q = vec2(at.x * i_turn.w, at.y) * size;
+        }
         p += right * (way.y * q.x + way.x * q.y) + up * (way.y * q.y - way.x * q.x);
       }
       gl_Position = camera * vec4(p, 1.0);
@@ -350,6 +417,8 @@ fn sprite_fragment() -> str {
         c = mix(vec3(1.0, 0.72, 0.2), c, smoothstep(0.5, 0.1, r));
       } else if (v_look == 4 || v_look == 6) {
         a = smoothstep(0.88, 0.91, r) * smoothstep(1.0, 0.97, r);
+      } else if (v_look == 10) {
+        a = smoothstep(1.0, 0.2, abs(v_at.x)) * smoothstep(1.0, 0.94, abs(v_at.y));
       } else if (v_look == 5) {
         a = smoothstep(1.0, 0.35, r);
       } else if (v_look == 9) {
