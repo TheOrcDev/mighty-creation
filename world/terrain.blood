@@ -42,6 +42,18 @@ pub const ICE_TARN_X: f32 = -15.0
 pub const ICE_TARN_Z: f32 = -24.0
 pub const ICE_TARN_RADIUS: f32 = 1.9
 
+/// Dunes Oasis pond centre and radius, on open sand north of the two dune houses.
+pub const OASIS_X: f32 = 34.0
+pub const OASIS_Z: f32 = -13.4
+pub const OASIS_RADIUS: f32 = 1.65
+
+/// Dunes Canyon gorge centre, half-length and half-width: on open sand by the lagoon, where no house stands in front of it.
+pub const CANYON_X: f32 = 39.5
+pub const CANYON_Z: f32 = -10.1
+pub const CANYON_HALF_X: f32 = 2.0
+pub const CANYON_HALF_Z: f32 = 1.05
+const CANYON_BANDS: [(u8, u8, u8); 4] = [(206, 76, 62), (238, 126, 68), (228, 162, 108), (186, 82, 68)]
+
 /// Shore-distance encoding in water mesh vertex red bytes (shared with draw's water shader):
 /// red = clamp((shore_dist + SHORE_BELOW) * SHORE_STEPS, 0, 255).
 pub const SHORE_BELOW: f32 = 5.0
@@ -123,6 +135,10 @@ pub struct Terrain {
     pub moss: f32 = 0.0
     pub rain: f32 = 0.0
     pub road: f32 = 0.0
+    pub oasis: f32 = 0.0
+    pub canyon: f32 = 0.0
+    /// The Farm keeps the earth round it moist.
+    pub farm: f32 = 0.0
     /// One bit for each plate where a house or a find stands. A quarter without any is still a meadow.
     pub lived: u32 = 0xffffffffu32
     /// Seed controlling subtle per-triangle colour variation.
@@ -159,6 +175,8 @@ pub fn Terrain.full_island(seed: u32) -> Terrain {
         moss: 1.0
         rain: 0.0
         road: 1.0
+        oasis: 1.0
+        canyon: 1.0
         seed
     }
 }
@@ -186,6 +204,8 @@ pub fn Terrain.from_plan(plan: game.Plan) -> Terrain {
     let has_clay = ((plan.terrains >> 12u32) & 1u32) == 1u32
     let has_desert = ((plan.terrains >> 13u32) & 1u32) == 1u32
     let has_road = ((plan.terrains >> 15u32) & 1u32) == 1u32
+    let has_oasis = ((plan.terrains >> 16u32) & 1u32) == 1u32
+    let has_canyon = ((plan.terrains >> 17u32) & 1u32) == 1u32
     let has_sprout = ((plan.scatters >> 2u32) & 1u32) == 1u32
     let has_flower = ((plan.scatters >> 3u32) & 1u32) == 1u32
     let has_tree = ((plan.scatters >> 4u32) & 1u32) == 1u32
@@ -221,6 +241,9 @@ pub fn Terrain.from_plan(plan: game.Plan) -> Terrain {
         moss: if has_moss { 1.0 } else { 0.0 }
         rain: if has_rain { 1.0 } else { 0.0 }
         road: if has_road { 1.0 } else { 0.0 }
+        oasis: if has_oasis { 1.0 } else { 0.0 }
+        canyon: if has_canyon { 1.0 } else { 0.0 }
+        farm: if plan.sites.contains(14u8) { 1.0 } else { 0.0 }
         lived: lived_plates(plan)
         seed: plan.seed
     }
@@ -266,6 +289,20 @@ pub fn marsh_distance(x: f32, z: f32) -> f32 {
 pub fn ice_tarn_distance(x: f32, z: f32) -> f32 {
     let dx = x - ICE_TARN_X
     let dz = z - ICE_TARN_Z
+    std.f32.sqrt(dx * dx + dz * dz)
+}
+
+/// Distance from the Dunes Oasis pond centre, in world units.
+pub fn oasis_distance(x: f32, z: f32) -> f32 {
+    let dx = x - OASIS_X
+    let dz = z - OASIS_Z
+    std.f32.sqrt(dx * dx + dz * dz)
+}
+
+/// Normalized distance (< 1 inside gorge) from the Dunes Canyon trough.
+pub fn canyon_metric(x: f32, z: f32) -> f32 {
+    let dx = (x - CANYON_X) / CANYON_HALF_X
+    let dz = (z - CANYON_Z) / CANYON_HALF_Z
     std.f32.sqrt(dx * dx + dz * dz)
 }
 
@@ -407,6 +444,20 @@ pub fn Terrain.height(t: Terrain, x: f32, z: f32) -> f32 {
         if t.ice > 0.001 && hcrag_s > 0.001 {
             y -= mound(x, z, ICE_TARN_X, ICE_TARN_Z, ICE_TARN_RADIUS + 0.5, 0.35) * t.ice * hcrag_s
         }
+        let dunes_s = t.plates[content.PLATE_DUNES.to_u64()]
+        if t.oasis > 0.001 && dunes_s > 0.001 {
+            let od = oasis_distance(x, z) / OASIS_RADIUS
+            if od < 1.0 { y -= 0.58 * (1.0 - od * od * od * od) * t.oasis * dunes_s }
+        }
+        if t.canyon > 0.001 && dunes_s > 0.001 {
+            let cm = canyon_metric(x, z)
+            if cm < 1.0 {
+                y -= 0.68 * (1.0 - cm * cm * cm * cm) * t.canyon * dunes_s
+            } else if cm < 1.45 {
+                let rim = std.f32.sin((cm - 1.0) / 0.45 * std.f32.PI)
+                y += 0.24 * rim * t.canyon * dunes_s
+            }
+        }
         // Expanded open-country ground sculpting (plates 19..27; never alters plates 0..18).
         let sb_s = t.plates[content.PLATE_SANDY_BAY.to_u64()]
         if sb_s > 0.001 {
@@ -452,6 +503,12 @@ pub fn Terrain.normal(t: Terrain, x: f32, z: f32) -> math.Vec3 {
     math.Vec3 { x: -hx, y: 2.0 * NORMAL_STEP, z: -hz }.normalize_or_zero()
 }
 
+/// True when (x, z) falls inside the carved Dunes Oasis pond or Canyon gorge.
+fn Terrain.dune_cut(t: Terrain, x: f32, z: f32) -> bool {
+    if t.bare || t.plates[content.PLATE_DUNES.to_u64()] <= 0.5 { return false }
+    (t.oasis > 0.5 && oasis_distance(x, z) < OASIS_RADIUS - 0.15) || (t.canyon > 0.5 && canyon_metric(x, z) < 0.92)
+}
+
 /// Whether (x, z) is dry land above sea level and outside the lake hollow and volcano crater.
 pub fn Terrain.is_dry_land(t: Terrain, x: f32, z: f32) -> bool {
     if !std.f32.is_finite(x) || !std.f32.is_finite(z) { return false }
@@ -461,7 +518,7 @@ pub fn Terrain.is_dry_land(t: Terrain, x: f32, z: f32) -> bool {
     if !t.bare && t.plates[content.PLATE_QUIET_LAKE.to_u64()] > 0.5 && std.f32.hypot(x + 48.0, z + 6.0) < 3.45 { return false }
     if !t.bare && t.plates[content.PLATE_HIGH_MEADOW.to_u64()] > 0.5 && std.f32.hypot(x + 13.4, z + 37.8) < 2.05 { return false }
     if !t.bare && t.volcano > 0.5 && t.plates[1] > 0.5 && volcano_distance(x, z) < VOLCANO_CRATER_RADIUS + 0.45 { return false }
-    true
+    !t.dune_cut(x, z)
 }
 
 /// Axis-aligned bounding box of all active plates: (min_x, min_z, max_x, max_z) in world units.
@@ -522,6 +579,8 @@ pub fn Terrain.plate_hash_with_roads(t: Terrain, plate_id: u8, road_sig: u64) ->
     if t.moss > 0.5 { flags = flags | (1u32 << 3u32) }
     if t.rain > 0.5 { flags = flags | (1u32 << 4u32) }
     if t.road > 0.5 { flags = flags | (1u32 << 5u32) }
+    // Only the bare earth shows it.
+    if t.farm > 0.5 && t.grass <= 0.5 { flags = flags | (1u32 << 17u32) }
     // Local feature flags: only fold in when within influence of this plate.
     if pi == 0 || std.f32.hypot(px, pz) < pr + 14.0 {
         if t.magma > 0.5 { flags = flags | (1u32 << 6u32) }
@@ -543,8 +602,10 @@ pub fn Terrain.plate_hash_with_roads(t: Terrain, plate_id: u8, road_sig: u64) ->
         if t.snow > 0.5 { flags = flags | (1u32 << 14u32) }
         if t.ice > 0.5 { flags = flags | (1u32 << 15u32) }
     }
-    if pi == 12 {
+    if pi == 12 || std.f32.hypot(px - plate_cx(12), pz - plate_cz(12)) < pr + plate_radius(12) + 4.0 {
         if t.desert > 0.5 { flags = flags | (1u32 << 16u32) }
+        if t.oasis > 0.5 { flags = flags | (1u32 << 17u32) }
+        if t.canyon > 0.5 { flags = flags | (1u32 << 18u32) }
     }
     h = (h ^ flags.to_u64()) * 0x100000001b3u64
     h = (h ^ road_sig) * 0x100000001b3u64
@@ -807,6 +868,12 @@ pub fn Terrain.build_pools(t: Terrain) -> Vec<wire.Vertex> {
         push_pool_disc(mut out, -13.4, -37.8, 1.88, 1.76, hy, 1.1)
     }
 
+    // 8. Dunes Oasis blue pond (plate 12).
+    if t.oasis > 0.5 && t.plates[content.PLATE_DUNES.to_u64()] > 0.5 {
+        let oy = std.f32.max(SEA_LEVEL + 0.45, t.height(OASIS_X, OASIS_Z) + 0.36)
+        push_pool_disc(mut out, OASIS_X, OASIS_Z, 1.38, 1.24, oy, 1.15)
+    }
+
     out
 }
 
@@ -946,7 +1013,7 @@ pub fn HeightGrid.update_plate(mut g: HeightGrid, t: Terrain, plate_id: u8, min_
                 g.walkable[idx] = 1u8
                 continue
             }
-            if h < DRY_LAND_Y {
+            if h < DRY_LAND_Y || t.dune_cut(x, z) {
                 g.walkable[idx] = 0u8
                 continue
             }
@@ -992,7 +1059,7 @@ pub fn HeightGrid.build(t: Terrain, min_slope: f32, volcano_clear: f32) -> Heigh
             let idx = row_off + c
             let x = HGRID_X0 + c.to_f32()
             if in_pond(x, z, pond) { walkable[idx] = 1u8; continue }
-            if heights[idx] < DRY_LAND_Y { continue }
+            if heights[idx] < DRY_LAND_Y || t.dune_cut(x, z) { continue }
             if has_volc {
                 let vdx = x - VOLCANO_X
                 let vdz = z - VOLCANO_Z
@@ -1143,6 +1210,10 @@ priv fn Terrain.beach(t: Terrain, x: f32, z: f32) -> f32 {
 }
 /// The sea is near when it is no farther than this, in units.
 const BEACH_WIDE: f32 = 2.4
+
+/// The middle of the Farm's fields.
+const FARM_X: f32 = 12.6
+const FARM_Z: f32 = -6.2
 
 /// Progresses smoothly from bare dark volcanic dome -> soft brown mud -> vibrant green grass,
 /// golden beaches, marsh, clay, dunes, volcano, snowy mountain, and paved roads.
@@ -1301,6 +1372,21 @@ priv fn Terrain.paint(t: Terrain, plate_id: u8, middle: math.Vec3, slope: f32, l
         let c = blend_rgb(marsh_c, leaf, 0.35 * luck)
         return (c.0, c.1, c.2, 0)
     }
+    if plate_id == 12 && t.oasis > 0.5 {
+        let od = oasis_distance(x, z)
+        if od < OASIS_RADIUS - 0.25 {
+            let c = blend_rgb(sand, clay, 0.25 * luck)
+            return (c.0, c.1, c.2, 0)
+        }
+        if od < OASIS_RADIUS + 1.05 {
+            let c = blend_rgb(grass, lime, 0.35 + 0.25 * luck)
+            return (c.0, c.1, c.2, 0)
+        }
+    }
+    if plate_id == 12 && t.canyon > 0.5 && canyon_metric(x, z) < 1.55 {
+        let c = CANYON_BANDS[(((std.f32.floor(middle.y * 5.2).to_i32() % 4) + 4) % 4).to_u64()]
+        return (c.0, c.1, c.2, 0)
+    }
     if plate_id == 12 && t.desert > 0.5 {
         let c = blend_rgb(sand, clay, 0.18 * luck)
         return (c.0, c.1, c.2, 0)
@@ -1395,13 +1481,18 @@ priv fn Terrain.paint(t: Terrain, plate_id: u8, middle: math.Vec3, slope: f32, l
             }
         }
     } else if t.mud > 0.5 {
-        let dist_home = std.f32.hypot(x, z)
-        if plate_id == 0 && dist_home < 7.2 && slope >= 0.68 {
-            blend_rgb(soil, mud_hi, luck * 0.75)
-        } else if slope < 0.68 {
-            blend_rgb(coal, bark, 0.32 + 0.14 * luck)
+        // Earth before the first green: light and dark patches, dry and pale at the shore, damp and
+        // mossy round the lake, dark and moist round the fields.
+        let patch = std.f32.sin(x * 0.55 + z * 0.31) * std.f32.sin(z * 0.62 - x * 0.27) * 0.5 + 0.5
+        let earth = blend_rgb(blend_rgb(bark, soil, 0.55 + 0.35 * luck), (204, 152, 96), std.f32.smoothstep(0.35, 0.85, patch + (luck - 0.5) * 0.35) * 0.72)
+        let damp: f32 = if t.lake > 0.5 { std.f32.clamp((LAKE_RADIUS + 4.2 - lk) / 2.6 + (luck - 0.5) * 0.5, 0.0, 1.0) } else { 0.0 }
+        let tilled: f32 = if t.farm > 0.5 { std.f32.clamp((6.0 - std.f32.hypot(x - FARM_X, (z - FARM_Z) * 1.3)) / 2.0 + (luck - 0.5) * 0.5, 0.0, 1.0) } else { 0.0 }
+        if slope < 0.68 {
+            blend_rgb(bark, soil, 0.35 + 0.30 * luck)
+        } else if middle.y < 0.95 {
+            blend_rgb(earth, (206, 168, 120), std.f32.clamp((0.95 - middle.y) * 1.6, 0.0, 0.75))
         } else {
-            blend_rgb(bark, soil, 0.45 + 0.30 * luck)
+            blend_rgb(earth, (128, 152, 70), std.f32.max(damp, tilled) * (0.68 + 0.20 * luck))
         }
     } else {
         blend_rgb(coal, bark, 0.42 + 0.18 * luck)
