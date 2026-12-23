@@ -314,12 +314,12 @@ OrcDev, 2026-12-23: "drop in and go into 3D mode through our city as a person to
 | --- | --- |
 | 1 | Down, walk, look, back |
 | 2 | Drag the little person over the island; an umbrella on the way down and up |
-| 3 | People greet and step aside, vehicles stop, the bridge can be crossed, trees and walls never hide the player |
-| 4 | Real walls instead of circles, finer houses nearby on a phone, the town heard from where one stands |
-| 5 | Benches to sit on, and a quiet view through the eyes for a picture |
+| 3 | People greet and step aside, vehicles stop, the bridge can be crossed, and whatever stands before the player is drawn full of holes round them |
+| 4 | Real walls, trunks and posts instead of circles, and the town heard from where one stands |
+| 5 | Benches to sit on, and the eye button: a quiet look through one's own eyes, without any buttons, for a picture |
 | 6 | Rides: balloon, train, tram, ferry |
 
-It is joined in `app/walking.blood`; `world/walking.blood` knows where one can go; `stage.Street` is the camera down there.
+It is joined in `app/walking.blood`; `world/walking.blood` knows where one can go and `world/walls.blood` what stands in the way; `stage.Street` is the camera down there.
 
 ### The end
 
@@ -645,7 +645,7 @@ pub enum Outcome { New(u8), Known(u8), Oddity { id: u16, first: bool }, Nothing,
 
 Said plainly: Three.js, Rapier, React and Playwright would have given us a renderer, physics, interface parts and browser tests that have been used by millions of people. We now write the parts of them we need, in a language that had its first public release on 2026-12-22. By our estimate that is 6,000 to 9,000 extra lines of Blood. The design below keeps it down by building only what this game shows.
 
-What we get back: a much smaller download (the physics library alone was 836 KB; the whole first download now has a limit of 500 KB), one language for everything, and a game that can be tested whole without a browser.
+What we get back: a much smaller download (the physics library alone was 836 KB; the whole first download now has a limit of 550 KB), one language for everything, and a game that can be tested whole without a browser.
 
 ### The engine: this and nothing more
 
@@ -834,7 +834,7 @@ Phone means a mid-range one from about 2023 (Samsung Galaxy A54 or similar) and 
 | Sharpness (pixel ratio) | 1.5, may drop to 1 | 2, may drop to 1 | Quality log in `?bench` |
 | Memory, whole WebAssembly instance | 96 MB | 160 MB | Reported by the game after 20 minutes; it may grow only at start-up and on a rising |
 | Memory taken from the heap per frame | None | None | Test over 600 frames |
-| Download before first clash, font included | 500 KB | 500 KB | Size check on every push. Raised from 400 KB on 2026-12-23 for the town goal; the coordinator set 500 KB (512,000 bytes) and OrcDev has not named a number. Post-start item models, Oddities and long texts live in `extra-<hash>.wasm` so the first download stays well below 500 KB (under 420 KB before the 64 new finds) |
+| Download before first clash, font included | 550 KB | 550 KB | Size check on every push. Raised from 400 KB to 500 KB on 2026-12-23 for the town goal, then to 550 KB (563,200 bytes) the same day for the 100 approved finds; the coordinator set both and OrcDev has not named a number. Post-start item models, Oddities and long texts live in `extra-<hash>.wasm` so the first download stays well below 500 KB (under 420 KB before the 64 new finds) |
 | Whole game, Oddities included | 700 KB | 700 KB | Size check on every push (`first download + extra-<hash>.wasm`). Raised from 500 KB to 700 KB (716,800 bytes) on 2026-12-23 by the coordinator for the bigger island, pastimes and approved 64+ new finds (`docs/MORE.md`); OrcDev has not named a number |
 | Loader | 24 KB before compression | - | Same |
 | First frame / first grab | 2 s / 3 s | 1 s / 2 s | Chrome slowed to 10 Mbps; then by hand on the phone |
@@ -921,7 +921,7 @@ It is built in three steps, riskiest first. Each step ends with a link OrcDev ca
 - [ ] OrcDev plays it on a phone and wants to keep clashing things. If not, stay here.
 - [ ] Outcome never depends on speed or angle: 1,000 scripted clashes, no mismatch.
 - [ ] Every sound was made by our own code, and OrcDev accepts them or names the ones to replace.
-- [ ] Download before first clash is under 500 KB, the loader is under 24 KB, and phone frame-rate limits pass.
+- [ ] Download before first clash is under 550 KB, the loader is under 24 KB, and phone frame-rate limits pass.
 
 **Who builds what.** The first two threads start together; the rest start once the workspace exists, which is thread A's first pull request.
 
