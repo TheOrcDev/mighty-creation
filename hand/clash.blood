@@ -1,0 +1,136 @@
+/// Clash timeline, result landing queue, and known-dud dimming memory for `hand`.
+/// Outcome always comes from `app` via `Hand.answer`; speed only shapes effects.
+namespace hand
+
+/// Hit-stop freeze length on clash contact, in seconds.
+pub const CLASH_FREEZE_SECONDS: f32 = 0.060
+/// Time after contact when both clashing bodies begin pulling into a bright point, in seconds.
+pub const CLASH_SUCK_SECONDS: f32 = 0.250
+/// Delay from clash contact until a brand-new discovery pops into view, in seconds.
+pub const CLASH_MADE_FIRST_SECONDS: f32 = 0.700
+/// Delay from clash contact until an already-known item pops into view, in seconds.
+pub const CLASH_MADE_KNOWN_SECONDS: f32 = 0.420
+/// Time a new discovery hovers after popping before throwing itself at the island, in seconds
+/// (0.70 s pop + 0.70 s hover = 1.40 s after contact).
+pub const CLASH_LAUNCH_DELAY: f32 = 0.700
+/// Time an already-known copy stays in the air before clearing if untouched, in seconds.
+pub const KNOWN_FADE_DELAY: f32 = 0.500
+/// Speed multiplier for queued landings when the player makes several discoveries quickly.
+pub const QUEUED_LANDING_SPEED: f32 = 2.0
+/// Camera shake amplitude on clash impact, in world units.
+pub const CLASH_SHAKE_AMOUNT: f32 = 0.20
+/// Scale boost when a brand-new discovery pops into view.
+pub const MADE_POP_SCALE: f32 = 1.25
+/// Scale of an already-known copy pop.
+pub const KNOWN_POP_SCALE: f32 = 0.85
+/// Cooldown after a dud bounce before the same bodies can clash again, in seconds.
+pub const DUD_COOLDOWN_SECONDS: f32 = 0.45
+/// Maximum queued / falling discovery results tracked at once.
+pub const MAX_LANDINGS: u64 = 8
+/// Maximum remembered dud pairs for dimming (zero per-frame allocations).
+pub const MAX_DUDS: u64 = 128
+
+/// Active clash state from contact through hit-stop, inward convergence and pop.
+@derive(Copy, Eq)
+pub struct ClashState {
+    pub active: bool = false
+    pub answered: bool = false
+    pub index_a: u64 = 0
+    pub index_b: u64 = 0
+    pub item_a: u8 = 0
+    pub item_b: u8 = 0
+    pub made: Option<u8> = .None
+    pub first: bool = false
+    pub made_emitted: bool = false
+    pub chips_burst: bool = false
+    pub elapsed: f32 = 0.0
+    pub speed: f32 = 0.0
+    pub place: math.Vec3 = math.Vec3.ZERO
+}
+
+/// Lifecycle of a newly made result between popping and settling on the island.
+@derive(Copy, Eq)
+pub enum LandingPhase {
+    /// Unused slot.
+    Empty
+    /// Hovering at 125% size waiting to throw itself at the island (or fading if already known).
+    Waiting
+    /// Falling in world space (`BodyMode.Free`) toward the island ground.
+    Falling
+}
+
+/// One queued or falling clash result (<= 32 bytes -> Copy).
+@derive(Copy, Eq)
+pub struct LandingSlot {
+    pub phase: LandingPhase = LandingPhase.Empty
+    pub body_index: u64 = 0
+    pub item: u8 = 0
+    pub first: bool = false
+    pub timer: f32 = 0.0
+    pub landed_emitted: bool = false
+}
+
+/// Packs an unordered pair `(a, b)` into a single `u16` key so order never matters.
+pub fn pack_pair(a: u8, b: u8) -> u16 {
+    let lo: u16 = if a <= b { a.to_u16() } else { b.to_u16() }
+    let hi: u16 = if a <= b { b.to_u16() } else { a.to_u16() }
+    (lo << 8) | hi
+}
+
+/// Records an unordered dud pair if not already stored and capacity remains.
+pub fn record_dud(mut duds: Vec<u16>, a: u8, b: u8) {
+    let key = pack_pair(a, b)
+    for existing in duds {
+        if existing == key { return }
+    }
+    if duds.len() < MAX_DUDS {
+        duds.push(key)
+    }
+}
+
+/// Returns true when `(a, b)` previously clashed as a dud.
+pub fn is_dud_pair(duds: [u16], a: u8, b: u8) -> bool {
+    let key = pack_pair(a, b)
+    for existing in duds {
+        if existing == key { return true }
+    }
+    false
+}
+
+/// Counts how many discovery landings are currently waiting or falling.
+pub fn active_landing_count(landings: [LandingSlot]) -> u64 {
+    let count: u64 = 0
+    for slot in landings {
+        if slot.phase != LandingPhase.Empty && slot.first {
+            count += 1
+        }
+    }
+    count
+}
+
+/// Registers a popped result body for delayed island launch (or short fade if already known).
+pub fn queue_landing(mut landings: Vec<LandingSlot>, body_index: u64, item: u8, first: bool) {
+    let delay: f32 = if first { CLASH_LAUNCH_DELAY } else { KNOWN_FADE_DELAY }
+    for i in 0..landings.len() {
+        if landings[i].phase == LandingPhase.Empty {
+            landings[i] = LandingSlot {
+                phase: LandingPhase.Waiting
+                body_index
+                item
+                first
+                timer: delay
+                landed_emitted: false
+            }
+            return
+        }
+    }
+}
+
+/// Cancels any pending launch for `body_index` (called when the player grabs the new object).
+pub fn cancel_landing_for_body(mut landings: Vec<LandingSlot>, body_index: u64) {
+    for i in 0..landings.len() {
+        if landings[i].phase == LandingPhase.Waiting && landings[i].body_index == body_index {
+            landings[i].phase = LandingPhase.Empty
+        }
+    }
+}
