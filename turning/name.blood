@@ -34,41 +34,69 @@ pub fn era_name(era: u8) -> str { if era.to_u64() < NAMES.len() { NAMES[era.to_u
 
 fn name_things(era: u8, clock: f32, view: stage.View, calm: bool, mut things: Vec<stage.Thing>) {
     if era.to_u64() >= NAMES.len() || clock < stage.BEAT_CHEER { return }
-    let name: [u8] = NAMES[era.to_u64()]
+    let name = NAMES[era.to_u64()]
+    let block = block_of(name, view, BLOCK_MOST)
+    let above = view.plane_height * (if view.width > view.height { ABOVE_WIDE } else { ABOVE })
+    let word = StoneWord { block, above, paint: STONE[era.to_u64()].rgb(), crumbles_at: stage.BEAT_CRUMBLE - stage.BEAT_CHEER, calm }
+    word.things(name, clock - stage.BEAT_CHEER, view, mut things)
+}
+
+/// A word in stone letters: it drops in letter by letter, stands, and crumbles from left to right.
+@derive(Copy)
+pub struct StoneWord {
+    /// The size of one block, and the middle of the word above the middle of the window, both in
+    /// units of the crafting plane.
+    pub block: f32
+    pub above: f32
+    pub paint: [u8; 3]
+    /// Seconds after its first letter begins to fall.
+    pub crumbles_at: f32
+    /// For less motion it fades in and out where it stands.
+    pub calm: bool = false
+}
+
+fn letters_wide(word: [u8]) -> u32 { forms.word_wide(word) }
+
+/// The largest block, up to `most`, with which a word fits the window.
+pub fn block_of(word: str, view: stage.View, most: f32) -> f32 {
+    let wide = std.num.max(1, letters_wide(word))
+    std.f32.min(most, std.f32.min(view.plane_width * ACROSS / wide.to_f32(), view.plane_height * UPRIGHT / forms.LETTER_HIGH.to_f32()))
+}
+
+/// `clock` counts the seconds since the first letter began to fall.
+pub fn StoneWord.things(w: StoneWord, word: str, clock: f32, view: stage.View, mut things: Vec<stage.Thing>) {
+    let name: [u8] = word
     let wide = forms.word_wide(name)
-    if wide == 0 { return }
-    let high = forms.LETTER_HIGH.to_f32()
-    let block = std.f32.min(BLOCK_MOST, std.f32.min(view.plane_width * ACROSS / wide.to_f32(), view.plane_height * UPRIGHT / high))
-    let paint = STONE[era.to_u64()].rgb()
-    let top = view.plane_height * (if view.width > view.height { ABOVE_WIDE } else { ABOVE }) + block * high * 0.5
+    if wide == 0 || clock < 0.0 { return }
+    let top = w.above + w.block * forms.LETTER_HIGH.to_f32() * 0.5
     let face = view.hand_turn()
     let column: u32 = 0
     for l in 0..name.len() {
         let letter = name[l]
-        let from = stage.BEAT_CHEER + l.to_f32() * NEXT_LETTER
-        let t = clock - from
+        let t = clock - l.to_f32() * NEXT_LETTER
         for across in 0..forms.letter_wide(letter) {
             for down in 0..forms.LETTER_HIGH {
                 if t <= 0.0 || !forms.has_block(letter, across, down) { continue }
                 let id = (column + across) * 8 + down
-                let x = ((column + across).to_f32() + 0.5 - wide.to_f32() * 0.5) * block
-                let y = top - (down.to_f32() + 0.5) * block
-                put_block(id, x, y, top, block, t, clock, wide, column + across, paint, face, view, calm, mut things)
+                let x = ((column + across).to_f32() + 0.5 - wide.to_f32() * 0.5) * w.block
+                let y = top - (down.to_f32() + 0.5) * w.block
+                w.put_block(id, x, y, top, t, clock, wide, column + across, face, view, mut things)
             }
         }
         column += forms.letter_wide(letter) + 1
     }
 }
 
-fn put_block(id: u32, x: f32, y: f32, top: f32, block: f32, t: f32, clock: f32, wide: u32, column: u32, paint: [u8; 3], face: math.Quat, view: stage.View, calm: bool, mut things: Vec<stage.Thing>) {
+fn StoneWord.put_block(w: StoneWord, id: u32, x: f32, y: f32, top: f32, t: f32, clock: f32, wide: u32, column: u32, face: math.Quat, view: stage.View, mut things: Vec<stage.Thing>) {
+    let block = w.block
     let place = math.Vec3 { x, y, z: BEFORE }
     let size: f32 = 1.0
     let tall: f32 = 1.0
     // No two blocks sit quite the same.
     let turn = math.Quat.from_rotation_z((luck(id, 1) - 0.5) * 0.07).mul(math.Quat.from_rotation_y((luck(id, 2) - 0.5) * 0.12))
     let alpha: u8 = 255
-    if calm {
-        let shown = std.f32.smoothstep(0.0, 0.4, t) * (1.0 - std.f32.smoothstep(stage.BEAT_CRUMBLE, stage.BEAT_CRUMBLE + 0.35, clock))
+    if w.calm {
+        let shown = std.f32.smoothstep(0.0, 0.4, t) * (1.0 - std.f32.smoothstep(w.crumbles_at, w.crumbles_at + 0.35, clock))
         if shown < 0.01 { return }
         alpha = shine(shown)
     } else {
@@ -84,7 +112,7 @@ fn put_block(id: u32, x: f32, y: f32, top: f32, block: f32, t: f32, clock: f32, 
             size = 1.0 + give * 0.4
             place.y = foot + (y - foot) * tall
         }
-        let breaks = stage.BEAT_CRUMBLE + CRUMBLES * column.to_f32() / wide.to_f32() + luck(id, 3) * 0.16
+        let breaks = w.crumbles_at + CRUMBLES * column.to_f32() / wide.to_f32() + luck(id, 3) * 0.16
         let gone = clock - breaks
         if gone > 0.0 {
             let out = (luck(id, 4) - 0.5) * 3.4
@@ -101,7 +129,7 @@ fn put_block(id: u32, x: f32, y: f32, top: f32, block: f32, t: f32, clock: f32, 
     }
     // Lighter toward the top, and each block a shade of its own.
     let light = 0.80 + 0.17 * (y - top + block * 5.0) / (block * 5.0) + 0.06 * (luck(id, 8) - 0.5)
-    let color = mix(paint, light, 0.12)
+    let color = mix(w.paint, light, 0.12)
     things.push(stage.Thing {
         form: forms.FORM_BLOCK, place: view.hand_to_world(place), turn: face.mul(turn)
         wide: block * 0.97 * size, tall: block * 0.97 * tall, r: color[0], g: color[1], b: color[2], alpha

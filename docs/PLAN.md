@@ -30,6 +30,19 @@ Four rules make this its own game. When a decision is unclear, choose what serve
 
 ## 2. Playing it
 
+### The first minute
+
+A new player sees, without a word to read: the bare rock in the dark sea, far off; the light coming up a little while the camera glides in; MIGHTY CREATION falling into place in stone letters, and crumbling; then the Ring, and Air, Earth, Fire and Water dropping onto it one after another. All four lie there 4.4 seconds after the first picture. **Any touch or key skips the rest and already counts:** a finger on a token takes it.
+
+- **The invitation.** Until something is found, and only while the hands are empty, pale likenesses of two neighbours on the Ring rise, meet in the air and fade, every 4.6 seconds. Each time it is another pair, so it shows what to do and is no hint at what to make.
+- **The first find.** The island goes darker while the two melt together, the camera comes closer, and where the new thing lands a wave of light runs over the whole rock. Only then does the counter appear, with its bump. The Hint button and the wishes wait for it too, or for 25 and 50 seconds without a find.
+- **It never plays again** for anyone with a save or a link. They see their island at once: the camera eases back a little, and the people turn round, wave and hop. A new island from the settings has the elements dropping in, without the title.
+- With reduced motion nothing flies or falls: the title fades in and out, and the likenesses stand still.
+
+### When nobody touches anything
+
+After 12 seconds the counter and the buttons step back to about half strength, and after 40 the Ring sinks until only the tips of its tokens look out, the Charm slides aside and the island comes down into the free room. Any touch, movement of the mouse or key brings everything back in under half a second. Nothing steps back while something is held, a message shows or the settings are open, and never in the plain list. The buttons never step back for players who asked for more contrast.
+
 ### Where crafting happens
 
 **Decision: in the air directly above the island, in the same view.** Held objects float on a plane between the camera and the island, so the thing you make falls straight into the place it changes.
@@ -41,7 +54,7 @@ Rejected: a separate altar or table (you would look at the table, not the world,
 A floating stone ring circles the island. Its near edge fills the bottom quarter of the screen and carries your discoveries as real 3D objects that wobble and knock together. It stays fixed to the camera, so it is always under your thumb.
 
 - The Ring shows **everything found, or one family at a time**. Swipe to spin it. Tokens are at least 64 CSS px wide, so five fit across a 390 px phone. **Each visible token has its name under it**, because nobody can tell Dream from Story by shape alone.
-- Below the tokens, twelve stones in two rows of six choose the family. Each is at least 58 x 48 px and faces the camera flat. They are All, Recent and the ten families: Water, Stone, Sky, Fire, Green, Creatures, Folk and Ideas, Materials, Machines, Town. The largest holds 16 items and each family loops, so any item is at most one tap and two swipes away. The recipe check fails if a family passes 16. On a laptop the stones sit in one row.
+- Below the tokens, twelve stones in two rows of six choose the family. They come up with the seventh thing found: before that everything is in sight anyway. Each is at least 58 x 48 px and faces the camera flat. They are All, Recent and the ten families: Water, Stone, Sky, Fire, Green, Creatures, Folk and Ideas, Materials, Machines, Town. The largest holds 16 items and each family loops, so any item is at most one tap and two swipes away. The recipe check fails if a family passes 16. On a laptop the stones sit in one row. In a window under 560 px high, as a phone held sideways, stones, tokens and corner buttons are smaller, so the island keeps more than half of the picture. The Ring stands on a soft shade of its own, so whatever lies behind it stays quiet.
 - **All is the first stone, and what the Ring shows when the game opens**, because things nobody sees feel lost. It holds every item found so far from A to Z, so whoever knows a name knows which way to swipe. As soon as one row is not enough it has two rows of smaller tokens, except in a window under 560 px high: about 12 items are in sight on a phone and 26 to 38 on a desktop. With 24 items or more a line of first letters stands under the tokens: tap or slide along it, and the Ring turns to what begins with that letter. A flick glides further too. A discovery made while All is open appears there, and the Ring turns to it. Plain list mode has the same All, first and open.
 - The four elements lead their own families (Water, Stone, Sky, Fire). Recent holds the last ten things you picked up or made, and opens after a discovery made while a family was open.
 - The Ring is never quite still. A new thing hops into its place, a hint makes its token hop, and now and then one hops for no reason (not with reduced motion).
