@@ -23,6 +23,8 @@ const FRAME: str = """
       vec4 hand_sky;  // w: how much of the picture has melted into the haze
       vec4 ring;      // a ring of light on the island: its middle x and z, how far out it is, how strong
       vec4 ebb;       // where the sea draws back: x, z, how far around, how much
+      vec4 disc;      // toward the sun or moon whose light lies on the water; w: how lively the sea is
+      vec4 glint;     // the colour of that light on the water
     };
     float ring_at(vec2 p) { float d = (distance(p, ring.xy) - ring.z) / 2.4; return ring.w * exp(-d * d); }
     """
@@ -154,6 +156,12 @@ fn shadow_fragment() -> str {
     """
 }
 
+/// How wide the water's triangles are, in units, and how steeply they tip.
+const WATER_CELL: f32 = 3.2
+const WATER_STEEP: f32 = 0.14
+/// How wide a sliver of sunlight on the water is, in units.
+const GLINT_CELL: f32 = 2.1
+
 /// One flat sheet. Each corner carries how far it is from the shore in its red byte (see `build_sea`);
 /// the bands of shallow water and foam are cut out of that per pixel, so they stay crisp.
 fn sea_vertex() -> str {
@@ -185,15 +193,51 @@ fn sea_fragment() -> str {
     in float v_shore;
     uniform sampler2DShadow u_shadow;
     out vec4 color;
+    // The surface is a net of triangles that heave slowly, like everything else in this world.
+    // Every number before `t` is a whole number of hundredths, so the clock can start over unseen.
+    float heave(vec2 q, float t) {
+      return sin(q.x * 0.31 + q.y * 0.52 + t * 0.55) + 0.8 * sin(q.y * 0.83 - q.x * 0.27 - t * 0.42) + 0.22 * sin(q.x * 2.3 - q.y * 1.7 + t * 0.6);
+    }
+    vec3 facet(vec2 p, float t) {
+      vec2 s = vec2(p.x + p.y * 0.57735, p.y * 1.1547) / ${WATER_CELL};
+      vec2 c = floor(s);
+      vec2 f = s - c;
+      float over = step(1.0, f.x + f.y);
+      float a = heave(c + over, t), b = heave(c + vec2(1.0, 0.0), t), d = heave(c + vec2(0.0, 1.0), t);
+      vec2 g = mix(vec2(b - a, d - a), vec2(a - d, a - b), over) * ${WATER_STEEP};
+      return normalize(vec3(-g.x, 1.0, -g.x * 0.57735 - g.y * 1.1547));
+    }
     void main() {
       float t = eye.w;
       vec2 p = v_place.xy;
-      float swell = sin(p.x * 0.35 + t * 0.5 + sin(p.y * 0.23 - t * 0.3) * 1.6) * sin(p.y * 0.31 + t * 0.4);
+      float lively = disc.w;
       float lap = 0.22 * sin(t * 0.9 + p.x * 0.5 + p.y * 0.4) + 0.12 * sin(p.x * 1.3 - p.y * 1.1);
       float edge = max(fwidth(v_shore), 0.001);
-      vec3 l = sea.rgb * (1.0 + 0.05 * swell);
+      // Far away the triangles are smaller than a dot, so they melt into one calm sheet.
+      float near = lively * (1.0 - smoothstep(0.22, 0.75, length(fwidth(p)) / ${WATER_CELL}));
+      vec3 n = facet(p, t);
+      float patch_ = sin(p.x * 0.07 + sin(p.y * 0.05 + t * 0.05) * 1.7 + t * 0.04) * sin(p.y * 0.09 + sin(p.x * 0.04) * 1.3 - t * 0.03);
+      vec3 l = mix(mix(shallow.rgb, sea.rgb, 0.52), sea.rgb, mix(1.0, smoothstep(1.5, 9.5, v_shore + lap), lively));
+      l *= 1.0 + 0.10 * lively * patch_ + near * 0.85 * dot(n.xz, sun.xz);
       l = mix(l, shallow.rgb, 1.0 - smoothstep(2.6 - edge, 2.6 + edge, v_shore + lap));
-      l = mix(l, foam.rgb, (1.0 - smoothstep(sun_color.w - edge, sun_color.w + edge, v_shore + lap * 2.0 * sun_color.w)) * smoothstep(-1.5, -0.7, v_shore));
+      // The bed shines through where it is shallowest.
+      l = mix(l, shallow.rgb * vec3(1.9, 1.22, 1.0) + sun_color.rgb * 0.05, lively * 0.75 * (1.0 - smoothstep(0.0, 1.9, v_shore + lap)));
+      // The light on the water: a soft road below the sun, and slivers that twinkle in it.
+      vec3 way = normalize(vec3(p.x, 0.0, p.y) - eye.xyz);
+      float road = pow(max(dot(normalize(way.xz), normalize(disc.xz + 0.0001)), 0.0), 130.0) * smoothstep(0.95, 0.42, -way.y);
+      vec2 s = vec2(p.x + 0.4 * sin(p.y * 0.7), p.y * 2.6) / ${GLINT_CELL};
+      vec2 c = floor(s);
+      vec2 f = abs(s - c - 0.5);
+      float own = fract(sin(dot(mod(c, 97.0), vec2(12.99, 78.23))) * 437.58);
+      float lit = pow(0.5 + 0.5 * sin(t * (1.0 + floor(own * 9.0) * 0.1) + own * 40.0), 9.0);
+      float sliver = smoothstep(0.5, 0.36, f.x + f.y * 1.4) * lit * (1.0 - smoothstep(0.12, 0.5, fwidth(s.x)));
+      l += glint.rgb * road * (0.15 + 0.85 * sliver);
+      // Small waves come in one after the other, and the foam at the beach breathes with them.
+      float beat = fract(t * 0.119366 + 0.5 * sin(p.x * 0.13) + 0.5 * sin(p.y * 0.17));
+      float wave = 1.0 - smoothstep(0.045, 0.045 + edge * 1.5, abs(v_shore + lap * 0.6 - mix(2.2, 0.2, beat)));
+      l = mix(l, foam.rgb, wave * lively * 0.6 * sin(3.14159 * beat));
+      float wide = sun_color.w * (1.0 + lively * (0.25 + 0.6 * cos(6.28318 * beat)));
+      l = mix(l, foam.rgb, (1.0 - smoothstep(wide - edge, wide + edge, v_shore + lap * 2.0 * sun_color.w)) * smoothstep(-1.5, -0.7, v_shore));
       // Where the bed is about to break the surface the water boils.
       float boil = (1.0 - smoothstep(-2.2, -1.2, v_shore)) * (0.5 + 0.5 * sin(p.x * 2.1 + sin(p.y * 1.7 + t * 5.0) * 1.8 + t * 3.0));
       l = mix(l, foam.rgb, smoothstep(0.62, 0.72, boil) * 0.75);
@@ -225,7 +269,7 @@ fn sprite_vertex() -> str {
       vec3 right = normalize(vec3(camera[0].x, camera[1].x, camera[2].x));
       vec3 up = normalize(vec3(camera[0].y, camera[1].y, camera[2].y));
       vec3 p = i_place;
-      if (look == 5 || look == 6) {
+      if (look == 5 || look == 6 || look == 9) {
         p += vec3(at.x, 0.0, -at.y) * size;
       } else {
         vec2 way = vec2(dot(i_turn.xyz, right), dot(i_turn.xyz, up));
@@ -236,7 +280,7 @@ fn sprite_vertex() -> str {
       }
       gl_Position = camera * vec4(p, 1.0);
       // A little nearer than it is, so ground and surfaces it touches do not cut it in half.
-      gl_Position.z -= (look == 5 || look == 6 ? 0.0008 : 0.003) * gl_Position.w;
+      gl_Position.z -= (look == 5 || look == 6 || look == 9 ? 0.0008 : 0.003) * gl_Position.w;
       v_at = at;
       v_color = vec4(linear(i_tint.rgb), i_tint.a * (1.0 - hand_sky.w));
       v_look = look;
@@ -274,6 +318,10 @@ fn sprite_fragment() -> str {
         a = smoothstep(0.88, 0.91, r) * smoothstep(1.0, 0.97, r);
       } else if (v_look == 5) {
         a = smoothstep(1.0, 0.35, r);
+      } else if (v_look == 9) {
+        float d = min(length(v_at - vec2(-0.5, -0.04)) - 0.3, length(v_at - vec2(0.48, -0.02)) - 0.34);
+        d = min(d, min(length(v_at - vec2(-0.08, 0.14)) - 0.42, length(v_at - vec2(0.12, -0.16)) - 0.36));
+        a = smoothstep(0.10, -0.10, d);
       } else if (v_look == 7) {
         vec2 h = vec2(abs(v_at.x) * 1.15, v_at.y + 0.1);
         float d = length(h - vec2(0.34, 0.24)) - 0.4;
