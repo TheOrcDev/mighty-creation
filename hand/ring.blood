@@ -91,6 +91,9 @@ priv struct Token {
     size_speed: f32 = 0.0
     /// Seconds until it may grow.
     wait: f32 = 0.0
+    /// 0 awake, 1 lying down asleep. And 0 ordinary, 1 dimmed. Both change softly.
+    sleep: f32 = 0.0
+    dim: f32 = 0.0
     pressed: bool = false
 }
 
@@ -120,6 +123,15 @@ pub struct Ring {
     /// The place that was last in the middle.
     notch: u32 = 0
     chosen: Option<u8> = .None
+    /// Items with nothing left to make, and items known to do nothing with what is held.
+    resting: game.Found
+    duds: game.Found
+    /// Families with a partner for what is held, one bit each.
+    glimmers: u32 = 0
+    /// Families that have something in them, one bit each. All, until `know` says otherwise.
+    filled: u32 = 0xFFFF
+    /// Where the glimmer is in its beat, in radians.
+    beat: f32 = 0.0
 }
 
 pub fn Ring.new() -> Ring {
@@ -127,6 +139,8 @@ pub fn Ring.new() -> Ring {
         tokens: Vec.with_capacity(MOST_TOKENS)
         before: Vec.with_capacity(MOST_TOKENS)
         fingers: [RingFinger {}, RingFinger {}]
+        resting: game.Found.empty()
+        duds: game.Found.empty()
     }
 }
 
@@ -168,6 +182,43 @@ pub fn Ring.set(mut r: Ring, family: u8, items: [u8]) {
         if r.fingers[i].doing == .Pressing { r.fingers[i].doing = .Spinning }
     }
     for t in mut r.tokens { t.pressed = false }
+}
+
+/// Tells the Ring what the player knows and holds. Call it when any of that changes.
+///
+/// An item that can make nothing new lies down to rest. While something is held, what is known to
+/// do nothing with it is dimmed, and families that still have a partner for it glimmer. Which
+/// partner is not shown. The stone of a family with nothing in it stays dark and has no name.
+pub fn Ring.know(mut r: Ring, found: game.Found, tried: game.TriedPairs, held: [u8]) {
+    r.resting = game.Found.empty()
+    r.duds = game.Found.empty()
+    r.glimmers = 0
+    r.filled = 1u32 << FAMILY_RECENT.to_u32()
+    for i in 0..content.item_count() {
+        let item = i.to_u8()
+        if found.has(item) { r.filled = r.filled | bit_of(item) }
+        if game.is_resting(found, item) { r.resting.insert(item) }
+        let dud = held.len() > 0
+        for other in held { if !tried.is_known_dud(item, other) { dud = false } }
+        if dud { r.duds.insert(item) }
+    }
+    for recipe in content.RECIPES {
+        if found.has(recipe.result) || !found.has(recipe.first) || !found.has(recipe.second) { continue }
+        for other in held {
+            if recipe.first == other { r.glimmers = r.glimmers | bit_of(recipe.second) }
+            if recipe.second == other { r.glimmers = r.glimmers | bit_of(recipe.first) }
+        }
+    }
+}
+
+fn bit_of(item: u8) -> u32 { 1u32 << content.family(item).to_u32() }
+
+fn Ring.has_family(r: Ring, stone: u32) -> bool { r.filled & (1u32 << STONE_FAMILIES[stone.to_u64()].to_u32()) != 0 }
+
+/// How brightly a family glimmers right now, 0 to 255. Recent and Oddities never do.
+fn Ring.glimmer(r: Ring, family: u8) -> u8 {
+    if family >= FAMILY_RECENT || r.glimmers & (1u32 << family.to_u32()) == 0 { return 0 }
+    (GLIMMER * (0.55 + 0.45 * std.f32.sin(r.beat))).to_u8()
 }
 
 fn find(tokens: [Token], item: u8) -> u32 {
@@ -304,7 +355,7 @@ fn Ring.pull_out(mut r: Ring, i: u64, layout: RingLayout, view: stage.View) -> R
 fn Ring.lifted_off(mut r: Ring, i: u64, e: wire.Event, layout: RingLayout, view: stage.View) -> RingAct {
     r.fingers[i].moved(e)
     if r.fingers[i].doing is .Choosing { stone } {
-        if (layout.stone_at(e.x, e.y) ?? FAMILY_STONES) == stone { r.chosen = .Some(STONE_FAMILIES[stone.to_u64()]) }
+        if (layout.stone_at(e.x, e.y) ?? FAMILY_STONES) == stone && r.has_family(stone) { r.chosen = .Some(STONE_FAMILIES[stone.to_u64()]) }
         r.let_go(i, 0.0)
         return .Mine
     }
@@ -352,6 +403,19 @@ pub fn Ring.back(mut r: Ring, item: u8, place: math.Vec3, speed: math.Vec3, size
     }
 }
 
+// ---- What rests, what is a dud, what glimmers -----------------------------------------------
+/// How fast a token lies down or dims, per second.
+const DOZE: f32 = 7.0
+/// How far a resting token tips over, in radians, and how far it sinks, as a part of its size.
+const ASLEEP_TIP: f32 = 1.25
+const ASLEEP_SINK: f32 = 0.22
+/// How much of its colour a resting and a dimmed token loses.
+const ASLEEP_SHADE: f32 = 0.35
+const DIM_SHADE: f32 = 0.62
+/// The brightest glimmer, of 255, and its beat in radians a second.
+const GLIMMER: f32 = 200.0
+const BEAT: f32 = 4.0
+
 // ---- Time ----------------------------------------------------------------------------------
 
 pub fn Ring.step(mut r: Ring, seconds: f32, view: stage.View, mut told: Vec<stage.Happening>) {
@@ -373,6 +437,14 @@ pub fn Ring.step(mut r: Ring, seconds: f32, view: stage.View, mut told: Vec<stag
         r.turning = r.spinner.speed
     }
     r.last_at = r.spinner.at
+    r.beat = std.f32.rem_euclid(r.beat + BEAT * time, std.f32.TAU)
+    let soften = 1.0 - std.f32.exp(-DOZE * time)
+    for t in mut r.tokens {
+        let asleep: f32 = if r.resting.has(t.item) { 1.0 } else { 0.0 }
+        let dimmed: f32 = if r.duds.has(t.item) { 1.0 } else { 0.0 }
+        t.sleep += (asleep - t.sleep) * soften
+        t.dim += (dimmed - t.dim) * soften
+    }
     r.settle(time, r.turning - was, layout, view, mut told)
     r.fly(time, layout, view)
     let notch = r.middle_token()
@@ -554,12 +626,16 @@ pub fn Ring.things(r: Ring, view: stage.View, mut things: Vec<stage.Thing>) {
         let offset = r.spinner.offset_of(i.to_u32())
         let size = r.token_size(i, layout, view)
         if std.f32.abs(offset) > layout.reach() || size < 0.01 { continue }
-        let slip = r.tokens[i].slip
+        let t = r.tokens[i]
+        let place = r.token_place(i, layout, view)
+        let light = (255.0 * (1.0 - std.f32.max(t.sleep * ASLEEP_SHADE, t.dim * DIM_SHADE))).to_u8()
         things.push(stage.Thing {
-            form: r.tokens[i].item.to_u16()
-            place: view.hand_to_world(r.token_place(i, layout, view))
-            turn: facing.mul(layout.turn(offset + slip, 0.4)).mul(math.Quat.from_rotation_z(-slip * TIP))
+            form: t.item.to_u16()
+            place: view.hand_to_world(math.Vec3 { x: place.x, y: place.y - size * ASLEEP_SINK * t.sleep, z: place.z })
+            turn: facing.mul(layout.turn(offset + t.slip, 0.4)).mul(math.Quat.from_rotation_z(-t.slip * TIP - t.sleep * ASLEEP_TIP))
             wide: size, tall: size
+            r: light, g: light, b: light
+            glow: if t.dim < 0.5 && t.sleep < 0.5 { r.glimmer(content.family(t.item)) } else { 0 }
             in_hand: true
         })
     }
@@ -576,22 +652,25 @@ pub fn Ring.things(r: Ring, view: stage.View, mut things: Vec<stage.Thing>) {
         let color = STONE_COLORS[i.to_u64()]
         let shown = family == r.family
         let part: f32 = if r.chooses(i) { 0.92 } else if shown { CHOSEN } else { 1.0 }
-        let dim: u32 = if shown { 256 } else { NOT_CHOSEN }
+        let glimmer = r.glimmer(family)
+        let dim: u32 = if shown || glimmer > 0 { 256 } else if r.has_family(i) { NOT_CHOSEN } else { EMPTY }
         things.push(stage.Thing {
             form: stage.FORM_FAMILY_STONE
             place: view.hand_to_world(view.on_plane(spot.0, spot.1))
             turn: facing
             wide: stone_size * part, tall: stone_size * part
             r: shade(color[0], dim), g: shade(color[1], dim), b: shade(color[2], dim)
-            glow: if shown { 110 } else { 0 }
+            glow: std.num.max(if shown { 110u8 } else { 0u8 }, glimmer)
             in_hand: true
         })
     }
 }
 
-/// The stone of the family on the Ring is a little bigger, and the others are darker: parts of 1 and of 256.
+/// The stone of the family on the Ring is a little bigger, and the others are
+/// darker, most of all those with nothing in them: parts of 1 and of 256.
 const CHOSEN: f32 = 1.09
-const NOT_CHOSEN: u32 = 176
+const NOT_CHOSEN: u32 = 212
+const EMPTY: u32 = 100
 
 fn shade(color: u8, part: u32) -> u8 { std.num.min(255u32, color.to_u32() * part / 256).to_u8() }
 
@@ -625,6 +704,7 @@ pub fn Ring.labels(r: Ring, view: stage.View, mut labels: Vec<stage.Label>) {
         labels.push(stage.Label { item: r.tokens[i].item, x: spot.0, y: spot.1, room: layout.place, on_ring: true, opacity })
     }
     for i in 0..FAMILY_STONES {
+        if !r.has_family(i) { continue }
         let spot = layout.stone(i)
         labels.push(stage.Label { item: STONE_LABEL + STONE_FAMILIES[i.to_u64()], x: spot.0, y: spot.1, room: STONE_WIDTH - 2.0, on_ring: true })
     }
