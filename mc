@@ -61,15 +61,17 @@ env_ready() {
   find_clang
   if [ ! -x "$BLOOD_DIR/blood" ] || { ! find_lld && [ ! -x "$LLD_DIR/bin/lld" ]; }; then setup; fi
   # Blood 0.0.19 cannot link native tests with GNU ld, so `ld.lld` goes on PATH under its plain name.
-  local bin=$KEEP/bin-$BLOOD_VERSION-$CLANG_V
+  # The game's file goes through `wasm-ld` with its padding taken out: Blood 0.0.19 leaves it in.
+  local bin=$KEEP/bin-$BLOOD_VERSION-$CLANG_V-short
   if [ ! -x "$bin/wasm-ld" ]; then
     local new; new=$(mktemp -d "$KEEP/bin.XXXXXX")
     if find_lld; then
-      ln -s "$WASM_LD" "$new/wasm-ld"; ln -s "$ELF_LD" "$new/ld.lld"
+      printf '#!/bin/sh\nexec "%s" "$@" --strip-all --compress-relocations\n' "$WASM_LD" > "$new/wasm-ld"
+      ln -s "$ELF_LD" "$new/ld.lld"; chmod +x "$new/wasm-ld"
     else
-      for x in wasm-ld ld.lld; do
-        printf '#!/bin/sh\nLD_LIBRARY_PATH="%s/lib" exec "%s/bin/%s" "$@"\n' "$LLD_DIR" "$LLD_DIR" "$x" > "$new/$x"
-        chmod +x "$new/$x"
+      for x in "wasm-ld --strip-all --compress-relocations" ld.lld; do
+        printf '#!/bin/sh\nLD_LIBRARY_PATH="%s/lib" exec "%s/bin/%s" "$@"%s\n' "$LLD_DIR" "$LLD_DIR" "${x%% *}" "${x#"${x%% *}"}" > "$new/${x%% *}"
+        chmod +x "$new/${x%% *}"
       done
     fi
     chmod 755 "$new"; mv -T "$new" "$bin" 2>/dev/null || rm -rf "$new"
