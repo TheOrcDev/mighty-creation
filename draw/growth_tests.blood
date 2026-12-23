@@ -1,0 +1,208 @@
+/// The growing island: from one finished picture to the next, and never a jump in between.
+namespace draw
+
+fn spot(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+/// A square of land, 2 units a cell, `y` high. It lies under water where `y` is below 0.
+fn field(plate: u8, x0: f32, y: f32, color: [u8; 3]) -> stage.Land {
+    let corners: Vec<wire.Vertex> = []
+    for k in 0..8u32 {
+        for i in 0..8u32 {
+            let x = x0 + i.to_f32() * 2.0
+            let z = k.to_f32() * 2.0 - 8.0
+            let cell: [(f32, f32); 6] = [(x, z), (x, z + 2.0), (x + 2.0, z + 2.0), (x, z), (x + 2.0, z + 2.0), (x + 2.0, z)]
+            for c in cell { corners.push(wire.Vertex { x: c.0, y, z: c.1, nx: 0.0, ny: 1.0, nz: 0.0, r: color[0], g: color[1], b: color[2] }) }
+        }
+    }
+    stage.Land { plate, middle: spot(x0 + 8.0, 0.0, 0.0), reach: 11.0, corners }
+}
+
+const GREY: [u8; 3] = [90, 80, 100]
+const GREEN: [u8; 3] = [110, 200, 60]
+
+fn tree(x: f32) -> stage.Still { stage.Still { plate: 0, thing: stage.Thing { form: forms.FORM_TREE, place: spot(x, 1.0, 0.0), shadow: true } } }
+
+fn island(version: u32, color: [u8; 3], things: Vec<stage.Still>, grown: Option<stage.Grown>) -> stage.Scenery {
+    stage.Scenery { version, lands: [field(0, -8.0, 1.0, color)], sea: [], things: things.clone(), grown }
+}
+
+fn sprout(x: f32) -> Option<stage.Grown> { .Some(stage.Grown { item: content.ITEM_SPROUT, place: spot(x, 1.0, 0.0) }) }
+
+fn frame(mut s: Scene, mut out: wire.Out, seconds: f32) {
+    out.clear()
+    let view = s.look(seconds, 390.0, 844.0, stage.Look {}, 0.0)
+    s.draw(mut out, view, [], seconds)
+}
+
+/// The corners of a mesh that was sent in this frame: its place and its four colour bytes.
+fn sent(out: wire.Out, mesh: u32) -> Vec<(u32, u32, u32)> {
+    let found: Vec<(u32, u32, u32)> = []
+    for r in wire.records(out.words) {
+        if r.op != wire.OUT_MESH || out.words[r.at] != mesh { continue }
+        for i in 0..(r.size - 1) / wire.VERTEX_WORDS.to_u64() {
+            let at = r.at + 1 + i * wire.VERTEX_WORDS.to_u64()
+            found.push((out.words[at], out.words[at + 1], out.words[at + 3]))
+        }
+    }
+    found
+}
+
+fn grown_scene() -> (Scene, wire.Out) {
+    let s = Scene.new(wire.FLAG_TOUCH)
+    let out = wire.Out.new()
+    s.scenery(island(1, GREY, [tree(0.0)], .None))
+    for _ in 0..3 { frame(mut s, mut out, 0.016) }
+    (s, out)
+}
+
+test "a loaded island is all there in the first picture" {
+    let s = Scene.new(0)
+    s.scenery(island(1, GREEN, [tree(0.0), tree(3.0)], sprout(0.0)))
+    assert !s.growth.busy()
+    let out = wire.Out.new()
+    frame(mut s, mut out, 0.016)
+    let done = sent(out, MESH_LAND)
+    assert done.len() == 8 * 8 * 6
+    frame(mut s, mut out, 0.016)
+    assert sent(out, MESH_LAND).len() == 0
+}
+
+test "green runs outward and ends as the finished island, corner for corner" {
+    let both = grown_scene()
+    let s = both.0
+    let out = both.1
+    s.scenery(island(2, GREEN, [tree(0.0)], sprout(-8.0)))
+    let half = Vec.with_capacity<(u32, u32, u32)>(400)
+    let last = Vec.with_capacity<(u32, u32, u32)>(400)
+    for i in 0..300u32 {
+        frame(mut s, mut out, 0.016)
+        let now = sent(out, MESH_LAND)
+        if now.len() == 0 { continue }
+        if i == 70 { half = now.clone() }
+        last = now.clone()
+    }
+    assert !s.growth.busy()
+    let other = Scene.new(wire.FLAG_TOUCH)
+    let there = wire.Out.new()
+    other.scenery(island(2, GREEN, [tree(0.0)], .None))
+    frame(mut other, mut there, 0.016)
+    assert last == sent(there, MESH_LAND)
+    // Half way, the near end is green and the far end is not.
+    let near_done = half[192].2 == last[192].2
+    let far_done = half[234].2 == last[234].2
+    assert near_done && !far_done
+}
+
+test "new land comes up out of the sea and is told, and a new tree on it waits until it stands" {
+    let both = grown_scene()
+    let s = both.0
+    let out = both.1
+    let next = island(2, GREY, [tree(0.0), tree(14.0)], sprout(0.0))
+    next.lands.push(field(1, 8.0, 1.0, GREEN))
+    s.scenery(next)
+    let told: Vec<stage.Happening> = []
+    let rises: f32 = -1.0
+    let stands: f32 = -1.0
+    let sprouts: f32 = -1.0
+    let clock: f32 = 0.0
+    assert s.growth.brings_land()
+    for _ in 0..500 {
+        frame(mut s, mut out, 0.016)
+        clock += 0.016
+        told.clear()
+        s.tell(mut told)
+        for h in told {
+            if h is .LandRises { .. } { rises = clock }
+            if h is .LandStands { .. } { stands = clock }
+            if h is .Sprouted { .. } { sprouts = clock }
+        }
+    }
+    assert rises >= 0.0
+    assert stands > rises + 1.0
+    assert sprouts > stands - 0.6
+    assert !s.growth.busy()
+    assert !s.camera.showing
+}
+
+test "a find in the middle of another's growth goes on from what is on the screen" {
+    let both = grown_scene()
+    let s = both.0
+    let out = both.1
+    s.scenery(island(2, GREEN, [tree(0.0)], sprout(-8.0)))
+    for _ in 0..40 { frame(mut s, mut out, 0.016) }
+    let before = sent(out, MESH_LAND)
+    s.scenery(island(3, GREEN, [tree(0.0), tree(4.0)], sprout(8.0)))
+    frame(mut s, mut out, 0.0)
+    // Every corner is where it was, though the sway of colour starts anew from there.
+    let after = s.growth.triangle(s.kept.lands[0].corners, 0, 0)
+    assert before.len() > 0
+    assert after[0].y == 1.0
+    for _ in 0..300 { frame(mut s, mut out, 0.016) }
+    assert !s.growth.busy()
+    let end = s.growth.triangle(s.kept.lands[0].corners, 0, 0)
+    assert end[0].g == GREEN[1]
+}
+
+test "what is gone shrinks away and what is new pops up, once each" {
+    let both = grown_scene()
+    let s = both.0
+    let out = both.1
+    s.scenery(island(2, GREY, [tree(5.0)], sprout(0.0)))
+    let leaving: Vec<stage.Thing> = []
+    s.growth.leavers(mut leaving)
+    assert leaving.len() == 1
+    assert s.growth.thing(s.kept.things[0].thing, 0).is_none()
+    let count: u32 = 0
+    let told: Vec<stage.Happening> = []
+    for _ in 0..300 {
+        frame(mut s, mut out, 0.016)
+        told.clear()
+        s.tell(mut told)
+        for h in told { if h is .Sprouted { .. } { count += 1 } }
+    }
+    assert count == 1
+    leaving.clear()
+    s.growth.leavers(mut leaving)
+    assert leaving.len() == 0
+}
+
+test "growing takes no memory from frame to frame" {
+    let both = grown_scene()
+    let s = both.0
+    let out = both.1
+    s.scenery(island(2, GREEN, [tree(0.0), tree(3.0), tree(6.0)], sprout(-8.0)))
+    for _ in 0..4 { frame(mut s, mut out, 0.016) }
+    let before = std.perf.heap_allocs()
+    for _ in 0..60 { frame(mut s, mut out, 0.016) }
+    assert std.perf.heap_allocs() == before
+}
+
+test "for a player who wants less motion the island changes without a wave" {
+    let s = Scene.new(wire.FLAG_REDUCED_MOTION)
+    let out = wire.Out.new()
+    s.scenery(island(1, GREY, [], .None))
+    frame(mut s, mut out, 0.016)
+    s.scenery(island(2, GREEN, [], sprout(-8.0)))
+    for _ in 0..60 { frame(mut s, mut out, 0.016) }
+    assert !s.growth.busy()
+}
+
+test "the sun warms the light, and blue water waits for Ocean" {
+    let dark = light_of(stage.Sky {}, false)
+    let day = light_of(stage.Sky { sun: 1.0 }, false)
+    let blue = light_of(stage.Sky { sun: 1.0 }, true)
+    assert dark.sea == TWILIGHT.sea && dark.haze == TWILIGHT.haze
+    assert day.sun_color.x > day.sun_color.z
+    assert day.sea.x > 0.3 && blue.sea.x < 0.1
+    let night = light_of(stage.Sky { sun: 1.0, hour: 0.0 }, true)
+    assert night.sun_color.x < 0.5 * blue.sun_color.x
+}
+
+test "a flight that ends hands the camera back where it is" {
+    let c = Camera { span: 40.0, span_goal: 40.0 }
+    c.gaze = .Some(stage.Gaze { target: spot(5.0, 0.0, 1.0), across: 90.0, turn: 0.4 })
+    assert c.now().across == 90.0
+    c.take_over()
+    c.gaze = .None
+    assert c.now() == stage.Gaze { target: spot(5.0, 0.0, 1.0), across: 90.0, turn: 0.4 }
+}

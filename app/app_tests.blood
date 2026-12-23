@@ -235,16 +235,65 @@ test "the full island stays inside the plan's limits" {
 test "a discovery comes to stand on the island, and is there next time" {
     let g = started("")
     let _ = play(mut g, 5)?
-    let empty = g.land.scenery().things.len()
+    let empty = g.land.scenery().version
     let mud = game.resolve(WATER, EARTH) ?? 255
     g.hand.take(WATER)
     let _ = play(mut g, 30)?
     g.hand.take(EARTH)
     let saved = play(mut g, 500)?
     assert g.island.found.has(mud)
-    assert g.land.scenery().things.len() > empty
+    assert g.land.scenery().version > empty
+    assert (g.land.scenery().grown ?? stage.Grown { item: 0, place: math.Vec3.ZERO }).item == mud
     let again = started("$saved\n\n")
-    assert again.land.scenery().things.len() == g.land.scenery().things.len()
+    assert again.land.scenery().grown.is_none()
+    assert again.land.plan == g.land.plan
+    assert again.land.scenery().things == g.land.scenery().things
+}
+
+test "a save with many finds opens as a finished island, whatever was found first" {
+    let state = game.SaveData.new_replacing(77, 1)
+    let other = game.SaveData.new_replacing(77, 1)
+    for i in 0..40u32 {
+        state.found.insert((4 + i).to_u8())
+        other.found.insert((43 - i).to_u8())
+    }
+    let g = started("${game.encode_save_text(state)}\n\n")
+    let h = started("${game.encode_save_text(other)}\n\n")
+    let _ = play(mut g, 2)?
+    let _ = play(mut h, 2)?
+    assert g.standing.has(content.ITEM_SPROUT)
+    assert g.land.scenery().grown.is_none()
+    assert g.land.scenery().things.len() > 100
+    assert g.land.scenery().things == h.land.scenery().things
+    assert g.scene.mood.sun_color.x > g.scene.mood.sun_color.z
+}
+
+/// Calls and triangles of the dearest of the first frames of an island with these finds.
+fn dearest(found: game.Found, flags: u32, width: f32, height: f32) -> (u32, u32) {
+    let state = game.SaveData.new_replacing(77, 1)
+    state.found = found
+    state.era = content.ERA_STARS
+    let g = Game.new(std.bytes.of_str("${game.encode_save_text(state)}\n\n"), flags)
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: width, y: height, a: (3.0f32).to_bits(), b: (16.0f32).to_bits() }]), 1000.25)
+    let calls: u32 = 0
+    let triangles: u32 = 0
+    for i in 0..240u32 {
+        // Half of them look at the whole island.
+        if i == 120 { g.scene.camera.follow(stage.Look { whole: true }, width / height) }
+        g.frame([], g.now_ms + 16.6667)
+        calls = std.num.max(calls, g.scene.drawn.calls)
+        triangles = std.num.max(triangles, g.scene.drawn.triangles)
+    }
+    (calls, triangles)
+}
+
+test "with everything found a phone and a laptop can still draw the island" {
+    let phone = dearest(game.Found.all_core(), wire.FLAG_TOUCH, 390.0, 844.0)
+    let laptop = dearest(game.Found.all_core(), 0, 1344.0, 756.0)
+    assert phone.0 <= 120
+    assert phone.1 <= 350_000
+    assert laptop.0 <= 200
+    assert laptop.1 <= 900_000
 }
 
 test "a result is thrown to its own place on the island" {
@@ -444,7 +493,7 @@ test "reset button shows only with items out, returns one or several, survives c
     // 0 items out: hidden, clicking it does nothing and writes no save.
     assert !corner.contains(reset_tag)
     let gen0 = g.island.generation
-    let scenery0 = g.land.scenery().things.len()
+    let scenery0 = g.land.scenery().version
     g.frame(wire.encode_events([wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_RESET }]), g.now_ms + 16.6667)
     assert wire.count_op(g.out.words, wire.OUT_SAVE) == 0
     assert g.island.generation == gen0
@@ -462,7 +511,7 @@ test "reset button shows only with items out, returns one or several, survives c
     assert g.hand.active_body_count() == 0
     assert !hidden.contains(reset_tag)
     assert g.island.generation == gen0
-    assert g.land.scenery().things.len() == scenery0
+    assert g.land.scenery().version == scenery0
     assert wire.count_op(g.out.words, wire.OUT_SAVE) == 0
 
     // Several items out (spaced beyond magnet range) + quick double press: all return cleanly.
@@ -479,7 +528,7 @@ test "reset button shows only with items out, returns one or several, survives c
     )
     assert g.hand.active_body_count() == 0
     assert g.island.generation == gen0
-    assert g.land.scenery().things.len() == scenery0
+    assert g.land.scenery().version == scenery0
 
     // Escape closes settings first before putting items back.
     g.hand.take(WATER)
@@ -517,7 +566,7 @@ test "reset button shows only with items out, returns one or several, survives c
     }
     assert saw_clash && saw_made && saw_landed
     assert g.island.found.has(mud)
-    assert g.land.scenery().things.len() > scenery0
+    assert g.land.scenery().version > scenery0
 
     // Plain list mode: taking an item enables Put back, hides floating Reset, and Put back clears it.
     g.frame(wire.encode_events([wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_GEAR }]), g.now_ms + 16.6667)
