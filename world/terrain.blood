@@ -414,6 +414,72 @@ pub fn build_sea_rim() -> Vec<wire.Vertex> {
     out
 }
 
+/// Pre-baked 1-unit height and walkability grid over the 19-plate island so `World.step` queries
+/// height and dry-ground walkability in O(1) instead of evaluating all 19 plates per walker.
+const HGRID_X0: f32 = -56.0
+const HGRID_Z0: f32 = -48.0
+const HGRID_COLS: u64 = 120
+const HGRID_ROWS: u64 = 96
+
+pub struct HeightGrid {
+    heights: Vec<f32>
+    walkable: Vec<u8>
+}
+
+pub fn HeightGrid.empty() -> HeightGrid { HeightGrid { heights: [], walkable: [] } }
+
+pub fn HeightGrid.build(t: Terrain, min_slope: f32, volcano_clear: f32) -> HeightGrid {
+    let n = HGRID_COLS * HGRID_ROWS
+    let heights: Vec<f32> = Vec.with_capacity<f32>(n)
+    let walkable: Vec<u8> = Vec.with_capacity<u8>(n)
+    for r in 0..HGRID_ROWS {
+        let z = HGRID_Z0 + r.to_f32()
+        for c in 0..HGRID_COLS {
+            let x = HGRID_X0 + c.to_f32()
+            heights.push(t.height(x, z))
+            let ok = t.is_dry_land(x, z)
+                && !(!t.bare && t.volcano > 0.5 && t.plates[1] > 0.5 && volcano_distance(x, z) < volcano_clear)
+                && t.normal(x, z).y >= min_slope
+            walkable.push(if ok { 1u8 } else { 0u8 })
+        }
+    }
+    HeightGrid { heights: move heights, walkable: move walkable }
+}
+
+/// Fast bilinear height lookup in O(1) with zero heap allocations.
+pub fn HeightGrid.height(g: HeightGrid, x: f32, z: f32) -> f32 {
+    if g.heights.len() == 0 || !std.f32.is_finite(x) || !std.f32.is_finite(z) { return -3.0 }
+    let fx = x - HGRID_X0
+    let fz = z - HGRID_Z0
+    if fx < 0.0 || fz < 0.0 || fx >= (HGRID_COLS - 1).to_f32() || fz >= (HGRID_ROWS - 1).to_f32() { return -3.0 }
+    let c0 = std.f32.floor(fx).to_u64()
+    let r0 = std.f32.floor(fz).to_u64()
+    let tx = fx - c0.to_f32()
+    let tz = fz - r0.to_f32()
+    let i00 = r0 * HGRID_COLS + c0
+    let i10 = i00 + 1
+    let i01 = i00 + HGRID_COLS
+    let i11 = i01 + 1
+    let h0 = std.f32.lerp(g.heights[i00], g.heights[i10], tx)
+    let h1 = std.f32.lerp(g.heights[i01], g.heights[i11], tx)
+    std.f32.lerp(h0, h1, tz)
+}
+
+/// Fast O(1) dry-ground walkability check (all 4 enclosing cell corners must be walkable).
+pub fn HeightGrid.walkable_ground(g: HeightGrid, x: f32, z: f32) -> bool {
+    if g.walkable.len() == 0 || !std.f32.is_finite(x) || !std.f32.is_finite(z) { return false }
+    let fx = x - HGRID_X0
+    let fz = z - HGRID_Z0
+    if fx < 0.0 || fz < 0.0 || fx >= (HGRID_COLS - 1).to_f32() || fz >= (HGRID_ROWS - 1).to_f32() { return false }
+    let c0 = std.f32.floor(fx).to_u64()
+    let r0 = std.f32.floor(fz).to_u64()
+    let i00 = r0 * HGRID_COLS + c0
+    g.walkable[i00] == 1u8
+        && g.walkable[i00 + 1] == 1u8
+        && g.walkable[i00 + HGRID_COLS] == 1u8
+        && g.walkable[i00 + HGRID_COLS + 1] == 1u8
+}
+
 // ---- Internal helpers ----------------------------------------------------------------------
 
 @inline
