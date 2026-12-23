@@ -716,7 +716,7 @@ Phone means a mid-range one from about 2023 (Samsung Galaxy A54 or similar) and 
 | Sharpness (pixel ratio) | 1.5, may drop to 1 | 2, may drop to 1 | Quality log in `?bench` |
 | Memory, whole WebAssembly instance | 96 MB | 160 MB | Reported by the game after 20 minutes; it may grow only at start-up and on a rising |
 | Memory taken from the heap per frame | None | None | Test over 600 frames |
-| Download before first clash, font included | 400 KB | 400 KB | Size check on every push. Raised from 250 KB on 2026-12-23, the most OrcDev allowed: with the living island, animals, weather and the Turnings the game is 300 KB. Raised from 150 KB on 2026-12-23: the first joined game with 45 models is 150 KB, and it takes a fifth of a second at 10 Mbps |
+| Download before first clash, font included | 400 KB | 400 KB | Size check on every push. Raised from 250 KB on 2026-12-23. The coordinator set 400 KB; OrcDev has not named a number. With the living island, animals, weather and the Turnings the game is 300 KB. Raised from 150 KB on 2026-12-23: the first joined game with 45 models is 150 KB, and it takes a fifth of a second at 10 Mbps |
 | Whole game, Oddities included | 500 KB | 500 KB | Same |
 | Loader | 24 KB before compression | - | Same |
 | First frame / first grab | 2 s / 3 s | 1 s / 2 s | Chrome slowed to 10 Mbps; then by hand on the phone |
