@@ -324,6 +324,9 @@ pub struct Crowd {
     pub clouds: Vec<Cloud>
     /// Pre-verified walkable destinations near sites & homes (allocated once at startup).
     waypoints: Vec<Waypoint>
+    /// The streets people can walk along, and where each of them is on their way.
+    pub pavements: Pavements
+    ways: Vec<Way>
     rng: u32
     time: f32
     /// The era everybody is dressed for.
@@ -346,7 +349,7 @@ pub fn is_walkable(t: Terrain, obs: ObstacleGrid, x: f32, z: f32) -> bool {
 
 /// Empty crowd (zero walkers, boats, or clouds) for the opening milestone 1 dark rock.
 pub fn Crowd.empty() -> Crowd {
-    Crowd { walkers: [], boats: [], clouds: [], waypoints: [], rng: 1, time: 0.0 }
+    Crowd { walkers: [], boats: [], clouds: [], waypoints: [], pavements: Pavements.empty(), ways: Vec.with_capacity<Way>(LAPTOP_PEOPLE_CAP.to_u64()), rng: 1, time: 0.0 }
 }
 
 /// Fast O(1) walkability check using the pre-baked height grid + spatial obstacle grid.
@@ -432,6 +435,8 @@ pub fn Crowd.new_living(
         boats: []
         clouds: []
         waypoints: move waypoints
+        pavements: Pavements.empty()
+        ways: Vec.with_capacity<Way>(LAPTOP_PEOPLE_CAP.to_u64())
         rng
         time: 0.0
     }
@@ -508,6 +513,8 @@ pub fn Crowd.new(t: Terrain, layout: Layout, seed: u32, people: u32) -> Crowd {
         boats: move boats
         clouds: move clouds
         waypoints: move waypoints
+        pavements: Pavements.empty()
+        ways: Vec.with_capacity<Way>(LAPTOP_PEOPLE_CAP.to_u64())
         rng
         time: 0.0
     }
@@ -519,6 +526,7 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
     if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
     let dt = std.f32.clamp(seconds, 0.0, MAX_STEP_S)
     c.time += dt
+    while c.ways.len() < c.walkers.len() { c.ways.push(Way {}) }
 
     for i in 0..c.walkers.len() {
         let w = c.walkers[i]
@@ -554,10 +562,14 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
             continue
         }
 
-        let dx = w.tx - w.x
-        let dz = w.tz - w.z
-        let d2 = dx * dx + dz * dz
-        if d2 > 0.16 {
+        let way = c.ways[i]
+        c.pavements.lead(mut way, w.x, w.z, w.tx, w.tz)
+        c.ways[i] = way
+        let is_last = way.to == NO_CORNER
+        let dx = way.x - w.x
+        let dz = way.z - w.z
+        let d2 = std.f32.max(0.0001, dx * dx + dz * dz)
+        if d2 > 0.16 || !is_last {
             let d = std.f32.sqrt(d2)
             let nx = dx / d
             let nz = dz / d
@@ -566,8 +578,9 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
             let cand_z = w.z + nz * move_dist
 
             // Push smoothly around house/site obstacles, then verify dry land + obstacle clearance.
-            let adj = obs.push_out(cand_x, cand_z, WALKER_RADIUS)
-            if is_walkable_fast(grid, obs, adj.0, adj.1) {
+            let on_street = way.from != NO_CORNER
+            let adj = if on_street { (cand_x, cand_z, false) } else { obs.push_out(cand_x, cand_z, WALKER_RADIUS) }
+            if (on_street && grid.walkable_ground(cand_x, cand_z)) || is_walkable_fast(grid, obs, adj.0, adj.1) {
                 let mx = adj.0 - w.x
                 let mz = adj.1 - w.z
                 if mx * mx + mz * mz > 0.00001 {

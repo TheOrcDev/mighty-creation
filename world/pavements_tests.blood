@@ -1,0 +1,80 @@
+/// Ways through the town: complete, on the pavement, over the street only at corners.
+namespace world
+
+fn open_country(t: Terrain) -> HeightGrid { HeightGrid.build(t, WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR) }
+
+/// The distance from the middle of the nearest open street, and half its carriageway.
+fn off_middle(v: Pavements, x: f32, z: f32) -> (f32, f32, bool) {
+    let best: f32 = 1.0e9
+    let half: f32 = 0.0
+    let corner = false
+    for i in 0..content.STREETS.len() {
+        if !v.open[i] { continue }
+        let s = content.STREETS[i]
+        let a = corner_at(s.from)
+        let b = corner_at(s.to)
+        let long = std.f32.max(0.001, std.f32.hypot(b.0 - a.0, b.1 - a.1))
+        let t = std.f32.clamp(((x - a.0) * (b.0 - a.0) + (z - a.1) * (b.1 - a.1)) / (long * long), 0.0, 1.0)
+        let d = std.f32.hypot(x - a.0 - (b.0 - a.0) * t, z - a.1 - (b.1 - a.1) * t)
+        if d < best { best = d; half = street_carriageway(s.kind) * 0.5 }
+        if std.f32.hypot(x - a.0, z - a.1) < 1.5 || std.f32.hypot(x - b.0, z - b.1) < 1.5 { corner = true }
+    }
+    (best, half, corner)
+}
+
+test "with all land there and nothing in the way, long ways follow pavements and cross at corners" {
+    let t = Terrain.full_island(5u32)
+    let grid = open_country(t)
+    let v = Pavements.empty()
+    v.know(0x7FFFFu32, grid, ObstacleGrid.build([]))
+    let open: u64 = 0
+    for o in v.open { if o { open += 1 } }
+    assert open > content.STREETS.len() / 2
+    let used: u64 = 0
+    let arrived: u64 = 0
+    for from in 0..12u64 {
+        for to in 0..12u64 {
+            let a = corner_at((from * 13).to_u8())
+            let b = corner_at((to * 13 + 5).to_u8())
+            let x = a.0 + 0.6
+            let z = a.1 + 0.4
+            let way = Way {}
+            let streets = false
+            for _ in 0..12000 {
+                v.lead(mut way, x, z, b.0, b.1)
+                let dx = way.x - x
+                let dz = way.z - z
+                let d = std.f32.hypot(dx, dz)
+                if way.to == NO_CORNER && d < 0.2 { break }
+                x += dx / std.f32.max(0.001, d) * std.f32.min(d, 0.06)
+                z += dz / std.f32.max(0.001, d) * std.f32.min(d, 0.06)
+                if way.along {
+                    streets = true
+                    let at = off_middle(v, x, z)
+                    // Never on the carriageway between two corners; a foot may touch the kerb.
+                    assert at.2 || at.0 > at.1 - 0.05
+                }
+            }
+            if streets { used += 1 }
+            if std.f32.hypot(b.0 - x, b.1 - z) < 0.25 { arrived += 1 }
+        }
+    }
+    assert arrived == 144
+    assert used > 130
+}
+
+test "on the island as it is people get where they want, and stepping takes no memory" {
+    let w = World.living(5u32, PHONE_PEOPLE_CAP)
+    w.apply(game.plan(game.Found.all_core(), content.ERA_STARS, 5u32))
+    let day = stage.Sky { sun: 1.0, hour: 0.42 }
+    for _ in 0..100 { w.crowd.step_living(w.height_grid, w.obstacles, day, true, 0.05) }
+    let before = std.perf.heap_allocs()
+    let along: u64 = 0
+    for _ in 0..1200 {
+        w.crowd.step_living(w.height_grid, w.obstacles, day, true, 0.05)
+        for way in w.crowd.ways { if way.along { along += 1 } }
+    }
+    assert std.perf.heap_allocs() == before
+    assert along > 1000
+    for p in w.crowd.walkers { assert w.height_grid.walkable_ground(p.x, p.z) }
+}
