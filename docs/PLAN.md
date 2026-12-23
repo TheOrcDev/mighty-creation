@@ -316,7 +316,7 @@ OrcDev, 2026-12-23: "drop in and go into 3D mode through our city as a person to
 | 2 | Drag the little person over the island; an umbrella on the way down and up |
 | 3 | People greet and step aside, vehicles stop, the bridge can be crossed, and whatever stands before the player is cut away round them; the camera keeps beside the houses, never under their eaves |
 | 4 | Real walls, trunks and posts instead of circles, and large finds as far as they really reach at hip height; the town heard from where one stands |
-| 5 | Benches to sit on, by a tap or a button; and the eye button: a look through one's own eyes and a picture of it, without any buttons in it, which a phone shares and a laptop saves (`OUT_PICTURE`) |
+| 5 | Benches to sit on, also in the shelters, by a tap or a button: the camera takes the side where no wall and no crown fills the picture, and keeps the bench's own view as far as it can; and the eye button: a look through one's own eyes and a picture of it, without any buttons in it, which a phone shares and a laptop saves (`OUT_PICTURE`) |
 | 6 | Rides. The balloon comes down to a meadow near the town when one waits there, and takes one round; on the train one sits on the roof of the coach and gets off at any station (`world/rides.blood`). Tram and ferry come later |
 
 It is joined in `app/walking.blood`; `world/walking.blood` knows where one can go and `world/walls.blood` what stands in the way; `stage.Street` is the camera down there.
