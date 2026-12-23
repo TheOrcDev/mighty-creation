@@ -1,10 +1,13 @@
 /// The island that stands still: keeping it, growing it, and getting it onto the graphics chip.
 ///
-/// Forms that stand in many places are one batch each. A form that stands in only a few would cost
-/// a whole draw call too, so those are baked: their corners go into one shared mesh for each part
+/// Trees, rocks and flowers stand in many places and are one batch each. All else would cost a whole
+/// draw call for each form, so it is baked: its corners go into one shared mesh for each part
 /// of the island. Lands at rest are joined in the same way, and part again when something changes
 /// them. That is how 136 finds fit into 120 draw calls.
 namespace draw
+
+/// On a phone, buildings within this many units of the middle of the picture are drawn in detail.
+const CLOSE_PHONE: f32 = 6.0
 
 /// A form is baked when it has fewer copies than this, or when all of them together are fewer
 /// triangles than that: lamps, cactuses, what homes hang out.
@@ -12,15 +15,19 @@ const BAKED_BELOW: u32 = 6
 const BAKED_TRIANGLES: u32 = 6000
 /// Parts of the island, each with its own shared mesh, so what is out of view is skipped.
 pub const PARTS: u64 = 5
-const MESH_BAKED: u32 = 500
-const MESH_BAKED_FAR: u32 = 505
-const MESH_JOINED: u32 = 450
+const MESH_BAKED: u32 = 700
+const MESH_BAKED_FAR: u32 = 705
+const MESH_JOINED: u32 = 650
 const BATCH_BAKED: u32 = 3100
 const BATCH_BAKED_FAR: u32 = 3105
 const BATCH_JOINED: u32 = 3110
 
 /// Which part each plate of `content` belongs to: middle, left, back, right, far right.
 const PART_OF: [u8; 19] = [0, 2, 1, 1, 3, 3, 0, 2, 1, 2, 1, 3, 4, 0, 4, 2, 2, 4, 4]
+/// What grows everywhere has a batch of its own. Every building is baked, however many there are, so
+/// a town may have as many kinds as it likes: they cost triangles, not draw calls.
+priv fn is_scattered(form: u16) -> bool { form >= forms.FORM_TREE && form <= forms.FORM_LAMP }
+
 priv fn part_of_plate(plate: u8) -> u64 { if plate.to_u64() < PART_OF.len() { PART_OF[plate.to_u64()].to_u64() } else { 0 } }
 
 /// Everything `draw` works out about the still things of one island.
@@ -32,6 +39,8 @@ pub struct Stills {
     first: Vec<u32>
     /// Forms that stand in only a few places.
     few: Vec<bool>
+    /// Those that had a batch of their own until the last find.
+    newly_few: Vec<bool>
     /// Triangles of each form's fine mesh, or 0 while nobody asked.
     weights: Vec<u32>
     /// Forms with something on its way.
@@ -39,20 +48,35 @@ pub struct Stills {
     /// What was baked into each part, as one number, so it is baked again only when it differs.
     baked: [u32; 5] = [0, 0, 0, 0, 0]
     baked_triangles: [u32; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    /// Triangles of all the lands of a part in one mesh, or 0 while they are drawn one by one.
+    /// Shared meshes still to be baked, one bit each: one a frame, because each is about a megabyte.
+    /// Until then the old one stays in the picture.
+    waits: u32 = 0
+    /// Bake all that waits at once: for a new island.
+    hurry: bool = false
+    /// Which things those were on the island before, by key.
+    apart: Vec<u32>
+    /// Things that stand still but are in no shared mesh yet. They keep a place in a batch until then.
+    loose: Vec<bool>
+    /// Triangles of the lands of a part that rest, in one mesh, or 0 while they are drawn one by one,
+    /// and which plates those are, one bit each.
     joined: [u32; 5] = [0, 0, 0, 0, 0]
+    members: [u32; 5] = [0, 0, 0, 0, 0]
     /// How many corners of each plate's land are on the chip. The last one is the pools.
     corners: [u64; 33] = [0; 33]
 }
 
 pub fn Stills.new() -> Stills {
-    Stills { home_of: [], order: [], first: Vec.filled((FORMS + 1).to_u64(), 0u32), few: Vec.filled(FORMS.to_u64(), false), weights: Vec.filled(FORMS.to_u64(), 0u32), stirs: Vec.filled(FORMS.to_u64(), false) }
+    Stills { home_of: [], order: [], first: Vec.filled((FORMS + 1).to_u64(), 0u32), few: Vec.filled(FORMS.to_u64(), false), newly_few: Vec.filled(FORMS.to_u64(), false), apart: [], loose: [], weights: Vec.filled(FORMS.to_u64(), 0u32), stirs: Vec.filled(FORMS.to_u64(), false) }
 }
 
 /// Keeps the island that stands still. Costs nothing while its version is the one kept.
 pub fn Scene.scenery(mut s: Scene, scenery: stage.Scenery) {
     if scenery.version == s.kept.version && s.kept.lands.len() > 0 { return }
     assert scenery.lands.len() <= LANDS.to_u64()
+    s.stills.apart.clear()
+    for i in 0..s.stills.loose.len() {
+        if s.stills.few[known(s.kept.things[i].thing.form).to_u64()] && (s.stills.loose[i] || s.growth.unsettled(i)) { s.stills.apart.push(thing_key(s.kept.things[i].thing)) }
+    }
     let grown = if s.kept.lands.len() > 0 { scenery.grown } else { Option<stage.Grown>.None }
     if grown is .Some(what) {
         let g = what
@@ -72,9 +96,17 @@ pub fn Scene.scenery(mut s: Scene, scenery: stage.Scenery) {
         for i in 0..s.kept.lands.len() {
             let on_chip = s.stills.corners[land_slot(s.kept.lands[i].plate)]
             if on_chip != s.kept.lands[i].corners.len() { s.due = s.due | (1u64 << i.to_u32()) }
-            if on_chip != s.kept.lands[i].corners.len() || s.growth.changing(i) { s.stills.joined[part_of_plate(s.kept.lands[i].plate)] = 0 }
+            if on_chip != s.kept.lands[i].corners.len() || s.growth.changing(i) {
+                s.stills.joined[part_of_plate(s.kept.lands[i].plate)] = 0
+                s.stills.members[part_of_plate(s.kept.lands[i].plate)] = 0
+            }
         }
         s.sea_due = s.growth.changes_land()
+    } else if s.still_sent && s.kept.pools.len() == scenery.pools.len() && same_lands(s.kept.lands, scenery.lands) {
+        // Only things came or went: a flag on a home, an Oddity. The land stays on the chip, and
+        // what grows goes on growing.
+        s.growth.adopt(s.kept.things, scenery.things)
+        s.kept = scenery.clone()
     } else {
         s.kept = scenery.clone()
         s.growth.settle()
@@ -87,6 +119,20 @@ pub fn Scene.scenery(mut s: Scene, scenery: stage.Scenery) {
     s.sort_things()
     s.things_due = true
     s.shadow_fresh = false
+}
+
+priv fn has_key(keys: Vec<u32>, key: u32) -> bool {
+    for k in keys { if k == key { return true } }
+    false
+}
+
+priv fn same_lands(a: Vec<stage.Land>, b: Vec<stage.Land>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].plate != b[i].plate || a[i].corners.len() != b[i].corners.len() { return false }
+        for k in 0..a[i].corners.len() { if a[i].corners[k] != b[i].corners[k] { return false } }
+    }
+    true
 }
 
 /// Where the island is and how big, for the camera and the sun.
@@ -139,6 +185,7 @@ fn Scene.find_coast(mut s: Scene) {
 
 /// Sorts the things by form, and finds the forms with only a few.
 fn Scene.sort_things(mut s: Scene) {
+    s.stills.loose.clear()
     s.stills.home_of.clear()
     s.stills.order.clear()
     for f in mut s.stills.first { f = 0 }
@@ -156,8 +203,13 @@ fn Scene.sort_things(mut s: Scene) {
     for f in 0..FORMS.to_u64() {
         let copies = s.stills.first[f + 1]
         if copies > 0 && s.stills.weights[f] == 0 { s.stills.weights[f] = s.mesh.build(f.to_u16(), .Near).triangles }
-        s.stills.few[f] = copies < BAKED_BELOW || copies * s.stills.weights[f] < BAKED_TRIANGLES
+        let was_few = s.stills.few[f]
+        s.stills.few[f] = !is_scattered(f.to_u16()) || copies < BAKED_BELOW || copies * s.stills.weights[f] < BAKED_TRIANGLES
+        s.stills.newly_few[f] = s.stills.few[f] && !was_few
         s.stills.first[f + 1] += s.stills.first[f]
+    }
+    for still in s.kept.things {
+        s.stills.loose.push(s.stills.newly_few[known(still.thing.form).to_u64()] || (s.stills.apart.len() > 0 && has_key(s.stills.apart, thing_key(still.thing))))
     }
     // Things take their places from the last to the first, so equal forms keep their order.
     for back in 1..=s.kept.things.len() {
@@ -179,13 +231,15 @@ priv fn land_batch(plate: u8) -> u32 { BATCH_LAND + land_slot(plate).to_u32() }
 fn Scene.send_island(mut s: Scene, mut out: wire.Out, seconds: f32) {
     let grew = s.growth.busy()
     let grows = s.growth.step(seconds, s.kept.things)
-    if s.still_sent && !grew && s.due == 0 { s.join_lands(mut out) }
+    if s.still_sent && s.due == 0 { s.join_lands(mut out) }
     if !s.still_sent {
         for n in mut s.stills.joined { n = 0 }
+        for m in mut s.stills.members { m = 0 }
         for i in 0..s.kept.lands.len() { s.send_land(mut out, i) }
         s.send_sea(mut out)
         s.need_everything(mut out)
         for b in mut s.stills.baked { b = 0 }
+        s.stills.hurry = true
         s.seen = 0xFFFFFFFF
         s.things_due = true
         s.pools_due = true
@@ -207,6 +261,7 @@ fn Scene.send_island(mut s: Scene, mut out: wire.Out, seconds: f32) {
     if s.pools_due || (grew && s.growth.touches(s.kept.lands.len())) { s.send_pools(mut out) }
     if grew && !grows {
         // The last picture of the growth was just sent. From here on everything stands.
+        for i in 0..s.stills.loose.len() { s.stills.loose[i] = s.stills.loose[i] || s.growth.came(i) }
         s.growth.settle()
         for f in mut s.stills.stirs { f = false }
         s.things_due = true
@@ -223,24 +278,29 @@ fn Scene.send_land(mut s: Scene, mut out: wire.Out, i: u64) {
     once(mut out, land_batch(plate), land_mesh(plate), 1.0)
 }
 
-/// Joins the lands of one part that still lie apart, one part a frame, so no frame pays for all.
+/// Joins the lands of one part that rest, one part a frame, so no frame pays for all.
 fn Scene.join_lands(mut s: Scene, mut out: wire.Out) {
     for part in 0..PARTS {
-        if s.stills.joined[part] > 0 { continue }
+        let rest: u32 = 0
         let lands: u32 = 0
-        for land in s.kept.lands { if part_of_plate(land.plate) == part { lands += 1 } }
-        if lands < 2 { continue }
+        for i in 0..s.kept.lands.len() {
+            if part_of_plate(s.kept.lands[i].plate) != part || !s.growth.is_done(i) { continue }
+            rest = rest | (1u32 << land_slot(s.kept.lands[i].plate).to_u32())
+            lands += 1
+        }
+        if lands < 2 || rest == s.stills.members[part] { continue }
         let mesh = MESH_JOINED + part.to_u32()
         let corners: u64 = 0
         out.begin_mesh(mesh)
-        for land in s.kept.lands {
-            if part_of_plate(land.plate) != part { continue }
-            for c in land.corners { out.vertex(c) }
-            corners += land.corners.len()
+        for i in 0..s.kept.lands.len() {
+            if (rest >> land_slot(s.kept.lands[i].plate).to_u32()) & 1 == 0 || part_of_plate(s.kept.lands[i].plate) != part { continue }
+            for c in s.kept.lands[i].corners { out.vertex(c) }
+            corners += s.kept.lands[i].corners.len()
         }
         out.end()
         once(mut out, BATCH_JOINED + part.to_u32(), mesh, 1.0)
         s.stills.joined[part] = (corners / 3).to_u32()
+        s.stills.members[part] = rest
         return
     }
 }
@@ -254,7 +314,7 @@ fn Scene.draw_ground(mut s: Scene, mut out: wire.Out, seen: u32) {
     }
     let apart: u32 = 0
     for i in 0..s.kept.lands.len() {
-        if s.stills.joined[part_of_plate(s.kept.lands[i].plate)] == 0 { apart = apart | (1u32 << i.to_u32()) }
+        if (s.stills.members[part_of_plate(s.kept.lands[i].plate)] >> land_slot(s.kept.lands[i].plate).to_u32()) & 1 == 0 { apart = apart | (1u32 << i.to_u32()) }
     }
     s.draw_lands(mut out, PROGRAM_SOLID, seen & apart)
 }
@@ -325,6 +385,8 @@ priv fn once(mut out: wire.Out, batch: u32, mesh: u32, scale: f32) {
 
 /// Sends the batches of a layer. `all` sends every form, otherwise only those that stir.
 fn Scene.send_still_things(mut s: Scene, mut out: wire.Out, layer: u32, all: bool) {
+    // What is baked in this very frame needs no place of its own.
+    if s.stills.hurry { for l in mut s.stills.loose { l = false } }
     let detail = s.detail(layer)
     for f in 0..FORMS {
         let at = f.to_u64()
@@ -334,10 +396,12 @@ fn Scene.send_still_things(mut s: Scene, mut out: wire.Out, layer: u32, all: boo
         let batch = slot(layer, f.to_u16())
         s.counts[batch] = 0
         if from == to { continue }
+        // On a phone a rare thing gets its shadow when it stands: each one would be a draw call more.
+        if layer == LAYER_STILL_SHADOW && s.stills.few[at] && s.flags & wire.FLAG_TOUCH != 0 { continue }
         let open = false
         for k in from..to {
             let i = s.stills.order[k].to_u64()
-            if !s.wanted(i, layer) || (s.stills.few[at] && !s.growth.unsettled(i)) { continue }
+            if !s.wanted(i, layer) || (s.stills.few[at] && !s.stills.loose[i] && !s.growth.unsettled(i)) { continue }
             let .Some(now) = s.growth.thing(s.kept.things[i].thing, i) else { continue }
             if !open {
                 s.need(mut out, f.to_u16(), detail)
@@ -357,8 +421,8 @@ fn Scene.wanted(s: Scene, i: u64, layer: u32) -> bool {
 
 // ---- Baking -------------------------------------------------------------------------------------
 
-/// Bakes every part whose few-of-a-kind things are not the ones baked before.
-fn Scene.bake(mut s: Scene, mut out: wire.Out) {
+/// Finds the parts whose few-of-a-kind things are not the ones baked before.
+fn Scene.plan_baking(mut s: Scene, mut out: wire.Out) {
     let wants: [u32; 5] = [1, 1, 1, 1, 1]
     for k in 0..s.stills.order.len() {
         let i = s.stills.order[k].to_u64()
@@ -370,16 +434,35 @@ fn Scene.bake(mut s: Scene, mut out: wire.Out) {
     for part in 0..PARTS {
         if wants[part] == s.stills.baked[part] { continue }
         s.stills.baked[part] = wants[part]
-        for far in 0..2u64 {
-            let at = part + far * PARTS
-            s.stills.baked_triangles[at] = 0
-            if wants[part] == 1 { continue }
-            let mesh = (if far == 1 { MESH_BAKED_FAR } else { MESH_BAKED }) + part.to_u32()
-            out.begin_mesh(mesh)
-            s.stills.baked_triangles[at] = s.bake_part(mut out, part, if far == 1 { .Far } else { .Near })
-            out.end()
-            once(mut out, (if far == 1 { BATCH_BAKED_FAR } else { BATCH_BAKED }) + part.to_u32(), mesh, 1.0)
-        }
+        s.stills.waits = s.stills.waits | (33u32 << part.to_u32())
+    }
+    while s.stills.hurry && s.stills.waits != 0 { s.bake_next(mut out) }
+    s.stills.hurry = false
+}
+
+/// Bakes one of the meshes that wait. After the last one nothing is loose any more.
+fn Scene.bake_next(mut s: Scene, mut out: wire.Out) {
+    if s.stills.waits == 0 { return }
+    // The far ones first: they are smaller, and the shadows need them.
+    let at = PARTS * 2 - 1
+    while (s.stills.waits >> at.to_u32()) & 1 == 0 { at -= 1 }
+    s.stills.waits = s.stills.waits ^ (1u32 << at.to_u32())
+    let far = at >= PARTS
+    let part = if far { at - PARTS } else { at }
+    s.stills.baked_triangles[at] = 0
+    // 1 is a part with nothing in it.
+    if s.stills.baked[part] != 1 {
+        let mesh = (if far { MESH_BAKED_FAR } else { MESH_BAKED }) + part.to_u32()
+        out.begin_mesh(mesh)
+        s.stills.baked_triangles[at] = s.bake_part(mut out, part, if far { .Far } else { .Near })
+        out.end()
+        once(mut out, (if far { BATCH_BAKED_FAR } else { BATCH_BAKED }) + part.to_u32(), mesh, 1.0)
+    }
+    if far { s.shadow_fresh = false }
+    if s.stills.waits != 0 { return }
+    for l in mut s.stills.loose {
+        if l { s.things_due = true }
+        l = false
     }
 }
 
@@ -392,6 +475,8 @@ fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, detail: forms.Det
     for k in 0..s.stills.order.len() {
         let i = s.stills.order[k].to_u64()
         if !s.is_baked(i) || part_of_plate(s.kept.things[i].plate) != part { continue }
+        // What homes hang out is too small to see from afar, and throws no shadow.
+        if detail == .Far && s.kept.things[i].fine { continue }
         let t = s.kept.things[i].thing
         // Things come sorted by form, so each mesh is built once.
         if built != t.form {
@@ -425,11 +510,26 @@ priv fn bake_thing(mut out: wire.Out, m: forms.Mesh, t: stage.Thing) {
     }
 }
 
-/// Draws the baked parts: into the shadow map all of them, on the screen those in view.
-fn Scene.draw_baked(mut s: Scene, mut out: wire.Out, program: u32, seen: u32, far: bool) {
+/// Draws the baked parts: into the shadow map all of them in their simple shapes, on the screen those
+/// in view, and in detail only the ones near enough to where the player looks.
+fn Scene.draw_baked(mut s: Scene, mut out: wire.Out, program: u32, seen: u32, close: [bool; 5]) {
     let visible = s.parts_in(seen)
     for part in 0..PARTS {
+        let far = !close[part]
         let n = s.stills.baked_triangles[part + (if far { PARTS } else { 0 })]
         if n > 0 && visible[part] { s.one(mut out, program, (if far { BATCH_BAKED_FAR } else { BATCH_BAKED }) + part.to_u32(), n) }
     }
+}
+
+/// The parts of the island whose buildings are drawn in detail: on a phone those the player looks at.
+fn Scene.close_parts(s: Scene) -> [bool; 5] {
+    let close: [bool; 5] = [false; 5]
+    if s.distant { return close }
+    if s.flags & wire.FLAG_TOUCH == 0 { return [true; 5] }
+    let aim = s.camera.aim()
+    for l in s.kept.lands {
+        let away = math.Vec3 { x: l.middle.x - aim.x, y: 0.0, z: l.middle.z - aim.z }
+        if away.length() < l.reach + CLOSE_PHONE { close[part_of_plate(l.plate)] = true }
+    }
+    close
 }
