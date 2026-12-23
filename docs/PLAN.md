@@ -1,6 +1,6 @@
 # Mighty Creation: the plan
 
-Status: approved by OrcDev on 2026-12-23, to be written 100% in Blood. No game code exists yet. This document is the source of truth for builders; section 9 says how we build and section 13 says what to build first.
+Status: approved by OrcDev on 2026-12-23, written 100% in Blood. The game is public and grows with every push to `main`. This document is the source of truth for builders; section 9 says how we build and section 13 says in which order it was planned. The finds after the first 140 items are in `docs/MORE.md`.
 
 Contents: [1 The game](#1-the-game) · [2 Playing it](#2-playing-it) · [3 The island](#3-the-island) · [4 What the island asks for](#4-what-the-island-asks-for) · [5 Oddities](#5-oddities-the-ai-made-layer) · [6 Art](#6-art-direction) · [7 Sound](#7-sound) · [8 Architecture and data](#8-architecture-and-data) · [9 Engine, tools and building in Blood](#9-engine-tools-and-building-in-blood) · [10 Performance budget](#10-performance-budget) · [11 Saves](#11-saves) · [12 Costs](#12-costs-accounts-and-money) · [13 Roadmap](#13-roadmap) · [14 Slice recipes](#14-the-vertical-slice-recipes) · [15 Core tree](#15-the-core-tree) · [16 Risks and open choices](#16-risks-and-open-choices)
 
@@ -432,15 +432,15 @@ In simulation at least one hand-made discovery is always open until the last one
 
 **Decision: make the AI combos in advance and ship them as a file.** Live AI is a later, separate choice.
 
-The 140 core items form 9,870 pairs, of which 251 are recipes. The other 9,619 are few enough to go through in advance. Builders use the Claude and Gemini subscriptions OrcDev already has to pick the **3,000 or so pairs that suggest something** (about 31%) and give them about **600 Oddities** (a tea volcano, a cloud with shoes). No Oddity answers more than six pairs. The rest stay honest duds, which dim and so help the player narrow things down. Covering nearly everything would put 14 or more unrelated pairs on each Oddity, and players would see the filler.
+There are **40 Oddities** (a tea volcano, a cloud with shoes), and they answer 200 pairs that suggest something. No Oddity answers more than six. **It stays at these 40** (OrcDev, 2026-12-23): the first plan had about 600 of them for 3,000 pairs. The rest stay honest duds, which dim and so help the player narrow things down. Covering nearly everything would put 14 or more unrelated pairs on each Oddity, and players would see the filler.
 
-This gives instant answers, offline play, no moderation risk while playing, and no running cost. The whole file is about 100 KB before compression.
+This gives instant answers, offline play, no moderation risk while playing, and no running cost.
 
 - **They cannot touch the core tree.** Core recipes are looked up first. An Oddity is never a core item, never has a core item's name or a synonym of one, and never counts toward progress, a need or an era. The build fails if one does.
 - **They feel different.** A discovery gets the full reveal and a place on the island. An Oddity gets a short, silly one.
-- **They have their own place.** Small islets drift round the main island and hold 24 at a time. You can pick up, throw and rearrange things there. The rest wait in a crate on the largest islet; shake it and it swaps in others. Oddities have no stone on the Ring until there are any; milestone 5 finds a place for it. It shows the newest 16, and list mode shows them all.
+- **They have their own place.** A small islet drifts beside the main island and holds 24 at a time. You can pick up, throw and rearrange things there. Oddities have no stone on the Ring until there are any. It shows the newest 16, and list mode shows them all.
 - **In the shipped file, an Oddity is a toy, not an ingredient.** Clashing one makes a comic bounce.
-- **Review.** One model writes, the other reviews against a checklist (funny or apt, kind, no real people or brands, no politics, religion or gore, name under 24 characters), then OrcDev skims pictures of all 600 on one page.
+- **Review.** One model writes, the other reviews against a checklist (funny or apt, kind, no real people or brands, no politics, religion or gore, name under 24 characters), then OrcDev skims pictures of all of them on one page.
 
 **How they get a 3D form:** no mesh is ever generated. An Oddity is a short recipe of parts from the same kit that builds the core models: up to six parts from a fixed list, colours from the palette, one motion, one particle effect. The schema makes anything else impossible.
 
@@ -471,7 +471,7 @@ Rejected: voxels (they read as another famous game, and small outlines blur toge
 - Same colour, same meaning everywhere: orange is hot, cream is lived in, brass is a machine, violet is strange.
 - **Five home styles**, one per era, plus the first house and the city towers. Each need adds one shared prop to every home, in a full and an empty version, so nine small props make hundreds of looks.
 - Four lighting states: first twilight (violet, lit only by embers), day, dusk, night with lit windows.
-- Almost no interface: a sound button, a settings gear, a Reset button on the right edge that appears only while items are out, names under the Ring's tokens and the name of what you just made, in one rounded open-licence font shipped with the game (one file, cut down to the letters we use, about 20 KB).
+- Almost no interface: a sound button, a settings gear, a Reset button on the right edge that appears only while items are out, names under the Ring's tokens and the name of what you just made, in the rounded font the device already has. No font is downloaded.
 
 **Why not downloaded models.** Free sets (Kenney, Quaternius, KayKit) cover most of the list and their licence (CC0) allows it, but they differ in proportion and bevel, which recolouring does not fix. They also could not build Oddities. A scratch test settled it: 16 models written as part lists produced a full island that already holds together as one style, at about 80,000 triangles once small parts are kept coarse.
 - **What that test did not cover is animals.** So the three hardest, dragon, whale and horse, are built beside milestone 2, long before the rest. If OrcDev turns one down twice, all 13 or so animals come from CC0 packs (Quaternius first), flattened and recoloured to the palette by a Blood tool and credited in `docs/CREDITS.md`. People, buildings, props and Oddities stay code-built either way.
@@ -936,7 +936,7 @@ Exit:
 
 ### Milestone 3: The whole island in grey
 
-**Play:** two sliders, discoveries from 0 to 136 and era from 0 to 5. Every plate, home, site, person and moving thing is present as a plain grey-box stand-in, with final sizes and positions.
+**Play:** the test island at full size. Every plate, home, site, person and moving thing is present as a plain grey-box stand-in, with final sizes and positions.
 **Build:** all plates and sites, risings, the two camera views, caps, detail-by-distance, merging, the full `?bench`, a rough scene for all 9 needs.
 **Riskiest assumption:** that an island five times as wide as it began, with 300 people, stays readable and fast. Testing it before the art is made keeps a bad answer cheap.
 
@@ -964,13 +964,13 @@ Exit:
 
 ### Milestone 5: Oddities
 
-**Play:** about a third of the pairs that did nothing now make something silly, which piles up on the drifting islets.
-**Build:** the generator and its checks, about 600 Oddities, the islets, the crate.
-**Riskiest assumption:** that AI-made things are funny, not filler. Make and judge 40 before making 600.
+**Play:** some of the pairs that did nothing now make something silly, which piles up on the drifting islet.
+**Build:** the generator and its checks, 40 Oddities, the islet.
+**Riskiest assumption:** that AI-made things are funny, not filler.
 
 Exit:
-- [ ] At least 30 of the first 40 are kept by OrcDev.
-- [ ] No clash with a core name or synonym; about 3,000 pairs mapped, none of the Oddities on more than six.
+- [ ] At least 30 of the 40 are kept by OrcDev.
+- [ ] No clash with a core name or synonym; 200 pairs mapped, none of the Oddities on more than six.
 - [ ] With the file removed, the game still finishes and every earlier test passes.
 
 ### Milestone 6: Public release
@@ -1166,7 +1166,7 @@ Item wording here describes the usual case. An effect that refers to something n
 | Time | Sun + Moon | Sky | law | Days begin: an eight-minute cycle of dawn, noon, dusk and night, with lights and sleep to match. |
 | Family | Folk + Folk | Village green | life | Children half the usual size appear, play tag and follow the grown-ups to work. |
 | Love | Family + Flower | Village green | law | Folk pair up and hold hands; small hearts rise when two of them meet. |
-| Dream | Folk + Moon | Home | law | Folk nap by the lake and give off bubbles that show things this island has not made yet: living hints. |
+| Dream | Folk + Moon | Home | law | Folk nap by the lake and soft bubbles rise over them. Nothing that is not found yet is ever shown in them. |
 | Story | Hearth + Stars; Dream + Hearth | Village green | law | Folk at the hearth act out past discoveries as shadow figures in the smoke. |
 | Music | Folk + Bird; Folk + Wind | Everywhere | law | The island's score gains a melody and folk dance near the hearth. |
 | Book | Paper + Story; Paper + Folk | Home | site | A giant open book on a stand by the hearth turns its own pages. |
