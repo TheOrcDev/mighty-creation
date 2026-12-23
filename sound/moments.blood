@@ -16,6 +16,13 @@ const RUMBLE_LOUDNESS: f32 = 0.55
 const BELL_LOUDNESS: f32 = 0.66
 const CHEER_LOUDNESS: f32 = 0.13
 
+/// Seconds after which the first notes are no longer covered by something that has just struck.
+const AFTER_A_THUMP: f32 = 0.24
+/// The ending is quiet. Should the far rock never come, the music returns after so many seconds;
+/// when its dawn stands, after so many.
+const ENDING_AT_MOST: f32 = 20.0
+const DAWN_LASTS: f32 = 7.0
+
 /// What an era's homes play as they pop up, in half tones from D: 7 clay huts, 9 timber houses,
 /// 11 brick homes, 9 white towers. Each ends at home, an octave up.
 const TUNE_CLAY: [i32; 7] = [0, 4, 7, 4, 9, 7, 12]
@@ -50,6 +57,10 @@ pub struct Moments {
     /// Seconds until the era's stone letters fall to pieces; below zero when none stand.
     crumble: f32 = -1.0
     rises: f32 = 0.0
+    /// New World was just made for the first time, so its landing starts the ending.
+    is_last_made: bool = false
+    /// Seconds until the music comes back after the ending. 0: there is none.
+    ending: f32 = 0.0
 }
 
 fn Sound.step_moments(mut s: Sound, seconds: f32, mut out: wire.Out) {
@@ -61,6 +72,13 @@ fn Sound.step_moments(mut s: Sound, seconds: f32, mut out: wire.Out) {
         s.moments.since_smash += seconds
         // Whatever goes missing, the music comes back.
         if s.moments.since_smash > 14.0 { s.end_turning() }
+    }
+    if s.moments.ending > 0.0 {
+        s.moments.ending -= seconds
+        if s.moments.ending <= 0.0 {
+            s.moments.ending = 0.0
+            if s.moments.turning == 0 { s.score.aim = 1.0 }
+        }
     }
     if s.moments.crumble > 0.0 {
         s.moments.crumble -= seconds
@@ -82,6 +100,8 @@ fn Sound.tell(mut s: Sound, h: stage.Happening, view: stage.View, mut out: wire.
         .GreenWave { place, seconds, .. } => s.green(side_of(view, place), seconds, mut out)
         .Sprouted { place, size } => s.sprouted(size, side_of(view, place), mut out)
         .Built { place, size } => s.built(size, side_of(view, place), mut out)
+        .LandRises { plate, place, .. } if plate == content.NO_PLATE => s.far_rock_rises(side_of(view, place), mut out)
+        .LandStands { plate, place } if plate == content.NO_PLATE => s.far_dawn(side_of(view, place), mut out)
         .LandRises { place, seconds, .. } => {
             // Plates that rise together make one sound.
             if s.moments.rises > 0.0 || !s.is_heard() { return }
@@ -126,28 +146,29 @@ fn Sound.tell(mut s: Sound, h: stage.Happening, view: stage.View, mut out: wire.
         // Something missing glimmers: two far, glassy notes that do not settle.
         .WishShows { place, .. } => {
             let side = side_of(view, place)
-            s.play(SAMPLE_TINE, instrument_pitch(SAMPLE_TINE, 9), 0.1, side, 0.0, mut out)
-            s.play(SAMPLE_TINE, instrument_pitch(SAMPLE_TINE, 14), 0.08, side, 0.19, mut out)
-            s.play(SAMPLE_SHIMMER, 1.35, 0.06, side, 0.05, mut out)
+            s.play(SAMPLE_TINE, instrument_pitch(SAMPLE_TINE, 9), 0.18, side, 0.0, mut out)
+            s.play(SAMPLE_TINE, instrument_pitch(SAMPLE_TINE, 14), 0.15, side, 0.19, mut out)
+            s.play(SAMPLE_SHIMMER, 1.35, 0.11, side, 0.05, mut out)
         }
-        // It calls: up, and up again, and waits for an answer.
+        // It calls: up, and up again, and waits for an answer. Often a clash has just failed, so it
+        // lets that die away first.
         .WishCalls { place, .. } => {
             let side = side_of(view, place)
             for i in 0..4u32 {
                 let note = [2i32, 7, 2, 9][i.to_u64()]
-                let when = [0.0f32, 0.24, 0.8, 1.04][i.to_u64()]
+                let when = AFTER_A_THUMP + [0.0f32, 0.24, 0.8, 1.04][i.to_u64()]
                 s.play(SAMPLE_OCARINA, instrument_pitch(SAMPLE_OCARINA, note), 0.17, side, when, mut out)
             }
         }
-        // And here is the answer: the same call, come home.
+        // And here is the answer: the same call, come home. The thing itself has just landed.
         .WishGranted { place, .. } => {
             let side = side_of(view, place)
             for i in 0..4u32 {
                 let note = [2i32, 7, 9, 12][i.to_u64()]
-                s.play(SAMPLE_BAR, instrument_pitch(SAMPLE_BAR, note - 12), 0.24, side, i.to_f32() * 0.13, mut out)
-                s.play(SAMPLE_TINE, instrument_pitch(SAMPLE_TINE, note), 0.1, side, i.to_f32() * 0.13 + 0.02, mut out)
+                s.play(SAMPLE_BAR, instrument_pitch(SAMPLE_BAR, note - 12), 0.24, side, AFTER_A_THUMP + i.to_f32() * 0.13, mut out)
+                s.play(SAMPLE_TINE, instrument_pitch(SAMPLE_TINE, note), 0.1, side, AFTER_A_THUMP + i.to_f32() * 0.13 + 0.02, mut out)
             }
-            s.play(SAMPLE_HUMMED, instrument_pitch(SAMPLE_HUMMED, 0), 0.14, side, 0.4, mut out)
+            s.play(SAMPLE_HUMMED, instrument_pitch(SAMPLE_HUMMED, 0), 0.14, side, AFTER_A_THUMP + 0.4, mut out)
         }
         .GemLit { gem, place } => {
             let side = side_of(view, place)
@@ -321,4 +342,34 @@ fn Sound.named(mut s: Sound, era: u8, mut out: wire.Out) {
     s.score.level = 0.7
     s.score.let_in()
     s.score.begin_phrase_soon(1.7 * hurry)
+}
+
+// ---- The ending: a rocket carries a seed over the horizon ------------------------------------
+
+/// New World has landed. The rocket leaves with a soft rush that climbs and thins out, and the
+/// music makes room.
+fn Sound.rocket_leaves(mut s: Sound, side: f32, mut out: wire.Out) {
+    s.moments.is_last_made = false
+    s.moments.ending = ENDING_AT_MOST
+    s.score.aim = 0.0
+    s.play(SAMPLE_GREEN, 0.6, 0.2, side, 0.25, mut out)
+    s.play(SAMPLE_GUST, 1.35, 0.1, side * 0.5, 1.3, mut out)
+    s.play(SAMPLE_GUST, 1.9, 0.05, 0.0, 3.0, mut out)
+}
+
+/// One far, high note, and very little of what a whole plate does.
+fn Sound.far_rock_rises(mut s: Sound, side: f32, mut out: wire.Out) {
+    s.play(SAMPLE_TINE, instrument_pitch(SAMPLE_TINE, 19), 0.12, side, 0.0, mut out)
+    s.play(SAMPLE_RUMBLE, 1.1, 0.11, side, 0.4, mut out)
+    s.play(SAMPLE_POUR, 0.85, 0.06, side, 1.4, mut out)
+}
+
+/// An open chord with nothing after it.
+fn Sound.far_dawn(mut s: Sound, side: f32, mut out: wire.Out) {
+    s.moments.ending = DAWN_LASTS
+    s.play(SAMPLE_PAD, instrument_pitch(SAMPLE_PAD, 0), 0.13, side * 0.5, 0.0, mut out)
+    s.play(SAMPLE_PAD, instrument_pitch(SAMPLE_PAD, 7), 0.1, -side * 0.5, 0.3, mut out)
+    s.play(SAMPLE_HUMMED, instrument_pitch(SAMPLE_HUMMED, 2), 0.12, 0.2, 0.9, mut out)
+    s.play(SAMPLE_CHIME, instrument_pitch(SAMPLE_CHIME, 14), 0.12, side, 1.6, mut out)
+    s.play(SAMPLE_TINE, instrument_pitch(SAMPLE_TINE, 19), 0.09, side, 2.4, mut out)
 }
