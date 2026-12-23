@@ -1,4 +1,147 @@
-/// Placeholder so the workspace loads. The owner of this folder replaces it.
+/// The island world: 19-plate terrain, authored homes/sites, seeded scatter, and moving crowd.
+/// Implements the `world` package contract in AGENTS.md for `?bench` and milestone 2 growth.
 namespace world
 
-pub const READY: bool = false
+pub const READY: bool = true
+
+/// Default deterministic seed for `World.test_island`.
+pub const DEFAULT_SEED: u32 = 42077
+
+/// Whole-island camera flythrough period for `?bench`, in seconds (PLAN.md section 10).
+pub const BENCH_DURATION_S: f32 = 60.0
+
+/// Complete island world state owned by `app`.
+pub struct World {
+    pub terrain: Terrain
+    scenery_data: stage.Scenery
+    pub obstacles: ObstacleGrid
+    pub crowd: Crowd
+    pub home_count: u64
+    pub site_count: u64
+    pub tree_count: u64
+    pub prop_count: u64
+}
+
+/// Builds the full-size 19-plate test island (140 items' worth) with `people` walkers
+/// (120 on a touch screen, 240 elsewhere), using `DEFAULT_SEED`.
+pub fn World.test_island(people: u32) -> World {
+    World.test_island_seeded(DEFAULT_SEED, people)
+}
+
+/// Builds the full-size 19-plate test island from an explicit `seed` and walker count.
+pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
+    let terrain = Terrain.full_island(seed)
+    let lands = terrain.build_all_plates()
+    let sea = terrain.build_sea()
+    let layout = build_full_layout(terrain, seed)
+    let crowd = Crowd.new(terrain, layout, seed, people)
+    let home_count = layout.home_count
+    let site_count = layout.site_count
+    let tree_count = layout.tree_count
+    let prop_count = layout.prop_count
+    let Layout { still, obstacles, .. } = move layout
+    let scenery_data = stage.Scenery {
+        version: 1
+        lands: move lands
+        sea: move sea
+        things: move still
+    }
+    World {
+        terrain
+        scenery_data: move scenery_data
+        obstacles: move obstacles
+        crowd: move crowd
+        home_count
+        site_count
+        tree_count
+        prop_count
+    }
+}
+
+/// Steps all moving island actors (walkers, boats, clouds) by `seconds`. Takes zero heap memory.
+pub fn World.step(mut w: World, seconds: f32) {
+    w.crowd.step(w.terrain, w.obstacles, seconds)
+}
+
+/// Read-only view of the land plates, sea sheet, and stationary objects for `draw.Scene.scenery`.
+pub fn World.scenery(w: World) -> view stage.Scenery { w.scenery_data }
+
+/// Appends moving people, boats, and clouds into `things` for `draw`. Takes zero heap memory.
+pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
+    w.crowd.push_things(w.terrain, mut things)
+}
+
+/// Flat `stage.Ground` height snapshot for `hand`.
+pub fn World.ground(w: World) -> stage.Ground {
+    stage.Ground { height: w.terrain.height(0.0, 4.0) }
+}
+
+/// Ground height at (x, z) in world units.
+pub fn World.height(w: World, x: f32, z: f32) -> f32 { w.terrain.height(x, z) }
+
+/// Fixed 60-second camera flight for `?bench`, covering both working view and whole-island view
+/// across all 19 plates (PLAN.md section 10).
+pub fn World.bench_gaze(seconds: f32) -> stage.Gaze {
+    let s: f32 = if std.f32.is_finite(seconds) && seconds >= 0.0 {
+        std.f32.rem_euclid(seconds, BENCH_DURATION_S)
+    } else {
+        0.0
+    }
+    // 6 waypoints spanning 60s (10s per leg): working close-ups + whole-island pull-out.
+    // (target_x, target_z, across_units, turn_radians)
+    let legs: [(f32, f32, f32, f32); 6] = [
+        (  0.0,   2.0,  46.0,  0.00) // Home & lake (working view)
+        ( 22.0,  14.0,  52.0,  0.55) // Village green, Uptown & Brass terraces
+        (  4.0,  -2.0, 108.0,  0.25) // Whole-island overview (all 19 plates)
+        (  4.0,  -4.0, 108.0, -0.55) // Whole-island turn across Crag & City shelf
+        (-16.0, -16.0,  54.0, -0.45) // High crag, Volcano, Deepwood & Star gardens
+        (-12.0,  14.0,  48.0,  0.20) // Harbour point & Low cottages back to Home
+    ]
+    let scaled = s / (BENCH_DURATION_S / 6.0)
+    let idx = std.f32.floor(scaled).to_u64() % 6
+    let next = (idx + 1) % 6
+    let raw_u = scaled - std.f32.floor(scaled)
+    let u = raw_u * raw_u * (3.0 - 2.0 * raw_u)
+    let a = legs[idx]
+    let b = legs[next]
+    let tx = std.f32.lerp(a.0, b.0, u)
+    let tz = std.f32.lerp(a.1, b.1, u)
+    stage.Gaze {
+        target: math.Vec3 { x: tx, y: 1.2, z: tz }
+        across: std.f32.lerp(a.2, b.2, u)
+        turn: std.f32.lerp(a.3, b.3, u)
+    }
+}
+
+/// Total terrain triangles across all risen plates.
+pub fn World.terrain_triangles(w: World) -> u64 {
+    let total: u64 = 0
+    for m in w.scenery_data.lands { total += m.corners.len() / 3 }
+    total
+}
+
+/// Worst-case total draw calls (terrain plates + sea + 2x shadow-casting forms + 1x non-shadow forms).
+pub fn World.worst_case_draw_calls(w: World) -> u64 {
+    let cast_shadow: [bool; 300] = [false; 300]
+    let draw_screen: [bool; 300] = [false; 300]
+    for s in w.scenery_data.things {
+        let f = s.thing.form.to_u64()
+        if f < 300 {
+            draw_screen[f] = true
+            if s.thing.shadow { cast_shadow[f] = true }
+        }
+    }
+    for wk in w.crowd.walkers {
+        let f = (FORM_PERSON_0 + wk.outfit.to_u16()).to_u64()
+        if f < 300 { draw_screen[f] = true }
+    }
+    if w.crowd.boats.len() > 0 { draw_screen[FORM_BOAT.to_u64()] = true }
+    if w.crowd.clouds.len() > 0 { draw_screen[FORM_CLOUD.to_u64()] = true }
+
+    let calls: u64 = w.scenery_data.lands.len() + 2 // plates + near sea + far rim
+    for i in 0..300u64 {
+        if draw_screen[i] { calls += 1 }
+        if cast_shadow[i] { calls += 1 }
+    }
+    calls
+}
