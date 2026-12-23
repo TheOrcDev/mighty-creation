@@ -30,11 +30,17 @@ const CASTLE_GROWS: f32 = 60.0
 const CASTLE_STANDS: f32 = 24.0
 const CASTLE_MELTS: f32 = 9.0
 /// The wedding: the pace of the couple, how long everybody dances at each end, how far apart those
-/// who follow walk, and how long a way must be for it, in units and seconds.
+/// who follow walk, in units and seconds.
 const WEDDING_PACE: f32 = 0.42
 const WEDDING_RESTS: f32 = 12.0
 const WEDDING_GAP: f32 = 0.46
-const WEDDING_WAY: f32 = 3.4
+/// The four streets round the village green, in order; how far inside the edge of the pavement the
+/// way is, and how far from the first and the last corner it begins and ends.
+const ROUND_THE_GREEN: [u64; 4] = [43, 44, 45, 46]
+const AISLE_IN: f32 = 0.10
+const AISLE_FROM: f32 = 1.0
+/// Those who wait stand so far beside it.
+const AISLE_EDGE: f32 = 0.21
 const GUESTS: u32 = 4
 const PETALS: u32 = 9
 const PETAL_FALLS: f32 = 1.7
@@ -144,17 +150,15 @@ struct Palm {
     plate: u8 = 0
 }
 
-/// The pavement the wedding walks along: a stretch of one side of a street.
+/// The way of the wedding: the inner pavement round the village green, which crosses no road.
 @derive(Copy, Eq)
 struct Aisle {
     on: bool = false
-    x: f32 = 0.0
-    z: f32 = 0.0
-    way: f32 = 0.0
+    /// Where it turns, and how far that is along it.
+    xs: [f32; 5] = [0.0; 5]
+    zs: [f32; 5] = [0.0; 5]
+    marks: [f32; 5] = [0.0; 5]
     long: f32 = 0.0
-    y: f32 = 0.0
-    /// To the houses' side.
-    out: f32 = 1.0
 }
 
 pub struct FreeTime {
@@ -199,7 +203,7 @@ pub struct FreeTime {
 pub fn FreeTime.new() -> FreeTime { FreeTime { tables: Vec.with_capacity<Place>(content.HOME_SLOT_COUNT) } }
 
 /// Takes over what stands now.
-pub fn FreeTime.apply(mut f: FreeTime, plan: game.Plan, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, roads: RoadNet, homes: [HomeAnchor], open: [bool; 256], mut feet: ItemFeet) {
+pub fn FreeTime.apply(mut f: FreeTime, plan: game.Plan, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, roads: RoadNet, homes: [HomeAnchor], mut feet: ItemFeet) {
     if f.rng == 1 { f.rng = plan.seed | 1u32 }
     f.pool = show_of(plan, t, content.ITEM_POOL, mut feet)
     f.funfair = place_of(plan, t, content.ITEM_FUNFAIR)
@@ -220,9 +224,11 @@ pub fn FreeTime.apply(mut f: FreeTime, plan: game.Plan, t: Terrain, grid: Height
     f.birthday = has_bit(plan.laws, LAW_BIRTHDAY) && plan.people > 0
     f.tables.clear()
     if f.birthday {
-        for h in homes { if table_before(h, t, grid, obs, roads) is .Some(p) { f.tables.push(p) } }
+        for h in homes { if table_before(h, t, grid, obs, roads) is .Some(p) { if p.is_seen(obs) { f.tables.push(p) } } }
+        // Rather behind a house than nowhere.
+        if f.tables.len() == 0 { for h in homes { if table_before(h, t, grid, obs, roads) is .Some(p) { f.tables.push(p) } } }
     }
-    f.wedding = if has_bit(plan.laws, LAW_WEDDING) && plan.people > 0 { aisle(t, grid, obs, open) } else { Aisle {} }
+    f.wedding = if has_bit(plan.laws, LAW_WEDDING) && plan.people > 0 { aisle(t) } else { Aisle {} }
     f.palm_count = 0
     if has_bit(plan.scatters, SCATTER_PALM) { f.plant_palms(plan.seed, t, grid, obs, roads) }
     let had = f.rabbits_on
@@ -254,10 +260,11 @@ fn Place.to_water(p: Place, t: Terrain) -> Place {
     best
 }
 
-/// Beside the door of a home, off the road and out of every other house.
+/// Beside the door of a home, off the road and out of every other house. When its door is on the far
+/// side, on the near one: a party is to be seen.
 fn table_before(h: HomeAnchor, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, roads: RoadNet) -> Option<Place> {
     let fit = forms.home_fit(h.form)
-    let home = Place { on: true, x: h.x, y: h.y, z: h.z, yaw: h.yaw }
+    let home = Place { on: true, x: h.x, y: h.y, z: h.z, yaw: if std.f32.cos(h.yaw) < -0.2 { h.yaw + std.f32.PI } else { h.yaw } }
     for right in [fit.door + 0.75, fit.door - 0.75, fit.door] {
         let p = home.at(right, fit.front + CAKE_AHEAD, 0.0)
         if !grid.walkable_ground(p.x, p.z) || roads.on_road(h.plate, p.x, p.z, 0.0) { continue }
@@ -265,63 +272,81 @@ fn table_before(h: HomeAnchor, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, 
             if std.f32.hypot(o.x - h.x, o.z - h.z) < 0.05 { continue }
             if std.f32.hypot(o.x - p.x, o.z - p.z) < o.radius + CAKE_ROOM { break false }
         } else { true }
-        if free { return .Some(Place { on: true, x: p.x, y: t.height(p.x, p.z), z: p.z, yaw: h.yaw }) }
+        if free { return .Some(Place { on: true, x: p.x, y: t.height(p.x, p.z), z: p.z, yaw: home.yaw }) }
     }
     .None
 }
 
-/// The longest free stretch along the pavements of the village, or of any other street.
-fn aisle(t: Terrain, grid: HeightGrid, obs: ObstacleGrid, open: [bool; 256]) -> Aisle {
-    let best = Aisle {}
-    for in_village in [true, false] {
-        for i in 0..content.STREETS.len() {
-            let s = content.STREETS[i]
-            if !open[i] || (s.plate == content.PLATE_VILLAGE_GREEN) != in_village { continue }
-            let a = content.CORNERS[s.from.to_u64()]
-            let b = content.CORNERS[s.to.to_u64()]
-            let dx = (b.x_centi - a.x_centi).to_f32() / 100.0
-            let dz = (b.z_centi - a.z_centi).to_f32() / 100.0
-            let long = std.f32.hypot(dx, dz)
-            let way = std.f32.atan2(dx, dz)
-            for out in [1.0f32, -1.0] {
-                let side = out * half_of(s.kind)
-                let line = Aisle { on: true, x: a.x_centi.to_f32() / 100.0 - std.f32.cos(way) * side, z: a.z_centi.to_f32() / 100.0 + std.f32.sin(way) * side, way, out }
-                let from: f32 = 1.2
-                let u: f32 = 1.2
-                while u < long - 1.0 {
-                    let free = true
-                    for off in [-0.1f32, 0.36] {
-                        let p = line.at(u, off)
-                        if !grid.walkable_ground(p.0, p.1) || obs.hits(p.0, p.1, 0.10) || t.height(p.0, p.1) < 0.35 { free = false }
-                    }
-                    if !free { from = u + 0.25 }
-                    if u - from > best.long {
-                        best = line
-                        let start = line.at(from, 0.0)
-                        best.x = start.0
-                        best.z = start.1
-                        best.long = u - from
-                        best.y = t.height(start.0, start.1)
-                    }
-                    u += 0.25
-                }
-            }
-        }
-        if best.long >= WEDDING_WAY { return best }
-    }
-    Aisle {}
+/// Whether nothing stands close in front of it, seen from where the player looks at first.
+fn Place.is_seen(p: Place, obs: ObstacleGrid) -> bool {
+    for o in obs.list { if o.z > p.z + 0.3 && o.z < p.z + 3.0 && std.f32.abs(o.x - p.x) < o.radius + 0.25 { return false } }
+    true
 }
 
-/// A place so far along it, and `out` towards the houses.
-fn Aisle.at(a: Aisle, along: f32, out: f32) -> (f32, f32) {
-    let s = std.f32.sin(a.way)
-    let c = std.f32.cos(a.way)
-    let side = a.out * out
-    (a.x + s * along - c * side, a.z + c * along + s * side)
+/// Round the green along the inner side of its four streets, a step short of the first and the last
+/// corner.
+fn aisle(t: Terrain) -> Aisle {
+    if t.plates[content.PLATE_VILLAGE_GREEN.to_u64()] <= 0.001 { return Aisle {} }
+    let corners: [(f32, f32); 5] = [(0.0, 0.0); 5]
+    for k in 0..5u64 {
+        let street = content.STREETS[ROUND_THE_GREEN[std.num.min(k, 3)]]
+        let at = content.CORNERS[(if k < 4 { street.from } else { street.to }).to_u64()]
+        corners[k] = (at.x_centi.to_f32() / 100.0, at.z_centi.to_f32() / 100.0)
+    }
+    let side = half_of(content.STREETS[ROUND_THE_GREEN[0]].kind) - AISLE_IN
+    let a = Aisle { on: true }
+    for k in 0..5u64 {
+        // Halfway between the two streets that meet here, on the side of the green.
+        let before = way_to(corners[if k == 0 { 0 } else { k - 1 }], corners[if k == 0 { 1 } else { k }])
+        let after = way_to(corners[if k == 4 { 3 } else { k }], corners[if k == 4 { 4 } else { k + 1 }])
+        let half = std.f32.atan2(std.f32.sin(after - before), std.f32.cos(after - before)) * 0.5
+        let way = before + half
+        let far = side / std.f32.max(0.5, std.f32.cos(half))
+        let back: f32 = if k == 0 { AISLE_FROM } else if k == 4 { -AISLE_FROM } else { 0.0 }
+        a.xs[k] = corners[k].0 + std.f32.cos(way) * far + std.f32.sin(way) * back
+        a.zs[k] = corners[k].1 - std.f32.sin(way) * far + std.f32.cos(way) * back
+        if k > 0 { a.marks[k] = a.marks[k - 1] + std.f32.hypot(a.xs[k] - a.xs[k - 1], a.zs[k] - a.zs[k - 1]) }
+    }
+    a.long = a.marks[4]
+    a
+}
+
+fn way_to(a: (f32, f32), b: (f32, f32)) -> f32 { std.f32.atan2(b.0 - a.0, b.1 - a.1) }
+
+fn Aisle.middle(a: Aisle, along: f32) -> (f32, f32) {
+    let k: u64 = 0
+    while k < 3 && along > a.marks[k + 1] { k += 1 }
+    let part = (along - a.marks[k]) / std.f32.max(0.01, a.marks[k + 1] - a.marks[k])
+    (std.f32.lerp(a.xs[k], a.xs[k + 1], part), std.f32.lerp(a.zs[k], a.zs[k + 1], part))
+}
+
+/// Which way it leads there. It turns a corner in a few steps.
+fn Aisle.way(a: Aisle, along: f32) -> f32 {
+    let u = std.f32.clamp(along, 0.4, a.long - 0.4)
+    way_to(a.middle(u - 0.4), a.middle(u + 0.4))
+}
+
+/// A place so far along it, and `in_` towards the green.
+fn Aisle.at(a: Aisle, along: f32, in_: f32) -> (f32, f32) {
+    let p = a.middle(along)
+    let way = a.way(along)
+    (p.0 + std.f32.cos(way) * in_, p.1 - std.f32.sin(way) * in_)
 }
 
 /// Eight palms where the grass or the sand ends, each leaning out over the water.
 fn FreeTime.plant_palms(mut f: FreeTime, seed: u32, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, roads: RoadNet) {
+    // Two on Long beach, where the find lands, whether or not the sea is still beside it.
+    let first = content.PLATE_LONG_BEACH.to_u64()
+    for rank in 0..60u32 {
+        if f.palm_count >= 2 || t.plates[first] <= 0.001 { break }
+        let at = living_scatter_point(seed, content.PLATE_LONG_BEACH, 950u32, rank, plate_cx(first), plate_cz(first), plate_radius(first) - 1.5)
+        if !grid.walkable_ground(at.0, at.1) || obs.hits(at.0, at.1, 0.45) || roads.on_road(content.PLATE_LONG_BEACH, at.0, at.1, 0.4) { continue }
+        if f.palm_count == 1 && std.f32.hypot(f.palms[0].x - at.0, f.palms[0].z - at.1) < PALMS_APART { continue }
+        let place = Place { on: true, x: at.0, z: at.1 }
+        if !place.is_seen(obs) { continue }
+        f.palms[f.palm_count] = Palm { x: at.0, y: t.height(at.0, at.1), z: at.1, yaw: (hash_f32(seed, rank + 3u32) - 0.5) * 1.6, size: 1.0, plate: content.PLATE_LONG_BEACH }
+        f.palm_count += 1
+    }
     // Three on each beach, and the rest wherever there is room.
     for round in 0..4u32 {
         for plate in [content.PLATE_LONG_BEACH, content.PLATE_SANDY_BAY, content.PLATE_SOUTH_SANDS, content.PLATE_LONG_BEACH, content.PLATE_HOME] {
@@ -571,12 +596,12 @@ pub fn FreeTime.push_things(f: FreeTime, grid: HeightGrid, era: u8, pegs: u64, m
         // Two gulls sail round the lamp at its end.
         for k in 0..2u32 {
             let a = t * 0.5 + k.to_f32() * 2.7
-            let p = f.pier.at(std.f32.sin(a) * 130.0, 190.0 + std.f32.sin(t * 0.9 + k.to_f32()) * 22.0, 100.0 + std.f32.cos(a) * 90.0)
+            let p = f.pier.at(std.f32.sin(a) * 130.0, 265.0 + std.f32.sin(t * 0.9 + k.to_f32()) * 22.0, 100.0 + std.f32.cos(a) * 90.0)
             things.push(stage.Thing { form: forms.FORM_GULL, place: p, turn: math.Quat.from_rotation_y(f.pier.place.yaw + a + std.f32.HALF_PI).mul(math.Quat.from_rotation_z(-0.3)), wide: 0.8, tall: 0.8 * (1.0 + std.f32.sin(t * 8.0 + a) * 0.1) })
         }
     }
     if f.palm_count > 0 { f.push_coconut(grid, mut things) }
-    f.push_party(mut things)
+    f.push_party(grid, mut things)
     f.push_pegs(grid, era, pegs, mut things)
 }
 
@@ -691,7 +716,7 @@ fn FreeTime.table(f: FreeTime) -> Option<Place> {
 }
 
 /// The cake and the balloons at the door of today's birthday, and the petals over the couple.
-fn FreeTime.push_party(f: FreeTime, mut things: Vec<stage.Thing>) {
+fn FreeTime.push_party(f: FreeTime, grid: HeightGrid, mut things: Vec<stage.Thing>) {
     let t = f.time
     if f.table() is .Some(p) {
         let shakes = std.f32.sin(t * 5.0) * 0.012
@@ -704,7 +729,8 @@ fn FreeTime.push_party(f: FreeTime, mut things: Vec<stage.Thing>) {
     }
     if f.wedding.on {
         let along = f.couple()
-        let y = f.wedding.y
+        let under = f.wedding.at(along.0, 0.0)
+        let y = grid.height(under.0, under.1)
         for k in 0..PETALS {
             let u = std.f32.fract(t / PETAL_FALLS + k.to_f32() * 0.39)
             let h = hash_u32(k, 8200u32)
@@ -759,9 +785,9 @@ fn FreeTime.push_pegs(f: FreeTime, grid: HeightGrid, era: u8, pegs: u64, mut thi
         let c = f.couple()
         let back = c.0 > f.wedding.long * 0.5
         for k in 0..2u32 {
-            let p = f.wedding.at(c.0, if k == 0 { -0.13 } else { 0.15 })
+            let p = f.wedding.at(c.0, if k == 0 { -0.17 } else { 0.07 })
             // While all dance they look at those who followed them.
-            let yaw = f.wedding.way + (if c.1 < 0.0 || (c.1 == 0.0 && back) { std.f32.PI } else { 0.0 })
+            let yaw = f.wedding.way(c.0) + (if c.1 < 0.0 || (c.1 == 0.0 && back) { std.f32.PI } else { 0.0 })
             let act = if c.1 == 0.0 { stage.pose(if k == 0 { stage.WAVE } else { stage.CHEER }, stage.DANCE) } else { stage.pose(if k == 0 { stage.HOLD } else { stage.WAVE }, stage.WALK) }
             stand(grid, FREE_PEG - PEG_ID + k, era, false, math.Vec3 { x: p.0, y: 0.0, z: p.1 }, yaw, act, t * (if c.1 == 0.0 { 5.0 } else { 3.6 }) + k.to_f32() * 0.4, 0.0, mut things)
             let last = things.len() - 1
@@ -773,9 +799,9 @@ fn FreeTime.push_pegs(f: FreeTime, grid: HeightGrid, era: u8, pegs: u64, mut thi
             let g = f.guest(k + 1)
             let stands = g.1 == 0.0
             // To the edge while the couple passes.
-            let p = f.wedding.at(g.0, if stands { 0.36 } else { 0.16 + 0.12 * (k % 2).to_f32() })
+            let p = f.wedding.at(g.0, if stands { AISLE_EDGE } else { 0.12 * (k % 2).to_f32() - 0.04 })
             let q = f.wedding.at(c.0, 0.0)
-            let yaw = if stands { std.f32.atan2(q.0 - p.0, q.1 - p.1) } else if g.1 > 0.0 { f.wedding.way } else { f.wedding.way + std.f32.PI }
+            let yaw = if stands { std.f32.atan2(q.0 - p.0, q.1 - p.1) } else if g.1 > 0.0 { f.wedding.way(g.0) } else { f.wedding.way(g.0) + std.f32.PI }
             stand(grid, FREE_PEG - PEG_ID + 2 + k, era, k == 2, math.Vec3 { x: p.0, y: 0.0, z: p.1 }, yaw, if stands { stage.pose(if k % 2 == 0 { stage.CHEER } else { stage.SCATTER }, stage.DANCE) } else { stage.pose(if k == 1 { stage.SCATTER } else { stage.WAVE }, stage.WALK) }, t * 4.0 + k.to_f32(), 0.0, mut things)
         }
     }
