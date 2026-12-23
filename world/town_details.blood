@@ -43,7 +43,6 @@ pub fn push_town_details(
     let has_well = detail_has_site(plan, content.ITEM_WELL)
     let has_metal = detail_has_site(plan, content.ITEM_METAL)
     let has_canal = has_bit(plan.dresses, DRESS_CANAL)
-    let has_train = has_bit(plan.lives, LIFE_TRAIN)
     let has_cloth = has_bit(plan.dresses, DRESS_CLOTH)
     let has_timber = detail_has_site(plan, content.ITEM_TIMBER)
     let has_market = detail_has_site(plan, content.ITEM_MARKET)
@@ -150,34 +149,7 @@ pub fn push_town_details(
         }
     }
 
-    // 3. Rail track sleepers curving from Works Slope -> Meadow -> Village Green -> Harbour Point (after Train).
-    if has_train {
-        let track: [(f32, f32, f32); 12] = [
-            (10.5, -17.0, 0.35), (12.2, -13.0, 0.35), (13.8, -9.0, 0.35)
-            (14.8, -4.5, 0.15), (15.0, 0.0, 0.0), (14.4, 4.5, -0.25)
-            (12.2, 8.8, -0.55), (7.8, 11.4, -1.15), (2.5, 13.0, -1.35)
-            (-4.0, 14.0, -1.45), (-11.0, 14.4, -1.50), (-17.5, 14.8, -1.50)
-        ]
-        for tk in track {
-            if !hgrid.walkable_ground(tk.0, tk.1) || grid.hits(tk.0, tk.1, 0.50) { continue }
-            let pl = t.nearest_plate(tk.0, tk.1)
-            still.push(stage.Still {
-                plate: pl
-                fine: true
-                thing: stage.Thing {
-                    form: TOWN_FORM_POST
-                    place: math.Vec3 { x: tk.0, y: hgrid.height(tk.0, tk.1) + 0.02, z: tk.1 }
-                    turn: math.Quat.from_rotation_y(tk.2)
-                    wide: 0.65, tall: 0.06
-                    r: 112, g: 98, b: 92
-                    shadow: false
-                }
-            })
-            prop_count += 1
-        }
-    }
-
-    // 4. Low Cottages (plate 6): cozy rural split-rail fence, cart wheel, barrel, bench & laundry line.
+    // 3. Low Cottages (plate 6): cozy rural split-rail fence, cart wheel, barrel, bench & laundry line.
     if t.plates[content.PLATE_LOW_COTTAGES.to_u64()] > 0.001 {
         let cx = plate_cx(content.PLATE_LOW_COTTAGES.to_u64())
         let cz = plate_cz(content.PLATE_LOW_COTTAGES.to_u64())
@@ -438,7 +410,7 @@ pub fn push_town_details(
 
     // 10. Street-edge furniture snapped to `content.STREETS` outer pavements (never on corners!)
     //     plus blooming pocket gardens on active `content.LOTS` with `LotKind.Garden`.
-    push_street_furniture_and_gardens(t, hgrid, plan, grid, mut still, mut signs, mut prop_count)
+    push_street_furniture_and_gardens(t, hgrid, plan, grid, roads, mut still, mut signs, mut prop_count)
 
     // 11. Greenbelt pastures, hedged paddocks, allotments, fruit orchard, and country footpaths
     //     filling the open saddle between Village Green, Uptown, Bell Quarter, and Brass Terraces.
@@ -453,6 +425,7 @@ priv fn push_street_furniture_and_gardens(
     hgrid: HeightGrid,
     plan: game.Plan,
     grid: ObstacleGrid,
+    roads: RoadNet,
     mut still: Vec<stage.Still>,
     mut signs: Vec<stage.Sign>,
     mut prop_count: u64,
@@ -462,31 +435,38 @@ priv fn push_street_furniture_and_gardens(
     let has_flower = has_bit(plan.scatters, SCATTER_FLOWER)
     let has_sprout = has_bit(plan.scatters, SCATTER_SPROUT)
 
-    // 1. Street-aligned lamps, benches & planters on the outer edge of Street/Avenue pavements.
+    // 1. Street-aligned lamps, benches & planters on the outer 0.1 of open Street/Avenue pavements,
+    //    never within 0.9 of any corner and never on another street's carriageway or junction.
     let lamp_lights: u64 = 0
     for si in 0..content.STREETS.len() {
         let st = content.STREETS[si]
         if st.kind == .Lane { continue }
-        if t.plates[st.plate.to_u64()] <= 0.001 || t.plates[st.also.to_u64()] <= 0.001 { continue }
-        let ca = content.CORNERS[st.from.to_u64()]
-        let cb = content.CORNERS[st.to.to_u64()]
-        let ax = ca.x_centi.to_f32() / 100.0
-        let az = ca.z_centi.to_f32() / 100.0
-        let bx = cb.x_centi.to_f32() / 100.0
-        let bz = cb.z_centi.to_f32() / 100.0
-        let dx = bx - ax
-        let dz = bz - az
+        if si >= roads.open.len() || !roads.open[si] { continue }
+        let .Some(road) = roads.road(si) else { continue }
+        let dx = road.bx - road.ax
+        let dz = road.bz - road.az
         let len = std.f32.sqrt(dx * dx + dz * dz)
         if len < 3.0 { continue }
 
-        // Outer 0.1 of pavement: Street half-width = 0.80 -> offset 0.74; Avenue = 1.00 -> offset 0.94.
-        let offset: f32 = if st.kind == .Avenue { 0.94 } else { 0.74 }
+        // Outer 0.1 of pavement (road.half - 0.06), strictly outside road.wheels.
+        let offset: f32 = std.f32.max(road.wheels + 0.14, road.half - 0.06)
         let nx = -dz / len
         let nz = dx / len
         let side: f32 = if (si % 2) == 0 { 1.0 } else { -1.0 }
-        let mx = (ax + bx) * 0.5 + nx * offset * side
-        let mz = (az + bz) * 0.5 + nz * offset * side
+        let mx = (road.ax + road.bx) * 0.5 + nx * offset * side
+        let mz = (road.az + road.bz) * 0.5 + nz * offset * side
         if !hgrid.walkable_ground(mx, mz) || grid.hits(mx, mz, 0.42) || hits_wish_circle(mx, mz, 0.35) || content.from_rails(mx, mz) < HALF_RAILS + 0.35 { continue }
+        // Guard against intersecting streets, carriageways, and corners within 0.9 units.
+        let blocked = for r2 in roads.roads {
+            let da2 = (mx - r2.ax) * (mx - r2.ax) + (mz - r2.az) * (mz - r2.az)
+            let db2 = (mx - r2.bx) * (mx - r2.bx) + (mz - r2.bz) * (mz - r2.bz)
+            if da2 < 0.81 || db2 < 0.81 { break true }
+            if r2.street.to_u64() != si {
+                let w = r2.half + 0.15
+                if point_seg_dist2(mx, mz, r2.ax, r2.az, r2.bx, r2.bz) <= w * w { break true }
+            }
+        } else { false }
+        if blocked { continue }
         let my = hgrid.height(mx, mz)
         let street_yaw = std.f32.atan2(dx, dz)
 
@@ -509,17 +489,23 @@ priv fn push_street_furniture_and_gardens(
                 thing: stage.Thing { form: TOWN_FORM_BENCH, place: math.Vec3 { x: mx, y: my, z: mz }, turn: math.Quat.from_rotation_y(bench_yaw), wide: 0.84, tall: 0.90, shadow: false }
             })
             prop_count += 1
-        } else if mod3 == 2 && plan.people >= 80u32 {
-            // Street tree in stone grate or brimming flower planter box along urban avenues.
-            let is_tree = st.kind == .Avenue && (si % 6) == 2
+        } else if mod3 == 2 && plan.people >= 60u32 {
+            // Street tree in stone grate along urban avenues & dense quarter streets (visible from normal camera),
+            // or brimming flower planter box in smaller village lanes.
+            let urban = st.kind == .Avenue
+                || st.plate == content.PLATE_UPTOWN
+                || st.plate == content.PLATE_BRASS_TERRACES
+                || st.plate == content.PLATE_BELL_QUARTER
+                || st.plate == content.PLATE_CITY_SHELF
+            let is_tree = urban && (si % 2) == 0
             still.push(stage.Still {
-                plate: st.plate, fine: true
+                plate: st.plate, fine: !is_tree
                 thing: stage.Thing {
                     form: if is_tree { TOWN_FORM_STREET_TREE } else { TOWN_FORM_PLANTER }
                     place: math.Vec3 { x: mx, y: my, z: mz }
                     turn: math.Quat.from_rotation_y(street_yaw)
-                    wide: if is_tree { 0.95 } else { 0.85 }
-                    tall: if is_tree { 0.95 } else { 0.85 }
+                    wide: if is_tree { 0.92 } else { 0.85 }
+                    tall: if is_tree { 0.92 } else { 0.85 }
                     shadow: false
                 }
             })
@@ -527,8 +513,8 @@ priv fn push_street_furniture_and_gardens(
         }
     }
 
-    // 2. Real park bench tucked inside every active `content.LOTS` `LotKind.Garden` pocket garden
-    //    (complements the tree + flowers already placed by `world/town.blood`).
+    // 2. Real park bench (plus a flowering blossom tree on every other quarter square) tucked inside
+    //    active `content.LOTS` `LotKind.Garden` pocket gardens.
     for li in 0..content.LOTS.len() {
         let lot = content.LOTS[li]
         if lot.kind != .Garden { continue }
@@ -544,7 +530,17 @@ priv fn push_street_furniture_and_gardens(
             thing: stage.Thing { form: TOWN_FORM_BENCH, place: math.Vec3 { x: gx, y: gy, z: gz }, turn: math.Quat.from_rotation_y(yaw), wide: 0.86, tall: 0.92, shadow: false }
         })
         prop_count += 1
-        if !has_flower && has_sprout {
+        if (li % 2) == 0 && has_sprout {
+            let bx = gx + 0.48
+            let bz = gz - 0.32
+            if hgrid.walkable_ground(bx, bz) && !grid.hits(bx, bz, 0.45) && content.from_rails(bx, bz) >= HALF_RAILS + 0.35 {
+                still.push(stage.Still {
+                    plate: lot.plate, fine: false
+                    thing: stage.Thing { form: forms.FORM_BLOSSOM, place: math.Vec3 { x: bx, y: hgrid.height(bx, bz), z: bz }, turn: math.Quat.from_rotation_y(yaw), wide: 0.82, tall: 0.84, shadow: false }
+                })
+                prop_count += 1
+            }
+        } else if !has_flower && has_sprout {
             still.push(stage.Still {
                 plate: lot.plate, fine: true
                 thing: stage.Thing { form: DETAIL_FORM_BUSH, place: math.Vec3 { x: gx + 0.46, y: gy, z: gz + 0.28 }, turn: math.Quat.from_rotation_y(yaw), wide: 1.0, tall: 0.95, r: 108, g: 184, b: 86, shadow: false }
@@ -685,15 +681,11 @@ priv fn push_greenbelt_saddle(
         }
     }
 
-    // 4. Sunny fruit orchard along the south-central rise (x in [19.4..24.4], z in [20.8..23.2]).
+    // 4. Sunny apple orchard along the south-central rise (x in [19.2..24.5], z in [20.8..23.2]).
     if has_tree {
-        let orchard: [(f32, f32, u8, u8, u8); 6] = [
-            (19.2, 21.8, 224, 244, 206)
-            (20.8, 21.6, 246, 228, 202)
-            (22.9, 20.9, 228, 246, 208)
-            (24.5, 20.8, 248, 224, 212)
-            (19.6, 23.2, 232, 248, 210)
-            (21.2, 23.1, 244, 232, 206)
+        let orchard: [(f32, f32); 6] = [
+            (19.2, 21.8), (20.8, 21.6), (22.9, 20.9)
+            (24.5, 20.8), (19.6, 23.2), (21.2, 23.1)
         ]
         for oi in 0..orchard.len() {
             let ot = orchard[oi]
@@ -704,11 +696,10 @@ priv fn push_greenbelt_saddle(
                 plate: pl
                 fine: false
                 thing: stage.Thing {
-                    form: FORM_TREE
+                    form: forms.FORM_APPLE_TREE
                     place: math.Vec3 { x: ot.0, y: oy, z: ot.1 }
                     turn: math.Quat.from_rotation_y(oi.to_f32() * 1.1)
-                    wide: 0.72, tall: 0.76
-                    r: ot.2, g: ot.3, b: ot.4
+                    wide: 0.95, tall: 0.95
                     shadow: false
                 }
             })

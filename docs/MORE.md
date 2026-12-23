@@ -154,7 +154,7 @@ Each begins with "Wanted: ", has under 80 characters, and never names the find o
 | Car | Wanted: a wagon that pulls itself. The horse wants a day off. |
 | Traffic light | Wanted: something that says stop and go. Everybody goes at once. |
 | Bus | Wanted: one ride for the whole class. The children walk so far. |
-| Tram | Wanted: a quiet ride through town, on rails, without any smoke. |
+| Tram | Wanted: a quiet ride past the shops, on rails, without any smoke. |
 | Station | Wanted: a place to wait for the wagons. They never stop here. |
 | Tunnel | Wanted: a way straight through. Walking around the peak takes all day. |
 | Ferry | Wanted: a way to take our wagons over the water. |
