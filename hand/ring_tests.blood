@@ -1,0 +1,484 @@
+/// The Ring, driven by touch tapes the way a phone sends them.
+namespace hand
+
+/// A window with the crafting plane 7 units across a phone, as `draw` makes it.
+fn window(width: f32, height: f32) -> stage.View {
+    stage.View.looking(math.Vec3 { x: 3.0, y: 14.0, z: 22.0 }, math.Vec3.ZERO, 0.7, 20.75, width, height)
+}
+
+fn phone() -> stage.View { window(390.0, 844.0) }
+
+fn some_items(count: u8) -> Vec<u8> {
+    let items: Vec<u8> = []
+    for i in 0..count { items.push(i) }
+    items
+}
+
+/// A Ring being played: events go in with the frame they fall in, as in a browser.
+struct Tape {
+    ring: Ring
+    view: stage.View
+    /// Seconds since the page opened, and the length of a frame.
+    now: f32 = 0.0
+    frame: f32
+    told: Vec<stage.Happening>
+    acts: Vec<RingAct>
+    /// All events in order, and how many of them have happened.
+    coming: Vec<wire.Event>
+    done: u64 = 0
+}
+
+fn tape(view: stage.View, count: u8, frames_a_second: f32) -> Tape {
+    let t = Tape { ring: Ring.new(), view: view.clone(), frame: 1.0 / frames_a_second, told: Vec.with_capacity(4096), acts: [], coming: [] }
+    t.ring.step(0.0, t.view, mut t.told)
+    t.ring.set(4, some_items(count))
+    t.play(1.0)
+    t
+}
+
+/// Runs whole frames for about this long.
+fn Tape.play(mut t: Tape, seconds: f32) {
+    let until = t.now + seconds - t.frame * 0.5
+    while t.now < until {
+        t.now += t.frame
+        while t.done < t.coming.len() && t.coming[t.done].time.to_f32() / 10000.0 <= t.now {
+            let e = t.coming[t.done]
+            t.done += 1
+            t.acts.push(t.ring.touched(e, t.view))
+        }
+        t.ring.step(t.frame, t.view, mut t.told)
+    }
+}
+
+fn Tape.event(mut t: Tape, kind: u32, x: f32, y: f32, after: f32) {
+    t.coming.push(wire.Event { kind, id: 7, x, y, a: 1, time: ((t.now + after) * 10000.0).to_u32() })
+}
+
+/// A finger that goes in a straight line, 120 reports a second, then does `last` where it ends.
+fn Tape.swipe(mut t: Tape, from: (f32, f32), to: (f32, f32), seconds: f32, last: u32) {
+    t.event(wire.IN_DOWN, from.0, from.1, 0.001)
+    let steps = std.f32.max(1.0, std.f32.round(seconds * 120.0)).to_u32()
+    for i in 1..=steps {
+        let part = i.to_f32() / steps.to_f32()
+        t.event(wire.IN_MOVE, std.f32.lerp(from.0, to.0, part), std.f32.lerp(from.1, to.1, part), 0.001 + part * seconds)
+    }
+    t.event(last, to.0, to.1, 0.002 + seconds)
+}
+
+fn Tape.tap(mut t: Tape, x: f32, y: f32) {
+    t.event(wire.IN_DOWN, x, y, 0.001)
+    t.event(wire.IN_UP, x + 2.0, y - 1.0, 0.09)
+}
+
+fn Tape.layout(t: Tape) -> RingLayout { RingLayout.of(t.view) }
+
+/// Where a token is drawn, in CSS pixels.
+fn Tape.token_at(t: Tape, token: u64) -> (f32, f32) {
+    t.view.on_screen(t.view.hand_to_world(t.ring.token_place(token, t.layout(), t.view))) ?? (-1000.0, -1000.0)
+}
+
+fn Tape.at_rest(t: Tape) -> bool {
+    t.ring.spinner.speed == 0.0 && t.ring.spinner.at == std.f32.round(t.ring.spinner.at)
+}
+
+fn near(a: f32, b: f32, by: f32) -> bool { std.f32.abs(a - b) <= by }
+
+test "a slow drag keeps the token under the finger, then settles on a whole place" {
+    let t = tape(phone(), 16, 60.0)
+    let y = t.layout().token_y
+    let token = t.ring.place_at(0.0).to_u64()
+    t.swipe((195.0, y), (75.0, y), 1.2, wire.IN_UP)
+    t.play(1.1)
+    // Its own small spring may lag a little, never much.
+    assert near(t.token_at(token).0, t.ring.fingers[0].x, 4.0)
+    assert t.ring.spinner.held
+    t.play(1.0)
+    assert t.at_rest()
+    assert !t.ring.spinner.held
+}
+
+test "a hard flick glides on, never swings back, and stops on a whole place in about a second" {
+    let t = tape(phone(), 16, 60.0)
+    let y = t.layout().token_y
+    t.swipe((330.0, y), (130.0, y), 0.09, wire.IN_UP)
+    t.play(0.1)
+    let gone: f32 = 0.0
+    let last = t.ring.spinner.at
+    let frames: u32 = 0
+    while !t.at_rest() && frames < 200 {
+        t.play(t.frame)
+        let on = t.ring.spinner.at - last
+        if on < -8.0 { on += 16.0 }
+        assert on >= -0.0001
+        gone += on
+        last = t.ring.spinner.at
+        frames += 1
+    }
+    assert gone > 4.0
+    assert gone < 12.0
+    assert frames < 72
+}
+
+test "after any flick a tap takes exactly the token it is on" {
+    for column in 0..5u32 {
+        for speed in 1..=6u32 {
+            let t = tape(phone(), 16, 60.0)
+            let y = t.layout().token_y
+            t.swipe((300.0, y), (300.0 - speed.to_f32() * 30.0, y), 0.1, wire.IN_UP)
+            t.play(2.0)
+            assert t.at_rest()
+            let token = t.ring.place_at(column.to_f32() - 2.0).to_u64()
+            let spot = t.token_at(token)
+            t.acts.clear()
+            // Anywhere on the token will do.
+            t.tap(spot.0 + 22.0, spot.1 - 10.0)
+            t.play(0.2)
+            assert t.acts.len() == 2
+            assert t.acts[1] is .Take { .. }
+            if t.acts[1] is .Take { item, .. } { assert item == t.ring.tokens[token].item }
+        }
+    }
+}
+
+test "two ordinary swipes reach any item of the biggest family" {
+    let t = tape(phone(), 16, 60.0)
+    let y = t.layout().token_y
+    let gone: f32 = 0.0
+    for _ in 0..2 {
+        let from = t.ring.spinner.at
+        t.swipe((290.0, y), (140.0, y), 0.1, wire.IN_UP)
+        t.play(1.6)
+        gone += std.f32.rem_euclid(t.ring.spinner.at - from, 16.0)
+    }
+    assert gone >= 8.0
+}
+
+test "a finger the browser takes away never throws the Ring" {
+    let t = tape(phone(), 16, 60.0)
+    let y = t.layout().token_y
+    let from = t.ring.spinner.at
+    t.swipe((330.0, y), (174.0, y), 0.1, wire.IN_CANCEL)
+    t.play(1.0)
+    assert t.at_rest()
+    assert t.ring.spinner.at == from + 2.0
+    assert t.ring.fingers[0].doing == .Nothing
+    // The page going away lets go too.
+    t.event(wire.IN_DOWN, 200.0, y, 0.001)
+    t.event(wire.IN_HIDDEN, 0.0, 0.0, 0.05)
+    t.play(1.0)
+    assert !t.ring.spinner.held
+}
+
+/// Where a flick is after each quarter second, and where it ends.
+fn flick_at(frames_a_second: f32) -> [f32; 5] {
+    let t = tape(phone(), 140, frames_a_second)
+    let y = t.layout().token_y
+    t.swipe((320.0, y), (120.0, y), 0.12, wire.IN_UP)
+    t.play(0.25)
+    let seen: [f32; 5] = [0.0; 5]
+    for i in 0..4u64 {
+        seen[i] = t.ring.spinner.at
+        t.play(0.25)
+    }
+    t.play(1.0)
+    seen[4] = t.ring.spinner.at
+    seen
+}
+
+test "the same flick feels the same at any frame rate" {
+    let smooth = flick_at(120.0)
+    for rate in [30.0f32, 60.0, 90.0, 144.0] {
+        let other = flick_at(rate)
+        // The finger lifts at most one frame earlier or later.
+        for i in 0..4u64 { assert near(other[i], smooth[i], 0.75) }
+        assert other[4] == smooth[4]
+    }
+}
+
+test "pulling a token up hands it over where it was drawn, and a new one grows" {
+    let t = tape(phone(), 16, 60.0)
+    let y = t.layout().token_y
+    let token = t.ring.place_at(-1.0).to_u64()
+    let spot = t.token_at(token)
+    t.swipe(spot, (spot.0 + 60.0, y - 300.0), 0.3, wire.IN_UP)
+    let drawn = math.Vec3.ZERO
+    let lifted = false
+    while !lifted && t.now < 3.0 {
+        drawn = t.ring.token_place(token, t.layout(), t.view)
+        t.play(t.frame)
+        for act in t.acts {
+            if act is .Lift { item, place, size } {
+                lifted = true
+                assert item == t.ring.tokens[token].item
+                // No jump: less than 5 pixels from the last picture.
+                assert place.distance(drawn) < t.view.units(5.0)
+                assert size > t.view.units(t.layout().token) * 0.95
+            }
+        }
+    }
+    assert lifted
+    assert t.ring.fingers[0].doing == .Nothing
+    assert t.ring.tokens[token].size < 0.1
+    // From now on the finger is not the Ring's.
+    t.acts.clear()
+    t.play(0.3)
+    assert t.acts.len() > 5
+    for act in t.acts { assert act == .Pass }
+    t.play(0.6)
+    assert near(t.ring.tokens[token].size, 1.0, 0.05)
+    assert t.at_rest()
+}
+
+test "the bow of a thumb swipe does not pull a token out" {
+    let t = tape(phone(), 16, 60.0)
+    let y = t.layout().token_y
+    t.swipe((330.0, y + 10.0), (120.0, y - 45.0), 0.14, wire.IN_UP)
+    t.play(1.5)
+    for act in t.acts { assert act == .Mine }
+    assert t.at_rest()
+}
+
+test "a token follows a finger that first went sideways and then up" {
+    let t = tape(phone(), 16, 60.0)
+    let y = t.layout().token_y
+    let token = t.ring.place_at(0.0).to_u64()
+    t.event(wire.IN_DOWN, 195.0, y, 0.001)
+    for i in 1..=10u32 { t.event(wire.IN_MOVE, 195.0 + i.to_f32() * 6.0, y, i.to_f32() * 0.016) }
+    for i in 1..=20u32 { t.event(wire.IN_MOVE, 255.0, y - i.to_f32() * 10.0, 0.16 + i.to_f32() * 0.016) }
+    t.play(0.7)
+    let lifted: u32 = 0
+    for act in t.acts {
+        if act is .Lift { item, .. } {
+            lifted += 1
+            assert item == t.ring.tokens[token].item
+        }
+    }
+    assert lifted == 1
+}
+
+test "touching a fast Ring only stops it" {
+    let t = tape(phone(), 16, 60.0)
+    let y = t.layout().token_y
+    t.swipe((330.0, y), (130.0, y), 0.09, wire.IN_UP)
+    t.play(0.2)
+    assert t.ring.spinner.speed > CATCH_SPEED
+    t.acts.clear()
+    t.tap(200.0, y)
+    t.play(1.0)
+    for act in t.acts { assert act == .Mine }
+    assert t.at_rest()
+}
+
+test "a second finger can take a token while the first holds the Ring" {
+    let t = tape(phone(), 16, 60.0)
+    let y = t.layout().token_y
+    t.event(wire.IN_DOWN, 40.0, y, 0.001)
+    t.play(0.05)
+    let token = t.ring.place_at(1.0).to_u64()
+    let spot = t.token_at(token)
+    assert t.ring.touched(wire.Event { kind: wire.IN_DOWN, id: 9, x: spot.0, y, a: 1, time: 20000 }, t.view) == .Mine
+    let act = t.ring.touched(wire.Event { kind: wire.IN_UP, id: 9, x: spot.0, y, a: 1, time: 20900 }, t.view)
+    assert act is .Take { .. }
+    if act is .Take { item, .. } { assert item == t.ring.tokens[token].item }
+    assert t.ring.spinner.held
+}
+
+test "tokens knock together when the Ring stops dead, and never overlap" {
+    let t = tape(phone(), 16, 60.0)
+    let y = t.layout().token_y
+    let slid: f32 = 0.0
+    t.swipe((330.0, y), (100.0, y), 0.08, wire.IN_UP)
+    t.event(wire.IN_DOWN, 200.0, y, 0.14)
+    for _ in 0..90 {
+        t.play(t.frame)
+        for i in 0..16u64 {
+            let next = (i + 1) % 16
+            assert 1.0 + t.ring.tokens[next].slip - t.ring.tokens[i].slip > CLOSEST - 0.08
+            slid = std.f32.max(slid, std.f32.abs(t.ring.tokens[i].slip))
+        }
+    }
+    assert slid > 0.08
+    assert t.told.contains(.RingStep { way: -1 })
+    // And then they are quiet again.
+    t.play(1.0)
+    for token in t.ring.tokens { assert std.f32.abs(token.slip) < 0.01 }
+}
+
+/// How many pixels of a token are inside the window.
+fn Tape.showing(t: Tape, token: u64) -> f32 {
+    let x = t.token_at(token).0
+    let half = t.ring.token_size(token, t.layout(), t.view) / t.view.units(1.0)
+    std.f32.min(std.f32.min(x + half, t.view.width - x + half), half * 2.0)
+}
+
+test "nothing jumps where the Ring's two ends meet" {
+    for count in [6u8, 7, 16] {
+        let t = tape(phone(), count, 120.0)
+        let y = t.layout().token_y
+        t.swipe((330.0, y), (130.0, y), 0.12, wire.IN_UP)
+        for _ in 0..200 {
+            let was: [(f32, f32); 16] = [(0.0f32, 0.0f32); 16]
+            for i in 0..count.to_u64() { was[i] = (t.token_at(i).0, t.showing(i)) }
+            t.play(t.frame)
+            for i in 0..count.to_u64() {
+                // A token crosses to the other side only while nearly nothing of it shows.
+                assert near(t.token_at(i).0, was[i].0, 60.0) || std.f32.min(t.showing(i), was[i].1) < 6.0
+            }
+        }
+    }
+}
+
+test "a held thing flies home and pushes its neighbours" {
+    let t = tape(phone(), 16, 60.0)
+    let token = t.ring.place_at(1.0).to_u64()
+    let item = t.ring.tokens[token].item
+    t.ring.back(item, math.Vec3 { x: -1.0, y: 1.0, z: 0.0 }, math.Vec3 { x: 2.0, y: -6.0, z: 0.0 }, 1.0)
+    assert t.ring.returning[0].active
+    let pushed = false
+    let frames: u32 = 0
+    while t.ring.returning[0].active && frames < 60 {
+        t.play(t.frame)
+        frames += 1
+    }
+    assert frames > 5
+    assert frames < 40
+    for _ in 0..10 {
+        t.play(t.frame)
+        if t.ring.tokens[token + 1].slip > 0.02 && t.ring.tokens[token - 1].slip < -0.02 { pushed = true }
+    }
+    assert pushed
+}
+
+test "all twelve stones are big enough and choose their own family" {
+    for width in [360.0f32, 390.0, 430.0, 844.0, 1440.0] {
+        let view = window(width, if width == 844.0 { 390.0 } else { 844.0 })
+        let layout = RingLayout.of(view)
+        let t = tape(view, 16, 60.0)
+        for i in 0..FAMILY_STONES {
+            let spot = layout.stone(i)
+            assert spot.0 - STONE_WIDTH * 0.5 >= 0.0
+            assert spot.0 + STONE_WIDTH * 0.5 <= width
+            assert spot.1 + STONE_HEIGHT * 0.5 <= view.height
+            if i > 0 && layout.stone(i - 1).1 == spot.1 { assert spot.0 - layout.stone(i - 1).0 >= STONE_WIDTH }
+            t.told.clear()
+            t.tap(spot.0 + 20.0, spot.1 + 15.0)
+            t.play(0.2)
+            let family = STONE_FAMILIES[i.to_u64()]
+            assert t.told.contains(.Family { family }) == (family != t.ring.family)
+        }
+    }
+}
+
+test "a finger that slides off a stone chooses nothing" {
+    let t = tape(phone(), 16, 60.0)
+    let spot = t.layout().stone(3)
+    t.told.clear()
+    t.swipe(spot, (spot.0 + 90.0, spot.1), 0.2, wire.IN_UP)
+    t.play(0.4)
+    for told in t.told { assert !(told is .Family { .. }) }
+}
+
+test "a small family sits in the middle, gives a little and comes back" {
+    let t = tape(phone(), 3, 60.0)
+    let y = t.layout().token_y
+    assert !t.ring.spinner.loops
+    assert near(t.token_at(1).0, 195.0, 1.0)
+    t.swipe((195.0, y), (345.0, y), 0.2, wire.IN_UP)
+    t.play(0.2)
+    assert t.token_at(1).0 > 210.0
+    assert t.token_at(1).0 < 260.0
+    t.play(1.0)
+    assert near(t.token_at(1).0, 195.0, 1.0)
+}
+
+test "an empty Ring takes touches without harm" {
+    let t = tape(phone(), 0, 60.0)
+    let y = t.layout().token_y
+    t.tap(195.0, y)
+    t.swipe((330.0, y), (130.0, y - 200.0), 0.2, wire.IN_UP)
+    t.play(1.0)
+    for act in t.acts { assert act == .Mine }
+    assert t.ring.middle().is_none()
+}
+
+test "a new discovery joins the family without moving the token in the middle" {
+    let t = tape(phone(), 16, 60.0)
+    let y = t.layout().token_y
+    t.swipe((300.0, y), (220.0, y), 0.1, wire.IN_UP)
+    t.play(1.5)
+    let middle = t.ring.middle()
+    let more: Vec<u8> = [99]
+    for i in some_items(16) { more.push(i) }
+    t.ring.set(4, more)
+    assert t.ring.middle() == middle
+    t.play(1.0)
+    assert t.ring.middle() == middle
+    // Another family always starts at its beginning.
+    t.ring.set(5, more)
+    t.play(1.0)
+    assert t.ring.place_at(-2.0) == 0
+}
+
+test "names stand under what can be read, on a phone and on a laptop" {
+    let t = tape(phone(), 16, 60.0)
+    let labels: Vec<stage.Label> = []
+    t.ring.labels(t.view, mut labels)
+    let names: u32 = 0
+    for label in labels {
+        if label.item < STONE_LABEL && label.opacity > 0.9 {
+            names += 1
+            assert label.y > t.layout().token_y + 20.0
+            assert label.y < t.layout().stones_top
+        }
+    }
+    assert names == 5
+    let wide = tape(window(1440.0, 900.0), 16, 60.0)
+    labels.clear()
+    wide.ring.labels(wide.view, mut labels)
+    assert labels.len() == 16 + 12
+}
+
+test "any of 140 names can be asked for" {
+    let t = tape(phone(), 140, 60.0)
+    for item in [0u8, 139, 70, 3, 71] {
+        assert t.ring.show(item)
+        t.play(1.6)
+        assert t.at_rest()
+        assert t.ring.middle() == .Some(item)
+    }
+    assert !t.ring.show(150)
+}
+
+test "a long pause does not disturb the Ring" {
+    let t = tape(phone(), 16, 60.0)
+    let y = t.layout().token_y
+    t.swipe((330.0, y), (130.0, y), 0.09, wire.IN_UP)
+    t.play(0.2)
+    t.ring.step(3600.0, t.view, mut t.told)
+    t.ring.step(std.f32.NAN, t.view, mut t.told)
+    t.play(1.5)
+    assert t.at_rest()
+}
+
+test "spinning 140 tokens takes no memory" {
+    let t = tape(phone(), 140, 60.0)
+    let y = t.layout().token_y
+    let things: Vec<stage.Thing> = Vec.with_capacity(256)
+    let labels: Vec<stage.Label> = Vec.with_capacity(64)
+    let before = std.perf.heap_allocs()
+    for i in 0..600u32 {
+        let time = 20000 + i * 167
+        let x = 320.0 - (i % 20).to_f32() * 12.0
+        let kind = if i % 20 == 0 { wire.IN_DOWN } else if i % 20 == 12 { wire.IN_UP } else { wire.IN_MOVE }
+        let _ = t.ring.touched(wire.Event { kind, id: 7, x, y, a: 1, time }, t.view)
+        if i % 100 == 50 { t.ring.back(5, math.Vec3.ZERO, math.Vec3.ZERO, 1.0) }
+        t.told.clear()
+        t.ring.step(t.frame, t.view, mut t.told)
+        things.clear()
+        t.ring.things(t.view, mut things)
+        labels.clear()
+        t.ring.labels(t.view, mut labels)
+    }
+    assert std.perf.heap_allocs() == before
+    assert things.len() < 60
+}
