@@ -534,3 +534,86 @@ test "reset button shows only with items out, returns one or several, survives c
     assert cleared.contains("Your hands are empty.")
     assert g.hand.active_body_count() == 0
 }
+
+/// A game with this much found, as if opened from a save.
+fn returning(found: game.Found) -> Game {
+    let island = game.SaveData.new(5)
+    island.found = found
+    started("${game.encode_save_text(island)}\n\n")
+}
+
+test "the game opens with All: a new one, a half-found one and a finished one" {
+    let half = game.Found.initial()
+    for i in 0..72u8 { half.insert(i) }
+    for found in [game.Found.initial(), half, game.Found.all_core()] {
+        let g = returning(found)
+        let _ = play(mut g, 5)?
+        assert g.hand.ring.family == ALL
+        assert g.hand.ring.tokens.len().to_u32() == found.count()
+    }
+}
+
+test "a discovery stays in All, in the middle of the screen, and a family makes way for Recent" {
+    let found = game.Found.all_slice().without(content.ITEM_TREE)
+    let g = returning(found)
+    let _ = play(mut g, 5)?
+    let .Some(r) = game.first_open_recipe_for(found, content.ITEM_TREE) else { assert false; return }
+    g.hand.take(r.first)
+    let _ = play(mut g, 30)?
+    g.hand.take(r.second)
+    let _ = play(mut g, 300)?
+    assert g.island.found.has(content.ITEM_TREE)
+    assert g.hand.ring.family == ALL
+    let ring = g.hand.ring.layout(g.view)
+    let .Some(spot) = g.view.on_screen(g.view.hand_to_world(g.hand.ring.place_of(content.ITEM_TREE, g.view))) else { assert false; return }
+    assert std.f32.abs(spot.0 - g.width * 0.5) < ring.place
+
+    g.show_family(4)
+    g.show_new(content.ITEM_TREE)
+    assert g.hand.ring.family == RECENT
+}
+
+/// The most draw calls and triangles with the full island, All with 140 items and four things in the air.
+fn heaviest_with_all(people: u32, flags: u32, width: f32, height: f32) -> (u32, u32) {
+    let scene = draw.Scene.new(flags)
+    let island = world.World.test_island(people)
+    scene.scenery(island.scenery())
+    let h = hand.Hand.new(3)
+    let all = game.all_items_ordered(game.Found.all_core())
+    h.set_ring(ALL, all)
+    h.know(game.Found.all_core(), game.TriedPairs.empty())
+    for i in 0..4u8 { h.rest(130 + i, math.Vec3 { x: -2.4 + i.to_f32() * 1.6, y: 1.0, z: 0.0 }) }
+    let out = wire.Out.new()
+    let things: Vec<stage.Thing> = []
+    let told: Vec<stage.Happening> = []
+    let calls: u32 = 0
+    let triangles: u32 = 0
+    for i in 0..300u32 {
+        out.clear()
+        things.clear()
+        told.clear()
+        island.step(0.05)
+        scene.gaze(.Some(world.World.bench_gaze(i.to_f32() * 0.2)))
+        let view = scene.look(0.2, width, height, stage.Look {}, 0.0)
+        // Another part of All every few frames.
+        if i % 10 == 0 { h.ring.show(all[(i.to_u64() * 7) % all.len()]) }
+        h.step(0.016, view, stage.Ground {}, mut told)
+        island.things(mut things)
+        h.things(view, mut things)
+        scene.draw(mut out, view, things, 0.2)
+        if i > 0 {
+            calls = std.num.max(calls, scene.drawn.calls)
+            triangles = std.num.max(triangles, scene.drawn.triangles)
+        }
+    }
+    (calls, triangles)
+}
+
+test "All with 140 items and four things in the air stay inside the limits, over the full island" {
+    let phone = heaviest_with_all(120, wire.FLAG_TOUCH, 390.0, 844.0)
+    assert phone.0 <= 120
+    assert phone.1 <= 350_000
+    let laptop = heaviest_with_all(240, 0, 1440.0, 900.0)
+    assert laptop.0 <= 200
+    assert laptop.1 <= 900_000
+}
