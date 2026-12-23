@@ -1,195 +1,574 @@
-/// Paved stone road network (PLAN.md section 15: "Paved roads link every built place; new
-/// buildings connect themselves").
-/// Paints crisp cobblestone strips directly onto terrain triangles (zero extra draw calls,
-/// zero extra triangles) and keeps scatter (trees, grass, flowers, rocks) clear of the roadway.
+/// The streets of the island (docs/PLAN.md, "The town").
+///
+/// Where they run is authored in `content/town.blood`. Here is which of them are there, what they
+/// are paved with, and how they lie on the land: cut out of the land's own triangles, so that they
+/// follow every bump, and sent with it, so that they cost no draw call.
 namespace world
 
-/// Half-width of inter-plate spine roads, in world units.
-const ROAD_HIGHWAY_HALF_W: f32 = 0.88
-/// Half-width of site/home doorstep spur paths, in world units.
-const ROAD_SPUR_HALF_W: f32 = 0.72
-/// Half-width of Home's lakeside cobblestone loop, in world units.
-const ROAD_RING_HALF_W: f32 = 0.82
-/// Radius of Home's lakeside cobblestone loop around `(LAKE_CENTER_X, LAKE_CENTER_Z)`.
-const ROAD_LAKE_RING_R: f32 = LAKE_RADIUS + 1.08
-
-/// One straight paved road segment tagged with the plate it paints on.
+/// What a street is made of. It gets better with the eras; its place never changes.
 @derive(Copy, Eq)
-pub struct RoadSegment {
-    pub plate: u8
-    pub ax: f32
-    pub az: f32
-    pub bx: f32
-    pub bz: f32
-    pub half_w: f32
+pub enum Surface {
+    None
+    Path
+    Dirt
+    Cobbles
+    Paved
+    Marked
 }
 
-/// Complete deterministic road network for one `game.Plan`.
+/// One street as it lies there now.
+@derive(Copy, Eq)
+pub struct Road {
+    /// Its number in `content.STREETS`.
+    pub street: u8
+    pub surface: Surface
+    pub kind: content.StreetKind
+    /// From here, in world units.
+    pub ax: f32
+    pub az: f32
+    /// To here.
+    pub bx: f32
+    pub bz: f32
+    /// Half the width where wheels roll, and half the width with both pavements.
+    pub wheels: f32
+    pub half: f32
+    /// One bit for each plate it may touch.
+    pub plates: u32
+    start: Option<Cut> = .None
+    stop: Option<Cut> = .None
+}
+
+/// Every street that is there.
 pub struct RoadNet {
     pub active: bool = false
-    pub segments: Vec<RoadSegment>
-    /// Per-plate FNV hash of the road segments touching each plate, for incremental mesh caching.
+    /// Every edge, dash and row of stones. A phone does without the smallest: it has to draw the
+    /// streets of the whole island in a third of the triangles.
+    pub rich: bool = false
+    pub roads: Vec<Road>
+    /// One entry for each of `content.STREETS`: whether it is there.
+    pub open: Vec<bool>
+    /// Changes when a street on or near this plate does.
     pub plate_sigs: [u64; 19]
 }
 
-pub fn RoadNet.empty() -> RoadNet {
-    RoadNet { active: false, segments: [], plate_sigs: [0u64; 19] }
+pub fn RoadNet.empty() -> RoadNet { RoadNet { roads: [], open: [], plate_sigs: [0u64; 19] } }
+
+/// Half the width where wheels roll, in units.
+pub fn half_wheels(kind: content.StreetKind) -> f32 {
+    match kind {
+        .Lane => 0.33
+        .Street => 0.53
+        .Avenue => 0.66
+    }
 }
 
-/// Builds the paved road network linking every risen plate, Home's lake loop, and every active
-/// home and land site when `Road` (`TERRAIN_ROAD`) has been discovered.
+/// Half the width with the pavements, in units.
+pub fn half_street(kind: content.StreetKind) -> f32 {
+    match kind {
+        .Lane => 0.5
+        .Street => 0.8
+        .Avenue => 1.0
+    }
+}
+
+/// Every quarter keeps the character of its time: this is the best its streets will ever get.
+fn best_surface(plate: u8) -> u8 {
+    if plate == content.PLATE_UPTOWN || plate == content.PLATE_BRASS_TERRACES || plate == content.PLATE_CITY_SHELF
+        || plate == content.PLATE_STAR_GARDENS || plate == content.PLATE_FAR_POINT { return 5 }
+    if plate == content.PLATE_VILLAGE_GREEN || plate == content.PLATE_BELL_QUARTER || plate == content.PLATE_WORKS_SLOPE
+        || plate == content.PLATE_HARBOUR_POINT { return 4 }
+    3
+}
+
+fn surface_of(rank: u8) -> Surface {
+    match rank {
+        0 => .None
+        1 => .Path
+        2 => .Dirt
+        3 => .Cobbles
+        4 => .Paved
+        _ => .Marked
+    }
+}
+
+/// How good a surface is, 0 to 5.
+pub fn Surface.rank(s: Surface) -> u8 {
+    match s {
+        .None => 0
+        .Path => 1
+        .Dirt => 2
+        .Cobbles => 3
+        .Paved => 4
+        .Marked => 5
+    }
+}
+
+/// The streets of one plan: a street is there once both its plates have risen and people live here.
 pub fn RoadNet.from_plan(t: Terrain, plan: game.Plan) -> RoadNet {
-    if !has_bit(plan.terrains, TERRAIN_ROAD) {
-        return RoadNet.empty()
-    }
-    let segs: Vec<RoadSegment> = Vec.with_capacity<RoadSegment>(192)
-
-    // 1. Home plate lakeside cobblestone ring (8 chords circling the Lake basin).
-    let ring_n: u64 = 8
-    for i in 0..ring_n {
-        let a0 = (i.to_f32() / ring_n.to_f32()) * std.f32.TAU
-        let a1 = ((i + 1).to_f32() / ring_n.to_f32()) * std.f32.TAU
-        let ax = LAKE_CENTER_X + std.f32.cos(a0) * ROAD_LAKE_RING_R
-        let az = LAKE_CENTER_Z + std.f32.sin(a0) * (ROAD_LAKE_RING_R / LAKE_Z_SQUASH)
-        let bx = LAKE_CENTER_X + std.f32.cos(a1) * ROAD_LAKE_RING_R
-        let bz = LAKE_CENTER_Z + std.f32.sin(a1) * (ROAD_LAKE_RING_R / LAKE_Z_SQUASH)
-        segs.push(RoadSegment { plate: content.PLATE_HOME, ax, az, bx, bz, half_w: ROAD_RING_HALF_W })
-    }
-
-    // 2. Inter-plate highways connecting each risen plate to its parent across the land bridge.
-    for pi in 1..PLATE_COUNT {
-        if t.plates[pi] <= 0.001 { continue }
-        let parent = content.PLATES[pi].parent
-        if parent == content.NO_PLATE || t.plates[parent.to_u64()] <= 0.001 { continue }
-        let p_id = pi.to_u8()
-        let cx = plate_cx(pi)
-        let cz = plate_cz(pi)
-        let px = plate_cx(parent.to_u64())
-        let pz = plate_cz(parent.to_u64())
-        // If parent is Home, terminate the highway at Home's lakeside ring rather than the lake center.
-        let end_pt = if parent == content.PLATE_HOME {
-            home_ring_point_toward(cx, cz)
-        } else {
-            (px, pz)
+    if plan.people == 0 { return RoadNet.empty() }
+    let era = era_of_land(plan.plates)
+    let has_road = has_bit(plan.terrains, TERRAIN_ROAD)
+    // Without Road, wheels and feet do what they can; with it, there are stones at once.
+    let rank = if has_road { std.num.max(era, 3u8) } else { std.num.min(era, 3u8) }
+    let net = RoadNet { active: true, roads: Vec.with_capacity<Road>(content.STREETS.len()), open: Vec.with_capacity<bool>(content.STREETS.len()), plate_sigs: [0u64; 19] }
+    for i in 0..content.STREETS.len() {
+        let s = content.STREETS[i]
+        let there = t.plates[s.plate.to_u64()] > 0.001 && t.plates[s.also.to_u64()] > 0.001
+        net.open.push(there)
+        if !there { continue }
+        let a = content.CORNERS[s.from.to_u64()]
+        let b = content.CORNERS[s.to.to_u64()]
+        let r = Road {
+            street: i.to_u8()
+            surface: surface_of(std.num.min(rank, best_surface(s.plate)))
+            kind: s.kind
+            ax: a.x_centi.to_f32() / 100.0
+            az: a.z_centi.to_f32() / 100.0
+            bx: b.x_centi.to_f32() / 100.0
+            bz: b.z_centi.to_f32() / 100.0
+            wheels: half_wheels(s.kind)
+            half: half_street(s.kind)
+            plates: 0
         }
-        // Tag with both plates so triangles on either side of the plate boundary paint continuously.
-        segs.push(RoadSegment { plate: p_id, ax: cx, az: cz, bx: end_pt.0, bz: end_pt.1, half_w: ROAD_HIGHWAY_HALF_W })
-        segs.push(RoadSegment { plate: parent, ax: cx, az: cz, bx: end_pt.0, bz: end_pt.1, half_w: ROAD_HIGHWAY_HALF_W })
-    }
-
-    // 3. Doorstep spurs from every active home to its plate hub (or Home's lakeside ring).
-    for hi in 0..plan.homes.len() {
-        let slot_id = plan.homes[hi].to_u64()
-        if slot_id >= content.HOME_SLOT_COUNT { continue }
-        let slot = content.HOME_SLOTS[slot_id]
-        if t.plates[slot.plate.to_u64()] <= 0.001 { continue }
-        let x = slot.x_centi.to_f32() / 100.0
-        let z = slot.z_centi.to_f32() / 100.0
-        let hub = plate_hub_for(slot.plate, x, z)
-        segs.push(RoadSegment { plate: slot.plate, ax: x, az: z, bx: hub.0, bz: hub.1, half_w: ROAD_SPUR_HALF_W })
-    }
-
-    // 4. Doorstep spurs from every active land site (excluding Keystone, House, Skyscraper, NO_PLATE).
-    for si in 0..plan.sites.len() {
-        let site_id = plan.sites[si]
-        if site_id == content.SITE_KEYSTONE { continue }
-        let idx = site_id.to_u64()
-        if idx >= content.SITE_SPOT_COUNT { continue }
-        let spot = content.SITE_SPOTS[idx]
-        if spot.plate == content.NO_PLATE || spot.item == content.ITEM_HOUSE || spot.item == content.ITEM_SKYSCRAPER {
-            continue
+        r.start = cut_end(s.from, r, r.ax, r.az)
+        r.stop = cut_end(s.to, r, r.bx, r.bz)
+        for p in 0..PLATE_COUNT {
+            let reach = plate_radius(p) + 5.0
+            if point_seg_dist2(plate_cx(p), plate_cz(p), r.ax, r.az, r.bx, r.bz) < reach * reach {
+                r.plates = r.plates | (1u32 << p.to_u32())
+                net.plate_sigs[p] = mix_road_sig(net.plate_sigs[p], i, r.surface)
+            }
         }
-        if t.plates[spot.plate.to_u64()] <= 0.001 { continue }
-        let x = spot.x_centi.to_f32() / 100.0
-        let z = spot.z_centi.to_f32() / 100.0
-        let hub = plate_hub_for(spot.plate, x, z)
-        segs.push(RoadSegment { plate: spot.plate, ax: x, az: z, bx: hub.0, bz: hub.1, half_w: ROAD_SPUR_HALF_W })
+        net.roads.push(r)
     }
-
-    // Compute per-plate signatures so adding a building only rebuilds its own plate mesh.
-    let plate_sigs: [u64; 19] = [0u64; 19]
-    for s in segs {
-        let pi = s.plate.to_u64()
-        if pi < PLATE_COUNT {
-            plate_sigs[pi] = mix_road_sig(plate_sigs[pi], s)
-        }
-    }
-
-    RoadNet { active: true, segments: move segs, plate_sigs }
+    net
 }
 
-/// True when `(x, z)` lies on a paved road belonging to `plate_id` (expanded by `extra_pad`),
-/// while staying strictly outside the Lake, Volcano crater, Keystone spot, and the 3 Home wish circles.
-pub fn RoadNet.on_road(net: RoadNet, plate_id: u8, x: f32, z: f32, extra_pad: f32) -> bool {
-    if !net.active { return false }
-    if plate_id == content.PLATE_HOME {
-        if lake_distance(x, z) < LAKE_RADIUS + 0.15 { return false }
-        if hits_wish_circle(x, z, 0.0) { return false }
-        // Keep the Keystone spot (-5.55, 4.22, radius 1.35) clear of roads too.
-        let ks = content.SITE_SPOTS[content.SITE_KEYSTONE.to_u64()]
-        let kdx = x - ks.x_centi.to_f32() / 100.0
-        let kdz = z - ks.z_centi.to_f32() / 100.0
-        if kdx * kdx + kdz * kdz < 1.35 * 1.35 { return false }
-    }
-    if plate_id == content.PLATE_CRAG && volcano_distance(x, z) < VOLCANO_CRATER_RADIUS + 1.8 {
-        return false
-    }
-    for s in net.segments {
-        if s.plate != plate_id { continue }
-        let w = s.half_w + extra_pad
-        if point_seg_dist2(x, z, s.ax, s.az, s.bx, s.bz) <= w * w {
-            return true
-        }
+/// Street `street` of `content.STREETS`, if it is there.
+pub fn RoadNet.road(net: RoadNet, street: u64) -> Option<Road> {
+    for r in net.roads { if r.street.to_u64() == street { return .Some(r) } }
+    .None
+}
+
+/// What street `street` is made of now.
+pub fn RoadNet.surface(net: RoadNet, street: u64) -> Surface {
+    if net.road(street) is .Some(r) { r.surface } else { .None }
+}
+
+/// Whether a spot on this plate lies on a street, pavements and all, or within `room` of one.
+pub fn RoadNet.on_road(net: RoadNet, plate_id: u8, x: f32, z: f32, room: f32) -> bool {
+    let bit = 1u32 << plate_id.to_u32()
+    for r in net.roads {
+        if (r.plates & bit) == 0 { continue }
+        let w = r.half + room
+        if point_seg_dist2(x, z, r.ax, r.az, r.bx, r.bz) <= w * w { return true }
     }
     false
 }
 
-// ---- Internal helpers ----------------------------------------------------------------------
+/// Degrees as the tables of `content` have them, in radians: 0 looks toward the camera, 90 to the right.
+pub fn front(yaw: i32) -> f32 { yaw.to_f32() * std.f32.TAU / 360.0 }
 
-priv fn home_ring_point_toward(tx: f32, tz: f32) -> (f32, f32) {
-    let dx = tx - LAKE_CENTER_X
-    let dz = tz - LAKE_CENTER_Z
-    let len = std.f32.hypot(dx, dz)
-    if len < 0.001 { return (LAKE_CENTER_X, LAKE_CENTER_Z + ROAD_LAKE_RING_R) }
-    (
-        LAKE_CENTER_X + (dx / len) * ROAD_LAKE_RING_R,
-        LAKE_CENTER_Z + (dz / len) * (ROAD_LAKE_RING_R / LAKE_Z_SQUASH),
-    )
+// ---- Laying them on the land -------------------------------------------------------------------
+
+/// How high the layers lie over the ground, in units: pavement, where wheels roll, paint. A better
+/// street lies a hair higher, so that it wins where two meet.
+const PAVEMENT_LIFT: f32 = 0.022
+const WHEELS_LIFT: f32 = 0.046
+const PAINT_LIFT: f32 = 0.068
+const FINER_LIFT: f32 = 0.0028
+/// Land lower than this stays beach, and steeper than this stays rock.
+const LOWEST_STREET: f32 = 0.40
+const STEEPEST_STREET: f32 = 0.62
+
+/// Keeps the side of a line where `x * p.x + z * p.z <= d`.
+@derive(Copy, Eq)
+struct Cut { x: f32 = 0.0, z: f32 = 0.0, d: f32 = 0.0 }
+
+/// A flat piece of street with straight edges.
+struct Slab {
+    cuts: [Cut; 8]
+    count: u64
+    lift: f32
+    color: (u8, u8, u8)
+    /// How much its colour differs from stone to stone, 0 to 1.
+    speckle: f32
 }
 
-priv fn plate_hub_for(plate: u8, x: f32, z: f32) -> (f32, f32) {
-    if plate == content.PLATE_HOME {
-        return home_ring_point_toward(x, z)
+/// Land as `Terrain` cut it: one corner for every crossing of its grid.
+pub struct LandGrid {
+    pub corners: Vec<math.Vec3>
+    pub first_i: i32
+    pub first_k: i32
+    pub count: u64
+}
+
+/// How high the ground of a town's plots lies: under every street.
+const PLOT_LIFT: f32 = 0.012
+
+/// In a town the ground between the houses is laid out too, except on a phone: every plot, built on or not, from its
+/// back to the pavement.
+fn has_plots(plate: u8) -> bool {
+    plate == content.PLATE_UPTOWN || plate == content.PLATE_BELL_QUARTER || plate == content.PLATE_BRASS_TERRACES || plate == content.PLATE_CITY_SHELF
+}
+
+fn plot(t: Terrain, plate: u8, g: LandGrid, x_centi: i32, z_centi: i32, yaw: i32, wide_centi: i32, deep: f32, mut out: Vec<wire.Vertex>) {
+    let x = x_centi.to_f32() / 100.0
+    let z = z_centi.to_f32() / 100.0
+    let half = wide_centi.to_f32() / 200.0 + 0.06
+    let c = std.f32.cos(front(yaw))
+    let s = std.f32.sin(front(yaw))
+    // As if it were a very short street along the front of the house.
+    let r = Road { street: 0, surface: .Paved, kind: .Lane, ax: x - c * half, az: z + s * half, bx: x + c * half, bz: z - s * half, wheels: 0.0, half: 0.0, plates: 0 }
+    let color: (u8, u8, u8) = if plate == content.PLATE_CITY_SHELF { (196, 194, 196) } else if plate == content.PLATE_BRASS_TERRACES { (206, 186, 164) } else { (208, 192, 158) }
+    lay(t, plate, g, strip(r, 0.0, half * 2.0, -deep * 0.5 - 0.1, deep * 0.5 + 0.24, PLOT_LIFT, color, 0.8), mut out)
+}
+
+/// Adds the streets of a plate to its land, and the plots along them.
+pub fn RoadNet.pave(net: RoadNet, t: Terrain, plate: u8, g: LandGrid, mut out: Vec<wire.Vertex>) {
+    let bit = 1u32 << plate.to_u32()
+    if net.rich && has_plots(plate) {
+        for l in content.LOTS { if l.plate == plate && l.kind != .Garden { plot(t, plate, g, l.x_centi, l.z_centi, l.yaw, l.wide_centi, l.deep_centi.to_f32() / 100.0, mut out) } }
+        for h in content.HOME_SLOTS { if h.plate == plate { plot(t, plate, g, h.x_centi, h.z_centi, h.yaw, h.wide_centi, 1.6, mut out) } }
     }
-    (plate_cx(plate.to_u64()), plate_cz(plate.to_u64()))
+    for r in net.roads {
+        if (r.plates & bit) == 0 { continue }
+        let finer = FINER_LIFT * r.surface.rank().to_f32() + (if r.kind == .Avenue { 0.001 } else { 0.0 })
+        let long = std.f32.hypot(r.bx - r.ax, r.bz - r.az)
+        match r.surface {
+            .None => {}
+            .Path => trodden(t, plate, g, r, long, 0.62, (206, 178, 128), finer, mut out)
+            .Dirt => {
+                trodden(t, plate, g, r, long, 0.92, (198, 160, 112), finer, mut out)
+                if !net.rich { continue }
+                let rut = r.wheels * 0.52
+                lay(t, plate, g, strip(r, 0.0, long, -rut - 0.07, -rut + 0.07, PAINT_LIFT, (166, 126, 84), 0.3), mut out)
+                lay(t, plate, g, strip(r, 0.0, long, rut - 0.07, rut + 0.07, PAINT_LIFT, (166, 126, 84), 0.3), mut out)
+            }
+            .Cobbles => {
+                if !net.rich {
+                    lay(t, plate, g, whole(r, long, r.half - 0.04, WHEELS_LIFT + finer, (196, 183, 164), 1.0), mut out)
+                    continue
+                }
+                lay(t, plate, g, whole(r, long, r.half, PAVEMENT_LIFT + finer, (150, 138, 128), 0.5), mut out)
+                lay(t, plate, g, whole(r, long, r.half - 0.12, WHEELS_LIFT + finer, (204, 192, 172), 1.0), mut out)
+                // A row of darker stones across, now and then: that makes them stones.
+                let rows = std.f32.floor(long / 0.9)
+                for k in 0..rows.to_u64() {
+                    let u = (k.to_f32() + 0.5) * long / rows
+                    lay(t, plate, g, strip(r, u - 0.07, u + 0.07, 0.14 - r.half, r.half - 0.14, PAINT_LIFT, (182, 168, 150), 0.8), mut out)
+                }
+            }
+            .Paved => {
+                kerbs(t, plate, g, r, net.rich, long, finer, (222, 212, 194), (246, 240, 226), mut out)
+                lay(t, plate, g, whole(r, long, r.wheels, WHEELS_LIFT + finer, (150, 142, 142), 0.5), mut out)
+            }
+            .Marked => {
+                kerbs(t, plate, g, r, net.rich, long, finer, (226, 220, 208), (250, 248, 240), mut out)
+                lay(t, plate, g, whole(r, long, r.wheels, WHEELS_LIFT + finer, (104, 106, 120), 0.18), mut out)
+                paint_lines(t, plate, g, r, net.rich, long, mut out)
+            }
+        }
+    }
 }
+
+/// A strip worn by feet: pieces of uneven width.
+fn trodden(t: Terrain, plate: u8, g: LandGrid, r: Road, long: f32, wide: f32, color: (u8, u8, u8), finer: f32, mut out: Vec<wire.Vertex>) {
+    let pieces = std.f32.max(1.0, std.f32.round(long / 1.5))
+    for k in 0..pieces.to_u64() {
+        let piece = r
+        let from = k.to_f32() / pieces
+        let to = (k.to_f32() + 1.0) / pieces
+        piece.ax = std.f32.lerp(r.ax, r.bx, from)
+        piece.az = std.f32.lerp(r.az, r.bz, from)
+        piece.bx = std.f32.lerp(r.ax, r.bx, to)
+        piece.bz = std.f32.lerp(r.az, r.bz, to)
+        let half = r.half * wide * (0.78 + 0.3 * chance(r.street.to_i32(), k.to_i32(), 41))
+        lay(t, plate, g, rounded(piece, long / pieces, half, WHEELS_LIFT + finer, color, 0.6), mut out)
+    }
+}
+
+/// Both pavements, with a light edge toward the wheels.
+fn kerbs(t: Terrain, plate: u8, g: LandGrid, r: Road, rich: bool, long: f32, finer: f32, pavement: (u8, u8, u8), edge: (u8, u8, u8), mut out: Vec<wire.Vertex>) {
+    if r.kind == .Lane || !rich {
+        lay(t, plate, g, whole(r, long, r.half, PAVEMENT_LIFT + finer * 0.5, edge, 0.3), mut out)
+        return
+    }
+    lay(t, plate, g, whole(r, long, r.half, PAVEMENT_LIFT + finer * 0.5, pavement, 0.55), mut out)
+    lay(t, plate, g, whole(r, long, r.wheels + 0.06, PAVEMENT_LIFT + 0.012 + finer * 0.5, edge, 0.0), mut out)
+}
+
+/// The dashes in the middle, and a zebra crossing before every real junction.
+fn paint_lines(t: Terrain, plate: u8, g: LandGrid, r: Road, rich: bool, long: f32, mut out: Vec<wire.Vertex>) {
+    let white: (u8, u8, u8) = (244, 242, 232)
+    let s = content.STREETS[r.street.to_u64()]
+    let from: f32 = if streets_at(s.from) >= 3 { 1.75 } else { 0.0 }
+    let to: f32 = if streets_at(s.to) >= 3 { long - 1.75 } else { long }
+    if to - from > 0.8 {
+        let dashes = std.f32.max(1.0, std.f32.floor((to - from) / (if rich { 0.95 } else { 1.5 })))
+        let step = (to - from) / dashes
+        for k in 0..dashes.to_u64() {
+            let u = from + (k.to_f32() + 0.5) * step
+            lay(t, plate, g, strip(r, u - step * 0.26, u + step * 0.26, -0.035, 0.035, PAINT_LIFT, white, 0.0), mut out)
+        }
+    }
+    if !rich { return }
+    for end in 0..2u64 {
+        if (if end == 0 { from } else { long - to }) < 1.0 || long < 3.0 { continue }
+        let near: f32 = if end == 0 { 1.12 } else { long - 1.12 - 0.42 }
+        let bars: u64 = if r.kind == .Avenue { 5 } else { 4 }
+        let step = r.wheels * 2.0 / bars.to_f32()
+        for k in 0..bars {
+            let v = (k.to_f32() + 0.5) * step - r.wheels
+            lay(t, plate, g, strip(r, near, near + 0.42, v - step * 0.27, v + step * 0.27, PAINT_LIFT, white, 0.0), mut out)
+        }
+    }
+}
+
+/// How many streets meet at a corner.
+pub fn streets_at(corner: u8) -> u64 {
+    let n: u64 = 0
+    for s in content.STREETS { if s.from == corner || s.to == corner { n += 1 } }
+    n
+}
+
+/// A piece of the street, from `u0` to `u1` along it and from `v0` to `v1` across.
+fn strip(r: Road, u0: f32, u1: f32, v0: f32, v1: f32, lift: f32, color: (u8, u8, u8), speckle: f32) -> Slab {
+    let long = std.f32.max(0.01, std.f32.hypot(r.bx - r.ax, r.bz - r.az))
+    let ux = (r.bx - r.ax) / long
+    let uz = (r.bz - r.az) / long
+    let along = ux * r.ax + uz * r.az
+    let across = -uz * r.ax + ux * r.az
+    let cuts: [Cut; 8] = [Cut {}; 8]
+    cuts[0] = Cut { x: -ux, z: -uz, d: -along - u0 }
+    cuts[1] = Cut { x: ux, z: uz, d: along + u1 }
+    cuts[2] = Cut { x: -uz, z: ux, d: across + v1 }
+    cuts[3] = Cut { x: uz, z: -ux, d: -across - v0 }
+    Slab { cuts, count: 4, lift, color, speckle }
+}
+
+/// How a street ends at a corner. Where only two meet, both are cut along the line between them;
+/// a side street stops in the middle of the one that runs through. Everywhere else ends are round.
+fn cut_end(corner: u8, r: Road, x: f32, z: f32) -> Option<Cut> {
+    // The way out of the corner along this street, and along the others.
+    let mine = way_out(r.street, corner)
+    let others: u64 = 0
+    let beside = (0.0f32, 0.0f32)
+    let straightest: f32 = -2.0
+    let through = false
+    for i in 0..content.STREETS.len() {
+        let s = content.STREETS[i]
+        if i == r.street.to_u64() || (s.from != corner && s.to != corner) { continue }
+        let way = way_out(i.to_u8(), corner)
+        others += 1
+        let straight = -(mine.0 * way.0 + mine.1 * way.1)
+        if straight > straightest {
+            straightest = straight
+            beside = way
+        }
+        for k in 0..i {
+            let o = content.STREETS[k]
+            if k == r.street.to_u64() || (o.from != corner && o.to != corner) { continue }
+            let w = way_out(k.to_u8(), corner)
+            if -(way.0 * w.0 + way.1 * w.1) > 0.94 { through = true }
+        }
+    }
+    if others > 0 && straightest > (if others == 1 { 0.2f32 } else { 0.94f32 }) {
+        // Everything nearer to this street than to the other one.
+        let dx = beside.0 - mine.0
+        let dz = beside.1 - mine.1
+        let long = std.f32.max(0.01, std.f32.hypot(dx, dz))
+        return .Some(Cut { x: dx / long, z: dz / long, d: (dx * x + dz * z) / long + 0.004 })
+    }
+    if through { .Some(Cut { x: -mine.0, z: -mine.1, d: -mine.0 * x - mine.1 * z }) } else { .None }
+}
+
+/// The direction of a street, away from one of its corners.
+fn way_out(street: u8, corner: u8) -> (f32, f32) {
+    let s = content.STREETS[street.to_u64()]
+    let a = content.CORNERS[corner.to_u64()]
+    let b = content.CORNERS[(if s.from == corner { s.to } else { s.from }).to_u64()]
+    let dx = (b.x_centi - a.x_centi).to_f32()
+    let dz = (b.z_centi - a.z_centi).to_f32()
+    let long = std.f32.max(1.0, std.f32.hypot(dx, dz))
+    (dx / long, dz / long)
+}
+
+/// The whole street, closed at its bends.
+fn whole(r: Road, long: f32, half: f32, lift: f32, color: (u8, u8, u8), speckle: f32) -> Slab {
+    if r.start.is_none() && r.stop.is_none() { return rounded(r, long, half, lift, color, speckle) }
+    let round = rounded(r, long, half, lift, color, speckle)
+    let slab = round
+    slab.count = 4
+    // Cuts 4 and 5 round the far end, 6 and 7 the near one.
+    if r.stop is .Some(c) {
+        slab.cuts[slab.count] = c
+        slab.count += 1
+    } else {
+        slab.cuts[slab.count] = round.cuts[4]
+        slab.cuts[slab.count + 1] = round.cuts[5]
+        slab.count += 2
+    }
+    if r.start is .Some(c) {
+        slab.cuts[slab.count] = c
+        slab.count += 1
+    } else {
+        slab.cuts[slab.count] = round.cuts[6]
+        slab.cuts[slab.count + 1] = round.cuts[7]
+        slab.count += 2
+    }
+    slab
+}
+
+/// A street with ends as round as eight corners allow.
+fn rounded(r: Road, long: f32, half: f32, lift: f32, color: (u8, u8, u8), speckle: f32) -> Slab {
+    let slab = strip(r, -half, long + half, -half, half, lift, color, speckle)
+    let ux = slab.cuts[1].x
+    let uz = slab.cuts[1].z
+    let d: f32 = 0.70710678
+    for k in 0..4u64 {
+        let along: f32 = if k < 2 { d } else { -d }
+        let across: f32 = if k % 2 == 0 { d } else { -d }
+        let x = ux * along - uz * across
+        let z = uz * along + ux * across
+        slab.cuts[4 + k] = if k < 2 { Cut { x, z, d: x * r.bx + z * r.bz + half } } else { Cut { x, z, d: x * r.ax + z * r.az + half } }
+    }
+    slab.count = 8
+    slab
+}
+
+/// Cuts a slab out of the land under it and lays it on top.
+fn lay(t: Terrain, plate: u8, g: LandGrid, slab: Slab, mut out: Vec<wire.Vertex>) {
+    // The cells it may touch: from the first four cuts, whose corners are its own.
+    let box = slab.bounds()
+    let stride = g.count + 1
+    let i0 = cell_of(box.0, g.first_i, g.count)
+    let i1 = cell_of(box.2, g.first_i, g.count)
+    let k0 = cell_of(box.1, g.first_k, g.count)
+    let k1 = cell_of(box.3, g.first_k, g.count)
+    for k in k0..=k1 {
+        for i in i0..=i1 {
+            if i >= g.count || k >= g.count { continue }
+            let a = g.corners[k * stride + i]
+            let b = g.corners[k * stride + i + 1]
+            let c = g.corners[(k + 1) * stride + i + 1]
+            let d = g.corners[(k + 1) * stride + i]
+            let gi = g.first_i + i.to_i32()
+            let gk = g.first_k + k.to_i32()
+            let across = cell_across(gi, gk)
+            for half in 0..2u32 {
+                let p0 = if across { a } else if half == 0 { a } else { b }
+                let p1 = if across { if half == 0 { d } else { c } } else { d }
+                let p2 = if across { if half == 0 { c } else { b } } else if half == 0 { b } else { c }
+                if !slab.touches(p0, p1, p2) { continue }
+                let middle = p0.add(p1).add(p2).scale(1.0 / 3.0)
+                if middle.y < LOWEST_STREET || t.nearest_plate(middle.x, middle.z) != plate { continue }
+                let n = p1.sub(p0).cross(p2.sub(p0)).normalize_or_zero()
+                let face = if n.y >= 0.0 { n } else { n.neg() }
+                if face.y < STEEPEST_STREET { continue }
+                let shade = 1.0 + (chance(gi, gk, 51 + half) - 0.5) * 0.16 * slab.speckle
+                cut_out(slab, p0, p1, p2, face, shade, mut out)
+            }
+        }
+    }
+}
+
+fn cell_of(at: f32, first: i32, count: u64) -> u64 {
+    // Corners of the grid are nudged by less than a fifth of a cell.
+    std.num.clamp(std.f32.floor(at / CELL).to_i32() - first, 0, count.to_i32()).to_u64()
+}
+
+/// The least and the greatest x and z, with room for the nudged grid.
+fn Slab.bounds(s: Slab) -> (f32, f32, f32, f32) {
+    let along = s.cuts[1]
+    let across = s.cuts[2]
+    let low_x: f32 = 1.0e6
+    let low_z: f32 = 1.0e6
+    let high_x: f32 = -1.0e6
+    let high_z: f32 = -1.0e6
+    for k in 0..4u64 {
+        let u = if k < 2 { along.d } else { -s.cuts[0].d }
+        let v = if k % 2 == 0 { across.d } else { -s.cuts[3].d }
+        let x = along.x * u + across.x * v
+        let z = along.z * u + across.z * v
+        low_x = std.f32.min(low_x, x)
+        low_z = std.f32.min(low_z, z)
+        high_x = std.f32.max(high_x, x)
+        high_z = std.f32.max(high_z, z)
+    }
+    (low_x - 0.4, low_z - 0.4, high_x + 0.4, high_z + 0.4)
+}
+
+fn Slab.touches(s: Slab, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> bool {
+    for k in 0..s.count {
+        let cut = s.cuts[k]
+        if cut.beyond(a) > 0.0 && cut.beyond(b) > 0.0 && cut.beyond(c) > 0.0 { return false }
+    }
+    true
+}
+
+@inline
+fn Cut.beyond(c: Cut, p: math.Vec3) -> f32 { c.x * p.x + c.z * p.z - c.d }
+
+/// Cuts one triangle of land along every edge of the slab and adds what is left.
+fn cut_out(slab: Slab, a: math.Vec3, b: math.Vec3, c: math.Vec3, face: math.Vec3, shade: f32, mut out: Vec<wire.Vertex>) {
+    let shape: [math.Vec3; 12] = [math.Vec3.ZERO; 12]
+    shape[0] = a
+    shape[1] = b
+    shape[2] = c
+    let n: u64 = 3
+    for k in 0..slab.count {
+        let cut = slab.cuts[k]
+        let next: [math.Vec3; 12] = [math.Vec3.ZERO; 12]
+        let kept: u64 = 0
+        for i in 0..n {
+            let p = shape[i]
+            let q = shape[(i + 1) % n]
+            let dp = cut.beyond(p)
+            let dq = cut.beyond(q)
+            if dp <= 0.0 {
+                next[kept] = p
+                kept += 1
+            }
+            if (dp <= 0.0) != (dq <= 0.0) {
+                next[kept] = p.add(q.sub(p).scale(dp / (dp - dq)))
+                kept += 1
+            }
+        }
+        shape = next
+        n = kept
+        if n < 3 { return }
+    }
+    // A hair to the side as well: `draw` knows a corner by where it lies, and the land has one there.
+    let aside = slab.lift * 0.01
+    let red = shaded(slab.color.0, shade)
+    let green = shaded(slab.color.1, shade)
+    let blue = shaded(slab.color.2, shade)
+    for i in 1..n - 1 {
+        let fan: [math.Vec3; 3] = [shape[0], shape[i], shape[i + 1]]
+        let size = fan[1].sub(fan[0]).cross(fan[2].sub(fan[0]))
+        if size.dot(size) < 0.000001 { continue }
+        for p in fan {
+            out.push(wire.Vertex { x: p.x + aside, y: p.y + slab.lift, z: p.z, nx: face.x, ny: face.y, nz: face.z, r: red, g: green, b: blue, glow: 0 })
+        }
+    }
+}
+
+fn shaded(c: u8, shade: f32) -> u8 { std.f32.clamp(c.to_f32() * shade, 0.0, 255.0).to_u8() }
 
 @inline
 priv fn point_seg_dist2(px: f32, pz: f32, ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
     let abx = bx - ax
     let abz = bz - az
-    let apx = px - ax
-    let apz = pz - az
     let len2 = abx * abx + abz * abz
-    let t: f32 = if len2 > 0.0001 {
-        std.f32.clamp((apx * abx + apz * abz) / len2, 0.0, 1.0)
-    } else {
-        0.0
-    }
-    let dx = px - (ax + abx * t)
-    let dz = pz - (az + abz * t)
+    let u: f32 = if len2 > 0.0001 { std.f32.clamp(((px - ax) * abx + (pz - az) * abz) / len2, 0.0, 1.0) } else { 0.0 }
+    let dx = px - (ax + abx * u)
+    let dz = pz - (az + abz * u)
     dx * dx + dz * dz
 }
 
 @overflow(wrap)
-priv fn mix_road_sig(acc: u64, s: RoadSegment) -> u64 {
-    let h = if acc == 0u64 { 0xcbf29ce484222325u64 } else { acc }
-    let qax = std.f32.round(s.ax * 100.0).to_i64().to_u64()
-    let qaz = std.f32.round(s.az * 100.0).to_i64().to_u64()
-    let qbx = std.f32.round(s.bx * 100.0).to_i64().to_u64()
-    let qbz = std.f32.round(s.bz * 100.0).to_i64().to_u64()
-    h = (h ^ qax) * 0x100000001b3u64
-    h = (h ^ qaz) * 0x100000001b3u64
-    h = (h ^ qbx) * 0x100000001b3u64
-    (h ^ qbz) * 0x100000001b3u64
+priv fn mix_road_sig(sig: u64, street: u64, surface: Surface) -> u64 {
+    let h = if sig == 0u64 { 0xcbf29ce484222325u64 } else { sig }
+    (h ^ (street * 8 + surface.rank().to_u64() + 1)) * 0x100000001b3u64
 }
