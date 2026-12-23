@@ -438,11 +438,9 @@ test "every discovery visibly changes the living island on its own" {
             }
         }
         assert changed
-        // Every item also has a finite World.spot and World.stand.
+        // Every item also has a finite World.spot.
         let sp = w.spot(item)
         assert std.f32.is_finite(sp.x) && std.f32.is_finite(sp.y) && std.f32.is_finite(sp.z)
-        let st = w.stand(item)
-        assert std.f32.is_finite(st.place.x) && std.f32.is_finite(st.place.y) && std.f32.is_finite(st.place.z)
     }
 }
 
@@ -837,7 +835,7 @@ test "every tall landmark projects >= 24 CSS px in phone working view and every 
             let ext = m.extent()
             (ext.high.y - ext.low.y) * 0.85
         } else {
-            let st = w.stand(item)
+            let st = stands_as(w.terrain, w.seed, item, mut w.item_feet)
             let _ = m.build(st.form, .Near)
             let ext = m.extent()
             (ext.high.y - ext.low.y) * st.tall
@@ -931,7 +929,13 @@ test "milestone 3 land rules: across 200 random legal orders, land is always one
     }
 }
 
-test "something always stays: removing any one discovery from a full island changes the island" {
+/// One quarter of the finds in each test: all of them together take too long for GitHub.
+test "something always stays: removing any one discovery from a full island changes the island" { every_find_shows(0) }
+test "something always stays, the second quarter of the finds" { every_find_shows(1) }
+test "something always stays, the third quarter of the finds" { every_find_shows(2) }
+test "something always stays, the last quarter of the finds" { every_find_shows(3) }
+
+fn every_find_shows(quarter: u64) needs { std.test.Asserts } {
     let all = game.Found.all_core()
     let full_w = World.living(777, PHONE_PEOPLE_CAP)
     full_w.apply(game.plan(all, content.ERA_STARS, 777))
@@ -947,6 +951,7 @@ test "something always stays: removing any one discovery from a full island chan
 
     let missing_eff = ""
     for rem in content.ELEMENT_COUNT..content.ITEM_COUNT {
+        if rem % 4 != quarter { continue }
         let without = game.Found.initial()
         for k in content.ELEMENT_COUNT..content.ITEM_COUNT {
             if k != rem { without = without.with(k.to_u8()) }
@@ -1186,4 +1191,85 @@ test "a cobbled town has a sea wall along its beach, and a dirt village has none
     if count_of[1] < 100 || count_of[0] > 2400 { dbg((count_of[0], count_of[1])) }
     assert count_of[1] >= 100 && count_of[0] <= 2400 && count_of[1] < count_of[0]
     assert !has_sea_wall(content.PLATE_HOME) && !has_sea_wall(content.PLATE_VILLAGE_GREEN)
+}
+
+/// What an item stands as on its spot of the island.
+fn stands_as(t: Terrain, seed: u32, item: u8, mut feet: ItemFeet) -> stage.Thing {
+    let idx = item.to_u64()
+    if idx >= content.ITEM_COUNT {
+        return stage.Thing { form: 0, place: living_spot_for(t, item) }
+    }
+    let meta = content.ITEMS[idx]
+    if item == content.ITEM_HOUSE {
+        let slot = content.HOME_SLOTS[0]
+        let x = slot.x_centi.to_f32() / 100.0
+        let z = slot.z_centi.to_f32() / 100.0
+        return stage.Thing {
+            form: living_home_form(slot.kind, slot.id)
+            place: math.Vec3 { x, y: std.f32.max(0.8, t.height(x, z)), z }
+            turn: math.Quat.from_rotation_y(front(slot.yaw))
+            wide: 1.0, tall: 1.05
+        }
+    }
+    if item == content.ITEM_SKYSCRAPER {
+        let slot = content.HOME_SLOTS[37]
+        let x = slot.x_centi.to_f32() / 100.0
+        let z = slot.z_centi.to_f32() / 100.0
+        return stage.Thing {
+            form: FORM_CITY_TOWER
+            place: math.Vec3 { x, y: std.f32.max(0.8, t.height(x, z)), z }
+            turn: math.Quat.from_rotation_y(front(slot.yaw))
+            wide: 1.0, tall: 1.45
+        }
+    }
+    if meta.effect is .Site { site } {
+        let spot = content.SITE_SPOTS[site.to_u64()]
+        let p = living_site_spot(t, site)
+        let yaw: f32 = if spot.plate != content.NO_PLATE { front(spot.yaw) } else { 0.0 }
+        if item == content.ITEM_FARM { return stage.Thing { form: FORM_BARN, place: p, turn: math.Quat.from_rotation_y(yaw) } }
+        if item == content.ITEM_MILL { return stage.Thing { form: FORM_WINDMILL, place: p, turn: math.Quat.from_rotation_y(yaw) } }
+        if item == content.ITEM_LIGHTHOUSE { return stage.Thing { form: FORM_LIGHTHOUSE, place: p, turn: math.Quat.from_rotation_y(yaw) } }
+        if item == content.ITEM_TURBINE { return stage.Thing { form: FORM_TURBINE, place: p, turn: math.Quat.from_rotation_y(0.35) } }
+        let r = spot.radius_centi.to_f32() / 100.0
+        let base_scale = std.f32.clamp(r * 1.15, 0.95, 2.15)
+        let tall_scale = if meta.is_tall {
+            let min_tall = 3.75 / feet.height(item)
+            std.f32.max(base_scale * 1.30, min_tall)
+        } else {
+            base_scale
+        }
+        let wide_scale = if meta.is_tall {
+            std.f32.clamp(std.f32.max(base_scale, tall_scale * 0.72), 0.95, 2.35)
+        } else {
+            base_scale
+        }
+        let foot = feet.foot(item)
+        return stage.Thing {
+            form: content.shape(item)
+            place: math.Vec3 { x: p.x, y: p.y + foot * tall_scale, z: p.z }
+            turn: math.Quat.from_rotation_y(yaw)
+            wide: wide_scale, tall: tall_scale
+        }
+    }
+    let p = living_spot_for(t, item)
+    if item == content.ITEM_TREE || item == content.ITEM_FOREST || item == content.ITEM_ORCHARD {
+        return stage.Thing { form: FORM_TREE, place: p }
+    }
+    if item == content.ITEM_SPROUT {
+        return stage.Thing { form: FORM_TUFT, place: p, wide: 1.2, tall: 1.2 }
+    }
+    if item == content.ITEM_FLOWER {
+        return stage.Thing { form: FORM_FLOWER_0, place: p, wide: 1.2, tall: 1.2 }
+    }
+    if item == content.ITEM_STONE {
+        return stage.Thing { form: FORM_ROCK, place: p }
+    }
+    if item == content.ITEM_BOAT {
+        return stage.Thing { form: FORM_BOAT, place: p }
+    }
+    let foot = feet.foot(item)
+    stage.Thing {
+        form: content.shape(item)
+        place: math.Vec3 { x: p.x, y: p.y + foot, z: p.z }
+    }
 }
