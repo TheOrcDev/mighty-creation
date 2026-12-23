@@ -25,6 +25,8 @@ const CLOUD_HEIGHT: f32 = 9.5
 const CLOUD_SPEED: f32 = 1.3
 /// Effects of the island leave this much of the pool to what the player does.
 const AMBIENT_MOST: u64 = 380
+/// While rockets fly there may be more of them.
+const FIREWORKS_MOST: u64 = 480
 const STARS: u32 = 54
 const FIREFLIES: u32 = 26
 
@@ -185,16 +187,39 @@ fn Scene.over_sea(s: Scene, view: stage.View, place: math.Vec3) -> f32 {
     std.f32.clamp((std.f32.hypot((ground.x - s.middle.x) / wide, (ground.z - s.middle.z) / deep) - 1.05) * 8.0, 0.0, 1.0)
 }
 
+/// How far down the camera is: 0 above the island, 1 on the street.
+fn Scene.low(s: Scene) -> f32 { if s.camera.street is .Some(c) { c.low } else { 0.0 } }
+
+/// So far away sun and moon hang for somebody on the street, in units, and how large the sky is there: so
+/// they are as big as from above.
+const SKY_FAR: f32 = 150.0
+const SKY_WIDE: f32 = 140.0
+/// Which way the storm on the horizon is, seen from the street.
+const STORM_FROM_STREET: math.Vec3 = math.Vec3 { x: 0.4, y: 0.24, z: -0.9 }
+
+/// From the street they hang where their light comes from. In between they glide there.
+fn Scene.from_street(s: Scene, view: stage.View, above: (math.Vec3, f32), way: math.Vec3) -> (math.Vec3, f32) {
+    let low = s.low()
+    if low <= 0.0 { return above }
+    let there = view.eye.add(way.normalize_or_zero().scale(SKY_FAR))
+    (above.0.lerp(there, low), std.f32.lerp(above.1, SKY_WIDE, low))
+}
+
+/// Which way sun or moon must turn to show the player its face from there.
+fn Scene.faces(s: Scene, view: stage.View, place: math.Vec3, above: f32) -> f32 {
+    if s.low() <= 0.0 { above } else { std.f32.atan2(view.eye.x - place.x, view.eye.z - place.z) }
+}
+
 /// The sun, the moon and the clouds are models like everything else.
 fn Scene.sun_spot(s: Scene, view: stage.View) -> (math.Vec3, f32) {
     let away = view.eye.sub(s.camera.aim()).length() * 1.6 / std.f32.max(0.1, view.eye.sub(view.middle).length())
     let at = if view.width > view.height { SUN_WIDE } else { SUN_AT }
-    far_spot(view, std.f32.clamp(at.0 + s.camera.now().turn * SKY_TURNS, -0.85, 0.85), at.1, away)
+    s.from_street(view, far_spot(view, std.f32.clamp(at.0 + s.camera.now().turn * SKY_TURNS, -0.85, 0.85), at.1, away), s.mood.sun)
 }
 
 fn Scene.moon_spot(s: Scene, view: stage.View) -> (math.Vec3, f32) {
     let away = view.eye.sub(s.camera.aim()).length() * 1.6 / std.f32.max(0.1, view.eye.sub(view.middle).length())
-    far_spot(view, std.f32.clamp(MOON_AT.0 + s.camera.now().turn * SKY_TURNS, -0.8, 0.8), MOON_AT.1, away)
+    s.from_street(view, far_spot(view, std.f32.clamp(MOON_AT.0 + s.camera.now().turn * SKY_TURNS, -0.8, 0.8), MOON_AT.1, away), NIGHT.sun)
 }
 
 /// The way toward the sun or the moon as the water sees it, and the colour it throws there. Sun
@@ -234,7 +259,7 @@ fn Scene.hang_up(mut s: Scene, view: stage.View, seconds: f32) {
     let shift = s.camera.now().turn * SKY_TURNS
     if s.air.sun_up > 0.0 {
         let far = s.sun_spot(view)
-        s.hang(content.ITEM_SUN, far.0, far.1 * SUN_SIZE * s.over_sea(view, far.0), s.air.sun_up, s.air.clock * 0.12, 255, 90)
+        s.hang(content.ITEM_SUN, far.0, far.1 * SUN_SIZE * s.over_sea(view, far.0), s.air.sun_up, s.faces(view, far.0, s.air.clock * 0.12), 255, 90)
         // A low sun is redder.
         let high = s.high_sun()
         let last = s.all.len()
@@ -245,7 +270,7 @@ fn Scene.hang_up(mut s: Scene, view: stage.View, seconds: f32) {
     }
     if s.air.moon_up > 0.0 {
         let far = s.moon_spot(view)
-        s.hang(content.ITEM_MOON, far.0, far.1 * MOON_SIZE * s.over_sea(view, far.0), s.air.moon_up, s.camera.now().turn, 255, 70)
+        s.hang(content.ITEM_MOON, far.0, far.1 * MOON_SIZE * s.over_sea(view, far.0), s.air.moon_up, s.faces(view, far.0, s.camera.now().turn), 255, 70)
     }
     if s.air.planet_up > 0.01 {
         let px = std.f32.clamp(-0.46 + 0.26 * std.f32.sin(s.air.clock * 0.035) + shift, -0.82, 0.82)
@@ -254,7 +279,7 @@ fn Scene.hang_up(mut s: Scene, view: stage.View, seconds: f32) {
         s.hang(content.ITEM_PLANET, far.0, far.1 * 0.068 * s.over_sea(view, far.0), s.air.planet_up, s.air.clock * 0.08 + s.camera.now().turn * 0.4, 255, 55)
     }
     if s.air.sky.storm > 0.02 {
-        let far = far_spot(view, STORM_AT.0 + shift, STORM_AT.1, away * 1.3)
+        let far = s.from_street(view, far_spot(view, STORM_AT.0 + shift, STORM_AT.1, away * 1.3), STORM_FROM_STREET)
         s.hang(content.ITEM_STORM, far.0, far.1 * 0.06 * s.air.sky.storm * s.over_sea(view, far.0), 1.0, s.camera.now().turn, 255, 0)
     }
     if s.air.sky.rainbow > 0.02 {
@@ -274,7 +299,7 @@ fn Scene.hang(mut s: Scene, item: u8, place: math.Vec3, size: f32, up: f32, arou
     if size < 0.01 { return }
     let low = -size * 1.6
     let eased = up * up * (3.0 - 2.0 * up)
-    s.all.push(stage.Thing {
+    stage.add(mut s.all, stage.Thing {
         form: content.shape(item), place: math.Vec3 { x: place.x, y: std.f32.lerp(low, place.y, eased), z: place.z }
         turn: math.Quat.from_axis_angle(math.Vec3.Y, around), wide: size, tall: size, alpha, glow
     })
@@ -306,7 +331,7 @@ fn Scene.clouds(mut s: Scene, view: stage.View, seconds: f32) {
         let hung = place.lerp(kept_low(view, place, 0.60 + 0.24 * chance(i.to_i32(), 7, 79)), wide)
         // One that hangs before the island is smaller, so it looks as big as those behind it.
         let near = size * std.f32.clamp(hung.sub(view.eye).length() / view.eye.sub(s.camera.aim()).length() * 1.1 - 0.1, 0.45, 1.0)
-        s.all.push(stage.Thing { form: forms.FORM_CLOUD, place: hung, wide: big * near, tall: big * near, r: grey.to_u8(), g: grey.to_u8(), b: std.f32.min(255.0, grey + 12.0).to_u8() })
+        stage.add(mut s.all, stage.Thing { form: forms.FORM_CLOUD, place: hung, wide: big * near, tall: big * near, r: grey.to_u8(), g: grey.to_u8(), b: std.f32.min(255.0, grey + 12.0).to_u8() })
     }
 }
 
@@ -351,9 +376,22 @@ fn Scene.weather(mut s: Scene, seconds: f32) {
     s.air.life = s.air.sky.life_pulse
     if s.air.sky.energy > 0.5 && s.air.energy <= 0.5 { s.glimmer(s.middle) }
     s.air.energy = s.air.sky.energy
-    if s.air.sky.fireworks > 0.05 && s.beat(901, 0.8, seconds) { s.firework() }
+    if s.air.sky.fireworks > 0.05 && s.sprites.count() < FIREWORKS_MOST && s.beat(901, if s.calm() { ROCKET_CALM } else { ROCKET_EVERY }, seconds) { s.firework() }
     s.confetti(seconds)
     s.exhaust(s.air.sky.launch, seconds)
+    s.tale_smoke(s.air.sky.tale, seconds)
+}
+
+/// Smoke that a tale is told in: brighter than any other, for the shadows stand before it.
+const TALE_SMOKE: [u8; 3] = [255, 206, 150]
+const TALE_GLOW: [u8; 3] = [255, 138, 58]
+/// How far behind the shadows it hangs, in units.
+const TALE_BEHIND: f32 = 1.1
+
+fn Scene.tale_smoke(mut s: Scene, t: stage.Tale, seconds: f32) {
+    if t.light < 0.05 || s.sprites.count() > AMBIENT_MOST || !s.beat(903, 0.16, seconds) { return }
+    let off = math.Vec3 { x: (s.sprites.chance() - 0.5) * 3.6, y: -1.5 + s.sprites.chance(), z: -TALE_BEHIND }
+    s.sprites.add(Sprite { look: .Dust, place: t.place.add(off), speed: math.Vec3 { x: s.wind * 0.3, y: 0.9, z: 0.0 }, fall: 0.0, life: 2.0, size: 0.5, grown: 1.3, color: TALE_SMOKE, strength: 0.4 * t.light, in_hand: false })
 }
 
 /// Sprites a second while a rocket's engine burns, and how many there may be in all by then.
@@ -447,15 +485,6 @@ fn Scene.strike(mut s: Scene, place: math.Vec3) {
     s.sprites.burst(16, place, GOLD, 8.0, 0.0, false)
 }
 
-fn Scene.firework(mut s: Scene) {
-    let colors: [[u8; 3]; 4] = [GOLD, PINK, [120, 220, 255], [170, 255, 130]]
-    let color = colors[(s.sprites.chance() * 3.99).to_u64()]
-    let place = math.Vec3 { x: s.middle.x + s.reach * (0.2 + 0.5 * s.sprites.chance()), y: 9.0 + 4.0 * s.sprites.chance(), z: s.middle.z + s.reach * 0.3 }
-    s.sprites.add(Sprite { look: .Flash, place, life: 0.35, size: 0.9, grown: 2.4, color, in_hand: false })
-    s.sprites.burst(30, place, color, 9.0, 0.0, false)
-    s.sprites.burst(12, place, WHITE, 5.0, 0.12, false)
-}
-
 // ---- Signs ------------------------------------------------------------------------------------------
 
 fn Scene.signs(mut s: Scene, seconds: f32) {
@@ -475,7 +504,8 @@ fn Scene.signs(mut s: Scene, seconds: f32) {
             }
             .Crater => {
                 if s.beat(i, 0.34, seconds) { s.puff(g.place, if s.sprites.chance() < 0.5 { SOOT } else { SMOKE }, 0.5 * size, 1.9, 4.5) }
-                if s.beat(i, 7.0, seconds) { s.sprites.burst(20, g.place, [255, 130, 40], 8.0 * size, 0.0, false) }
+                if s.beat(i, 7.0, seconds) { s.sprites.burst(9, g.place, [255, 130, 40], 6.0 * size, 0.0, false) }
+                if s.beat(i + 7, BURP_EVERY, seconds) { s.burp(g.place, size) }
             }
             .Geyser => if std.f32.rem_euclid(s.air.clock + 30.0, 40.0) < 3.2 && s.beat(i, 0.035, seconds) {
                 let way = math.Vec3 { x: (s.sprites.chance() - 0.5) * 2.0, y: 11.0 + 3.0 * s.sprites.chance(), z: (s.sprites.chance() - 0.5) * 2.0 }
@@ -527,6 +557,12 @@ fn Scene.lights(s: Scene, mut out: wire.Out, view: stage.View) -> u32 {
             if g.kind == .Fire { n += pool(mut out, g.place.sub(math.Vec3 { x: 0.0, y: 0.3 * g.size, z: 0.0 }), 2.8 * g.size, 120.0 * dark * flicker) }
         }
     }
+    let tale = s.air.sky.tale
+    if tale.light > 0.02 {
+        let flicker = 0.9 + 0.1 * std.f32.sin(clock * 7.0) * std.f32.sin(clock * 4.1)
+        still_sprite(mut out, .Glow, tale.place.sub(view.toward.scale(TALE_BEHIND)), 6.0, TALE_GLOW, (165.0 * tale.light * flicker).to_u8())
+        n += 1
+    }
     let evening = s.evening()
     if evening > 0.02 {
         for i in 0..s.kept.things.len() {
@@ -570,6 +606,7 @@ fn Scene.lights(s: Scene, mut out: wire.Out, view: stage.View) -> u32 {
     }
     let stars = s.air.sky.stars * (0.12 + 0.88 * dark)
     if stars > 0.01 { for i in 0..STARS { n += s.star(mut out, view, i, clock, stars) } }
+    n += s.star_picture(mut out, view, dark)
     n
 }
 
@@ -657,7 +694,10 @@ fn Scene.fireflies(s: Scene, mut out: wire.Out, dark: f32) -> u32 {
 fn Scene.star(s: Scene, mut out: wire.Out, view: stage.View, i: u32, clock: f32, strength: f32) -> u32 {
     let k = i.to_i32()
     let y = 1.0 - 0.62 * chance(k, 6, 41) * chance(k, 7, 42)
-    let far = far_spot(view, chance(k, 5, 40) * 2.0 - 1.0, y, 1.0e5)
+    // From the street each has a place of its own in the sky, all the way round.
+    let around = chance(k, 5, 40) * std.f32.TAU
+    let way = math.Vec3 { x: std.f32.sin(around), y: 0.22 + 0.9 * (1.0 - y), z: std.f32.cos(around) }
+    let far = if s.low() < 0.5 { far_spot(view, chance(k, 5, 40) * 2.0 - 1.0, y, 1.0e5) } else { (view.eye.add(way.scale(SKY_FAR)), SKY_WIDE) }
     let strength_here = strength * s.over_sea(view, far.0)
     if strength_here <= 0.01 { return 0 }
     let blink = 0.65 + 0.35 * std.f32.sin(clock * (0.8 + 1.4 * chance(k, 8, 43)) + k.to_f32())

@@ -63,8 +63,10 @@ pub const STONES_FROM: u32 = 7
 const RISES: f32 = 4.0
 const SINKS: f32 = 1.6
 const WAKES: f32 = 9.0
+/// And out of the picture, when the player leaves it.
+const LEAVES: f32 = 5.0
 /// Sunk so far, nothing of it is in the picture.
-const OUT_OF_SIGHT: f32 = 3.0
+pub const OUT_OF_SIGHT: f32 = 3.0
 /// All shows its first letters once it holds this many.
 const LETTERS_FROM: u64 = 24
 /// Letters: how strong those are that are not in the middle, how big the one is that is, and how
@@ -206,7 +208,7 @@ pub fn Ring.set(mut r: Ring, family: u8, items: [u8]) {
     if stays && r.shows(items) { return }
     let middle = r.middle_token()
     r.before.clear()
-    for t in r.tokens { r.before.push(t) }
+    for t in r.tokens { stage.add(mut r.before, t) }
     r.tokens.clear()
     let rows = r.rows_for(family, items.len())
     let step = rows.to_u64()
@@ -215,9 +217,9 @@ pub fn Ring.set(mut r: Ring, family: u8, items: [u8]) {
         let old = if stays { find(r.before, items[i]) } else { NO_TOKEN }
         if old == NO_TOKEN {
             // Something new among known things hops into its place.
-            r.tokens.push(Token { item: items[i], hop: if stays && !r.calm { HOP_TIME * 2.0 } else { 0.0 }, hop_high: HOP_HIGH, hop_wait: 0.45 })
+            stage.add(mut r.tokens, Token { item: items[i], hop: if stays && !r.calm { HOP_TIME * 2.0 } else { 0.0 }, hop_high: HOP_HIGH, hop_wait: 0.45 })
         } else {
-            r.tokens.push(r.before[old.to_u64()])
+            stage.add(mut r.tokens, r.before[old.to_u64()])
             if old == middle { moved = (i / step).to_f32() - (old.to_u64() / step).to_f32() }
         }
     }
@@ -306,9 +308,8 @@ fn Ring.leaf(mut r: Ring, x: f32, layout: RingLayout) {
 pub fn Ring.hint(mut r: Ring, item: u8) -> bool {
     if !r.show(item) { return false }
     let i = find(r.tokens, item).to_u64()
-    r.tokens[i].hop = HOP_TIME * 3.0
-    r.tokens[i].hop_high = HINT_HIGH
-    r.tokens[i].hop_wait = if std.f32.abs(r.offset(i)) > 1.5 { 0.5 } else { 0.0 }
+    let wait: f32 = if std.f32.abs(r.offset(i)) > 1.5 { 0.5 } else { 0.0 }
+    r.tokens[i].hops(HOP_TIME * 3.0, HINT_HIGH, wait)
     true
 }
 
@@ -546,9 +547,60 @@ fn Ring.unpress(mut r: Ring, i: u64) {
 }
 
 fn Ring.empty(mut r: Ring, token: u64) {
-    r.tokens[token].size = 0.0
-    r.tokens[token].size_speed = 0.0
-    r.tokens[token].wait = EMPTY_FOR
+    r.tokens[token].grows(0.0, 0.0, EMPTY_FOR)
+}
+
+// Several numbers of one token in one call: written one by one into the list, each costs a check of
+// the whole list, fifty bytes of the first download.
+
+fn Token.hops(mut t: Token, time: f32, high: f32, wait: f32) {
+    t.hop = time
+    t.hop_high = high
+    t.hop_wait = wait
+}
+
+fn Token.grows(mut t: Token, size: f32, speed: f32, wait: f32) {
+    t.size = size
+    t.size_speed = speed
+    t.wait = wait
+}
+
+fn Token.falls(mut t: Token, wait: f32) {
+    t.drop_wait = wait
+    t.drop = DROP_TIME
+    t.size = 1.0
+}
+
+/// Moves a falling token on. True when it lands now.
+fn Token.falls_on(mut t: Token, time: f32) -> bool {
+    if t.drop <= 0.0 { return false }
+    if t.drop_wait > 0.0 {
+        t.drop_wait -= time
+        return false
+    }
+    t.drop -= time
+    if t.drop > 0.0 { return false }
+    t.drop = 0.0
+    true
+}
+
+/// One tick of its own spring: `speed` and `slip` sideways, and how it grows.
+fn Token.springs(mut t: Token, speed: f32, slip: f32, tick: f32) {
+    t.slip_speed = speed
+    t.slip = std.f32.clamp(slip, -MOST_SLIP, MOST_SLIP)
+    if t.wait > 0.0 {
+        t.wait = t.wait - tick
+        return
+    }
+    let goal: f32 = if t.pressed { PRESSED } else { 1.0 }
+    let grow = t.size_speed + (GROW * (goal - t.size) - GROW_CALM * t.size_speed) * tick
+    t.size_speed = grow
+    t.size = std.f32.max(0.0, t.size + grow * tick)
+}
+
+fn Token.pushed(mut t: Token, slip: f32, speed: f32) {
+    t.slip += slip
+    t.slip_speed = speed
 }
 
 /// Something held goes back. It flies from where it is, in hand space, into its own place.
@@ -580,14 +632,14 @@ pub fn Ring.step(mut r: Ring, seconds: f32, view: stage.View, mut told: Vec<stag
     r.fits(view)
     let layout = r.layout(view)
     if r.chosen is .Some(family) {
-        if family != r.family { told.push(.Family { family }) }
+        if family != r.family { stage.tell(mut told, .Family { family }) }
         r.chosen = .None
     }
     if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
     let time = std.f32.min(seconds, LONGEST_RING_STEP)
     r.stepped = true
     r.stones += ((if r.has_stones { 1.0 } else { 0.0 }) - r.stones) * (1.0 - std.f32.exp(-RISES * time))
-    r.sunk += (r.sinks_to - r.sunk) * (1.0 - std.f32.exp(-(if r.sinks_to < r.sunk { WAKES } else { SINKS }) * time))
+    r.sunk += (r.sinks_to - r.sunk) * (1.0 - std.f32.exp(-(if r.sinks_to < r.sunk { WAKES } else if r.sinks_to > 1.0 { LEAVES } else { SINKS }) * time))
     r.fall_in(time, layout, view, mut told)
     let was = r.turning
     r.spinner.step(time)
@@ -612,7 +664,7 @@ pub fn Ring.step(mut r: Ring, seconds: f32, view: stage.View, mut told: Vec<stag
     r.settle(time, r.turning - was, layout, view, mut told)
     r.fly(time, layout, view)
     let notch = r.middle_token()
-    if notch != r.notch && r.spinner.loops { told.push(.RingStep { way: if r.turning > 0.0 { -1 } else { 1 } }) }
+    if notch != r.notch && r.spinner.loops { stage.tell(mut told, .RingStep { way: if r.turning > 0.0 { -1 } else { 1 } }) }
     r.notch = notch
 }
 
@@ -620,9 +672,7 @@ pub fn Ring.step(mut r: Ring, seconds: f32, view: stage.View, mut told: Vec<stag
 /// after so many seconds.
 pub fn Ring.drop_in(mut r: Ring, after: f32) {
     for i in 0..r.tokens.len() {
-        r.tokens[i].drop_wait = after + i.to_f32() * NEXT_DROP
-        r.tokens[i].drop = DROP_TIME
-        r.tokens[i].size = 1.0
+        r.tokens[i].falls(after + i.to_f32() * NEXT_DROP)
     }
 }
 
@@ -640,9 +690,7 @@ pub fn Ring.item_at(r: Ring, token: u64) -> Option<u8> { if token < r.tokens.len
 pub fn Ring.nudge(mut r: Ring, item: u8) {
     let i = find(r.tokens, item)
     if i == NO_TOKEN || r.calm { return }
-    r.tokens[i.to_u64()].hop = HOP_TIME
-    r.tokens[i.to_u64()].hop_high = HOP_HIGH
-    r.tokens[i.to_u64()].hop_wait = 0.0
+    r.tokens[i.to_u64()].hops(HOP_TIME, HOP_HIGH, 0.0)
 }
 
 /// Puts everything in its place at once.
@@ -658,18 +706,11 @@ pub fn Ring.be_ready(mut r: Ring) {
 /// Moves falling tokens on. Each is heard when it lands.
 fn Ring.fall_in(mut r: Ring, time: f32, layout: RingLayout, view: stage.View, mut told: Vec<stage.Happening>) {
     for i in 0..r.tokens.len() {
-        if r.tokens[i].drop <= 0.0 { continue }
-        if r.tokens[i].drop_wait > 0.0 {
-            r.tokens[i].drop_wait -= time
-            continue
-        }
-        r.tokens[i].drop -= time
-        if r.tokens[i].drop > 0.0 { continue }
-        r.tokens[i].drop = 0.0
+        if !r.tokens[i].falls_on(time) { continue }
         r.land(i)
         r.tokens[i].size_speed = -5.0
         let item = r.tokens[i].item
-        told.push(.Knock { a: item, b: item, speed: 7.0, place: view.hand_to_world(r.token_place(i, layout, view)) })
+        stage.tell(mut told, .Knock { a: item, b: item, speed: 7.0, place: view.hand_to_world(r.token_place(i, layout, view)) })
     }
 }
 
@@ -684,9 +725,7 @@ fn Ring.fidget(mut r: Ring, time: f32, layout: RingLayout) {
     let offset = ((r.pick >> 8) % across).to_f32() - ((across - 1) / 2).to_f32()
     let i = r.token_at(offset, (r.pick >> 20) % r.rows)
     if i == NO_TOKEN || r.resting.has(r.tokens[i.to_u64()].item) || r.tokens[i.to_u64()].hop > 0.0 { return }
-    r.tokens[i.to_u64()].hop = HOP_TIME
-    r.tokens[i.to_u64()].hop_high = FIDGET_HIGH
-    r.tokens[i.to_u64()].hop_wait = 0.0
+    r.tokens[i.to_u64()].hops(HOP_TIME, FIDGET_HIGH, 0.0)
 }
 
 /// How far a falling token is above its place, in CSS pixels.
@@ -744,16 +783,7 @@ fn Ring.settle(mut r: Ring, time: f32, push: f32, layout: RingLayout, view: stag
             let pull = -HOLD * t.slip - CALM * t.slip_speed - NUDGE * (2.0 * t.slip - left - right)
             let speed = t.slip_speed + pull * tick - push / ticks.to_f32() * LAG * loose
             let slip = t.slip + speed * tick
-            r.tokens[i].slip_speed = speed
-            r.tokens[i].slip = std.f32.clamp(slip, -MOST_SLIP, MOST_SLIP)
-            if t.wait > 0.0 {
-                r.tokens[i].wait = t.wait - tick
-                continue
-            }
-            let goal: f32 = if t.pressed { PRESSED } else { 1.0 }
-            let grow = t.size_speed + (GROW * (goal - t.size) - GROW_CALM * t.size_speed) * tick
-            r.tokens[i].size_speed = grow
-            r.tokens[i].size = std.f32.max(0.0, t.size + grow * tick)
+            r.tokens[i].springs(speed, slip, tick)
         }
         for i in 0..count {
             let after = r.neighbour(i, true)
@@ -770,7 +800,7 @@ fn Ring.settle(mut r: Ring, time: f32, push: f32, layout: RingLayout, view: stag
         let place = view.hand_to_world(r.token_place(hardest_at, layout, view))
         let after = r.neighbour(hardest_at, true)
         let other = r.tokens[after.to_u64()].item
-        told.push(.Knock { a: r.tokens[hardest_at].item, b: other, speed: hardest * view.units(layout.place), place })
+        stage.tell(mut told, .Knock { a: r.tokens[hardest_at].item, b: other, speed: hardest * view.units(layout.place), place })
     }
 }
 
@@ -789,16 +819,14 @@ fn Ring.neighbour(r: Ring, token: u64, right: bool) -> u32 {
 fn Ring.knock(mut r: Ring, a: u64, b: u64) -> f32 {
     let deep = CLOSEST - (1.0 + r.tokens[b].slip - r.tokens[a].slip)
     if deep <= 0.0 { return 0.0 }
-    r.tokens[a].slip -= deep * 0.5
-    r.tokens[b].slip += deep * 0.5
     let left = r.tokens[a].slip_speed
     let right = r.tokens[b].slip_speed
     let closing = left - right
-    if closing <= 0.0 { return 0.0 }
-    // They swap most of their speed, like two pebbles.
-    r.tokens[a].slip_speed = left - closing * 0.8
-    r.tokens[b].slip_speed = right + closing * 0.8
-    closing
+    // They swap most of their speed, like two pebbles, unless they part already.
+    let swap: f32 = if closing <= 0.0 { 0.0 } else { closing * 0.8 }
+    r.tokens[a].pushed(-(deep * 0.5), left - swap)
+    r.tokens[b].pushed(deep * 0.5, right + swap)
+    std.f32.max(0.0, closing)
 }
 
 fn Ring.fly(mut r: Ring, time: f32, layout: RingLayout, view: stage.View) {
@@ -838,9 +866,8 @@ fn Ring.home_of(r: Ring, item: u8, layout: RingLayout, view: stage.View) -> math
 
 /// Something dropped into this place: the token gives, and pushes its neighbours aside.
 fn Ring.land(mut r: Ring, token: u64) {
-    r.tokens[token].wait = 0.0
-    r.tokens[token].size = std.f32.max(1.0, r.tokens[token].size)
-    r.tokens[token].size_speed = -3.0
+    let size = std.f32.max(1.0, r.tokens[token].size)
+    r.tokens[token].grows(size, -3.0, 0.0)
     if r.tokens.len() < 2 { return }
     let right = r.neighbour(token, true)
     let left = r.neighbour(token, false)
@@ -889,7 +916,7 @@ pub fn Ring.things(r: Ring, view: stage.View, mut things: Vec<stage.Thing>) {
     for i in -blocks..=blocks {
         let offset = i.to_f32() + part
         for row in 0..layout.rows {
-            things.push(stage.Thing {
+            stage.show(mut things, stage.Thing {
                 form: stage.FORM_RING
                 place: view.hand_to_world(layout.spot(view, offset, sink + layout.row_up(row.to_u64())))
                 turn: facing.mul(layout.turn(offset, 1.0))
@@ -907,7 +934,7 @@ pub fn Ring.things(r: Ring, view: stage.View, mut things: Vec<stage.Thing>) {
         let light = (255.0 * (1.0 - std.f32.max(t.sleep * ASLEEP_SHADE, t.dim * DIM_SHADE))).to_u8()
         let stretch = hop_of(t).1
         let pointed: u8 = if t.hop > 0.0 && t.hop_high >= HINT_HIGH { 120 } else { 0 }
-        things.push(stage.Thing {
+        stage.show(mut things, stage.Thing {
             form: content.shape(t.item)
             place: view.hand_to_world(math.Vec3 { x: place.x, y: place.y - size * ASLEEP_SINK * t.sleep, z: place.z })
             turn: facing.mul(layout.turn(offset + t.slip, 0.4)).mul(math.Quat.from_rotation_z(-t.slip * TIP - t.sleep * ASLEEP_TIP))
@@ -919,7 +946,7 @@ pub fn Ring.things(r: Ring, view: stage.View, mut things: Vec<stage.Thing>) {
     }
     for f in r.returning {
         if !f.active { continue }
-        things.push(stage.Thing {
+        stage.show(mut things, stage.Thing {
             form: content.shape(f.item), place: view.hand_to_world(f.place), turn: facing, wide: f.size, tall: f.size, in_hand: true
         })
     }
@@ -933,7 +960,7 @@ pub fn Ring.things(r: Ring, view: stage.View, mut things: Vec<stage.Thing>) {
         let part: f32 = if r.chooses(i) { 0.92 } else if shown { CHOSEN } else { 1.0 }
         let glimmer = r.glimmer(family)
         let dim: u32 = if shown || glimmer > 0 { 256 } else if r.has_family(i) { NOT_CHOSEN } else { EMPTY }
-        things.push(stage.Thing {
+        stage.show(mut things, stage.Thing {
             form: stage.FORM_FAMILY_STONE
             place: view.hand_to_world(view.on_plane(spot.0, spot.1))
             turn: facing
@@ -982,7 +1009,7 @@ pub fn Ring.labels(r: Ring, view: stage.View, mut labels: Vec<stage.Label>) {
         if r.tokens[i].drop > 0.0 { continue }
         let opacity = std.f32.clamp(inside, 0.0, 1.0) * calm * std.f32.min(1.0, r.tokens[i].size) * r.seam(i) * awake
         if opacity < 0.02 { continue }
-        labels.push(stage.Label { item: r.tokens[i].item, x: spot.0, y: spot.1, room: layout.place, on_ring: true, opacity })
+        stage.add(mut labels, stage.Label { item: r.tokens[i].item, x: spot.0, y: spot.1, room: layout.place, on_ring: true, opacity })
     }
     let middle = r.middle_token()
     let leafing = r.fingers[0].doing == .Leafing || r.fingers[1].doing == .Leafing
@@ -991,7 +1018,7 @@ pub fn Ring.labels(r: Ring, view: stage.View, mut labels: Vec<stage.Label>) {
         let spot = layout.letter(i, r.letters)
         let letter = r.letter_is[i.to_u64()]
         let loud = letter == here
-        labels.push(stage.Label {
+        stage.add(mut labels, stage.Label {
             item: 0, letter, x: spot.0, y: if loud && leafing { spot.1 - LETTER_LIFT } else { spot.1 }, room: 80.0, on_ring: true
             opacity: (if loud { 1.0 } else { QUIET_LETTER }) * awake
             size: if !loud { 1.0 } else if leafing { LIFTED_LETTER } else { LOUD_LETTER }
@@ -1002,7 +1029,7 @@ pub fn Ring.labels(r: Ring, view: stage.View, mut labels: Vec<stage.Label>) {
         let spot = layout.stone(i)
         let family = STONE_FAMILIES[i.to_u64()]
         let open = r.has_family(i)
-        labels.push(stage.Label {
+        stage.add(mut labels, stage.Label {
             item: family, names: if open { .Family } else { .ShutFamily }, x: spot.0, y: spot.1, room: STONE_WIDTH - 2.0
             on_ring: true, size: if open { 1.0 } else { QUESTION_SIZE }, opacity: awake * layout.stones
         })

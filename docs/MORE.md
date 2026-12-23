@@ -604,18 +604,18 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 2 | Cinema | Promenade | -3.8, 40.4 | 1.5 | 346 | |
 | 3 | Pool | Promenade | -0.6, 41.2 | 1.6 | 0 | |
 | 3 | Funfair | Promenade | 6.2, 40.4 | 2.0 | 0 | |
-| 3 | Race | Dunes | 33.1, -12.8 | 2.2 | 0 | |
+| 3 | Race | Dunes | 26.9, -15.8 | 2.0 | 0 | |
 | 3 | Stadium | Airfield | -35.3, 16.1 | 2.4 | 0 | |
 | 3 | Fishing | Harbour point | -28.9, 22.3 | 1.0 | 0 | |
-| 3 | Pier | Promenade | 1.6, 48.0 | 1.8 | 0 | |
+| 3 | Pier | Promenade | 1.6, 49.6 | 1.8 | 0 | |
 | 3 | Sandcastle | Long beach | -9.3, 16.9 | 0.8 | 0 | |
 | 3 | Treehouse | Grove | -18.2, 3.1 | 1.1 | 183 | Lot 12 |
-| 3 | Pie | Village green | 10.1, 12.4 | 0.8 | 103 | Lot 21 |
+| 3 | Pie | Village green | 21.3, 17.2 | 0.8 | 0 | |
 | 3 | Ice cream | Promenade | 3.6, 46.0 | 0.8 | 0 | |
 | 3 | Chicken | Meadow | 12.5, -1.6 | 1.0 | 20 | |
-| 4 | Seal | Harbour point | -31.3, 19.1 | 1.1 | 0 | |
+| 4 | Seal | Harbour point | -31.5, 22.4 | 1.1 | 0 | |
 | 4 | Snowman | High crag | -24.5, -18.3 | 0.8 | 0 | |
-| 4 | Treasure | Crag | -7.3, -19.9 | 0.9 | 0 | |
+| 4 | Treasure | Crag | 4.0, -18.0 | 0.9 | 0 | |
 | 5 | Volleyball | Green shore | 21.3, 46.5 | 1.2 | 0 | |
 | 5 | Marina | Promenade | 6.4, 47.0 | 1.8 | 0 | |
 | 5 | Shipyard | Harbour point | -20.5, 10.5 | 1.8 | 0 | |
@@ -632,6 +632,7 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 6 | Vineyard | East fields | 49.0, 10.2 | 1.7 | 152 | |
 | 6 | Aquarium | Promenade | -1.6, 38.2 | 1.4 | 144 | |
 
+- Oasis and Canyon are not in the table, because they change the land itself: Oasis at 34.0, -13.4 with radius 1.7, Canyon at 39.5, -10.1, 4 wide and 2.1 deep. Nothing stands there. At 32.5, -2.7 houses hid the Canyon.
 - Station is a slab of 3.4 along the rails by 1.4 deep. Tunnel and Dam stand on the slope of the mountain.
 - **No find stands on Sandy bay, Fisher shore, South sands or Cape.** Each of these is the one land its era surely brings. A find there raises it early, and then that Turning brings no new land. From batch 3 on, a test in `content/` watches over it.
 - The front left shore of the Promenade stays free in all batches, 4 units round -4.6, 46.6, with open water before it: people bathe there once the Promenade has filled the cove of Sandy bay.

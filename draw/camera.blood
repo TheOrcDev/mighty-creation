@@ -91,6 +91,37 @@ pub struct Camera {
     free: f32 = 0.0
     pub free_goal: f32 = 0.0
     aspect: f32 = 1.0
+    /// Set while somebody walks through the town, and on the way there and back. The view from above waits
+    /// underneath, as it was.
+    pub street: Option<stage.Street> = .None
+}
+
+/// Near things are cut off this far from the eye: on the street, and for each unit the eye is higher up.
+const NEAR_LOW: f32 = 0.08
+const NEAR_HIGHER: f32 = 0.04
+/// So far it sees from the street, in units: across the whole island and out to the horizon.
+const SEES: f32 = 420.0
+
+/// The view from above as a camera to fly on from.
+pub fn Camera.above(c: Camera, width: f32, height: f32) -> stage.Street {
+    let high = c.view_above(width, height, 0.0, 0.0)
+    let ahead = high.toward.neg()
+    stage.Street { eye: high.eye, yaw: std.f32.atan2(ahead.x, ahead.z), pitch: stage.arcsine(std.f32.clamp(ahead.y, -1.0, 1.0)), lens: LENS, far: high.eye.sub(c.aim_above()).length(), low: 0.0 }
+}
+
+fn street_view(s: stage.Street, width: f32, height: f32) -> stage.View {
+    let toward = s.ahead().neg()
+    let right = math.Vec3 { x: -std.f32.cos(s.yaw), y: 0.0, z: std.f32.sin(s.yaw) }
+    let near = std.f32.clamp(NEAR_LOW + (s.eye.y - 4.0) * NEAR_HIGHER, NEAR_LOW, 2.0)
+    let pixels = std.f32.min(width / PLANE_ACROSS, height / PLANE_UP)
+    let reach = height / pixels * 0.5 / stage.tangent(s.lens * 0.5)
+    stage.View {
+        width, height, eye: s.eye, right, up: toward.cross(right), toward
+        camera: math.Mat4.perspective_rh_no(s.lens, width / height, near, SEES).mul(math.Mat4.look_at_rh(s.eye, s.eye.sub(toward), math.Vec3.Y))
+        middle: s.eye.sub(toward.scale(reach))
+        plane_width: width / pixels
+        plane_height: height / pixels
+    }
 }
 
 /// Where it looks now, for whoever flies it on from here.
@@ -214,7 +245,7 @@ fn Camera.coast_at(c: Camera, i: u64) -> math.Vec3 {
 /// at `x` and `z`. The same sums as in `view`.
 fn Camera.seen(_c: Camera, p: math.Vec3, x: f32, z: f32, span: f32, aspect: f32) -> (f32, f32) {
     let half = span * 0.5 / aspect
-    let away = half / std.f32.tan(LENS * 0.5)
+    let away = half / stage.tangent(LENS * 0.5)
     let back = p.z - z
     let up = p.y * std.f32.cos(TILT) - back * std.f32.sin(TILT) + half * 2.0 * RAISED
     let near = away / std.f32.max(1.0, away - p.y * std.f32.sin(TILT) - back * std.f32.cos(TILT))
@@ -313,15 +344,21 @@ pub fn Camera.step(mut c: Camera, seconds: f32) {
 }
 
 /// The spot on the island it looks at.
-pub fn Camera.aim(c: Camera) -> math.Vec3 { if c.gaze is .Some(g) { g.target } else { c.focus } }
+pub fn Camera.aim(c: Camera) -> math.Vec3 { if c.street is .Some(s) { s.eye.add(s.ahead().scale(s.far)) } else { c.aim_above() } }
+
+fn Camera.aim_above(c: Camera) -> math.Vec3 { if c.gaze is .Some(g) { g.target } else { c.focus } }
 
 /// The view from here. `shake` moves the camera sideways by up to that many units.
 pub fn Camera.view(c: Camera, width: f32, height: f32, shake: f32, time: f32) -> stage.View {
+    if c.street is .Some(s) { street_view(s, width, height) } else { c.view_above(width, height, shake, time) }
+}
+
+fn Camera.view_above(c: Camera, width: f32, height: f32, shake: f32, time: f32) -> stage.View {
     let aspect = width / height
     let span = if c.gaze is .Some(g) { g.across } else { c.span }
     let around = if c.gaze is .Some(g) { g.turn } else { c.turn }
-    let focus = c.aim()
-    let half_up = std.f32.tan(LENS * 0.5)
+    let focus = c.aim_above()
+    let half_up = stage.tangent(LENS * 0.5)
     let away = span * 0.5 / (half_up * aspect)
     let toward = math.Vec3 {
         x: std.f32.sin(around) * std.f32.cos(TILT)

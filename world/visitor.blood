@@ -1,0 +1,139 @@
+/// The player walks through the town as one of its people: whoever comes too close steps aside, those near by look
+/// round, somebody waves now and then, and a child comes along for a while.
+namespace world
+
+/// Nobody comes nearer than this, in units, and they step aside this fast, in units a second.
+const ELBOW_ROOM: f32 = 0.52
+const STEPS_ASIDE: f32 = 2.6
+/// Whoever is this near looks at them, and may wave. Whoever walks turns only by this part.
+const MEETS_WITHIN: f32 = 3.4
+const GLANCES: f32 = 0.3
+/// Between the player and their camera nobody stays: so wide is that way on either side.
+const SIGHT_WIDE: f32 = 0.34
+/// Somebody waves for so long, and up to so much longer, and somebody else after so many seconds.
+const WAVES_FOR: f32 = 1.4
+const WAVES_MORE: f32 = 1.2
+const WAVES_REST: f32 = 2.4
+/// A child comes along for so long, this far beside the player, and then nobody does for a while.
+const TAGS_ALONG: f32 = 6.0
+const TAGS_BESIDE: f32 = 0.85
+const TAGS_REST: f32 = 12.0
+const NOBODY: u64 = 256
+
+@derive(Copy)
+pub struct Meeting {
+    x: f32 = 0.0
+    z: f32 = 0.0
+    /// Which way the player went last.
+    ux: f32 = 0.0
+    uz: f32 = 1.0
+    /// Where the camera is.
+    eye_x: f32 = 0.0
+    eye_z: f32 = 0.0
+    /// Who waves and which child comes along, and for how long still. Below 0: since when nobody does.
+    greeter: u64 = 256
+    waves: f32 = -2.5
+    child: u64 = 256
+    tags: f32 = -8.0
+}
+
+/// Free to do as they like: not at play, at table, on a stage, at work, in a queue or in a parade.
+fn Crowd.is_free(c: Crowd, i: u64) -> bool {
+    if i >= NOBODY { return false }
+    let w = c.walkers[i]
+    !w.indoors && !w.there && w.seat == NO_SEAT && w.welcome_hops == 0u8 && !c.errands[i].busy && !c.party.dances[i] && !c.parade.walks[i] && !c.shore.runs[i]
+}
+
+/// Once a frame, after everybody has moved.
+fn Crowd.meet(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f32) {
+    let .Some(at) = c.crossings.visitor else { return }
+    let m = c.meeting
+    let went = std.f32.hypot(at.0 - m.x, at.1 - m.z)
+    if went > 0.004 { m.ux = (at.0 - m.x) / went; m.uz = (at.1 - m.z) / went }
+    m.x = at.0
+    m.z = at.1
+    let eye_far = std.f32.hypot(m.eye_x - m.x, m.eye_z - m.z) + 0.01
+    let sight_x = (m.eye_x - m.x) / eye_far
+    let sight_z = (m.eye_z - m.z) / eye_far
+    let waver: u64 = NOBODY
+    let tagger: u64 = NOBODY
+    let waver_far = MEETS_WITHIN
+    m.waves -= seconds
+    m.tags -= seconds
+    for i in 0..c.walkers.len() {
+        let w = c.walkers[i]
+        let dx = w.x - m.x
+        let dz = w.z - m.z
+        let far = std.f32.hypot(dx, dz)
+        if far > MEETS_WITHIN || !c.is_free(i) { continue }
+        // To the right of the player, or to the left.
+        let side: f32 = if dx * m.uz - dz * m.ux >= 0.0 { 1.0 } else { -1.0 }
+        let look_x = m.x
+        let look_z = m.z
+        let push_x: f32 = 0.0
+        let push_z: f32 = 0.0
+        if far < ELBOW_ROOM {
+            // Out, and round on the side they are already on, so nobody walks on the spot.
+            push_x = dx / (far + 0.01) + m.uz * side * 0.7
+            push_z = dz / (far + 0.01) - m.ux * side * 0.7
+        }
+        // Nobody stops in the middle of the picture.
+        let across = dx * sight_z - dz * sight_x
+        let hides = dx * sight_x + dz * sight_z > 0.0 && std.f32.abs(across) < SIGHT_WIDE
+        if hides {
+            let out: f32 = if across >= 0.0 { 1.0 } else { -1.0 }
+            push_x += sight_z * out
+            push_z -= sight_x * out
+        }
+        if i == m.greeter && m.waves > 0.0 {
+            w.wait = 0.12
+            w.act = stage.pose(stage.WAVE, stage.STAND)
+            w.tool = false
+        }
+        if i == m.child && m.tags > 0.0 {
+            // Beside the player, on the side the child is on.
+            let to_x = m.x + m.uz * side * TAGS_BESIDE - w.x
+            let to_z = m.z - m.ux * side * TAGS_BESIDE - w.z
+            w.wait = 0.12
+            w.act = stage.pose(stage.HANG, stage.STAND)
+            if std.f32.hypot(to_x, to_z) > 0.25 {
+                push_x += to_x * 1.5
+                push_z += to_z * 1.5
+                look_x = w.x + to_x
+                look_z = w.z + to_z
+                w.act = stage.pose(stage.HANG, stage.RUN)
+                w.phase += seconds * STEPS_ASIDE * STRIDE
+            }
+        }
+        let hurry = STEPS_ASIDE * seconds / std.f32.max(1.0, std.f32.hypot(push_x, push_z))
+        push_x = w.x + push_x * hurry
+        push_z = w.z + push_z * hurry
+        // A vehicle is never room.
+        if is_free_way(grid, obs, w.x, w.z, push_x, push_z) && c.crossings.car_at(push_x, push_z).is_none() { w.x = push_x; w.z = push_z }
+        // Whoever walks only glances.
+        let share: f32 = if w.wait > 0.0 || c.at_kerb[i] { 8.0 * seconds } else { GLANCES }
+        w.facing += (std.f32.rem_euclid(std.f32.atan2(look_x - w.x, look_z - w.z) - w.facing + std.f32.PI, std.f32.TAU) - std.f32.PI) * share
+        c.walkers[i] = w
+        if hides || far < ELBOW_ROOM || !c.may_stop(i) || c.at_kerb[i] || i == m.greeter || i == m.child { continue }
+        // Rather those in front of the player, who are seen.
+        let worth = far - 0.4 * (dx * m.ux + dz * m.uz)
+        if worth < waver_far { waver_far = worth; waver = i }
+        if w.child { tagger = i }
+    }
+    if m.waves < -WAVES_REST && waver < NOBODY {
+        m.greeter = waver
+        m.waves = WAVES_FOR + next_f32(mut c.rng) * WAVES_MORE
+    }
+    if m.tags < -TAGS_REST && tagger < NOBODY {
+        m.child = tagger
+        m.tags = TAGS_ALONG
+    }
+    c.meeting = m
+}
+
+/// Which way the player is pushed out from under a vehicle that touches them, one unit long, or nothing. `app` adds
+/// a little of it to every step.
+pub fn World.out_of_way(w: World, x: f32, z: f32) -> Option<(f32, f32)> {
+    if w.crowd.crossings.car_at(x, z) is .Some(car) { return .Some(w.crowd.crossings.sideways(car, x, z)) }
+    .None
+}

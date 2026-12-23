@@ -95,3 +95,59 @@ test "heavy debug tests get explicit 120 s timeouts in check-debug" {
         assert args[i * 2 + 1].ends_with("=120")
     }
 }
+
+test "debug shards partition all listed tests with exact-once coverage and matching timeouts" {
+    let sample = """
+        query-v2 test scope=workspace
+        app.a (depth 0, Direct) native
+        app.scripted player finishes all finds with random pairs (depth 0, Direct) native
+        app.the Turning to Bells stays inside them with everything found (depth 0, Direct) native
+        draw.b (depth 0, Direct) native
+        world.c (depth 0, Direct) native
+        ok listed=5 picked=5 executed=0 passed=0 failed=0 skipped=0 refused=0
+        """
+    let all = parse_listed_tests(sample)?
+    assert all.len() == 5
+    let seen: Vec<str> = []
+    let total_picked: u64 = 0
+    for s in 1..=3u64 {
+        let mine = shard_tests(all, s, 3)?
+        total_picked += mine.len()
+        for name in mine {
+            assert !seen.contains(name)
+            seen.push(name.clone())
+        }
+        let args = shard_test_args(mine)
+        assert args[0] == "--exact"
+        // Every `app.*` test in `mine` gets a 120 s allowance, and no non-`app.` test does.
+        let timed: Vec<str> = []
+        for i in 0..args.len() {
+            if args[i] == "--timeout" {
+                let entry = args[i + 1]
+                assert entry.ends_with("=120")
+                let eq = entry.find("=") ?? entry.len()
+                let tname: view str = entry[0..eq]
+                assert tname.starts_with("app.")
+                assert mine.contains("$tname")
+                timed.push("$tname")
+            }
+        }
+        for name in mine {
+            if name.starts_with("app.") { assert timed.contains(name) } else { assert !timed.contains(name) }
+        }
+    }
+    assert total_picked == all.len()
+    for name in all { assert seen.contains(name) }
+}
+
+test "self-test retries at most twice only when the page never reported anything" {
+    assert MAX_START_TRIES == 3
+    assert should_retry_self_test("", 1, MAX_START_TRIES)
+    assert should_retry_self_test("", 2, MAX_START_TRIES)
+    assert !should_retry_self_test("", 3, MAX_START_TRIES)
+    assert !should_retry_self_test("FAIL shader compile\n", 1, MAX_START_TRIES)
+    assert !should_retry_self_test("ok   started, shaders compiled\n", 1, MAX_START_TRIES)
+    assert !should_retry_self_test("ok   started\nself-test finished\n", 1, MAX_START_TRIES)
+    let kept = trailing_log_lines("\n  first  \n\nsecond\nthird\nfourth\n", 2)
+    assert kept.len() == 2 && kept[0] == "third" && kept[1] == "fourth"
+}

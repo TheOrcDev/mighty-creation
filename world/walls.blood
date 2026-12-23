@@ -1,0 +1,119 @@
+/// What the player's little person cannot walk through: the walls of houses as they really stand, trunks,
+/// lamps and benches, and a circle for everything else. The townsfolk keep to the simpler circles of
+/// `layout.blood`, which leave more room round a house.
+namespace world
+
+/// Walls are measured this high over the ground, in units: over the steps and under the awnings.
+const WALLS_AT: f32 = 0.5
+/// How thick a trunk, a lamp post and a bench are, as a circle, in units.
+const TRUNK: f32 = 0.11
+const POST: f32 = 0.06
+const BENCH: f32 = 0.24
+/// A circle belongs to the house whose middle is this near.
+const SAME_HOUSE: f32 = 0.75
+
+/// The walls of a house form around its middle: `(least x, most x, least z, most z)`.
+@derive(Copy)
+struct HouseWalls { form: u16, x0: f32, x1: f32, z0: f32, z1: f32 }
+
+/// Cuts a model at the height of a hip and takes what is there.
+fn measure_walls(form: u16, mut m: forms.Mesh) -> HouseWalls {
+    let _ = m.build(form, .Far)
+    let w = HouseWalls { form, x0: 1.0e6, x1: -1.0e6, z0: 1.0e6, z1: -1.0e6 }
+    for k in 0..m.corners.len() {
+        let a = m.corners[k]
+        let b = m.corners[if k % 3 == 2 { k - 2 } else { k + 1 }]
+        if (a.y < WALLS_AT) == (b.y < WALLS_AT) { continue }
+        let t = (WALLS_AT - a.y) / (b.y - a.y)
+        let x = a.x + (b.x - a.x) * t
+        let z = a.z + (b.z - a.z) * t
+        w.x0 = std.f32.min(w.x0, x)
+        w.x1 = std.f32.max(w.x1, x)
+        w.z0 = std.f32.min(w.z0, z)
+        w.z1 = std.f32.max(w.z1, z)
+    }
+    w
+}
+
+/// Everything in the way of the little person, from what stands on the island and the townsfolk's circles.
+fn build_walls(still: Vec<stage.Still>, round: Vec<Obstacle>, mut known: Vec<HouseWalls>) -> ObstacleGrid {
+    let all: Vec<Obstacle> = Vec.with_capacity<Obstacle>(still.len() / 2 + round.len())
+    let mesh = forms.Mesh.new()
+    for s in still {
+        let t = s.thing
+        let radius = if forms.is_tree(t.form) { TRUNK * t.wide } else if t.form == FORM_LAMP { POST } else if t.form == forms.FORM_BENCH { BENCH } else { 0.0 }
+        if radius > 0.0 { stage.add(mut all, Obstacle { x: t.place.x, z: t.place.z, radius, plate: s.plate }) }
+        if !forms.is_house(t.form) { continue }
+        let at = known.len()
+        for i in 0..known.len() { if known[i].form == t.form { at = i } }
+        if at == known.len() { stage.add(mut known, measure_walls(t.form, mut mesh)) }
+        let w = known[at]
+        if w.x1 <= w.x0 { continue }
+        let ahead = t.turn.mul_vec3(math.Vec3.Z)
+        let half_x = (w.x1 - w.x0) * 0.5 * t.wide
+        let half_z = (w.z1 - w.z0) * 0.5 * t.wide
+        let mid = t.turn.mul_vec3(math.Vec3 { x: (w.x0 + w.x1) * 0.5 * t.wide, y: 0.0, z: (w.z0 + w.z1) * 0.5 * t.wide })
+        stage.add(mut all, Obstacle { x: t.place.x + mid.x, z: t.place.z + mid.z, radius: std.f32.hypot(half_x, half_z), plate: s.plate, half_x, half_z, sin: ahead.x, cos: ahead.z })
+    }
+    let houses = all.len()
+    for o in round {
+        let is_house = for i in 0..houses {
+            if all[i].half_x > 0.0 && std.f32.hypot(all[i].x - o.x, all[i].z - o.z) < SAME_HOUSE { break true }
+        } else { false }
+        // Room kept free for a game or a picnic is no wall for a visitor.
+        let is_room = for p in PASTIMES { if p.x == o.x && p.z == o.z { break true } } else { false }
+        if !is_house && !is_room { stage.add(mut all, o) }
+    }
+    ObstacleGrid.build(move all)
+}
+
+/// How deep a spot is inside an obstacle and the way out of it: `(x, z)` to add, or `.None` outside.
+fn Obstacle.way_out(o: Obstacle, x: f32, z: f32, room: f32) -> Option<(f32, f32)> {
+    let dx = x - o.x
+    let dz = z - o.z
+    let reach = o.radius + room
+    let far = dx * dx + dz * dz
+    if far >= reach * reach { return .None }
+    if o.half_x == 0.0 {
+        let d = std.f32.sqrt(far)
+        if d < 0.001 { return .Some((reach, 0.0)) }
+        return .Some((dx / d * (reach - d), dz / d * (reach - d)))
+    }
+    // As the house sees it.
+    let side = dx * o.cos - dz * o.sin
+    let front = dx * o.sin + dz * o.cos
+    let in_x = o.half_x + room - std.f32.abs(side)
+    let in_z = o.half_z + room - std.f32.abs(front)
+    if in_x <= 0.0 || in_z <= 0.0 { return .None }
+    if in_x < in_z {
+        let push = if side < 0.0 { -in_x } else { in_x }
+        return .Some((push * o.cos, -push * o.sin))
+    }
+    let push = if front < 0.0 { -in_z } else { in_z }
+    .Some((push * o.sin, push * o.cos))
+}
+
+/// Whether something stands here, with this much room around the spot. `least` leaves out what is thinner:
+/// a camera sees past a bench or a lamp.
+fn ObstacleGrid.stands(g: ObstacleGrid, x: f32, z: f32, room: f32, least: f32) -> bool {
+    let c = obs_cell_of(x, z)
+    let span = g.cells[c.1 * OBS_COLS + c.0]
+    for k in span.start.to_u64()..(span.start + span.len).to_u64() {
+        let o = g.list[g.refs[k].to_u64()]
+        if o.radius >= least && o.way_out(x, z, room).is_some() { return true }
+    }
+    false
+}
+
+/// The nearest spot outside of everything, or nearly.
+fn ObstacleGrid.steps_out(g: ObstacleGrid, x: f32, z: f32, room: f32) -> (f32, f32) {
+    let at = (x, z)
+    for _ in 0..3 {
+        let c = obs_cell_of(at.0, at.1)
+        let span = g.cells[c.1 * OBS_COLS + c.0]
+        for k in span.start.to_u64()..(span.start + span.len).to_u64() {
+            if g.list[g.refs[k].to_u64()].way_out(at.0, at.1, room + 0.004) is .Some(out) { at = (at.0 + out.0, at.1 + out.1) }
+        }
+    }
+    at
+}

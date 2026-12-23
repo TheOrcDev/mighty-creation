@@ -11,6 +11,8 @@ const PROGRAM_SHADOW: u32 = 2
 const PROGRAM_SHADOW_HAND: u32 = 3
 const PROGRAM_SEA: u32 = 4
 const PROGRAM_SPRITE: u32 = 5
+/// `PROGRAM_SOLID` with a window round the player on the street.
+const PROGRAM_STREET: u32 = 6
 
 /// A form's mesh has the form's own number. Its batches are `layer * FORMS + form`.
 const FORMS: u32 = forms.FORMS_END.to_u32()
@@ -153,6 +155,11 @@ pub struct Scene {
     /// 0 to 1: the whole picture melts into the haze.
     pub cover: f32 = 0.0
     ring: Ring = Ring {}
+    /// Where the little person in the player's fingers would come down, or nowhere.
+    pub landing: Option<math.Vec3> = .None
+    /// The middle of the player on the street, and nowhere when they are not there.
+    pub player: Option<math.Vec3> = .None
+    street_sent: bool = false
     ebbing: Ebb = Ebb {}
     air: Air
     /// This frame's things: those handed in, those shrinking away, and what hangs in the sky.
@@ -218,6 +225,7 @@ pub fn Scene.look(mut s: Scene, seconds: f32, width: f32, height: f32, look: sta
 /// The graphics chip forgot everything.
 pub fn Scene.lost(mut s: Scene) {
     s.programs_sent = false
+    s.street_sent = false
     s.still_sent = false
     s.shadow_fresh = false
     s.hand_shadow = false
@@ -264,6 +272,11 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     s.drawn = Drawn {}
     s.send_sharpness(mut out)
     if !s.programs_sent { s.send_programs(mut out) }
+    // The self-test tries it in every browser, though nobody walks there.
+    if (s.player.is_some() || s.flags & wire.FLAG_SELF_TEST != 0) && !s.street_sent {
+        s.street_sent = true
+        out.program(PROGRAM_STREET, solid_vertex(false), solid_fragment(false, true))
+    }
     let grew = s.growth.busy()
     s.send_island(mut out, seconds)
     s.camera.showing = s.growth.brings_land()
@@ -293,8 +306,8 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
             if !may_show(view, t.place, 2.5 * t.wide + 0.5) || (distant && walks(t.form)) { continue }
             if (is_person(t.form) || walks(t.form)) && s.growth.under_way(t.place.x, t.place.z) { continue }
         }
-        s.all.push(t)
-        if !t.in_hand && is_person(t.form) && uses_gear(t) { s.all.push(stage.Thing { form: forms.FORM_GEAR, glow: (t.form - forms.FORM_PERSON).to_u8() % 2, shadow: false, ..t }) }
+        stage.add(mut s.all, t)
+        if !t.in_hand && is_person(t.form) && uses_gear(t) { stage.add(mut s.all, stage.Thing { form: forms.FORM_GEAR, glow: (t.form - forms.FORM_PERSON).to_u8() % 2, shadow: false, ..t }) }
     }
     s.growth.leavers(mut s.all)
     s.push_scaffolds(view)
@@ -353,20 +366,20 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     out.pass(wire.PASS_SCREEN, 0, wire.PASS_CLEAR_COLOR | wire.PASS_CLEAR_DEPTH, haze.x, haze.y, haze.z)
     out.state(wire.DRAW_SOLID)
     // What stands in front first, so what it hides costs little.
-    s.draw_layer(mut out, LAYER_WORLD, PROGRAM_SOLID)
+    s.draw_layer(mut out, LAYER_WORLD, s.solid())
     s.draw_near_people(mut out)
-    if s.light_triangles > 0 { s.one(mut out, PROGRAM_SOLID, BATCH_LIGHT, s.light_triangles) }
+    if s.light_triangles > 0 { s.one(mut out, s.solid(), BATCH_LIGHT, s.light_triangles) }
     let close = s.close_parts()
     s.draw_baked(mut out, seen, close)
-    s.draw_layer(mut out, LAYER_STILL, PROGRAM_SOLID)
-    s.draw_stirring(mut out, PROGRAM_SOLID, 0)
+    s.draw_layer(mut out, LAYER_STILL, s.solid())
+    s.draw_stirring(mut out, s.solid(), 0)
     s.draw_ground(mut out, seen)
     if s.pool_triangles > 0 { s.one(mut out, PROGRAM_SEA, BATCH_POOLS, s.pool_triangles) }
     s.one(mut out, PROGRAM_SEA, BATCH_SEA, s.sea_triangles)
     s.one(mut out, PROGRAM_SEA, BATCH_RIM, 8)
     if s.has_layer(LAYER_WORLD_CLEAR) {
         out.state(wire.DRAW_SOLID | wire.DRAW_BLEND)
-        s.draw_layer(mut out, LAYER_WORLD_CLEAR, PROGRAM_SOLID)
+        s.draw_layer(mut out, LAYER_WORLD_CLEAR, s.solid())
     }
     s.draw_sprites(mut out, 0)
     if held {
@@ -384,10 +397,31 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     s.other_calls = s.drawn.calls - shadows - s.batches()
 }
 
+/// The program for everything on the island.
+fn Scene.solid(s: Scene) -> u32 { if s.player.is_some() { PROGRAM_STREET } else { PROGRAM_SOLID } }
+
+/// So many units round the middle of the player stay free, and what is this much nearer than they are
+/// counts as standing before them.
+const WINDOW_WIDE: f32 = 0.85
+const WINDOW_NEARER: f32 = 0.5
+
+/// Where the window is on the canvas, in its own dots, how far away the player is, and how wide it is.
+fn Scene.window(s: Scene, view: stage.View) -> (math.Vec3, f32) {
+    let .Some(place) = s.player else { return (math.Vec3.ZERO, 1.0) }
+    let .Some(at) = view.on_screen(place) else { return (math.Vec3.ZERO, 1.0) }
+    let far = -place.sub(view.eye).dot(view.toward)
+    let dots = s.sharpness()
+    let wide = WINDOW_WIDE * view.height * view.eye.distance(view.middle) / (view.plane_height * std.f32.max(0.2, far))
+    (math.Vec3 { x: at.0 * dots, y: (view.height - at.1) * dots, z: far - WINDOW_NEARER }, wide * dots)
+}
+
+/// Seconds, for whatever moves by itself; it starts over now and then.
+pub fn Scene.clock(s: Scene) -> f32 { s.time }
+
 /// Hands on what the growing island did since the last time: things that came up, land that rises.
 /// `app` calls it after `draw`, so sound and page hear of it in the same frame.
 pub fn Scene.tell(mut s: Scene, mut told: Vec<stage.Happening>) {
-    for h in s.growth.news { told.push(h) }
+    for h in s.growth.news { stage.tell(mut told, h) }
     s.growth.news.clear()
     s.air.shown = 0
 }
@@ -423,6 +457,16 @@ fn Scene.send_sprites(mut s: Scene, mut out: wire.Out, view: stage.View, group: 
     out.begin_batch(BATCH_SPRITES + group, MESH_SPRITE)
     let n = s.sprites.write(mut out, group)
     if group == 1 { n += s.lights(mut out, view) }
+    // Over the island, like all that is in the player's fingers: no roof may hide it.
+    if group == 2 && s.landing is .Some(place) {
+        // Large enough to be seen from any height.
+        let seen = LANDING_SEEN * view.plane_height * view.eye.distance(place) / view.eye.distance(view.middle)
+        let wide = std.f32.max(LANDING_WIDE, seen) * (1.0 + 0.12 * std.f32.sin(s.time * 5.0))
+        still_sprite(mut out, .Blob, place.add(math.Vec3 { x: 0.0, y: 0.12, z: 0.0 }), wide, [255, 246, 200], 170)
+        still_sprite(mut out, .Ripple, place.add(math.Vec3 { x: 0.0, y: 0.16, z: 0.0 }), wide, [255, 74, 52], 255)
+        still_sprite(mut out, .Ripple, place.add(math.Vec3 { x: 0.0, y: 0.17, z: 0.0 }), wide * 0.92, [255, 74, 52], 255)
+        n += 3
+    }
     for t in s.all {
         if group == 0 && !t.in_hand && !t.shadow {
             if is_person(t.form) {
@@ -454,6 +498,10 @@ fn Scene.send_sprites(mut s: Scene, mut out: wire.Out, view: stage.View, group: 
     out.end()
     s.sprite_counts[group.to_u64()] = n
 }
+/// How wide the ring is that shows where the little person comes down, in units.
+const LANDING_WIDE: f32 = 1.3
+/// And at least this share of the height of the picture.
+const LANDING_SEEN: f32 = 0.022
 /// How wide the shade behind a stone of the Ring is, as a multiple of the stone, and its colour.
 const RING_SHADE: f32 = 3.4
 const RING_SHADE_COLOR: [u8; 3] = [30, 26, 56]
@@ -461,6 +509,7 @@ const RING_SHADE_COLOR: [u8; 3] = [30, 26, 56]
 fn is_person(form: u16) -> bool { form >= forms.FORM_PERSON && form < forms.FORM_PERSON + forms.PERSON_OUTFITS }
 
 /// People and what they have on them: the shader moves their limbs.
+@inline(always)
 priv fn has_limbs(form: u16) -> bool { is_person(form) || form == forms.FORM_GEAR }
 
 priv fn person_slot(form: u16) -> u64 {
@@ -521,8 +570,8 @@ priv fn distant_span(aspect: f32) -> f32 { if aspect < 1.0 { 1.25 * SPAN_PHONE }
 // ---- Sending ------------------------------------------------------------------------------------
 
 fn Scene.send_programs(mut s: Scene, mut out: wire.Out) {
-    out.program(PROGRAM_SOLID, solid_vertex(false), solid_fragment(false))
-    out.program(PROGRAM_HAND, solid_vertex(true), solid_fragment(true))
+    out.program(PROGRAM_SOLID, solid_vertex(false), solid_fragment(false, false))
+    out.program(PROGRAM_HAND, solid_vertex(true), solid_fragment(true, false))
     out.program(PROGRAM_SHADOW, shadow_vertex(false), shadow_fragment())
     out.program(PROGRAM_SHADOW_HAND, shadow_vertex(true), shadow_fragment())
     out.program(PROGRAM_SEA, sea_vertex(), sea_fragment())
@@ -537,6 +586,7 @@ fn Scene.send_programs(mut s: Scene, mut out: wire.Out) {
 priv fn slot(layer: u32, form: u16) -> u64 { (layer * FORMS + form.to_u32()).to_u64() }
 
 /// Forms without a number of their own are drawn as the last one, a plain ball.
+@inline(always)
 priv fn known(form: u16) -> u16 { if form.to_u32() < FORMS { form } else { (FORMS - 1).to_u16() } }
 
 /// Builds and sends a form's mesh the first time it is needed.
@@ -626,6 +676,7 @@ const FACES_FROM: f32 = 18.0
 
 const LIGHT_TINT: u8 = 170
 
+@inline(always)
 priv fn shaded(paint: u8, tint: u8) -> u8 { (paint.to_u32() * tint.to_u32() / 255).to_u8() }
 
 /// A number from 0 to 1 that depends only on where it is.
@@ -645,12 +696,13 @@ priv fn coat_at(place: math.Vec3) -> u64 {
 
 fn Scene.clear_layer(mut s: Scene, layer: u32) { for i in 0..FORMS { s.counts[(layer * FORMS + i).to_u64()] = 0 } }
 
+@inline(always)
 priv fn layer_of(t: stage.Thing) -> u32 {
     (if t.in_hand { LAYER_HAND } else { LAYER_WORLD }) + (if t.alpha < 255 { LAYER_WORLD_CLEAR } else { 0 })
 }
 
 priv fn is_hand_token_form(form: u16) -> bool {
-    form != forms.FORM_RING && form != forms.FORM_FAMILY_STONE && (form < forms.FORM_CAPITAL || form > forms.FORM_CAPITAL_FIR)
+    !has_limbs(form) && form != forms.FORM_RING && form != forms.FORM_FAMILY_STONE && (form < forms.FORM_CAPITAL || form > forms.FORM_CAPITAL_FIR)
 }
 
 priv fn is_ring_token(t: stage.Thing, view: stage.View) -> bool {
@@ -786,10 +838,12 @@ priv fn bake_hand_thing(mut out: wire.Out, m: forms.Mesh, t: stage.Thing, view: 
     let glow = (t.glow.to_f32() / 1.5).to_u8()
     let local_place = view.world_to_hand(t.place)
     let anchored = math.Vec3 { x: local_place.x, y: local_place.y - base_y, z: local_place.z }
+    let ready = t.turn.normalize_or_identity()
+    let back = inv.normalize_or_identity()
     for c in m.corners {
-        let p = t.turn.mul_vec3(corner_place(c))
-        let v = anchored.add(inv.mul_vec3(math.Vec3 { x: p.x * t.wide, y: p.y * t.tall, z: p.z * t.wide }))
-        let n = inv.mul_vec3(t.turn.mul_vec3(math.Vec3 { x: c.nx, y: c.ny, z: c.nz }))
+        let p = forms.turned(ready, corner_place(c))
+        let v = anchored.add(forms.turned(back, math.Vec3 { x: p.x * t.wide, y: p.y * t.tall, z: p.z * t.wide }))
+        let n = forms.turned(back, forms.turned(ready, math.Vec3 { x: c.nx, y: c.ny, z: c.nz }))
         let plain = coated && c.glow != forms.COAT
         out.vertex(wire.Vertex {
             x: v.x, y: v.y, z: v.z
@@ -926,7 +980,7 @@ fn Scene.draw_near_people(mut s: Scene, mut out: wire.Out) {
         let n = s.near_people[p]
         if n > 0 {
             let form = person_form(p)
-            s.one(mut out, PROGRAM_SOLID, BATCH_PERSON_NEAR + p.to_u32(), s.shapes[mesh_of(form, .Near).to_u64()].triangles * n)
+            s.one(mut out, s.solid(), BATCH_PERSON_NEAR + p.to_u32(), s.shapes[mesh_of(form, .Near).to_u64()].triangles * n)
         }
     }
 }
@@ -970,7 +1024,8 @@ fn Scene.uniforms(s: Scene, mut out: wire.Out, view: stage.View) {
     let lit = s.brightness()
     let calm = s.flags & wire.FLAG_REDUCED_MOTION != 0
     let sun = m.sun.normalize_or_zero()
-    let away = view.eye.sub(s.camera.aim()).length()
+    // From the street the haze begins where it does for somebody who stands above a small island.
+    let away = std.f32.max(view.eye.sub(s.camera.aim()).length(), 40.0 * s.low())
     let hand_sun = view.right.scale(HAND_SUN.x).add(view.up.scale(HAND_SUN.y)).add(view.toward.scale(HAND_SUN.z)).normalize_or_zero()
     let hand_reach = std.f32.hypot(view.plane_width, view.plane_height) * 0.5 + 1.0
     let daylight = m.sun_color.lerp(DAY.sun_color, HAND_DAYLIGHT).scale(1.12)
@@ -996,7 +1051,10 @@ fn Scene.uniforms(s: Scene, mut out: wire.Out, view: stage.View) {
     row(mut out, math.Vec3 { x: s.ebbing.place.x, y: s.ebbing.place.z, z: s.ebbing.reach }, s.ebbing.amount)
     let light = s.light_on_water(view)
     row(mut out, light.0, m.lively)
-    row(mut out, light.1.scale(lit), s.evening())
+    row(mut out, light.1.scale(lit), s.evening() * (1.0 + s.bedtime()))
+    let window = s.window(view)
+    row(mut out, window.0, window.1)
+    row(mut out, math.Vec3 { x: s.air.sky.wet, y: if calm { 0.0 } else { s.air.sky.rain }, z: s.air.sky.rough() * (if calm { 0.5 } else { 1.0 }) }, 0.0)
     out.end()
 }
 

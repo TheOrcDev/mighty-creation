@@ -30,6 +30,11 @@ const PUSHES_AFTER: f32 = 7.0
 /// Somebody who cannot get out of the way for so long, wedged in between houses, is driven round:
 /// more than PUSHES_AFTER (7 s), less than one light cycle (10 s), so a vehicle clears inside its first green.
 const PASSES_AFTER: f32 = 8.0
+/// Where the player stands in its way it honks every so many seconds, and after so many it creeps on at this part
+/// of its speed.
+const HONKS_EVERY: f32 = 2.4
+const CREEPS_AFTER: f32 = 6.0
+const CREEPS: f32 = 0.3
 
 /// From the middle of a vehicle to its front, in units.
 priv fn length_of(kind: VehicleKind) -> f32 {
@@ -56,6 +61,13 @@ fn in_front(v: Vehicle, street: content.StreetKind, w: Walker) -> bool {
     // Beside a long tram people may stand as on any pavement; only its nose needs room.
     let room = if ahead > length_of(v.kind) - 0.1 { walks_at(street) - street_right_lane_offset(street) - 0.03 } else { 0.2 }
     ahead > 0.1 && ahead < reach && aside < room
+}
+
+/// Whether the player stands before it, or as good as under it.
+fn is_guest(v: Vehicle, x: f32, z: f32) -> bool {
+    let ahead = (x - v.x) * std.f32.sin(v.facing) + (z - v.z) * std.f32.cos(v.facing)
+    let aside = (x - v.x) * std.f32.cos(v.facing) - (z - v.z) * std.f32.sin(v.facing)
+    ahead > -length_of(v.kind) && ahead < length_of(v.kind) + 0.55 && std.f32.abs(aside) < 0.3
 }
 
 /// It swings round a corner instead of jumping from one lane to the next.
@@ -418,6 +430,7 @@ pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32, wal
 
         // Whoever is right in front goes first, wherever that is.
         let person = for k in 0..walkers.len() { if !at_kerb[k] && in_front(v, st.kind, walkers[k]) { break true } } else { false }
+        let guest = if crossings.visitor is .Some(p) { is_guest(v, p.0, p.1) } else { false }
         if left < line {
             crossings.occupy(ahead_corner)
         } else {
@@ -425,13 +438,16 @@ pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32, wal
             if left - dist_step < line && !crossings.may_enter(ahead_corner, v.eager > 0.0) { blocked = true }
         }
         if done < std.f32.min(INSIDE + length_of(v.kind) * 0.5, len * 0.45) { crossings.occupy(last_corner) }
-        if blocked || (person && v.passes <= 0.0) {
+        // The player may stand there as long as they like: after a while it creeps by, and they are pushed aside.
+        let creeps = guest && !blocked && v.held > CREEPS_AFTER
+        if blocked || (person && v.passes <= 0.0) || (guest && !creeps) {
             v.held += dt
+            if guest && std.f32.floor(v.held / HONKS_EVERY) != std.f32.floor((v.held - dt) / HONKS_EVERY) { v.react = 0.75 }
             if person && v.held > HONKS_AFTER { crossings.honk(v.x + std.f32.sin(v.facing) * length_of(v.kind), v.z + std.f32.cos(v.facing) * length_of(v.kind)) }
             tw.vehicles[i] = v.swung(dt)
             continue
         }
-        v.held = 0.0
+        if creeps { dist_step *= CREEPS } else { v.held = 0.0 }
         v.eager = std.f32.max(0.0, v.eager - dt)
         v.passes = std.f32.max(0.0, v.passes - dt)
         v.phase += dt * (4.0 + v.speed * 2.2)
@@ -478,25 +494,13 @@ pub fn TrafficWorld.push_things(tw: TrafficWorld, t: Terrain, grid: HeightGrid, 
                 let bounce = if v.parked { 0.0 } else { std.f32.abs(std.f32.sin(v.phase)) * 0.04 }
                 // ITEM_CART faces +X, so rotate -PI/2 around Y to face travel heading.
                 let turn = math.Quat.from_rotation_y(v.facing - std.f32.HALF_PI)
-                things.push(stage.Thing {
-                    form: content.ITEM_CART.to_u16()
-                    place: math.Vec3 { x: v.x, y: gy + tw.cart_foot * scale + bounce + hop, z: v.z }
-                    turn
-                    wide: scale, tall: scale
-                    shadow: false
-                })
+                stage.put_turned(mut things, content.ITEM_CART.to_u16(), v.x, gy + tw.cart_foot * scale + bounce + hop, v.z, turn, scale, scale, 0xFFFFFF, 0, false)
             }
             .Wagon => {
                 // Covered wooden cargo wagon (FORM_TRAFFIC_WAGON stands on y = 0, faces +Z).
                 let bounce = if v.parked { 0.0 } else { std.f32.abs(std.f32.sin(v.phase)) * 0.03 }
                 let turn = math.Quat.from_rotation_y(v.facing)
-                things.push(stage.Thing {
-                    form: forms.FORM_TRAFFIC_WAGON
-                    place: math.Vec3 { x: v.x, y: gy + bounce + hop, z: v.z }
-                    turn
-                    wide: 0.78, tall: 0.78
-                    shadow: false
-                })
+                stage.put_turned(mut things, forms.FORM_TRAFFIC_WAGON, v.x, gy + bounce + hop, v.z, turn, 0.78, 0.78, 0xFFFFFF, 0, false)
                 // Pulling horse trotting right ahead of the wagon shafts!
                 if tw.has_horse && !v.parked {
                     let hx = v.x + std.f32.sin(v.facing) * 0.80
@@ -508,13 +512,7 @@ pub fn TrafficWorld.push_things(tw: TrafficWorld, t: Terrain, grid: HeightGrid, 
                     let h_turn = math.Quat.from_rotation_y(v.facing - std.f32.HALF_PI)
                         .mul(math.Quat.from_rotation_z(std.f32.sin(v.phase * 2.8) * 0.045))
                         .mul(math.Quat.from_rotation_x(step * 0.045))
-                    things.push(stage.Thing {
-                        form: content.ITEM_HORSE.to_u16()
-                        place: math.Vec3 { x: hx, y: hgy + tw.horse_foot * h_scale + trot, z: hz }
-                        turn: h_turn
-                        wide: h_scale, tall: h_scale
-                        shadow: false
-                    })
+                    stage.put_turned(mut things, content.ITEM_HORSE.to_u16(), hx, hgy + tw.horse_foot * h_scale + trot, hz, h_turn, h_scale, h_scale, 0xFFFFFF, 0, false)
                 }
             }
             .Rider => {
@@ -524,73 +522,33 @@ pub fn TrafficWorld.push_things(tw: TrafficWorld, t: Terrain, grid: HeightGrid, 
                 let turn = math.Quat.from_rotation_y(v.facing - std.f32.HALF_PI)
                     .mul(math.Quat.from_rotation_z(0.03 + std.f32.sin(v.phase * 3.0) * 0.055))
                     .mul(math.Quat.from_rotation_x(beat * 0.06))
-                things.push(stage.Thing {
-                    form: content.ITEM_HORSE.to_u16()
-                    place: math.Vec3 { x: v.x, y: gy + tw.horse_foot * h_scale + trot + hop, z: v.z }
-                    turn
-                    wide: h_scale, tall: h_scale
-                    shadow: false
-                })
+                stage.put_turned(mut things, content.ITEM_HORSE.to_u16(), v.x, gy + tw.horse_foot * h_scale + trot + hop, v.z, turn, h_scale, h_scale, 0xFFFFFF, 0, false)
             }
             .Tram => {
                 // Yellow-and-cream Brass/City avenue tram (FORM_TRAFFIC_TRAM stands on y = 0, faces +Z).
                 let turn = math.Quat.from_rotation_y(v.facing)
                 if v.paint == OLD_TRAM {
-                    things.push(stage.Thing {
-                        form: content.shape(content.ITEM_TRAM)
-                        place: math.Vec3 { x: v.x, y: gy + tw.tram_foot * OLD_TRAM_SIZE + hop, z: v.z }
-                        turn
-                        wide: OLD_TRAM_SIZE, tall: OLD_TRAM_SIZE
-                        glow: if tw.is_night { 30 } else { 0 }
-                    })
+                    stage.put_turned(mut things, content.shape(content.ITEM_TRAM), v.x, gy + tw.tram_foot * OLD_TRAM_SIZE + hop, v.z, turn, OLD_TRAM_SIZE, OLD_TRAM_SIZE, 0xFFFFFF, if tw.is_night { 30 } else { 0 }, false)
                     continue
                 }
-                things.push(stage.Thing {
-                    form: forms.FORM_TRAFFIC_TRAM
-                    place: math.Vec3 { x: v.x, y: gy + hop, z: v.z }
-                    turn
-                    wide: 0.84, tall: 0.84
-                    glow: if tw.is_night { 30 } else { 0 }
-                    shadow: false
-                })
+                stage.put_turned(mut things, forms.FORM_TRAFFIC_TRAM, v.x, gy + hop, v.z, turn, 0.84, 0.84, 0xFFFFFF, if tw.is_night { 30 } else { 0 }, false)
             }
             .Car => {
                 // Chunky low-poly toy town car tinted across 6 cheerful colours (FORM_TRAFFIC_CAR).
                 let col = car_tint(v.paint)
                 let roll = if v.parked { 0.0 } else { std.f32.sin(v.phase * 1.8) * 0.03 }
                 let turn = math.Quat.from_rotation_y(v.facing).mul(math.Quat.from_rotation_z(roll))
-                things.push(stage.Thing {
-                    form: forms.FORM_TRAFFIC_CAR
-                    place: math.Vec3 { x: v.x, y: gy + hop, z: v.z }
-                    turn
-                    wide: 0.76, tall: 0.76
-                    r: col.0, g: col.1, b: col.2
-                    glow: if tw.is_night && !v.parked { 20 } else { 0 }
-                    shadow: false
-                })
+                stage.put_turned(mut things, forms.FORM_TRAFFIC_CAR, v.x, gy + hop, v.z, turn, 0.76, 0.76, stage.rgb(col.0, col.1, col.2), if tw.is_night && !v.parked { 20 } else { 0 }, false)
             }
             .Bike => {
                 // Upright, with a little sway from one pedal to the other. `push_cyclists` adds who rides it.
-                things.push(stage.Thing {
-                    form: content.shape(content.ITEM_BIKE)
-                    place: math.Vec3 { x: v.x, y: gy + tw.bike_foot * BIKE_SIZE + hop, z: v.z }
-                    turn: math.Quat.from_rotation_y(v.facing + BIKE_FACES).mul(math.Quat.from_rotation_x(std.f32.sin(v.phase) * 0.05))
-                    wide: BIKE_SIZE, tall: BIKE_SIZE
-                    shadow: false
-                })
+                stage.put_turned(mut things, content.shape(content.ITEM_BIKE), v.x, gy + tw.bike_foot * BIKE_SIZE + hop, v.z, math.Quat.from_rotation_y(v.facing + BIKE_FACES).mul(math.Quat.from_rotation_x(std.f32.sin(v.phase) * 0.05)), BIKE_SIZE, BIKE_SIZE, 0xFFFFFF, 0, false)
             }
             .Bus => {
                 // Red-and-cream City avenue bus (FORM_TRAFFIC_BUS stands on y = 0, faces +Z).
                 let roll = if v.parked { 0.0 } else { std.f32.sin(v.phase * 1.4) * 0.02 }
                 let turn = math.Quat.from_rotation_y(v.facing).mul(math.Quat.from_rotation_z(roll))
-                things.push(stage.Thing {
-                    form: forms.FORM_TRAFFIC_BUS
-                    place: math.Vec3 { x: v.x, y: gy + hop, z: v.z }
-                    turn
-                    wide: 0.84, tall: 0.84
-                    glow: if tw.is_night { 25 } else { 0 }
-                    shadow: false
-                })
+                stage.put_turned(mut things, forms.FORM_TRAFFIC_BUS, v.x, gy + hop, v.z, turn, 0.84, 0.84, 0xFFFFFF, if tw.is_night { 25 } else { 0 }, false)
             }
         }
     }
@@ -620,7 +578,7 @@ pub fn TrafficWorld.push_cyclists(tw: TrafficWorld, t: Terrain, grid: HeightGrid
         if n >= pegs { return }
         let hop = if v.react > 0.0 { std.f32.sin(v.react * 16.0) * 0.18 } else { 0.0 }
         let place = math.Vec3 { x: v.x, y: sample_traffic_ground_y(t, grid, v.x, v.z) + SADDLE + hop, z: v.z }
-        things.push(person(CYCLIST_ID + n.to_u32(), era, false, place, math.Quat.from_rotation_y(v.facing), stage.pose(stage.HOLD, stage.SIT), v.phase))
+        stage.show(mut things, person(CYCLIST_ID + n.to_u32(), era, false, place, math.Quat.from_rotation_y(v.facing), stage.pose(stage.HOLD, stage.SIT), v.phase))
         n += 1
     }
 }
@@ -729,7 +687,7 @@ priv fn spawn_vehicles_of_kind(
         }
         let pose = compute_vehicle_pose(street, forward, parked, pos_t)
         let _ = t.height(pose.0, pose.1)
-        tw.vehicles.push(Vehicle {
+        stage.add(mut tw.vehicles, Vehicle {
             kind
             street
             forward
@@ -781,7 +739,7 @@ priv fn car_tint(paint: u8) -> (u8, u8, u8) {
         0 => (235, 92, 82)   // warm toy red
         1 => (92, 168, 238)  // cheerful sky blue
         2 => (248, 212, 88)  // taxi yellow
-        3 => (245, 240, 224) // cream delivery van
+        3 => (246, 234, 168) // cream; a lighter one would take another coat wherever it drives
         4 => (114, 186, 118) // sage green
         _ => (236, 152, 84)  // warm apricot
     }

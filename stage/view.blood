@@ -59,7 +59,7 @@ pub fn View.world_to_hand(v: View, p: math.Vec3) -> math.Vec3 {
 /// about the upright axis and then a tilt.
 pub fn View.hand_turn(v: View) -> math.Quat {
     let around = std.f32.atan2(v.toward.x, v.toward.z)
-    let tilt = std.f32.asin(std.f32.clamp(v.toward.y, -1.0, 1.0))
+    let tilt = arcsine(std.f32.clamp(v.toward.y, -1.0, 1.0))
     math.Quat.from_rotation_y(around).mul(math.Quat.from_rotation_x(-tilt))
 }
 
@@ -95,7 +95,7 @@ pub fn View.looking(eye: math.Vec3, target: math.Vec3, lens: f32, reach: f32, wi
     let toward = eye.sub(target).normalize_or_zero()
     let right = math.Vec3.Y.cross(toward).normalize_or_zero()
     let up = toward.cross(right)
-    let plane_height = 2.0 * reach * std.f32.tan(lens * 0.5)
+    let plane_height = 2.0 * reach * tangent(lens * 0.5)
     let camera = math.Mat4.perspective_rh_no(lens, width / height, 0.5, 400.0)
         .mul(math.Mat4.look_at_rh(eye, target, math.Vec3.Y))
     View {
@@ -105,3 +105,61 @@ pub fn View.looking(eye: math.Vec3, target: math.Vec3, lens: f32, reach: f32, wi
         plane_height
     }
 }
+
+/// A camera anywhere, looking any way: for whoever walks through the town, and for the flight down there
+/// and back up.
+@derive(Copy, Eq)
+pub struct Street {
+    pub eye: math.Vec3
+    /// Radians: it looks along (sin, cos) of this, 0 toward +z.
+    pub yaw: f32
+    /// Radians, above 0 looks up.
+    pub pitch: f32 = 0.0
+    /// The full upright angle of the lens.
+    pub lens: f32
+    /// How far away what it looks at is, in units.
+    pub far: f32
+    /// 0 high above the island, 1 down on the street.
+    pub low: f32 = 1.0
+}
+
+/// The way it looks. Length 1.
+pub fn Street.ahead(s: Street) -> math.Vec3 {
+    let flat = std.f32.cos(s.pitch)
+    math.Vec3 { x: std.f32.sin(s.yaw) * flat, y: std.f32.sin(s.pitch), z: std.f32.cos(s.yaw) * flat }
+}
+
+/// On the flight between the view from above and the street: 0 is `high`, 1 is `street`. It comes nearer
+/// round what the street camera looks at, so that never leaves the picture, and stays over the roofs
+/// until it is almost there.
+pub fn Street.flight(high: Street, street: Street, down: f32) -> Street {
+    let far = high.far * std.f32.exp(std.f32.ln(street.far / high.far) * down)
+    // As it comes nearer, the spot it looks at has to be nearer to the middle.
+    let there = if high.far == street.far { down } else { (high.far - far) / (high.far - street.far) }
+    let target = high.eye.add(high.ahead().scale(high.far)).lerp(street.eye.add(street.ahead().scale(street.far)), there)
+    let s = Street {
+        eye: target
+        yaw: high.yaw + turn_between(high.yaw, street.yaw) * down
+        pitch: std.f32.lerp(high.pitch, street.pitch, down * down * down)
+        lens: std.f32.lerp(high.lens, street.lens, down), far, low: down
+    }
+    s.eye = target.sub(s.ahead().scale(far))
+    s
+}
+
+/// The shorter way from one direction to another, in radians: from -PI to PI.
+pub fn turn_between(from: f32, to: f32) -> f32 { std.f32.rem_euclid(to - from + std.f32.PI, std.f32.TAU) - std.f32.PI }
+
+/// `base` to the power `up`, for a base of 0 or more and a power above 0. It differs from `std.f32.pow` in the
+/// last digit at most, and leaves 3 KB of exact tables out of the download.
+pub fn power(base: f32, up: f32) -> f32 { std.f32.exp(up * std.f32.ln(base)) }
+
+/// The tangent of an angle between -PI/2 and PI/2, as good as `std.f32.tan` to the last digit or two, and
+/// without its exact arithmetic for angles of many turns in the download.
+pub fn tangent(angle: f32) -> f32 {
+    let (s, c) = std.f32.sin_cos(angle)
+    s / c
+}
+
+/// The angle whose sine is `x`, for `x` from -1 to 1.
+pub fn arcsine(x: f32) -> f32 { std.f32.atan2(x, std.f32.sqrt((1.0 - x) * (1.0 + x))) }

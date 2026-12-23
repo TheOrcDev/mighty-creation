@@ -81,6 +81,7 @@ pub fn Page.load_pack(mut p: Page, pack: [u8]) -> bool {
     // Some pictures were made of a stand-in.
     p.mixes.pictures.clear()
     p.list_stale = true
+    p.corner_stale = true
     true
 }
 
@@ -194,7 +195,7 @@ pub fn Page.selected(mut p: Page, items: [u8]) {
     }
     if !same_items(p.selected_items, items) {
         p.selected_items.clear()
-        for item in items { p.selected_items.push(item) }
+        for item in items { stage.add(mut p.selected_items, item) }
     }
 }
 
@@ -219,7 +220,7 @@ pub fn Page.touched(mut p: Page, e: wire.Event, mut asked: Vec<stage.Command>) {
     } else if e.kind == wire.IN_CLICK {
         p.pressed(e.id, mut asked)
     } else if e.kind == wire.IN_KEY && e.id == wire.KEY_ESCAPE {
-        if p.mixes.open { p.open_mixes(false) } else if p.corner.open { p.open_settings(false) } else { asked.push(.PutBack) }
+        if p.mixes.open { p.open_mixes(false) } else if p.corner.open { p.open_settings(false) } else { stage.add(mut asked, .PutBack) }
     } else if e.kind == wire.IN_SAVE_FAILED && !p.corner.unsaved {
         p.corner.unsaved = true
         p.corner_stale = true
@@ -242,16 +243,22 @@ priv fn Page.pressed(mut p: Page, id: u32, mut asked: Vec<stage.Command>) {
         // Nothing can be done here, and nobody should wonder why.
         p.line(ONLY_VISITING)
     } else if id < BUTTON_FAMILY {
-        if p.list.found.has(id.to_u8()) { asked.push(.Take { item: id.to_u8() }) }
+        if p.list.found.has(id.to_u8()) { stage.add(mut asked, .Take { item: id.to_u8() }) }
     } else if id <= BUTTON_FAMILY + ALL.to_u32() {
         p.list.family = (id - BUTTON_FAMILY).to_u8()
         p.list_stale = true
     } else if id == BUTTON_PUT_BACK {
-        if !p.list.in_hand.is_empty() { asked.push(.PutBack) }
+        if !p.list.in_hand.is_empty() { stage.add(mut asked, .PutBack) }
     } else if id == BUTTON_HINT {
-        if p.corner.has_help { asked.push(.Help) }
+        if p.corner.has_help { stage.add(mut asked, .Help) }
     } else if id == BUTTON_RESET {
-        if p.corner.has_selection { asked.push(.PutBack) }
+        if p.corner.has_selection { stage.add(mut asked, .PutBack) }
+    } else if id == BUTTON_WALK || id == BUTTON_BACK {
+        stage.add(mut asked, .Walk { on: id == BUTTON_WALK })
+    } else if id == BUTTON_DO {
+        stage.add(mut asked, .WalkDo)
+    } else if id == BUTTON_EYES {
+        stage.add(mut asked, .WalkLook)
     } else if id == BUTTON_TO_ISLAND {
         p.focus = BUTTON_TO_THINGS
     } else if id == BUTTON_TO_THINGS {
@@ -263,16 +270,16 @@ priv fn Page.pressed(mut p: Page, id: u32, mut asked: Vec<stage.Command>) {
         // The button leaves with the press, so the keyboard goes back to the families.
         if p.list.asking.ready {
             p.focus = BUTTON_FAMILY + p.list.family.to_u32()
-            asked.push(.SmashKeystone)
+            stage.add(mut asked, .SmashKeystone)
         }
     } else if id == BUTTON_QUIET {
         p.corner.quiet = !p.corner.quiet
         p.corner_stale = true
-        asked.push(.QuietPeople { on: p.corner.quiet })
+        stage.add(mut asked, .QuietPeople { on: p.corner.quiet })
     } else if id == BUTTON_SOUND {
         p.corner.muted = !p.corner.muted
         p.corner_stale = true
-        asked.push(.Mute { on: p.corner.muted })
+        stage.add(mut asked, .Mute { on: p.corner.muted })
     } else if id == BUTTON_GEAR {
         let open = !p.corner.open
         p.open_settings(open)
@@ -284,9 +291,9 @@ priv fn Page.pressed(mut p: Page, id: u32, mut asked: Vec<stage.Command>) {
         if on { p.focus = BUTTON_FAMILY + p.list.family.to_u32() } else if id == BUTTON_SKIP { p.focus = BUTTON_GEAR }
         p.speak(if on { "This is the game as a plain list. Take two things and they clash." } else { "Back on the island." })
         p.gap = 0.0
-        asked.push(.PlainList { on })
+        stage.add(mut asked, .PlainList { on })
     } else if id == BUTTON_COPY || id == BUTTON_COPY + 10 {
-        asked.push(.CopyIsland)
+        stage.add(mut asked, .CopyIsland)
         p.tell(NOTE_COPIED)
     } else if id == BUTTON_NEW {
         p.corner.sure = !p.corner.sure
@@ -294,7 +301,7 @@ priv fn Page.pressed(mut p: Page, id: u32, mut asked: Vec<stage.Command>) {
     } else if id == BUTTON_NEW_YES && p.corner.sure {
         p.open_settings(false)
         p.focus = BUTTON_GEAR
-        asked.push(.NewIsland)
+        stage.add(mut asked, .NewIsland)
     } else if id >= BUTTON_CLOSE && id < BUTTON_CLOSE + MESSAGES.to_u32() {
         p.corner.notes[(id - BUTTON_CLOSE).to_u64()] = 0.0
         p.messages_stale = true
@@ -370,7 +377,7 @@ pub fn Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels
     if p.synced {
         if !same_items(p.list.in_hand, p.selected_items) {
             p.list.in_hand.clear()
-            for item in p.selected_items { p.list.in_hand.push(item) }
+            for item in p.selected_items { stage.add(mut p.list.in_hand, item) }
             p.list_stale = true
         }
     } else {
@@ -418,7 +425,7 @@ priv fn Page.write(mut p: Page, mut out: wire.Out) {
     if p.corner_stale {
         p.html = ""
         if p.corner.open { p.corner.mixes = if p.visit.on { .None } else { .Some(p.list.mixes().len()) } }
-        p.corner.write(mut p.html)
+        p.corner.write(mut p.html, p.list.texts.description(content.CREDITS_ROW))
         out.text(wire.OUT_REGION, [wire.REGION_SETTINGS], p.html)
         p.corner_stale = false
         p.corner.hush_is_new = false
@@ -462,4 +469,45 @@ priv fn same_items(a: [u8], b: [u8]) -> bool {
     if a.len() != b.len() { return false }
     for i in 0..a.len() { if a[i] != b[i] { return false } }
     true
+}
+
+// ---- The walk ------------------------------------------------------------------------------------
+
+/// Whether the little person waits for a walk, whether the player is on one, and where they wait.
+pub fn Page.walking(mut p: Page, can: bool, on: bool, x: f32, y: f32) {
+    let at = (std.f32.max(0.0, x).to_u32(), std.f32.max(0.0, y).to_u32())
+    if p.corner.can_walk == can && p.corner.walks == on && (p.corner.walk_x, p.corner.walk_y) == at { return }
+    p.corner.can_walk = can
+    if can && p.corner.finds_walk {
+        p.corner.finds_walk = false
+        p.focus = BUTTON_WALK
+    }
+    p.corner.walks = on
+    p.corner.walk_x = at.0
+    p.corner.walk_y = at.1
+    p.corner_stale = true
+}
+
+/// What is offered where they stand, and whether they look through their own eyes.
+pub fn Page.walk_offers(mut p: Page, offer: stage.Offer, looks: bool) {
+    if p.corner.offer == offer && p.corner.looks == looks { return }
+    p.corner.offer = offer
+    p.corner.looks = looks
+    p.corner_stale = true
+}
+/// The settings or the player's combinations are open.
+pub fn Page.is_busy(p: Page) -> bool { p.corner.open || p.mixes.open }
+
+/// Says to a screen reader what the picture shows.
+pub fn Page.speak_of_walk(mut p: Page, on: bool) {
+    p.speak(if on { "You walk through your town. The arrow keys walk, Escape goes back up." } else { "Back up over the island." })
+    p.gap = 0.0
+}
+
+/// The keyboard finds the button again that began the walk.
+pub fn Page.back_from_walk(mut p: Page) { p.corner.finds_walk = true }
+
+/// What the walk took for itself still counts as a touch: sound may start.
+pub fn Page.heard(mut p: Page, e: wire.Event) {
+    if (e.kind == wire.IN_UP || e.kind == wire.IN_KEY) && !p.has_sound && !p.corner.silent && p.listening < 0.0 { p.listening = SILENCE }
 }

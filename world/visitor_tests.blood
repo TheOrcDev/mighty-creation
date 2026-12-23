@@ -1,0 +1,138 @@
+/// The player among the people: nobody walks through them or stands before the camera, somebody waves, vehicles stop
+/// and never stay stuck.
+namespace world
+
+fn busy_town() -> World {
+    let w = World.living(5u32, LAPTOP_PEOPLE_CAP)
+    w.apply(game.plan(game.Found.all_core(), content.ERA_STARS, 5u32))
+    w.laws.current.hour = 0.5
+    for _ in 0..200 { w.step(0.05) }
+    w
+}
+
+/// Walks the player along the streets for a minute, the camera behind them, and counts what must not happen.
+struct Walked { through: u32, stood_before: f32, waves: u32, most_at_once: u32, children: u32, glances: u32, steps: u32 }
+
+fn walk_about(mut w: World, from: u64, steps: u32) -> Walked {
+    let r = Walked { through: 0, stood_before: 0.0, waves: 0, most_at_once: 0, children: 0, glances: 0, steps: 0 }
+    let before: [f32; 256] = [0.0; 256]
+    let road = from % w.roads.roads.len()
+    let t: f32 = 0.0
+    let last: u64 = 256
+    let dt: f32 = 0.05
+    for n in 0..steps {
+        let a = w.roads.roads[road]
+        let long = std.f32.max(0.5, std.f32.hypot(a.bx - a.ax, a.bz - a.az))
+        let ux = (a.bx - a.ax) / long
+        let uz = (a.bz - a.az) / long
+        // Walks, and stands for a while now and then.
+        if n % 200 < 140 { t += 1.6 * dt }
+        if t > long { t = 0.0; road = (road + 1) % w.roads.roads.len(); for b in mut before { b = 0.0 } }
+        let x = a.ax + ux * t
+        let z = a.az + uz * t
+        w.visitor = .Some((x, z))
+        w.crowd.meeting.eye_x = x - ux * 2.7
+        w.crowd.meeting.eye_z = z - uz * 2.7
+        w.step(dt)
+        r.steps += 1
+        let waving: u32 = 0
+        for i in 0..w.crowd.walkers.len() {
+            let p = w.crowd.walkers[i]
+            if !w.crowd.is_free(i) { before[i] = 0.0; continue }
+            let far = std.f32.hypot(p.x - x, p.z - z)
+            if far < 0.2 { r.through += 1 }
+            let along = -(p.x - x) * ux - (p.z - z) * uz
+            let across = std.f32.abs((p.x - x) * uz - (p.z - z) * ux)
+            before[i] = if along > 0.1 && along < 2.7 && across < 0.2 { before[i] + dt } else { 0.0 }
+            r.stood_before = std.f32.max(r.stood_before, before[i])
+            if i == w.crowd.meeting.greeter && w.crowd.meeting.waves > 0.0 { waving += 1 }
+            if far < 2.0 && p.wait > 0.0 && std.f32.cos(p.facing - std.f32.atan2(x - p.x, z - p.z)) > 0.9 { r.glances += 1 }
+        }
+        if w.crowd.meeting.greeter != last { last = w.crowd.meeting.greeter; r.waves += 1 }
+        r.most_at_once = std.num.max(r.most_at_once, waving)
+        if w.crowd.meeting.tags > 0.0 { r.children += 1 }
+    }
+    r
+}
+
+fn check_walk(from: u64) {
+    let w = busy_town()
+    let heaps = std.perf.heap_allocs()
+    let r = walk_about(mut w, from, 1200)
+    let more = std.perf.heap_allocs() - heaps
+    let _ = dbg("from $from: through ${r.through}, before the camera ${r.stood_before} s, waves ${r.waves}, child ${r.children}, looks ${r.glances}")
+    assert more == 0
+    assert r.through <= 12 && r.stood_before <= 0.5
+    assert r.most_at_once <= 2
+}
+
+test "a minute's walk through the town: people step aside and greet" { check_walk(0) }
+test "a walk elsewhere in the town goes as well" { check_walk(9) }
+test "a third walk as well" { check_walk(21) }
+
+test "a vehicle stops for the player, honks, creeps by after a while and is never stuck" {
+    let w = busy_town()
+    let who: u64 = 1000
+    for _ in 0..600 {
+        w.step(0.05)
+        for i in 0..w.traffic.vehicles.len() {
+            let v = w.traffic.vehicles[i]
+            // One that still swings round its last corner does not look down its lane yet.
+            let lane = compute_vehicle_pose(v.street, v.forward, false, v.t)
+            if std.f32.hypot(v.x - lane.0, v.z - lane.1) > 0.6 || std.f32.cos(v.facing - lane.2) < 0.9999 { continue }
+            if !v.parked && v.wait <= 0.0 && v.held == 0.0 && v.t > 0.1 && (1.0 - v.t) * street_length(v.street) > length_of(v.kind) * 2.0 + 3.0 { who = i }
+        }
+        if who < 1000 { break }
+    }
+    assert who < 1000
+    let v = w.traffic.vehicles[who]
+    let ahead = length_of(v.kind) + 1.2
+    let x = v.x + std.f32.sin(v.facing) * ahead
+    let z = v.z + std.f32.cos(v.facing) * ahead
+    w.visitor = .Some((x, z))
+    let honks: u32 = 0
+    let stood: f32 = 0.0
+    let longest: f32 = 0.0
+    let passed = false
+    let was = v.react
+    for n in 0..900u32 {
+        w.step(0.05)
+        let now = w.traffic.vehicles[who]
+        if now.react > was { honks += 1 }
+        was = now.react
+        stood = if now.held > 0.0 && std.f32.hypot(now.x - v.x, now.z - v.z) < ahead { stood + 0.05 } else { stood }
+        longest = std.f32.max(longest, now.held)
+        if n == 60 { assert now.held > 0.5 }
+        if (now.x - x) * std.f32.sin(v.facing) + (now.z - z) * std.f32.cos(v.facing) > length_of(v.kind) + 0.2 || now.street != v.street { passed = true; break }
+        if w.out_of_way(x, z) is .Some(push) { assert std.f32.abs(std.f32.hypot(push.0, push.1) - 1.0) < 0.01 }
+    }
+    let _ = dbg("honks $honks stood $stood longest $longest")
+    assert passed && honks >= 1 && honks <= 6 && longest < 15.0
+}
+
+test "without a player nothing of it happens" {
+    let w = busy_town()
+    let two = busy_town()
+    two.visitor = .Some((0.0, 500.0))
+    for _ in 0..200 { w.step(0.05); two.step(0.05) }
+    assert w.crowd.meeting.greeter == 256
+    // And somebody far away changes nothing either.
+    for i in 0..w.crowd.walkers.len() { assert w.crowd.walkers[i].x == two.crowd.walkers[i].x && w.crowd.walkers[i].z == two.crowd.walkers[i].z }
+}
+
+test "during a ride nobody greets the spot where the player got in, and nothing stops for it" {
+    for by_train in [true, false] {
+        let w = busy_town()
+        let p = w.crowd.walkers[0]
+        w.visitor = .Some((p.x + 0.8, p.z))
+        w.step(0.05)
+        assert w.crowd.crossings.visitor.is_some()
+        w.ride_board(if by_train { .Train } else { .Balloon })
+        w.crowd.meeting = Meeting {}
+        for _ in 0..200 { w.step(0.05); assert w.crowd.crossings.visitor.is_none() }
+        assert w.crowd.meeting.greeter == NOBODY && w.crowd.meeting.child == NOBODY
+        w.ride_leave(if by_train { .Train } else { .Balloon })
+        w.step(0.05)
+        assert w.crowd.crossings.visitor.is_some()
+    }
+}

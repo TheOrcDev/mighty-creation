@@ -1,6 +1,6 @@
 # Mighty Creation: the plan
 
-Status: approved by OrcDev on 2026-12-23, to be written 100% in Blood. No game code exists yet. This document is the source of truth for builders; section 9 says how we build and section 13 says what to build first.
+Status: approved by OrcDev on 2026-12-23, written 100% in Blood. The game is public and grows with every push to `main`. This document is the source of truth for builders; section 9 says how we build and section 13 says in which order it was planned. The finds after the first 140 items are in `docs/MORE.md`.
 
 Contents: [1 The game](#1-the-game) · [2 Playing it](#2-playing-it) · [3 The island](#3-the-island) · [4 What the island asks for](#4-what-the-island-asks-for) · [5 Oddities](#5-oddities-the-ai-made-layer) · [6 Art](#6-art-direction) · [7 Sound](#7-sound) · [8 Architecture and data](#8-architecture-and-data) · [9 Engine, tools and building in Blood](#9-engine-tools-and-building-in-blood) · [10 Performance budget](#10-performance-budget) · [11 Saves](#11-saves) · [12 Costs](#12-costs-accounts-and-money) · [13 Roadmap](#13-roadmap) · [14 Slice recipes](#14-the-vertical-slice-recipes) · [15 Core tree](#15-the-core-tree) · [16 Risks and open choices](#16-risks-and-open-choices)
 
@@ -296,6 +296,31 @@ Each quarter keeps the character of its time: Low cottages and the country lanes
 - People as drawn above; animals are capped at 30 on a phone and 60 on a laptop.
 - Detail follows distance: grass, flowers and small props fade out in the whole-island view.
 
+### Walk through your city
+
+OrcDev, 2026-12-23: "drop in and go into 3D mode through our city as a person to walk around and look around". Decided the same day: seen **from behind**; you come down by **dragging a little person onto the island, or by a tap**; and it is your own little person, with a red scarf.
+
+- **It is a visit, not a mode with a goal.** Nothing can be made, lost or collected down there, nothing is saved, and it ends with one press (the arrow, or Esc). The view from above is then as it was.
+- **The little person waits on the right shoulder of the Ring**, across from the Charm, as soon as people live on the island, and waves now and then. They are away while something is held, an era turns, land rises, the settings are open, and in the plain list.
+- **Meanwhile** the Ring, the counter, the Hint button and the Charm leave, and nobody asks for anything. Traffic, trains, weather and the hours go on. Somebody else's island can be walked too.
+- **Moving:** arrow keys or W, A, S, D, with Shift to run; on a phone the left thumb is a stick and the right one looks round; a tap on the ground is a way to go. The camera comes round behind by itself, unless the player just looked round.
+- **Nobody gets stuck.** One slides along walls, and cannot go into the sea or up a cliff. Without any way out one hops back onto the street.
+- **The sun and the moon hang where their light comes from** while one is down there; from above they keep their place on the screen.
+- **For less motion** the picture melts instead of flying.
+- **Nothing that is not found yet can be seen from down there either:** the walk shows only what stands on the island.
+- **Cost:** the limits of section 10 hold in every street. `app/walking_tests.blood` walks a sample of them on each push.
+
+| Step | What it adds |
+| --- | --- |
+| 1 | Down, walk, look, back |
+| 2 | Drag the little person over the island; an umbrella on the way down and up |
+| 3 | People greet and step aside, vehicles stop, the bridge can be crossed, and whatever stands before the player is drawn full of holes round them |
+| 4 | Real walls, trunks and posts instead of circles, and the town heard from where one stands |
+| 5 | Benches to sit on, by a tap or a button; and the eye button: a look through one's own eyes and a picture of it, without any buttons in it, which a phone shares and a laptop saves (`OUT_PICTURE`) |
+| 6 | Rides. The balloon comes down to a meadow near the town when one waits there, and takes one round; on the train one sits on the roof of the coach and gets off at any station (`world/rides.blood`). Tram and ferry come later |
+
+It is joined in `app/walking.blood`; `world/walking.blood` knows where one can go and `world/walls.blood` what stands in the way; `stage.Street` is the camera down there.
+
 ### The end
 
 New World sends a rocket over the horizon, and a small bare rock rises there under its own dawn. It takes at least 10 steps in a row to reach. After it the island stays open to finish and wander.
@@ -432,15 +457,15 @@ In simulation at least one hand-made discovery is always open until the last one
 
 **Decision: make the AI combos in advance and ship them as a file.** Live AI is a later, separate choice.
 
-The 140 core items form 9,870 pairs, of which 251 are recipes. The other 9,619 are few enough to go through in advance. Builders use the Claude and Gemini subscriptions OrcDev already has to pick the **3,000 or so pairs that suggest something** (about 31%) and give them about **600 Oddities** (a tea volcano, a cloud with shoes). No Oddity answers more than six pairs. The rest stay honest duds, which dim and so help the player narrow things down. Covering nearly everything would put 14 or more unrelated pairs on each Oddity, and players would see the filler.
+There are **40 Oddities** (a tea volcano, a cloud with shoes), and they answer 200 pairs that suggest something. No Oddity answers more than six. **It stays at these 40** (OrcDev, 2026-12-23): the first plan had about 600 of them for 3,000 pairs. The rest stay honest duds, which dim and so help the player narrow things down. Covering nearly everything would put 14 or more unrelated pairs on each Oddity, and players would see the filler.
 
-This gives instant answers, offline play, no moderation risk while playing, and no running cost. The whole file is about 100 KB before compression.
+This gives instant answers, offline play, no moderation risk while playing, and no running cost.
 
 - **They cannot touch the core tree.** Core recipes are looked up first. An Oddity is never a core item, never has a core item's name or a synonym of one, and never counts toward progress, a need or an era. The build fails if one does.
 - **They feel different.** A discovery gets the full reveal and a place on the island. An Oddity gets a short, silly one.
-- **They have their own place.** Small islets drift round the main island and hold 24 at a time. You can pick up, throw and rearrange things there. The rest wait in a crate on the largest islet; shake it and it swaps in others. Oddities have no stone on the Ring until there are any; milestone 5 finds a place for it. It shows the newest 16, and list mode shows them all.
+- **They have their own place.** A small islet drifts beside the main island and holds 24 at a time. You can pick up, throw and rearrange things there. Oddities have no stone on the Ring until there are any. It shows the newest 16, and list mode shows them all.
 - **In the shipped file, an Oddity is a toy, not an ingredient.** Clashing one makes a comic bounce.
-- **Review.** One model writes, the other reviews against a checklist (funny or apt, kind, no real people or brands, no politics, religion or gore, name under 24 characters), then OrcDev skims pictures of all 600 on one page.
+- **Review.** One model writes, the other reviews against a checklist (funny or apt, kind, no real people or brands, no politics, religion or gore, name under 24 characters), then OrcDev skims pictures of all of them on one page.
 
 **How they get a 3D form:** no mesh is ever generated. An Oddity is a short recipe of parts from the same kit that builds the core models: up to six parts from a fixed list, colours from the palette, one motion, one particle effect. The schema makes anything else impossible.
 
@@ -471,7 +496,7 @@ Rejected: voxels (they read as another famous game, and small outlines blur toge
 - Same colour, same meaning everywhere: orange is hot, cream is lived in, brass is a machine, violet is strange.
 - **Five home styles**, one per era, plus the first house and the city towers. Each need adds one shared prop to every home, in a full and an empty version, so nine small props make hundreds of looks.
 - Four lighting states: first twilight (violet, lit only by embers), day, dusk, night with lit windows.
-- Almost no interface: a sound button, a settings gear, a Reset button on the right edge that appears only while items are out, names under the Ring's tokens and the name of what you just made, in one rounded open-licence font shipped with the game (one file, cut down to the letters we use, about 20 KB).
+- Almost no interface: a sound button, a settings gear, a Reset button on the right edge that appears only while items are out, names under the Ring's tokens and the name of what you just made, in the rounded font the device already has. No font is downloaded.
 
 **Why not downloaded models.** Free sets (Kenney, Quaternius, KayKit) cover most of the list and their licence (CC0) allows it, but they differ in proportion and bevel, which recolouring does not fix. They also could not build Oddities. A scratch test settled it: 16 models written as part lists produced a full island that already holds together as one style, at about 80,000 triangles once small parts are kept coarse.
 - **What that test did not cover is animals.** So the three hardest, dragon, whale and horse, are built beside milestone 2, long before the rest. If OrcDev turns one down twice, all 13 or so animals come from CC0 packs (Quaternius first), flattened and recoloured to the palette by a Blood tool and credited in `docs/CREDITS.md`. People, buildings, props and Oddities stay code-built either way.
@@ -936,7 +961,7 @@ Exit:
 
 ### Milestone 3: The whole island in grey
 
-**Play:** two sliders, discoveries from 0 to 136 and era from 0 to 5. Every plate, home, site, person and moving thing is present as a plain grey-box stand-in, with final sizes and positions.
+**Play:** the test island at full size. Every plate, home, site, person and moving thing is present as a plain grey-box stand-in, with final sizes and positions.
 **Build:** all plates and sites, risings, the two camera views, caps, detail-by-distance, merging, the full `?bench`, a rough scene for all 9 needs.
 **Riskiest assumption:** that an island five times as wide as it began, with 300 people, stays readable and fast. Testing it before the art is made keeps a bad answer cheap.
 
@@ -964,13 +989,13 @@ Exit:
 
 ### Milestone 5: Oddities
 
-**Play:** about a third of the pairs that did nothing now make something silly, which piles up on the drifting islets.
-**Build:** the generator and its checks, about 600 Oddities, the islets, the crate.
-**Riskiest assumption:** that AI-made things are funny, not filler. Make and judge 40 before making 600.
+**Play:** some of the pairs that did nothing now make something silly, which piles up on the drifting islet.
+**Build:** the generator and its checks, 40 Oddities, the islet.
+**Riskiest assumption:** that AI-made things are funny, not filler.
 
 Exit:
-- [ ] At least 30 of the first 40 are kept by OrcDev.
-- [ ] No clash with a core name or synonym; about 3,000 pairs mapped, none of the Oddities on more than six.
+- [ ] At least 30 of the 40 are kept by OrcDev.
+- [ ] No clash with a core name or synonym; 200 pairs mapped, none of the Oddities on more than six.
 - [ ] With the file removed, the game still finishes and every earlier test passes.
 
 ### Milestone 6: Public release
@@ -1059,7 +1084,7 @@ Item wording here describes the usual case. An effect that refers to something n
 | ◆ Steam | Fire + Water; Lake + Fire | Home | law | Vents along the shore puff in turn; every later hot thing (volcano, kiln, engine) also steams. |
 | ◆ Lake | Water + Water | Home | terrain | The basin in the middle of the Vale fills and reflects the sky. |
 | ◆ Ocean | Lake + Water; Lake + Rain | Sea | terrain | The fog sea drains away and blue water with rolling foam takes its place. |
-| ◆ Rain | Cloud + Water; Cloud + Cloud | Sky | law | Showers cross the island; wet ground darkens, the lake rings, puddles stay for a while. |
+| ◆ Rain | Cloud + Water; Cloud + Cloud | Sky | law | Showers cross the island; wet ground darkens, the lake rings, and puddles on streets and paths mirror the sky and dry slowly. |
 | Ice | Snow + Water; Snow + Lake | High crag | terrain | A small tarn on the crag freezes; folk skate on it once they exist. |
 | River | Rain + Hill; Mountain + Rain; Mountain + Lake | Home | terrain | Water cuts a channel from the ridge through the lake to the shore. |
 | Waterfall | River + Mountain | High crag | terrain | The river now drops off the crag in a white sheet with spray at its foot. |
@@ -1094,11 +1119,11 @@ Item wording here describes the usual case. An effect that refers to something n
 | ◆ Sun | Fire + Fire | Sky | law | Dawn ends. A chunky sun climbs up, colours warm and real shadows begin. |
 | Snow | Mountain + Cloud | High crag | dress | The top fifth of all high ground turns white; flurries fall there and nowhere else. |
 | Moon | Sun + Stone; Hill + Sun; Earth + Sun | Sky | law | A pale moon hangs in the sky and gently moves the waterline up and down the beach. |
-| Stars | Moon + Spark; Moon + Fire | Sky | law | The sky deepens for a few seconds and stars come out; they return every dusk and night. |
+| Stars | Moon + Spark; Moon + Fire | Sky | law | The sky deepens for a few seconds and stars come out; they return every dusk and night. One after the other, some of them join into a picture: a boat, a whale, a cat. |
 | Rainbow | Rain + Sun | Sky | law | A solid, toy-like rainbow stands over the Vale after every shower. |
-| Storm | Wind + Lightning; Wind + Rain | Sea | law | A dark anvil cloud patrols the horizon, with rough water under it. |
+| Storm | Wind + Lightning; Wind + Rain | Sea | law | A dark anvil cloud patrols the horizon. When it comes near, and in the rain, the open sea turns dark and rough with white crests, and whoever bathes walks ashore and home until it is over. |
 | Aurora | Stars + Ice | High crag | law | Green and pink ribbons hang over the high ground, faint by day and bright by night. |
-| Observatory | Lens + Stars | High crag | site | A domed observatory opens on the crag and draws lines between the stars. |
+| Observatory | Lens + Stars | High crag | site | A domed observatory opens on the crag and draws lines between the stars: from now on all their pictures stand there at once. |
 | Moonbase | Rocket + Moon | Sky | site | A tiny lit dome appears on the moon and blinks back at the lighthouse. |
 
 **Fire** (12, with the element Fire)
@@ -1107,7 +1132,7 @@ Item wording here describes the usual case. An effect that refers to something n
 | --- | --- | --- | --- | --- |
 | ◆ Magma | Earth + Fire; Stone + Fire | Home | terrain | Glowing cracks open along the back ridge and light the rock around them. |
 | ◆ Spark | Fire + Air; Stone + Stone | Everywhere | law | Fireflies of light wander the island and gather round whatever the player holds. |
-| ◆ Volcano | Hill + Magma | Crag | terrain | The ridge heaves into a cone with a lava lake; it smokes, and burps sparks every minute. |
+| ◆ Volcano | Hill + Magma | Crag | terrain | The ridge heaves into a cone with a lava lake; it smokes, and about every minute it burps a smoke ring and sparks. |
 | ◆ Lightning | Cloud + Spark; Cloud + Energy | Home | law | Now and then a cloud flashes and a bolt strikes the highest point. |
 | ◆ Hearth | Fire + Folk | Home | site | A fire ring with log seats becomes the place where people gather at dusk and warm their hands. |
 | Kiln | Brick + Hearth; Tools + Fire | Works slope | site | A beehive-shaped kiln glows on the right-hand slope. |
@@ -1166,7 +1191,7 @@ Item wording here describes the usual case. An effect that refers to something n
 | Time | Sun + Moon | Sky | law | Days begin: an eight-minute cycle of dawn, noon, dusk and night, with lights and sleep to match. |
 | Family | Folk + Folk | Village green | life | Children half the usual size appear, play tag and follow the grown-ups to work. |
 | Love | Family + Flower | Village green | law | Folk pair up and hold hands; small hearts rise when two of them meet. |
-| Dream | Folk + Moon | Home | law | Folk nap by the lake and give off bubbles that show things this island has not made yet: living hints. |
+| Dream | Folk + Moon | Home | law | Folk nap by the lake and soft bubbles rise over them. Nothing that is not found yet is ever shown in them. |
 | Story | Hearth + Stars; Dream + Hearth | Village green | law | Folk at the hearth act out past discoveries as shadow figures in the smoke. |
 | Music | Folk + Bird; Folk + Wind | Everywhere | law | The island's score gains a melody and folk dance near the hearth. |
 | Book | Paper + Story; Paper + Folk | Home | site | A giant open book on a stand by the hearth turns its own pages. |

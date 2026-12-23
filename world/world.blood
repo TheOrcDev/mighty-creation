@@ -62,6 +62,10 @@ pub struct World {
     pub free_time: FreeTime
     /// What the finds of "Wild corners and big skies" do: crabs, butterflies, owl, seals, unicorn, dinosaur, sunflowers, lilies, oasis, canyon, waves, snowman, seasons, treasure.
     pub wild_skies: WildSkies
+    /// What the finds of "On the water" do: sails, pirates, a liner, the shipyard, the raft and the net.
+    pub on_water: OnTheWater
+    /// Living sea creatures of Batch 5: five leaping dolphins, circling friendly shark, and coral diver.
+    pub sea_life: SeaLife
     /// Sky, weather, day/night clock, and world laws from `world/laws.blood`.
     pub laws: LawsWorld
     /// Quiet New World ending sequence and permanent horizon rock (`world/new_world.blood`).
@@ -79,11 +83,18 @@ pub struct World {
     pub needs: NeedShow
     /// Milestone 5 drifting Oddity islet (up to 24 Oddities, short silly reveal, pickup & throw).
     pub oddities: OddityIslet
+    /// What is told at the hearth in the evening.
+    pub tales: Tales
     /// Length of `scenery_data.things` before appended Oddity islet stills (for fast tail refresh).
     base_still_len: u64 = 0
     /// Legacy milestone 1 dark-island bitmask & measured first-ten feet.
     placed_mask: u32 = 0
     first_ten_feet: [f32; 10]
+    /// Where the player's little person stands while they walk through the town. Nothing of it is saved.
+    pub visitor: Option<(f32, f32)> = .None
+    /// What stands in their way (`world/walls.blood`), and the walls of the houses measured so far.
+    walls: ObstacleGrid
+    house_walls: Vec<HouseWalls> = []
     pub home_count: u64 = 0
     pub site_count: u64 = 0
     pub tree_count: u64 = 0
@@ -112,6 +123,7 @@ pub fn World.living(seed: u32, people_cap: u32) -> World {
         plate_hashes: [0u64; 32]
         height_grid: HeightGrid.empty()
         obstacles: ObstacleGrid.build([])
+        walls: ObstacleGrid.build([])
         crowd: Crowd.empty()
         roads: RoadNet.empty()
         life: LifeWorld.new(seed, creature_cap)
@@ -123,6 +135,8 @@ pub fn World.living(seed: u32, people_cap: u32) -> World {
         street_life: MainStreet.new()
         free_time: FreeTime.new()
         wild_skies: WildSkies.new()
+        on_water: OnTheWater {}
+        sea_life: SeaLife {}
         laws: LawsWorld.new(seed)
         new_world: NewWorld.new()
         home_anchors: []
@@ -132,6 +146,7 @@ pub fn World.living(seed: u32, people_cap: u32) -> World {
         item_feet: ItemFeet.new()
         needs: NeedShow.new()
         oddities: OddityIslet.new()
+        tales: Tales.new()
         base_still_len: 0
         placed_mask: 0
         first_ten_feet: [0.5; 10]
@@ -154,6 +169,7 @@ pub fn World.reveal(mut w: World, plan: game.Plan, item: u8) {
     if w.kind != .Living { return }
     let origin = living_spot_for(Terrain.from_plan(plan), item)
     w.reconcile(plan, .Some(stage.Grown { item, place: origin }))
+    if item == content.ITEM_STORY { w.tales.first = true; w.tales.rests = 2.5 }
 }
 
 /// Currently risen land plate bitmask (one bit each).
@@ -211,6 +227,7 @@ pub fn World.dark_island(seed: u32) -> World {
         plate_hashes: [0u64; 32]
         height_grid: HeightGrid.empty()
         obstacles: ObstacleGrid.build([])
+        walls: ObstacleGrid.build([])
         crowd: Crowd.empty()
         roads: RoadNet.empty()
         life: LifeWorld.new(seed, 0)
@@ -222,6 +239,8 @@ pub fn World.dark_island(seed: u32) -> World {
         street_life: MainStreet.new()
         free_time: FreeTime.new()
         wild_skies: WildSkies.new()
+        on_water: OnTheWater {}
+        sea_life: SeaLife {}
         laws: LawsWorld.new(seed)
         new_world: NewWorld.new()
         home_anchors: []
@@ -231,6 +250,7 @@ pub fn World.dark_island(seed: u32) -> World {
         item_feet: ItemFeet.new()
         needs: NeedShow.new()
         oddities: OddityIslet.new()
+        tales: Tales.new()
         base_still_len: 0
         placed_mask: 0
         first_ten_feet: feet
@@ -273,6 +293,7 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
         plate_hashes: [0u64; 32]
         height_grid: move height_grid
         obstacles: move obstacles
+        walls: ObstacleGrid.build([])
         crowd: move crowd
         roads: RoadNet.empty()
         life: LifeWorld.new(seed, 0)
@@ -284,6 +305,8 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
         street_life: MainStreet.new()
         free_time: FreeTime.new()
         wild_skies: WildSkies.new()
+        on_water: OnTheWater {}
+        sea_life: SeaLife {}
         laws: LawsWorld.new(seed)
         new_world: NewWorld.new()
         home_anchors: []
@@ -293,6 +316,7 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
         item_feet: ItemFeet.new()
         needs: NeedShow.new()
         oddities: OddityIslet.new()
+        tales: Tales.new()
         base_still_len: 0
         placed_mask: 0
         first_ten_feet: [0.5; 10]
@@ -325,7 +349,7 @@ pub fn World.place(mut w: World, item: u8) {
     let bit = 1u32 << idx.to_u32()
     if w.placed_mask & bit != 0u32 { return }
     w.placed_mask = w.placed_mask | bit
-    w.scenery_data.things.push(first_ten_prop(idx, w.first_ten_feet[idx]))
+    stage.stand(mut w.scenery_data.things, first_ten_prop(idx, w.first_ten_feet[idx]))
     w.scenery_data.version += 1
 }
 
@@ -338,6 +362,8 @@ pub fn World.step(mut w: World, seconds: f32) {
     if w.kind == .Living {
         w.laws.step(dt)
         let sky = w.laws.sky()
+        // On a ride `visitor` stays where they got in, and nobody stands there.
+        w.crowd.crossings.visitor = if w.railway.rider_on || w.motion.balloon_rider { .None } else { w.visitor }
         // With no wonders in the sky, everybody stops now and then and looks up.
         if w.crowd.walkers.len() > 0 && w.needs.hush() == 0.0 {
             w.crowd.step_living(w.height_grid, w.obstacles, sky, has_bit(w.plan.laws, LAW_TIME), dt)
@@ -358,6 +384,8 @@ pub fn World.step(mut w: World, seconds: f32) {
                 }
             }
             w.crowd.step_run(dt)
+            w.step_tales(sky.hour, has_bit(w.plan.laws, LAW_TIME), dt)
+            w.crowd.meet(w.height_grid, w.obstacles, dt)
             if w.new_world.is_watching() {
                 w.crowd.watch_spot(NEW_WORLD_X, NEW_WORLD_Z)
             }
@@ -366,11 +394,13 @@ pub fn World.step(mut w: World, seconds: f32) {
         w.step_parade(dt)
         w.harbour.step(sky, dt)
         w.fleet.step(w.terrain, sky, dt)
-        w.railway.step(dt)
-        w.motion.step(sky, dt)
+        w.railway.step_with_visitor(dt, w.visitor)
+        w.motion.step_with_visitor(sky, dt, w.visitor)
         w.street_life.step(sky, dt, mut w.crowd.crossings)
         w.free_time.step(sky, w.height_grid, w.obstacles, dt)
         w.wild_skies.step(sky, dt)
+        w.on_water.step(sky, w.crowd.fun.lake_boat(), dt)
+        w.sea_life.step(w.on_water, w.fleet, dt)
         w.laws.winter_season = w.wild_skies.seasons_on() && w.wild_skies.season == SEASON_WINTER
         if w.wild_skies.still_dirty {
             w.refresh_wild_stills()
@@ -440,6 +470,7 @@ pub fn World.sky(w: World) -> stage.Sky {
     if w.kind != .Living { return sky }
     sky.launch = w.motion.launch()
     sky.lights = w.parade_lights()
+    sky.tale = w.tale()
     if sky.launch == (stage.Launch {}) { sky.launch = w.new_world.launch(w.terrain) }
     sky
 }
@@ -467,6 +498,8 @@ pub fn World.tap_spot(mut w: World, place: math.Vec3) -> bool {
     if w.wild_skies.tap(place) { return true }
     if w.crowd.tap_pastime(place) { return true }
     if w.free_time.tap(place) { return true }
+    if w.on_water.tap(place) { return true }
+    if w.sea_life.tap(place) { return true }
     if w.life.tap(place) { return true }
     if w.harbour.tap(place, w.terrain) { return true }
     if w.fleet.tap(place) { return true }
@@ -538,6 +571,8 @@ pub fn World.told(mut w: World, happenings: [stage.Happening], mut out_told: Vec
 /// Turning cheers, and the New World ending by `seconds`, emitting happenings into `told`. Zero allocs.
 pub fn World.step_asking(mut w: World, seconds: f32, view: stage.View, mut told: Vec<stage.Happening>) {
     w.needs.step(seconds, view, mut told)
+    w.crowd.meeting.eye_x = view.eye.x
+    w.crowd.meeting.eye_z = view.eye.z
     // The ground in the middle of what the Ring leaves free.
     let ray = view.ray(view.width * 0.5, view.height * 0.38)
     if ray.1.y < -0.05 {
@@ -548,7 +583,7 @@ pub fn World.step_asking(mut w: World, seconds: f32, view: stage.View, mut told:
     }
     if w.crowd.met is .Some(spot) {
         w.crowd.met = .None
-        told.push(.Met { place: math.Vec3 { x: spot.x, y: spot.y + w.height(spot.x, spot.z), z: spot.z } })
+        stage.tell(mut told, .Met { place: math.Vec3 { x: spot.x, y: spot.y + w.height(spot.x, spot.z), z: spot.z } })
     }
     if w.kind == .Living { w.new_world.step(seconds, mut told) }
 }
@@ -669,8 +704,11 @@ pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
             w.street_life.push_things(w.height_grid, w.crowd.crossings, w.crowd.era, pegs.street, mut things)
             w.free_time.push_things(w.height_grid, w.crowd.era, pegs.free, mut things)
             w.wild_skies.push_things(w.height_grid, w.crowd.era, pegs.wild, mut things)
+            w.on_water.push_things(w.height_grid, w.crowd.era, pegs.water, w.needs.turning, mut things)
+            w.sea_life.push_things(w.on_water, w.fleet, w.needs.turning, mut things)
             w.new_world.push_things(w.terrain, mut things)
             w.oddities.push_things(mut things)
+            w.push_tales(mut things)
         } else if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
             w.crowd.push_things(w.height_grid, mut things)
         }
@@ -679,7 +717,7 @@ pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
 
 /// How many of the island's people are where: whoever is not needed elsewhere walks about.
 @derive(Copy)
-struct Pegs { harbour: u64, rail: u64, fleet: u64, street: u64, free: u64, wild: u64, bikes: u64, walkers: u64 }
+struct Pegs { harbour: u64, rail: u64, fleet: u64, street: u64, free: u64, wild: u64, water: u64, bikes: u64, walkers: u64 }
 
 /// Whoever acts, gathers, tends the quay, or waits at a station is one of the people.
 fn World.pegs(w: World) -> Pegs {
@@ -697,8 +735,10 @@ fn World.pegs(w: World) -> Pegs {
     left -= free
     let wild = std.num.min(w.wild_skies.desired_pegs(), left)
     left -= wild
+    let water = std.num.min(w.on_water.desired_pegs(), left)
+    left -= water
     let bikes = std.num.min(w.traffic.cyclists(), left)
-    Pegs { harbour, rail, fleet, street, free, wild, bikes, walkers: left - bikes }
+    Pegs { harbour, rail, fleet, street, free, wild, water, bikes, walkers: left - bikes }
 }
 
 /// Flat `stage.Ground` height snapshot for `hand`.
@@ -913,6 +953,7 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
 
     w.harbour.apply(plan, terrain)
     w.fleet.apply(plan, terrain)
+    w.motion.set_balloon_pad(terrain, layout.obstacles, roads)
     if w.crowd.walkers.len() > 0 { w.traffic.clear = w.crowd.pavements.clear }
     w.traffic.apply(plan, terrain)
     w.street_life.apply(plan, terrain, w.height_grid, layout.obstacles, w.traffic.open, w.people_cap <= PHONE_PEOPLE_CAP)
@@ -923,6 +964,7 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
 
     let LivingLayout { still, signs, obstacles, home_anchors, town, .. } = move layout
     push_pastime_stills(terrain, w.height_grid, plan, mut still)
+    push_bridge_steps(terrain, plan, mut still)
     push_pastime_signs(terrain, plan, mut signs)
     w.street_life.push_stills(w.height_grid, obstacles, mut still, mut signs)
     w.free_time.push_stills(w.height_grid, mut still, mut signs)
@@ -930,6 +972,13 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     w.laws.winter_season = w.wild_skies.seasons_on() && w.wild_skies.season == SEASON_WINTER
     if w.wild_skies.seasons_on() { apply_season_to_trees(w.wild_skies.season, mut still) }
     w.wild_skies.push_stills(mut still, mut signs)
+    w.on_water.apply(plan, terrain, w.people_cap <= PHONE_PEOPLE_CAP)
+    w.fleet.keeps_off = w.on_water.keeps()
+    w.on_water.stay_outside(w.fleet, w.harbour, terrain)
+    w.on_water.push_stills(terrain, plan.seed, mut still, mut signs)
+    w.sea_life.apply(plan, terrain, w.people_cap <= PHONE_PEOPLE_CAP, mut w.item_feet)
+    w.sea_life.push_signs(mut signs)
+    w.walls = build_walls(still, obstacles.list, mut w.house_walls)
     let base_still_len = still.len()
     w.oddities.plates = plan.plates
     w.oddities.dirty = false

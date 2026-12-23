@@ -59,6 +59,12 @@ pub struct Obstacle {
     /// Footprint radius in world units.
     pub radius: f32
     pub plate: u8
+    /// For a house in `World.walls`: half of what its walls take, and how it is turned. All 0 for whatever
+    /// is round. `radius` then reaches its corners.
+    pub half_x: f32 = 0.0
+    pub half_z: f32 = 0.0
+    pub sin: f32 = 0.0
+    pub cos: f32 = 0.0
 }
 
 /// One cell slice into `ObstacleGrid.refs`.
@@ -78,7 +84,7 @@ pub struct ObstacleGrid {
 
 pub fn ObstacleGrid.build(move obstacles: Vec<Obstacle>) -> ObstacleGrid {
     let counts: Vec<u32> = Vec.with_capacity<u32>(OBS_CELL_COUNT)
-    for _ in 0..OBS_CELL_COUNT { counts.push(0) }
+    for _ in 0..OBS_CELL_COUNT { stage.add(mut counts, 0) }
 
     for o in obstacles {
         let span = obs_cell_bounds(o.x, o.z, o.radius + 1.0)
@@ -93,12 +99,12 @@ pub fn ObstacleGrid.build(move obstacles: Vec<Obstacle>) -> ObstacleGrid {
     let cells: Vec<CellSpan> = Vec.with_capacity<CellSpan>(OBS_CELL_COUNT)
     let total: u32 = 0
     for i in 0..OBS_CELL_COUNT {
-        cells.push(CellSpan { start: total, len: 0 })
+        stage.add(mut cells, CellSpan { start: total, len: 0 })
         total += counts[i]
     }
 
     let refs: Vec<u16> = Vec.with_capacity<u16>(total.to_u64())
-    for _ in 0..total.to_u64() { refs.push(0) }
+    for _ in 0..total.to_u64() { stage.add(mut refs, 0) }
 
     for oi in 0..obstacles.len() {
         let o = obstacles[oi]
@@ -199,21 +205,9 @@ pub fn build_full_layout(t: Terrain, seed: u32) -> Layout {
         let form = home_form(slot.kind)
         let tall: f32 = home_tall_scale(slot.kind, h)
         let tint = home_tint(slot.plate, slot.kind, h)
-        still.push(stage.Still {
-            plate: slot.plate
-            fine: false
-            thing: stage.Thing {
-                form
-                place: math.Vec3 { x, y, z }
-                turn: math.Quat.from_rotation_y(yaw)
-                wide: 1.0
-                tall
-                r: tint.0, g: tint.1, b: tint.2
-                shadow: true
-            }
-        })
-        obstacles.push(Obstacle { x, z, radius: r, plate: slot.plate })
-        home_spots.push((slot.plate, x, z))
+        stage.set(mut still, slot.plate, false, form, x, y, z, yaw, 1.0, tall, stage.rgb(tint.0, tint.1, tint.2), 0, true)
+        stage.add(mut obstacles, Obstacle { x, z, radius: r, plate: slot.plate })
+        stage.add(mut home_spots, (slot.plate, x, z))
         home_count += 1
     }
 
@@ -229,16 +223,7 @@ pub fn build_full_layout(t: Terrain, seed: u32) -> Layout {
                 for k in 0..3u64 {
                     let tx = turbines[k].0
                     let tz = turbines[k].1
-                    still.push(stage.Still {
-                        plate: content.PLATE_FAR_FIELD
-                        fine: false
-                        thing: stage.Thing {
-                            form: FORM_TURBINE
-                            place: math.Vec3 { x: tx, y: SEA_LEVEL, z: tz }
-                            turn: math.Quat.from_rotation_y(0.35 + k.to_f32() * 0.25)
-                            shadow: true
-                        }
-                    })
+                    stage.set(mut still, content.PLATE_FAR_FIELD, false, FORM_TURBINE, tx, SEA_LEVEL, tz, 0.35 + k.to_f32() * 0.25, 1.0, 1.0, 0xFFFFFF, 0, true)
                     site_count += 1
                 }
             }
@@ -253,18 +238,9 @@ pub fn build_full_layout(t: Terrain, seed: u32) -> Layout {
         let form = site_form(spot)
         // Item forms 0..199 are centred at origin in a radius-1 ball; lift them so they stand on y.
         let y_off: f32 = if content.item_of_shape(form).is_some() || form == stage.FORM_KEYSTONE { 0.85 } else { 0.0 }
-        still.push(stage.Still {
-            plate: spot.plate
-            fine: false
-            thing: stage.Thing {
-                form
-                place: math.Vec3 { x, y: y + y_off, z }
-                turn: math.Quat.from_rotation_y(yaw)
-                shadow: true
-            }
-        })
-        obstacles.push(Obstacle { x, z, radius: r, plate: spot.plate })
-        visit_spots.push((spot.plate, x, z))
+        stage.set(mut still, spot.plate, false, form, x, y + y_off, z, yaw, 1.0, 1.0, 0xFFFFFF, 0, true)
+        stage.add(mut obstacles, Obstacle { x, z, radius: r, plate: spot.plate })
+        stage.add(mut visit_spots, (spot.plate, x, z))
         site_count += 1
 
         // Farm gets a neighbouring striped field plot if dry land beside the barn is clear.
@@ -272,16 +248,7 @@ pub fn build_full_layout(t: Terrain, seed: u32) -> Layout {
             let fx = x + 2.3
             let fz = z + 1.4
             if t.is_dry_land(fx, fz) {
-                still.push(stage.Still {
-                    plate: spot.plate
-                    fine: false
-                    thing: stage.Thing {
-                        form: FORM_FIELD_PLOT
-                        place: math.Vec3 { x: fx, y: t.height(fx, fz), z: fz }
-                        turn: math.Quat.from_rotation_y(0.15)
-                        shadow: false
-                    }
-                })
+                stage.set(mut still, spot.plate, false, FORM_FIELD_PLOT, fx, t.height(fx, fz), fz, 0.15, 1.0, 1.0, 0xFFFFFF, 0, false)
                 site_count += 1
             }
         }
@@ -319,19 +286,7 @@ pub fn build_full_layout(t: Terrain, seed: u32) -> Layout {
                 let is_pine = pi == 7 || (pi == 8 && (h % 2u32) == 0u32) || (h % 3u32) == 0u32
                 let scale = 0.85 + hash_f32(h, 1u32) * 0.40
                 let tint = nature_tint(h)
-                still.push(stage.Still {
-                    plate: p_id
-                    fine: false
-                    thing: stage.Thing {
-                        form: if is_pine { FORM_PINE } else { FORM_TREE }
-                        place: math.Vec3 { x, y: t.height(x, z), z }
-                        turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
-                        wide: scale
-                        tall: scale * (0.92 + hash_f32(h, 3u32) * 0.20)
-                        r: tint.0, g: tint.1, b: tint.2
-                        shadow: true
-                    }
-                })
+                stage.set(mut still, p_id, false, if is_pine { FORM_PINE } else { FORM_TREE }, x, t.height(x, z), z, hash_f32(h, 2u32) * std.f32.TAU, scale, scale * (0.92 + hash_f32(h, 3u32) * 0.20), stage.rgb(tint.0, tint.1, tint.2), 0, true)
                 placed_trees += 1
                 tree_count += 1
             }
@@ -349,18 +304,7 @@ pub fn build_full_layout(t: Terrain, seed: u32) -> Layout {
             if grid.hits(x, z, SCATTER_CLEARANCE) { continue }
             let h = hash_u32(seed, p_id.to_u32() * 4096u32 + rank.to_u32() + 701u32)
             let scale = 0.55 + hash_f32(h, 1u32) * 0.50
-            still.push(stage.Still {
-                plate: p_id
-                fine: false
-                thing: stage.Thing {
-                    form: FORM_ROCK
-                    place: math.Vec3 { x, y: t.height(x, z), z }
-                    turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
-                    wide: scale
-                    tall: scale * (0.75 + hash_f32(h, 3u32) * 0.35)
-                    shadow: true
-                }
-            })
+            stage.set(mut still, p_id, false, FORM_ROCK, x, t.height(x, z), z, hash_f32(h, 2u32) * std.f32.TAU, scale, scale * (0.75 + hash_f32(h, 3u32) * 0.35), 0xFFFFFF, 0, true)
             placed_rocks += 1
             prop_count += 1
         }
@@ -381,18 +325,7 @@ pub fn build_full_layout(t: Terrain, seed: u32) -> Layout {
                 if grid.hits(x, z, SCATTER_CLEARANCE) { continue }
                 let h = hash_u32(seed, p_id.to_u32() * 4096u32 + rank.to_u32() + 1409u32)
                 let scale = 0.75 + hash_f32(h, 1u32) * 0.50
-                still.push(stage.Still {
-                    plate: p_id
-                    fine: true
-                    thing: stage.Thing {
-                        form: FORM_TUFT
-                        place: math.Vec3 { x, y: t.height(x, z), z }
-                        turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
-                        wide: scale
-                        tall: scale
-                        shadow: false
-                    }
-                })
+                stage.set(mut still, p_id, true, FORM_TUFT, x, t.height(x, z), z, hash_f32(h, 2u32) * std.f32.TAU, scale, scale, 0xFFFFFF, 0, false)
                 placed_tufts += 1
                 prop_count += 1
             }
@@ -411,18 +344,7 @@ pub fn build_full_layout(t: Terrain, seed: u32) -> Layout {
                 let h = hash_u32(seed, p_id.to_u32() * 4096u32 + rank.to_u32() + 2503u32)
                 let scale = 0.80 + hash_f32(h, 1u32) * 0.45
                 let flower_form = FORM_FLOWER_0 + (h % 3u32).to_u16()
-                still.push(stage.Still {
-                    plate: p_id
-                    fine: true
-                    thing: stage.Thing {
-                        form: flower_form
-                        place: math.Vec3 { x, y: t.height(x, z), z }
-                        turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
-                        wide: scale
-                        tall: scale
-                        shadow: false
-                    }
-                })
+                stage.set(mut still, p_id, true, flower_form, x, t.height(x, z), z, hash_f32(h, 2u32) * std.f32.TAU, scale, scale, 0xFFFFFF, 0, false)
                 placed_flowers += 1
                 prop_count += 1
             }
@@ -438,15 +360,7 @@ pub fn build_full_layout(t: Terrain, seed: u32) -> Layout {
                 let z = pos.1
                 if !t.is_dry_land(x, z) || t.nearest_plate(x, z) != p_id { continue }
                 if grid.hits(x, z, SCATTER_CLEARANCE) { continue }
-                still.push(stage.Still {
-                    plate: p_id
-                    fine: true
-                    thing: stage.Thing {
-                        form: FORM_LAMP
-                        place: math.Vec3 { x, y: t.height(x, z), z }
-                        shadow: false
-                    }
-                })
+                stage.set(mut still, p_id, true, FORM_LAMP, x, t.height(x, z), z, 0.0, 1.0, 1.0, 0xFFFFFF, 0, false)
                 placed_lamps += 1
                 prop_count += 1
             }
