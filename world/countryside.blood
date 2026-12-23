@@ -1,0 +1,399 @@
+/// Natural countryside infill for the empty green between towns and outer plates:
+/// hedged fields, orchards, allotments, small woods, dry-stone walls, streams/ditches,
+/// meadow footpaths, benches with a view, and small rustic sheds.
+///
+/// Uses only existing baked still shapes (`shadow: false`) so it adds zero draw calls
+/// and minimal WASM size, while respecting every reserved site, lot, street, turning
+/// place, airfield runway/approach corridor, and Batch 3-6 future-find circle.
+namespace world
+
+/// Reserved circle `(x, z, radius)` that countryside infill never enters.
+@derive(Copy)
+struct ClearCircle {
+    x: f32
+    z: f32
+    r: f32
+}
+
+/// Compact landscape prop entry (coordinates in tenths of a unit, yaw in degrees).
+/// `kind` encodes: bit 0 = `fine` (skipped in whole-island view), bits 1..3 = style/tint preset.
+@derive(Copy)
+struct GreenProp {
+    plate: u8
+    x10: i16
+    z10: i16
+    yaw: i16
+    form: u16
+    scale: u8
+    kind: u8
+}
+
+// Style presets stored in `kind >> 1`:
+const STYLE_BROOK: u8 = 2   // shallow stream/ditch water stone (FORM_SLAB)
+const STYLE_HAY: u8 = 3     // golden hay bale (FORM_SLAB)
+const STYLE_PATH: u8 = 4    // stepping-stone meadow footpath (FORM_SLAB)
+const STYLE_SHED: u8 = 5    // warm rustic timber shed (FORM_LEAN_TO)
+
+/// Future Batch 3-6 site circles + Station side, Power hill, Promenade, and Airfield spots
+/// agreed with G9lj3, G9m8a, and `docs/MORE.md`.
+const RESERVED_CIRCLES: [ClearCircle; 30] = [
+    // Promenade (plate 31): Cinema + front audience, Pool, Funfair, Pier, Ice cream, Marina, Popcorn, Aquarium, bathing shore
+    ClearCircle { x: -3.8, z: 40.4, r: 2.1 }
+    ClearCircle { x: -3.8, z: 42.0, r: 1.6 }
+    ClearCircle { x: -0.6, z: 41.2, r: 2.0 }
+    ClearCircle { x: 6.2, z: 40.4, r: 2.4 }
+    ClearCircle { x: 1.6, z: 48.0, r: 2.1 }
+    ClearCircle { x: 3.6, z: 46.0, r: 1.2 }
+    ClearCircle { x: 6.4, z: 47.0, r: 2.2 }
+    ClearCircle { x: -4.0, z: 38.0, r: 1.1 }
+    ClearCircle { x: -1.6, z: 38.2, r: 1.8 }
+    ClearCircle { x: -4.6, z: 46.6, r: 4.3 }
+    // Airfield (plate 30): Airport + Stadium (both G9m8a & G9lj3 candidate spots)
+    ClearCircle { x: -40.9, z: 17.4, r: 3.4 }
+    ClearCircle { x: -35.7, z: 20.6, r: 2.8 }
+    ClearCircle { x: -35.3, z: 16.1, r: 2.8 }
+    // Station side (plate 28): all 8 sites with 2.3 u margin
+    ClearCircle { x: 44.4, z: 25.3, r: 2.3 }
+    ClearCircle { x: 49.6, z: 25.3, r: 2.3 }
+    ClearCircle { x: 52.3, z: 25.3, r: 2.3 }
+    ClearCircle { x: 45.1, z: 31.0, r: 2.3 }
+    ClearCircle { x: 48.9, z: 31.0, r: 2.3 }
+    ClearCircle { x: 43.8, z: 33.7, r: 2.3 }
+    ClearCircle { x: 42.4, z: 29.7, r: 2.3 }
+    ClearCircle { x: 40.1, z: 24.0, r: 2.3 }
+    // Power hill (plate 29): all 4 sites with 2.3 u margin
+    ClearCircle { x: 7.6, z: -41.5, r: 2.3 }
+    ClearCircle { x: 9.5, z: -36.6, r: 2.3 }
+    ClearCircle { x: 0.9, z: -42.6, r: 2.3 }
+    ClearCircle { x: 4.5, z: -46.8, r: 2.3 }
+    // Meadow, Dunes, East fields Batch 3-6 spots
+    ClearCircle { x: 12.5, z: -1.6, r: 1.5 }
+    ClearCircle { x: 33.1, z: -12.8, r: 2.6 }
+    ClearCircle { x: 28.6, z: -13.0, r: 3.7 }
+    ClearCircle { x: 47.0, z: 6.0, r: 2.0 }
+    ClearCircle { x: 49.0, z: 10.2, r: 2.1 }
+]
+
+/// Returns true if `(x, z)` intrudes on any reserved site circle, Airfield runway/approach,
+/// Dunes Canyon, or Meadow Sunflowers ridge.
+pub fn hits_reserved_green_zone(x: f32, z: f32, tall: bool) -> bool {
+    // Airfield runway, fence, parked plane, wind sock & waiting people (G9lj3).
+    if x >= -47.4 && x <= -32.6 && z >= 18.0 && z <= 22.4 { return true }
+    // Airfield flight approach path: nothing taller than 1.5 u.
+    if tall && x >= -34.2 && x <= -22.8 && z >= 18.8 && z <= 21.7 { return true }
+    // Dunes Canyon (G9m8a).
+    if x >= 29.2 && x <= 35.8 && z >= -4.5 && z <= -0.9 { return true }
+    // Meadow Sunflowers row along back ridge (G9m8a).
+    if x >= 9.0 && x <= 21.4 && z >= -13.6 && z <= -10.4 { return true }
+    for c in RESERVED_CIRCLES {
+        let dx = x - c.x
+        let dz = z - c.z
+        if dx * dx + dz * dz < c.r * c.r { return true }
+    }
+    // Keep clear of every authored town lot and home slot (including future-era lots) so
+    // countryside props never stir or vanish during a Turning when new lots wake up.
+    for l in content.LOTS {
+        let lx = l.x_centi.to_f32() * 0.01
+        let lz = l.z_centi.to_f32() * 0.01
+        let r = std.f32.max(l.wide_centi.to_f32(), l.deep_centi.to_f32()) * 0.005 + 0.65
+        let dx = x - lx
+        let dz = z - lz
+        if dx * dx + dz * dz < r * r { return true }
+    }
+    for h in content.HOME_SLOTS {
+        let hx = h.x_centi.to_f32() * 0.01
+        let hz = h.z_centi.to_f32() * 0.01
+        let r = h.radius_centi.to_f32() * 0.01 + 0.65
+        let dx = x - hx
+        let dz = z - hz
+        if dx * dx + dz * dz < r * r { return true }
+    }
+    false
+}
+
+/// Hand-composed organic landscape pockets filling the emptiest green on the island.
+/// Never evenly spaced; each zone has its own distinct countryside character.
+const LANDSCAPE_PROPS: [GreenProp; 183] = [
+    // ---- 1. PROMENADE (plate 31): terraced seaside gardens, hedges, blossom trees, rock borders & benches ----
+    // East Promenade garden slope (east of Funfair & Marina)
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 92, z10: 362, yaw: 14, form: FORM_ROCK, scale: 68, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 108, z10: 368, yaw: 64, form: FORM_ROCK, scale: 66, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 94, z10: 382, yaw: 12, form: forms.FORM_HEDGE, scale: 105, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 112, z10: 392, yaw: 68, form: forms.FORM_HEDGE, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 90, z10: 416, yaw: 18, form: forms.FORM_HEDGE, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 116, z10: 412, yaw: 82, form: forms.FORM_HEDGE, scale: 95, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 126, z10: 398, yaw: 28, form: forms.FORM_HEDGE, scale: 96, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 96, z10: 356, yaw: 25, form: forms.FORM_BLOSSOM, scale: 92, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 118, z10: 382, yaw: 110, form: forms.FORM_STREET_TREE, scale: 90, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 104, z10: 404, yaw: 45, form: forms.FORM_BLOSSOM, scale: 86, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 92, z10: 432, yaw: 140, form: forms.FORM_STREET_TREE, scale: 85, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 124, z10: 432, yaw: 72, form: forms.FORM_BLOSSOM, scale: 86, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 104, z10: 384, yaw: 15, form: forms.FORM_BENCH, scale: 96, kind: 1 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 100, z10: 428, yaw: -12, form: forms.FORM_BENCH, scale: 96, kind: 1 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 120, z10: 424, yaw: -22, form: forms.FORM_BENCH, scale: 96, kind: 1 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 104, z10: 374, yaw: 30, form: forms.FORM_FLOWERS, scale: 105, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 112, z10: 436, yaw: 52, form: forms.FORM_FLOWERS, scale: 105, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 108, z10: 418, yaw: 80, form: forms.FORM_FLOWERS, scale: 105, kind: 1 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 96, z10: 398, yaw: 12, form: forms.FORM_SLAB, scale: 42, kind: (STYLE_PATH << 1) | 1 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 104, z10: 410, yaw: 35, form: forms.FORM_SLAB, scale: 42, kind: (STYLE_PATH << 1) | 1 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 112, z10: 422, yaw: 20, form: forms.FORM_SLAB, scale: 42, kind: (STYLE_PATH << 1) | 1 }
+    // North & central Promenade parkway (north of Aquarium & Funfair, framing the Y-road)
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 4, z10: 354, yaw: 6, form: forms.FORM_HEDGE, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 34, z10: 352, yaw: -8, form: forms.FORM_HEDGE, scale: 105, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 66, z10: 356, yaw: 10, form: forms.FORM_HEDGE, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 52, z10: 372, yaw: 4, form: forms.FORM_HEDGE, scale: 98, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 82, z10: 372, yaw: -16, form: forms.FORM_HEDGE, scale: 96, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: -10, z10: 346, yaw: 40, form: forms.FORM_BLOSSOM, scale: 88, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 50, z10: 348, yaw: 120, form: forms.FORM_BLOSSOM, scale: 92, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 76, z10: 352, yaw: 85, form: forms.FORM_STREET_TREE, scale: 88, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 36, z10: 374, yaw: 20, form: forms.FORM_BLOSSOM, scale: 86, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 22, z10: 354, yaw: 0, form: forms.FORM_BENCH, scale: 96, kind: 1 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 76, z10: 364, yaw: -18, form: forms.FORM_FLOWERS, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: 14, z10: 372, yaw: 45, form: forms.FORM_FLOWERS, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: -4, z10: 362, yaw: 12, form: forms.FORM_BUSH, scale: 92, kind: 0 }
+    // West Promenade corner (clear of Cinema, Popcorn, and bathing shore)
+    GreenProp { plate: content.PLATE_PROMENADE, x10: -60, z10: 374, yaw: 72, form: forms.FORM_FENCE, scale: 95, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: -64, z10: 392, yaw: 80, form: forms.FORM_BUSH, scale: 95, kind: 0 }
+    GreenProp { plate: content.PLATE_PROMENADE, x10: -62, z10: 406, yaw: 18, form: forms.FORM_FLOWERS, scale: 95, kind: 0 }
+
+    // ---- 2. AIRFIELD OUTER EDGES (plate 30): coastal windbreak wood, stone boundary, low sea-view meadow ----
+    // North coastal windbreak wood & lagoon bench (north of Airport, z = 10.6..14.2)
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -454, z10: 124, yaw: 12, form: FORM_PINE, scale: 102, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -428, z10: 112, yaw: 35, form: FORM_PINE, scale: 96, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -396, z10: 116, yaw: -18, form: FORM_PINE, scale: 98, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -366, z10: 122, yaw: 24, form: FORM_PINE, scale: 94, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -440, z10: 132, yaw: 60, form: forms.FORM_STREET_TREE, scale: 90, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -380, z10: 126, yaw: 105, form: forms.FORM_MAPLE, scale: 92, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -446, z10: 142, yaw: 8, form: forms.FORM_HEDGE, scale: 98, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -420, z10: 140, yaw: -4, form: forms.FORM_HEDGE, scale: 98, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -394, z10: 138, yaw: 12, form: FORM_ROCK, scale: 72, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -352, z10: 126, yaw: 50, form: forms.FORM_BUSH, scale: 96, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -412, z10: 118, yaw: 175, form: forms.FORM_BENCH, scale: 96, kind: 1 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -434, z10: 122, yaw: 20, form: forms.FORM_BUSH, scale: 100, kind: 1 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -404, z10: 128, yaw: 55, form: forms.FORM_FERN, scale: 100, kind: 1 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -458, z10: 136, yaw: 42, form: forms.FORM_LOG, scale: 95, kind: 1 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -464, z10: 146, yaw: 10, form: forms.FORM_STUMP, scale: 95, kind: 1 }
+    // South & west headland meadow (strictly low props south of runway z >= 22.8)
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -452, z10: 230, yaw: 6, form: forms.FORM_FENCE, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -426, z10: 232, yaw: -5, form: forms.FORM_FENCE, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -398, z10: 232, yaw: 8, form: forms.FORM_FENCE, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -438, z10: 238, yaw: 16, form: forms.FORM_HEDGE, scale: 94, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -442, z10: 244, yaw: 22, form: forms.FORM_FLOWERS, scale: 105, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -406, z10: 244, yaw: 75, form: forms.FORM_FLOWERS, scale: 105, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -422, z10: 248, yaw: 8, form: forms.FORM_BENCH, scale: 96, kind: 1 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -460, z10: 238, yaw: 30, form: forms.FORM_SLAB, scale: 62, kind: STYLE_HAY << 1 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -468, z10: 234, yaw: 15, form: forms.FORM_CRATE, scale: 100, kind: 1 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -474, z10: 162, yaw: 40, form: forms.FORM_BUSH, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -478, z10: 184, yaw: 90, form: FORM_ROCK, scale: 88, kind: 0 }
+    GreenProp { plate: content.PLATE_AIRFIELD, x10: -480, z10: 212, yaw: 25, form: forms.FORM_HEATHER, scale: 105, kind: 0 }
+
+    // ---- 3. STATION SIDE (plate 28): hedged allotments, mini orchard, shed, east cliff & meadow ----
+    // North Station Side hedged allotments & apple orchard (z = 19.6..22.6)
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 432, z10: 218, yaw: 4, form: forms.FORM_HEDGE, scale: 102, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 458, z10: 216, yaw: -6, form: forms.FORM_HEDGE, scale: 102, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 494, z10: 218, yaw: 8, form: forms.FORM_HEDGE, scale: 102, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 516, z10: 222, yaw: 24, form: forms.FORM_HEDGE, scale: 98, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 444, z10: 204, yaw: 0, form: forms.FORM_VEGETABLES, scale: 105, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 462, z10: 206, yaw: 5, form: forms.FORM_VEGETABLES, scale: 105, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 482, z10: 204, yaw: -4, form: forms.FORM_VEGETABLES, scale: 105, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 498, z10: 208, yaw: 0, form: forms.FORM_VEGETABLES, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 424, z10: 204, yaw: 22, form: forms.FORM_LEAN_TO, scale: 62, kind: STYLE_SHED << 1 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 432, z10: 200, yaw: 0, form: forms.FORM_BARREL, scale: 100, kind: 1 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 512, z10: 206, yaw: 40, form: forms.FORM_APPLE_TREE, scale: 95, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 526, z10: 218, yaw: 110, form: forms.FORM_APPLE_TREE, scale: 90, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 472, z10: 222, yaw: 70, form: forms.FORM_APPLE_TREE, scale: 88, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 450, z10: 194, yaw: 12, form: forms.FORM_SLAB, scale: 42, kind: (STYLE_PATH << 1) | 1 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 468, z10: 196, yaw: -8, form: forms.FORM_SLAB, scale: 42, kind: (STYLE_PATH << 1) | 1 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 486, z10: 194, yaw: 18, form: forms.FORM_SLAB, scale: 42, kind: (STYLE_PATH << 1) | 1 }
+    // East cliff overlook & south-east meadow linking down to South Sands
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 542, z10: 236, yaw: 18, form: FORM_PINE, scale: 98, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 544, z10: 292, yaw: -12, form: FORM_PINE, scale: 94, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 544, z10: 270, yaw: -85, form: forms.FORM_BENCH, scale: 96, kind: 1 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 536, z10: 310, yaw: -65, form: forms.FORM_BENCH, scale: 96, kind: 1 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 534, z10: 278, yaw: 86, form: FORM_ROCK, scale: 72, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 528, z10: 320, yaw: 50, form: forms.FORM_FLOWERS, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 472, z10: 344, yaw: 12, form: forms.FORM_HEDGE, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 498, z10: 342, yaw: -14, form: forms.FORM_FENCE, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 484, z10: 348, yaw: 35, form: forms.FORM_STREET_TREE, scale: 92, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 514, z10: 338, yaw: 95, form: forms.FORM_BLOSSOM, scale: 88, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 502, z10: 352, yaw: 40, form: forms.FORM_FLOWERS, scale: 105, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 406, z10: 344, yaw: 24, form: forms.FORM_HEDGE, scale: 96, kind: 0 }
+    GreenProp { plate: content.PLATE_STATION_SIDE, x10: 416, z10: 356, yaw: 60, form: forms.FORM_APPLE_TREE, scale: 88, kind: 0 }
+
+    // ---- 4. POWER HILL (plate 29): highland stone outcrops, rocky stream/ditch, pines & ridge views ----
+    // West highland rocky stream/ditch descending toward Works Slope
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: -18, z10: -438, yaw: 16, form: forms.FORM_SLAB, scale: 68, kind: STYLE_BROOK << 1 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: -22, z10: -414, yaw: -8, form: forms.FORM_SLAB, scale: 72, kind: STYLE_BROOK << 1 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: -18, z10: -390, yaw: 14, form: forms.FORM_SLAB, scale: 72, kind: STYLE_BROOK << 1 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: -12, z10: -368, yaw: 20, form: forms.FORM_SLAB, scale: 68, kind: STYLE_BROOK << 1 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: -26, z10: -422, yaw: 30, form: forms.FORM_REEDS, scale: 100, kind: 1 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: -12, z10: -398, yaw: 110, form: forms.FORM_REEDS, scale: 100, kind: 1 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: -24, z10: -380, yaw: 45, form: FORM_ROCK, scale: 85, kind: 0 }
+    // Stone outcrops, pasture fences, pines, birches & ridge bench
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: -32, z10: -392, yaw: 78, form: FORM_ROCK, scale: 78, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: -30, z10: -416, yaw: 18, form: FORM_ROCK, scale: 74, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 18, z10: -372, yaw: 18, form: forms.FORM_FENCE, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 38, z10: -364, yaw: -12, form: forms.FORM_HEDGE, scale: 98, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: -34, z10: -428, yaw: 20, form: FORM_PINE, scale: 98, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: -28, z10: -358, yaw: 65, form: FORM_PINE, scale: 92, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: -4, z10: -384, yaw: 105, form: forms.FORM_OAK, scale: 90, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: -16, z10: -342, yaw: 35, form: FORM_PINE, scale: 90, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 36, z10: -332, yaw: 80, form: forms.FORM_MAPLE, scale: 90, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: -34, z10: -372, yaw: 40, form: forms.FORM_BUSH, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 26, z10: -352, yaw: 12, form: forms.FORM_BENCH, scale: 96, kind: 1 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 4, z10: -346, yaw: 14, form: forms.FORM_FENCE, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 46, z10: -344, yaw: -10, form: forms.FORM_FLOWERS, scale: 105, kind: 0 }
+    // East Power Hill copse & northern cliff overlook
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 112, z10: -404, yaw: 32, form: FORM_PINE, scale: 98, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 106, z10: -436, yaw: 80, form: FORM_PINE, scale: 92, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 118, z10: -420, yaw: 15, form: forms.FORM_MAPLE, scale: 94, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 128, z10: -396, yaw: 75, form: forms.FORM_OAK, scale: 90, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 98, z10: -446, yaw: 60, form: forms.FORM_BUSH, scale: 100, kind: 1 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 116, z10: -390, yaw: 24, form: forms.FORM_LOG, scale: 95, kind: 1 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 76, z10: -456, yaw: 170, form: forms.FORM_BENCH, scale: 96, kind: 1 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 88, z10: -448, yaw: 42, form: FORM_ROCK, scale: 72, kind: 0 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 16, z10: -334, yaw: 22, form: forms.FORM_SLAB, scale: 42, kind: (STYLE_PATH << 1) | 1 }
+    GreenProp { plate: content.PLATE_POWER_HILL, x10: 28, z10: -326, yaw: -10, form: forms.FORM_SLAB, scale: 42, kind: (STYLE_PATH << 1) | 1 }
+
+    // ---- 5. SLOPES BEHIND UPTOWN & MEADOW (plates 5, 11, 17, 9, 16): orchards, hedged fields, brook & woods ----
+    // Pocket A: Meadow-to-Uptown hedged apple orchard, allotments & rustic shed (visible 60..300 people!)
+    GreenProp { plate: content.PLATE_MEADOW, x10: 224, z10: -18, yaw: 25, form: forms.FORM_APPLE_TREE, scale: 96, kind: 0 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 248, z10: -24, yaw: 70, form: forms.FORM_APPLE_TREE, scale: 92, kind: 0 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 268, z10: -12, yaw: 130, form: forms.FORM_APPLE_TREE, scale: 95, kind: 0 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 236, z10: 8, yaw: 15, form: forms.FORM_APPLE_TREE, scale: 90, kind: 0 }
+    GreenProp { plate: content.PLATE_UPTOWN, x10: 262, z10: 14, yaw: 95, form: forms.FORM_APPLE_TREE, scale: 92, kind: 0 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 212, z10: -4, yaw: 82, form: forms.FORM_HEDGE, scale: 105, kind: 0 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 242, z10: -34, yaw: 12, form: forms.FORM_HEDGE, scale: 105, kind: 0 }
+    GreenProp { plate: content.PLATE_UPTOWN, x10: 274, z10: 2, yaw: 76, form: forms.FORM_HEDGE, scale: 102, kind: 0 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 218, z10: 22, yaw: 14, form: forms.FORM_FENCE, scale: 98, kind: 0 }
+    GreenProp { plate: content.PLATE_UPTOWN, x10: 246, z10: 26, yaw: -8, form: forms.FORM_HEDGE, scale: 98, kind: 0 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 238, z10: -12, yaw: 34, form: forms.FORM_LEAN_TO, scale: 58, kind: STYLE_SHED << 1 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 244, z10: -16, yaw: 0, form: forms.FORM_BARREL, scale: 100, kind: 1 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 230, z10: 22, yaw: 10, form: forms.FORM_VEGETABLES, scale: 105, kind: 0 }
+    GreenProp { plate: content.PLATE_UPTOWN, x10: 252, z10: 0, yaw: -6, form: forms.FORM_VEGETABLES, scale: 102, kind: 0 }
+    GreenProp { plate: content.PLATE_UPTOWN, x10: 266, z10: 26, yaw: 8, form: forms.FORM_VEGETABLES, scale: 102, kind: 0 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 276, z10: -24, yaw: -35, form: forms.FORM_BENCH, scale: 96, kind: 1 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 240, z10: -8, yaw: 24, form: forms.FORM_SLAB, scale: 42, kind: (STYLE_PATH << 1) | 1 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 256, z10: -14, yaw: -12, form: forms.FORM_SLAB, scale: 42, kind: (STYLE_PATH << 1) | 1 }
+
+    // Pocket B: North Meadow / Works-to-City wood & meadow brook (north of Sunflowers, west of Oasis)
+    GreenProp { plate: content.PLATE_MEADOW, x10: 164, z10: -168, yaw: 42, form: forms.FORM_SLAB, scale: 70, kind: STYLE_BROOK << 1 }
+    GreenProp { plate: content.PLATE_WORKS_SLOPE, x10: 178, z10: -184, yaw: 36, form: forms.FORM_SLAB, scale: 70, kind: STYLE_BROOK << 1 }
+    GreenProp { plate: content.PLATE_WORKS_SLOPE, x10: 192, z10: -198, yaw: 46, form: forms.FORM_SLAB, scale: 68, kind: STYLE_BROOK << 1 }
+    GreenProp { plate: content.PLATE_WORKS_SLOPE, x10: 206, z10: -210, yaw: 34, form: forms.FORM_SLAB, scale: 66, kind: STYLE_BROOK << 1 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 158, z10: -176, yaw: 20, form: forms.FORM_REEDS, scale: 100, kind: 1 }
+    GreenProp { plate: content.PLATE_WORKS_SLOPE, x10: 186, z10: -190, yaw: 90, form: forms.FORM_REEDS, scale: 100, kind: 1 }
+    GreenProp { plate: content.PLATE_WORKS_SLOPE, x10: 154, z10: -194, yaw: 15, form: forms.FORM_OAK, scale: 95, kind: 0 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 188, z10: -164, yaw: 68, form: forms.FORM_MAPLE, scale: 94, kind: 0 }
+    GreenProp { plate: content.PLATE_WORKS_SLOPE, x10: 212, z10: -178, yaw: 120, form: forms.FORM_STREET_TREE, scale: 96, kind: 0 }
+    GreenProp { plate: content.PLATE_WORKS_SLOPE, x10: 168, z10: -212, yaw: 30, form: FORM_PINE, scale: 95, kind: 0 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 152, z10: -160, yaw: 16, form: FORM_ROCK, scale: 72, kind: 0 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 200, z10: -162, yaw: -14, form: forms.FORM_HEDGE, scale: 96, kind: 0 }
+    GreenProp { plate: content.PLATE_WORKS_SLOPE, x10: 196, z10: -180, yaw: 145, form: forms.FORM_BENCH, scale: 96, kind: 1 }
+    GreenProp { plate: content.PLATE_WORKS_SLOPE, x10: 174, z10: -200, yaw: 55, form: forms.FORM_FERN, scale: 100, kind: 1 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 176, z10: -164, yaw: 80, form: forms.FORM_BUSH, scale: 95, kind: 0 }
+
+    // Pocket C: Uptown-to-Far-Field hedged pasture & hay meadow (west of Maze, south of Canyon)
+    GreenProp { plate: content.PLATE_UPTOWN, x10: 402, z10: 22, yaw: 8, form: forms.FORM_FENCE, scale: 102, kind: 0 }
+    GreenProp { plate: content.PLATE_FAR_FIELD, x10: 424, z10: 20, yaw: -10, form: forms.FORM_HEDGE, scale: 102, kind: 0 }
+    GreenProp { plate: content.PLATE_FAR_FIELD, x10: 438, z10: 44, yaw: 78, form: forms.FORM_HEDGE, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_FAR_FIELD, x10: 428, z10: 52, yaw: 16, form: forms.FORM_FENCE, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_FAR_FIELD, x10: 414, z10: 34, yaw: 24, form: forms.FORM_SLAB, scale: 62, kind: STYLE_HAY << 1 }
+    GreenProp { plate: content.PLATE_FAR_FIELD, x10: 430, z10: 28, yaw: -18, form: forms.FORM_SLAB, scale: 60, kind: STYLE_HAY << 1 }
+    GreenProp { plate: content.PLATE_FAR_FIELD, x10: 436, z10: 18, yaw: -45, form: forms.FORM_LEAN_TO, scale: 58, kind: STYLE_SHED << 1 }
+    GreenProp { plate: content.PLATE_FAR_FIELD, x10: 444, z10: 22, yaw: 20, form: forms.FORM_CART_WHEEL, scale: 100, kind: 1 }
+    GreenProp { plate: content.PLATE_FAR_FIELD, x10: 416, z10: 42, yaw: 50, form: forms.FORM_MAPLE, scale: 94, kind: 0 }
+    GreenProp { plate: content.PLATE_FAR_FIELD, x10: 422, z10: 58, yaw: 110, form: forms.FORM_APPLE_TREE, scale: 92, kind: 0 }
+    GreenProp { plate: content.PLATE_FAR_FIELD, x10: 416, z10: 48, yaw: 35, form: forms.FORM_FLOWERS, scale: 105, kind: 0 }
+    GreenProp { plate: content.PLATE_FAR_FIELD, x10: 442, z10: 58, yaw: -60, form: forms.FORM_BENCH, scale: 96, kind: 1 }
+
+    // Pocket D: Early-game Home-to-Works hillside wall, copse & meadow path (visible from 60 & 120 people!)
+    GreenProp { plate: content.PLATE_HOME, x10: 64, z10: -92, yaw: -12, form: FORM_ROCK, scale: 72, kind: 0 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 82, z10: -88, yaw: 10, form: forms.FORM_HEDGE, scale: 98, kind: 0 }
+    GreenProp { plate: content.PLATE_HOME, x10: 54, z10: -112, yaw: 40, form: forms.FORM_STREET_TREE, scale: 92, kind: 0 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 74, z10: -124, yaw: 95, form: forms.FORM_APPLE_TREE, scale: 90, kind: 0 }
+    GreenProp { plate: content.PLATE_HOME, x10: 62, z10: -136, yaw: 15, form: forms.FORM_BUSH, scale: 96, kind: 0 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 80, z10: -102, yaw: 20, form: forms.FORM_BENCH, scale: 96, kind: 1 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 68, z10: -106, yaw: 50, form: forms.FORM_FLOWERS, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 94, z10: -78, yaw: 15, form: forms.FORM_SLAB, scale: 42, kind: (STYLE_PATH << 1) | 1 }
+    GreenProp { plate: content.PLATE_MEADOW, x10: 108, z10: -72, yaw: -8, form: forms.FORM_SLAB, scale: 42, kind: (STYLE_PATH << 1) | 1 }
+
+    // Pocket E: North-east hillside copse between Dunes, City Shelf & Far Point (north of Race/Oasis)
+    GreenProp { plate: content.PLATE_CITY_SHELF, x10: 362, z10: -182, yaw: 20, form: forms.FORM_MAPLE, scale: 94, kind: 0 }
+    GreenProp { plate: content.PLATE_CITY_SHELF, x10: 384, z10: -196, yaw: 90, form: forms.FORM_OAK, scale: 92, kind: 0 }
+    GreenProp { plate: content.PLATE_CITY_SHELF, x10: 372, z10: -214, yaw: 40, form: FORM_PINE, scale: 94, kind: 0 }
+    GreenProp { plate: content.PLATE_CITY_SHELF, x10: 356, z10: -202, yaw: 15, form: forms.FORM_HEDGE, scale: 98, kind: 0 }
+    GreenProp { plate: content.PLATE_CITY_SHELF, x10: 376, z10: -176, yaw: 60, form: forms.FORM_FLOWERS, scale: 100, kind: 0 }
+    GreenProp { plate: content.PLATE_CITY_SHELF, x10: 392, z10: -210, yaw: -30, form: FORM_ROCK, scale: 74, kind: 0 }
+]
+
+/// Populates the empty green zones between towns and across Promenade, Airfield edges,
+/// Station side, Power hill, and the slopes behind Uptown with natural low-poly landscape details.
+pub fn push_countryside_infill(
+    t: Terrain,
+    hgrid: HeightGrid,
+    plan: game.Plan,
+    grid: ObstacleGrid,
+    roads: RoadNet,
+    mut still: Vec<stage.Still>,
+    mut prop_count: u64,
+) {
+    if t.bare || !has_bit(plan.scatters, SCATTER_SPROUT) { return }
+    let has_folk = plan.people > 0u32 || has_bit(plan.lives, LIFE_FOLK)
+    if !has_folk { return }
+
+    for p in LANDSCAPE_PROPS {
+        if t.plates[p.plate.to_u64()] <= 0.001 { continue }
+        let x = p.x10.to_f32() * 0.1
+        let z = p.z10.to_f32() * 0.1
+        let style = p.kind >> 1u8
+        let fine = (p.kind & 1u8) != 0u8
+        let tall = forms.is_tree(p.form) || p.form == forms.FORM_LEAN_TO
+        if hits_reserved_green_zone(x, z, tall) { continue }
+        let gkind = t.ground_at(x, z)
+        if gkind == .Water || gkind == .Pond || gkind == .WetSand { continue }
+        let room: f32 = if p.form == forms.FORM_LEAN_TO { 0.85 } else if forms.is_tree(p.form) { 0.58 } else { 0.42 }
+        if !pastime_spot_clear(hgrid, grid, roads, p.plate, x, z, room) { continue }
+
+        let s = p.scale.to_f32() * 0.01
+        let wide = s
+        let tall_s = s
+        let y_off: f32 = 0.0
+        let r: u8 = 255
+        let g: u8 = 255
+        let b: u8 = 255
+        match style {
+            STYLE_BROOK => {
+                // Shallow gleaming meadow brook / highland ditch stone.
+                wide = s * 0.44; tall_s = 0.14; y_off = 0.01; r = 84; g = 168; b = 214
+            }
+            STYLE_HAY => {
+                // Compact warm golden hay bale.
+                wide = s * 0.46; tall_s = 1.45; r = 232; g = 196; b = 102
+            }
+            STYLE_PATH => {
+                // Small flat stepping-stone meadow footpath.
+                wide = s * 0.56; tall_s = 0.12; y_off = 0.02; r = 194; g = 176; b = 144
+            }
+            STYLE_SHED => {
+                // Warm weathered timber garden/field shed.
+                r = 224; g = 186; b = 142
+            }
+            _ => {}
+        }
+
+        still.push(stage.Still {
+            plate: p.plate
+            fine
+            thing: stage.Thing {
+                form: p.form
+                place: math.Vec3 { x, y: hgrid.height(x, z) + y_off, z }
+                turn: math.Quat.from_rotation_y(p.yaw.to_f32() * 0.017453292)
+                wide, tall: tall_s
+                r, g, b
+                shadow: false
+            }
+        })
+        prop_count += 1
+    }
+}
