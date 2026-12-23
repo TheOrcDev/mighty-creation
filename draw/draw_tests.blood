@@ -87,13 +87,38 @@ test "the camera turns 70 degrees each way and no more" {
 }
 
 test "a double tap shows the whole island, another comes back" {
-    let c = Camera { island: math.Vec2 { x: 97.0, y: 77.0 } }
+    let c = Camera { island: math.Vec2 { x: 97.0, y: 77.0 }, people: 300 }
     c.come_home(0.462)
     assert close(c.span_goal, 45.0)
     c.follow(stage.Look { whole: true }, 0.462)
     assert c.span_goal > 85.0
     c.follow(stage.Look { whole: true }, 0.462)
     assert close(c.span_goal, 45.0)
+}
+
+test "a phone starts close to a few homes and moves out as the town grows" {
+    let c = Camera { island: math.Vec2 { x: 97.0, y: 77.0 }, stone: at(-9.0, 0.0, -4.0) }
+    let last: f32 = 0.0
+    for people in [0u32, 30, 60, 90, 120, 300] {
+        c.people = people
+        c.come_home(0.462)
+        assert c.span_goal >= last && c.span_goal <= 45.0
+        if people <= 30 { assert close(c.span_goal, 31.0) }
+        last = c.span_goal
+    }
+    assert close(last, 45.0)
+}
+
+test "a phone's start keeps the Keystone and the newest find in the picture" {
+    for people in [5u32, 30, 60, 300] {
+        for x in [-28.0f32, -14.0, 0.0, 12.0, 24.0] {
+            let c = Camera { island: math.Vec2 { x: 97.0, y: 77.0 }, people, stone: at(-9.0, 0.0, -4.0), newest: .Some(at(x, 0.0, 6.0)) }
+            c.come_home(0.462)
+            let half = c.span_goal * 0.5
+            assert std.f32.abs(x - c.focus_goal.x) < half
+            assert std.f32.abs(-9.0 - c.focus_goal.x) < half
+        }
+    }
 }
 
 test "reduced motion goes there at once and never shakes" {
@@ -642,6 +667,34 @@ test "on a phone a house throws a shadow of its own size, and its front stays in
     }
 }
 
+test "on a phone a tree throws the shadow of a trunk and a crown as large as its own" {
+    let whole = forms.Mesh.new()
+    let m = forms.Mesh.new()
+    let trees: u32 = 0
+    for form in 1..FORMS.to_u16() {
+        if !forms.is_tree(form) { continue }
+        trees += 1
+        let _ = whole.build(form, .Far)
+        let _ = m.build(form, .Far)
+        simplify_tree(mut m)
+        assert m.triangles() >= 12 && m.triangles() <= 24
+        let size = [math.Vec3.splat(1.0e6), math.Vec3.splat(-1.0e6), math.Vec3.splat(1.0e6), math.Vec3.splat(-1.0e6)]
+        for c in whole.corners { size[0] = size[0].min(corner_place(c)); size[1] = size[1].max(corner_place(c)) }
+        for c in m.corners { size[2] = size[2].min(corner_place(c)); size[3] = size[3].max(corner_place(c)) }
+        // Never outside the tree itself, so its leaves stay in the sun, and not much smaller.
+        assert size[2].x > size[0].x - 0.03 && size[3].x < size[1].x + 0.03 && size[2].z > size[0].z - 0.03 && size[3].z < size[1].z + 0.03
+        assert size[3].y <= size[1].y && size[3].y > size[1].y - 0.2 && std.f32.abs(size[2].y - size[0].y) < 0.03
+        assert size[3].x - size[2].x > (size[1].x - size[0].x) * 0.8
+        // Every side of the crown looks away from its middle: the shadow map draws only those.
+        let middle = size[2].add(size[3]).scale(0.5)
+        for t in 0..m.corners.len() / 3 - 6 {
+            let c = m.corners[t * 3]
+            assert (c.x - middle.x) * c.nx + (c.z - middle.z) * c.nz > 0.0
+        }
+    }
+    assert trees >= 11
+}
+
 test "a swimmer in swimwear gets no shadow on the water, and the chip hears what they wear" {
     let s = island_scene(wire.FLAG_TOUCH)
     let out = wire.Out.new()
@@ -661,7 +714,7 @@ test "a swimmer in swimwear gets no shadow on the water, and the chip hears what
 test "the shapes' batches and meshes end before those of the land and everything after it begin" {
     let last = (FORMS - 1).to_u16()
     assert slot(LAYERS - 1, last) < BATCH_LAND.to_u64()
-    for other in [BATCH_SEA, BATCH_RIM, BATCH_POOLS, BATCH_SPRITES, BATCH_BAKED, BATCH_BAKED_FAR, BATCH_JOINED, BATCH_STIRRING, BATCH_LIGHT, BATCH_BAKED_SHADE, BATCH_PERSON_NEAR] { assert other > BATCH_LAND }
+    for other in [BATCH_SEA, BATCH_RIM, BATCH_POOLS, BATCH_SPRITES, BATCH_BAKED, BATCH_BAKED_FAR, BATCH_JOINED, BATCH_STIRRING, BATCH_LIGHT, BATCH_HAND_TOKENS, BATCH_BAKED_SHADE, BATCH_PERSON_NEAR] { assert other > BATCH_LAND }
     assert FORMS <= MESH_LAND
     assert MESH_BAKED_SHADE + 16 < MESH_FAR
     assert content.shape(239).to_u32() < FORMS
@@ -733,4 +786,63 @@ test "close people get the fine mesh and far ones stay simple, with their gear m
     out.clear()
     s.draw(mut out, view, [far], 0.016)
     assert s.near_person_calls() == 0
+}
+
+test "many Ring tokens join into one hand-space mesh for drawing and shadows, and stay cached while still" {
+    let s = island_scene(wire.FLAG_TOUCH)
+    let out = wire.Out.new()
+    let view = look(mut s)
+    let things: Vec<stage.Thing> = [
+        stage.Thing { form: forms.FORM_RING, place: view.hand_to_world(at(0.0, -3.5, 0.0)), in_hand: true }
+        stage.Thing { form: forms.FORM_FAMILY_STONE, place: view.hand_to_world(at(0.0, -4.5, 0.0)), in_hand: true }
+    ]
+    for i in 0..16u16 {
+        things.push(stage.Thing { form: i, place: view.hand_to_world(at((i.to_f32() - 7.5) * 0.4, -3.2, 0.2)), turn: view.hand_turn(), wide: 0.35, tall: 0.35, in_hand: true })
+    }
+    s.draw(mut out, view, things, 0.016)
+    let hand_screen_draws: u32 = 0
+    let hand_shadow_draws: u32 = 0
+    let sent_joined = false
+    for r in wire.records(out.words) {
+        if r.op == wire.OUT_MESH && out.words[r.at] == MESH_HAND_TOKENS { sent_joined = true }
+        if r.op == wire.OUT_DRAW && out.words[r.at] == PROGRAM_HAND { hand_screen_draws += 1 }
+        if r.op == wire.OUT_DRAW && out.words[r.at] == PROGRAM_SHADOW_HAND { hand_shadow_draws += 1 }
+    }
+    // 16 distinct tokens + 2 stone kinds draw in 3 calls on screen and 1 call in the hand shadow map.
+    assert sent_joined
+    assert hand_screen_draws == 3
+    assert hand_shadow_draws == 1
+    // A quiet next frame with the camera turned and the Ring sunk uniformly does not rebuild the joined hand mesh,
+    // and moving a hovering copy in crafting space leaves the Ring's joined mesh cached with zero allocations.
+    s.camera.turn_by(0.25)
+    s.camera.settle()
+    let turned = look(mut s)
+    let moved: Vec<stage.Thing> = [
+        stage.Thing { form: forms.FORM_RING, place: turned.hand_to_world(at(0.0, -4.0, 0.0)), in_hand: true }
+        stage.Thing { form: forms.FORM_FAMILY_STONE, place: turned.hand_to_world(at(0.0, -5.0, 0.0)), in_hand: true }
+        stage.Thing { form: 0, place: turned.hand_to_world(at(0.2, 1.0, 0.0)), turn: turned.hand_turn(), wide: 0.5, tall: 0.5, in_hand: true }
+    ]
+    for i in 0..16u16 {
+        moved.push(stage.Thing { form: i, place: turned.hand_to_world(at((i.to_f32() - 7.5) * 0.4, -3.7, 0.2)), turn: turned.hand_turn(), wide: 0.35, tall: 0.35, in_hand: true })
+    }
+    // First frame with the hovering copy sends mesh 0 once, not MESH_HAND_TOKENS.
+    out.clear()
+    s.draw(mut out, turned, moved, 0.016)
+    let rebuilt_ring = false
+    for r in wire.records(out.words) { if r.op == wire.OUT_MESH && out.words[r.at] == MESH_HAND_TOKENS { rebuilt_ring = true } }
+    assert !rebuilt_ring
+    // Moving the hovering copy on the next frame sends zero meshes and allocates nothing.
+    moved[2].place = turned.hand_to_world(at(0.6, 1.3, 0.0))
+    out.clear()
+    let before = std.perf.heap_allocs()
+    s.draw(mut out, turned, moved, 0.016)
+    assert std.perf.heap_allocs() == before
+    assert wire.count_op(out.words, wire.OUT_MESH) == 0
+    // After a lost graphics context, the joined hand mesh is sent again.
+    s.lost()
+    out.clear()
+    s.draw(mut out, turned, moved, 0.016)
+    let resent = false
+    for r in wire.records(out.words) { if r.op == wire.OUT_MESH && out.words[r.at] == MESH_HAND_TOKENS { resent = true } }
+    assert resent
 }

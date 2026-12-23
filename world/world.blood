@@ -34,6 +34,9 @@ pub struct World {
     plate_hashes: [u64; 32]
     /// Number of plate meshes rebuilt on the most recent `apply`/`reveal` (for perf tests).
     pub last_rebuilt_plates: u64 = 0
+    /// Land that has just risen, and in how many seconds people run to it.
+    risen: Option<u8> = .None
+    risen_in: f32 = 0.0
     height_grid: HeightGrid
     pub obstacles: ObstacleGrid
     pub crowd: Crowd
@@ -337,17 +340,28 @@ pub fn World.step(mut w: World, seconds: f32) {
         if w.crowd.walkers.len() > 0 && w.needs.hush() == 0.0 {
             w.crowd.step_living(w.height_grid, w.obstacles, sky, has_bit(w.plan.laws, LAW_TIME), dt)
             w.crowd.allow_pastimes()
+            // First the parade, and where it ends the party.
+            w.crowd.step_party(w.height_grid, w.obstacles, if w.laws.parade_due || w.crowd.parade.is_on() { 0.0 } else { w.laws.festival_timer }, dt)
             if w.needs.is_acting() {
                 for i in 0..w.needs.group_count {
                     w.crowd.make_way(w.height_grid, w.obstacles, w.needs.groups[i].x, w.needs.groups[i].z, SCENE_CLEARING, dt)
                     w.crowd.keep_pastimes_from(w.needs.groups[i].x, w.needs.groups[i].z, SCENE_CLEARING)
                 }
             }
+            if w.risen is .Some(plate) {
+                w.risen_in -= dt
+                if w.risen_in <= 0.0 {
+                    w.risen = .None
+                    w.crowd.run_to(w.height_grid, w.obstacles, plate)
+                }
+            }
+            w.crowd.step_run(dt)
             if w.new_world.is_watching() {
                 w.crowd.watch_spot(NEW_WORLD_X, NEW_WORLD_Z)
             }
         }
         w.life.step(w.terrain, w.height_grid, w.obstacles, w.crowd.walkers, sky, dt)
+        w.step_parade(dt)
         w.harbour.step(sky, dt)
         w.fleet.step(w.terrain, sky, dt)
         w.railway.step(dt)
@@ -364,6 +378,40 @@ pub fn World.step(mut w: World, seconds: f32) {
         if w.oddities.dirty { w.refresh_oddity_stills() }
     } else if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
         w.crowd.step(w.height_grid, w.obstacles, dt)
+    }
+}
+
+/// How often the bell rings and a ship answers while the parade goes by, in seconds.
+const PARADE_RINGS: f32 = 6.0
+
+/// Every light, bell, ship and creature joins Civilization's parade.
+fn World.step_parade(mut w: World, seconds: f32) {
+    if w.laws.parade_due && w.needs.hush() == 0.0 {
+        w.laws.parade_due = false
+        let stood_on: [bool; 256] = [false; 256]
+        for v in w.traffic.vehicles { if v.parked { stood_on[v.street.to_u64()] = true } }
+        if !w.crowd.parade.is_on() && w.crowd.walkers.len() > 0 && w.crowd.begin_parade(stood_on) {
+            for i in 0..content.STREETS.len() { w.traffic.closed[i] = w.crowd.parade.takes(i) }
+            w.traffic.has_closed = true
+            w.laws.energy_spike_timer = 3.2
+        }
+    }
+    if !w.crowd.parade.is_on() {
+        w.traffic.has_closed = false
+        return
+    }
+    // The paper keeps flying, and the party has its full time afterwards.
+    w.laws.festival_timer = FESTIVAL_DURATION_S
+    let was = w.crowd.parade.age
+    if w.crowd.step_parade(w.height_grid, w.obstacles, mut w.life.creatures, seconds) { return }
+    let beat = std.f32.floor(w.crowd.parade.age / PARADE_RINGS)
+    if beat != std.f32.floor(was / PARADE_RINGS) {
+        if std.f32.rem_euclid(beat, 2.0) < 1.0 {
+            if w.motion.has_bell { w.motion.bell_ring_timer = 3.2 }
+        } else {
+            w.harbour.horn_timer = 2.4
+            w.harbour.horn_ferry = !w.harbour.unlocks.cargo_ship
+        }
     }
 }
 
@@ -488,6 +536,10 @@ pub fn World.focus_spot(w: World, view: stage.View) -> Option<math.Vec3> {
 pub fn World.tapped(w: World, from: math.Vec3, direction: math.Vec3) -> bool {
     w.needs.tapped(from, direction)
 }
+
+/// Tells the island how many finds there are, so that every tenth of them all starts a party, and not every tenth
+/// since the game was opened.
+pub fn World.counts(mut w: World, finds: u32) { w.laws.discovery_count = finds }
 
 /// Loads post-start text data (Oddity one-liners) into the world.
 pub fn World.load_pack(mut w: World, pack: [u8]) -> bool {
@@ -858,12 +910,19 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
         signs: move signs
         laws: plan.laws
         ocean: has_bit(plan.terrains, TERRAIN_OCEAN)
+        heart: heart_of(plan, town)
+        people: plan.people
+        stone: living_site_spot(terrain, content.SITE_KEYSTONE)
         grown
     }
     w.base_still_len = base_still_len
     w.terrain = terrain
     w.roads = move roads
     w.home_dress_mask = next_mask
+    if grown.is_some() && new_land(w.plan.plates, plan.plates) is .Some(plate) {
+        w.risen = .Some(plate)
+        w.risen_in = LAND_SETTLES
+    }
     w.plan = plan.clone()
     w.obstacles = move obstacles
     w.home_anchors = move home_anchors
