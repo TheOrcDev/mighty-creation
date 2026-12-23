@@ -47,6 +47,7 @@ pub struct Air {
     clock: f32 = 0.0
     sun_up: f32 = 0.0
     moon_up: f32 = 0.0
+    planet_up: f32 = 0.0
     /// How far the clouds have come. They begin beside the sun, not in front of it.
     drift: f32 = 5.0
     /// The last frame's values of what is told by a rise.
@@ -141,15 +142,22 @@ fn Scene.breathe(mut s: Scene, view: stage.View, seconds: f32) {
     s.wind = s.air.sky.wind
     let up = s.air.sky.sun * daylight(s.air.sky.hour)
     let goal = light_of(s.air.sky, s.kept.ocean)
+    if s.kept.ocean && law(s.kept.laws, content.ITEM_WAVE) > 0.5 {
+        goal.foam_wide = goal.foam_wide * 1.45
+        goal.lively = std.f32.max(goal.lively, 1.35)
+    }
+    let planet_goal: f32 = if law(s.kept.laws, content.ITEM_PLANET) > 0.5 { rises(1.0 - up, 0.20, 0.72) } else { 0.0 }
     if s.air.fresh {
         s.mood = s.mood.toward(goal, 1.0 - std.f32.exp(-LIGHT_FOLLOWS * seconds))
         s.air.sun_up += std.f32.clamp(up - s.air.sun_up, -seconds / SUN_RISES, seconds / SUN_RISES)
         s.air.moon_up += std.f32.clamp(s.air.sky.moon - s.air.moon_up, -seconds / SUN_RISES, seconds / SUN_RISES)
+        s.air.planet_up += std.f32.clamp(planet_goal - s.air.planet_up, -seconds / SUN_RISES, seconds / SUN_RISES)
     } else if s.kept.lands.len() > 0 {
         s.air.fresh = true
         s.mood = goal
         s.air.sun_up = up
         s.air.moon_up = s.air.sky.moon
+        s.air.planet_up = planet_goal
     }
     s.hang_up(view, seconds)
     s.weather(seconds)
@@ -239,6 +247,12 @@ fn Scene.hang_up(mut s: Scene, view: stage.View, seconds: f32) {
         let far = s.moon_spot(view)
         s.hang(content.ITEM_MOON, far.0, far.1 * MOON_SIZE * s.over_sea(view, far.0), s.air.moon_up, s.camera.now().turn, 255, 70)
     }
+    if s.air.planet_up > 0.01 {
+        let px = std.f32.clamp(-0.46 + 0.26 * std.f32.sin(s.air.clock * 0.035) + shift, -0.82, 0.82)
+        let py = 0.74 + 0.06 * std.f32.cos(s.air.clock * 0.035)
+        let far = far_spot(view, px, py, away * 1.15)
+        s.hang(content.ITEM_PLANET, far.0, far.1 * 0.068 * s.over_sea(view, far.0), s.air.planet_up, s.air.clock * 0.08 + s.camera.now().turn * 0.4, 255, 55)
+    }
     if s.air.sky.storm > 0.02 {
         let far = far_spot(view, STORM_AT.0 + shift, STORM_AT.1, away * 1.3)
         s.hang(content.ITEM_STORM, far.0, far.1 * 0.06 * s.air.sky.storm * s.over_sea(view, far.0), 1.0, s.camera.now().turn, 255, 0)
@@ -261,7 +275,7 @@ fn Scene.hang(mut s: Scene, item: u8, place: math.Vec3, size: f32, up: f32, arou
     let low = -size * 1.6
     let eased = up * up * (3.0 - 2.0 * up)
     s.all.push(stage.Thing {
-        form: item.to_u16(), place: math.Vec3 { x: place.x, y: std.f32.lerp(low, place.y, eased), z: place.z }
+        form: content.shape(item), place: math.Vec3 { x: place.x, y: std.f32.lerp(low, place.y, eased), z: place.z }
         turn: math.Quat.from_axis_angle(math.Vec3.Y, around), wide: size, tall: size, alpha, glow
     })
 }
@@ -543,6 +557,7 @@ fn Scene.lights(s: Scene, mut out: wire.Out, view: stage.View) -> u32 {
         }
     }
     if s.air.sky.sparks > 0.0 { n += s.fireflies(mut out, dark) }
+    if law(s.kept.laws, content.ITEM_GALAXY) > 0.5 { n += s.galaxy_band(mut out, view, clock, dark) }
     let fire = s.air.sky.launch
     if fire.count > 0 {
         // One flash for each second that is counted.
@@ -555,6 +570,27 @@ fn Scene.lights(s: Scene, mut out: wire.Out, view: stage.View) -> u32 {
     }
     let stars = s.air.sky.stars * (0.12 + 0.88 * dark)
     if stars > 0.01 { for i in 0..STARS { n += s.star(mut out, view, i, clock, stars) } }
+    n
+}
+
+const GALAXY_COLS: [[u8; 3]; 4] = [[255, 240, 212], [242, 180, 224], [182, 168, 255], [176, 224, 255]]
+
+/// Wide, soft swirling river of starlight crossing the night sky from edge to edge (`ITEM_GALAXY`).
+fn Scene.galaxy_band(s: Scene, mut out: wire.Out, view: stage.View, clock: f32, dark: f32) -> u32 {
+    let strength = 0.08 + 0.92 * dark
+    let n: u32 = 0
+    let shift = s.camera.now().turn * SKY_TURNS * 0.45
+    for i in 0..24u32 {
+        let u = (i.to_f32() + 0.5) / 24.0
+        let x = std.f32.clamp(-0.96 + 1.92 * u + shift, -0.98, 0.98)
+        let y = 0.68 + 0.22 * std.f32.sin(u * std.f32.PI) + 0.055 * std.f32.sin(u * 9.42 - clock * 0.14)
+        let far = far_spot(view, x, y, 1.0e5)
+        let vis = strength * s.over_sea(view, far.0)
+        if vis <= 0.01 { continue }
+        still_sprite(mut out, .Glow, far.0, far.1 * 0.095, GALAXY_COLS[(i & 3u32).to_u64()], (vis * 95.0).to_u8())
+        still_sprite(mut out, .Flash, far.0, far.1 * 0.011, [255, 250, 236], (vis * 190.0).to_u8())
+        n += 2
+    }
     n
 }
 
