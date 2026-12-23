@@ -1,0 +1,282 @@
+/// Things residents do together because of a find: couples who meet and hold hands (Love), a class in
+/// the yard of the school that runs off when the bell rings (School), and skating (Ice). They come
+/// and go as on any errand; `world/errands.blood` keeps their places.
+namespace world
+
+/// The class sits together from morning until the afternoon, as parts of a day.
+const CLASS_FROM: f32 = 0.30
+const CLASS_UNTIL: f32 = 0.58
+/// Before there are days: so long is a class and the time until the next, in seconds.
+const CLASS_LASTS: f32 = 70.0
+const CLASS_AGAIN: f32 = 110.0
+/// How long a couple holds hands, in hearts, and how long one waits for the other, in seconds.
+const HEARTS: f32 = 5.0
+const HEART_EVERY: f32 = 1.7
+const WAITS_FOR_LOVE: f32 = 30.0
+const COUPLES_MOST: u32 = 5
+/// How long somebody skates, and how long it takes to get on the ice and off it, in seconds.
+const SKATES: f32 = 26.0
+const GETS_ON: f32 = 1.3
+/// How fast, in units a second.
+const SKATE_SPEED: f32 = 1.15
+const SKATERS: u8 = 5
+const SCHOOL_SITE: u8 = 47
+/// The tarn on the crag lies too high to be reached or seen, so a pond in the open freezes as well.
+const POND_X: f32 = -14.0
+const POND_Z: f32 = 5.0
+/// How far nobody and nothing else comes, and how high the ice lies over the ground, in units.
+const POND_ROOM: f32 = 1.75
+const ICE_OVER: f32 = 0.14
+/// Nobody comes from farther away than this, in units.
+const GATHERS_FROM: f32 = 28.0
+const CALLS_EVERY: f32 = 0.45
+
+/// Whether the pond is there and frozen.
+fn has_ice_pond(t: Terrain) -> bool { t.ice > 0.5 && t.is_dry_land(POND_X, POND_Z) }
+
+/// Lays the frozen pond on the land. Grass and flowers under it make room; nothing else is there.
+fn push_ice_pond(t: Terrain, mut still: Vec<stage.Still>, mut obstacles: Vec<Obstacle>) {
+    if !has_ice_pond(t) { return }
+    let plate = t.nearest_plate(POND_X, POND_Z)
+    still.push(stage.Still {
+        plate
+        thing: stage.Thing { form: forms.FORM_ICE_POND, place: math.Vec3 { x: POND_X, y: t.height(POND_X, POND_Z), z: POND_Z }, shadow: true }
+    })
+    obstacles.push(Obstacle { x: POND_X, z: POND_Z, radius: POND_ROOM, plate })
+}
+
+/// Whether a place belongs to this file. The others are shops and work.
+fn StopKind.gathers(k: StopKind) -> bool { k == .Date || k == .Yard || k == .Teacher || k == .Inside || k == .Skate }
+
+/// Hears what was found. Comes after `know_shops`, whose list it goes on with.
+fn Crowd.know_gatherings(mut c: Crowd, plan: game.Plan, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, town: [TownHouse]) {
+    if has_bit(plan.laws, LAW_BIT_LOVE.to_u32()) {
+        let couples: u32 = 0
+        for h in town {
+            if couples >= COUPLES_MOST { break }
+            if h.kind != .Garden && h.kind != .Inn { continue }
+            if c.stop_at(grid, obs, .Date, h.plate, h.place.x, h.place.z, h.yaw, h.deep * 0.5 + 0.1) is .Some(s) {
+                c.stops.push(s)
+                couples += 1
+            }
+        }
+    }
+    if plan.sites.contains(SCHOOL_SITE) {
+        let p = content.SITE_SPOTS[SCHOOL_SITE.to_u64()]
+        let x = p.x_centi.to_f32() / 100.0
+        let z = p.z_centi.to_f32() / 100.0
+        // On the grass before the house, where everybody sees them: the class looks at the teacher, who
+        // has the school in view.
+        let yard = Stop { kind: .Yard, plate: p.plate, x: x - 1.2, z: z + 3.15, along_x: 0.0, along_z: 0.0, door: 0.0, room: 0 }
+        for k in 0..6u8 {
+            let q = yard.spot(k)
+            if !grid.walkable_ground(q.0, q.1) || obs.hits(q.0, q.1, 0.1) || c.pavements.on_carriageway(grid, obs, q.0, q.1) { break }
+            yard.room = k + 1
+        }
+        if yard.room >= 3 {
+            c.stops.push(yard)
+            c.stops.push(Stop { kind: .Teacher, plate: p.plate, x: x - 0.87, z: z + 5.0, along_x: 0.0, along_z: 0.0, door: std.f32.PI, room: 1 })
+        }
+        let door = c.pavements.off_road(grid, obs, x, z + p.radius_centi.to_f32() / 100.0 + 0.15)
+        c.stops.push(Stop { kind: .Inside, plate: p.plate, x: door.0, z: door.1, along_x: 0.0, along_z: 0.0, door: std.f32.PI, room: 5 })
+    }
+    if has_ice_pond(t) {
+        c.ice_y = t.height(POND_X, POND_Z) + ICE_OVER
+        // On to the ice from wherever there is room beside it, rather from the front.
+        for k in 0..12u32 {
+            let turn = (k.to_f32() - 6.0) * 0.45
+            let x = POND_X + std.f32.sin(turn) * (POND_ROOM + 0.4)
+            let z = POND_Z + std.f32.cos(turn) * (POND_ROOM + 0.4)
+            if !grid.walkable_ground(x, z) || obs.hits(x, z, PAVEMENT_ROOM) || c.pavements.on_carriageway(grid, obs, x, z) { continue }
+            c.stops.push(Stop { kind: .Skate, plate: t.nearest_plate(POND_X, POND_Z), x, z, along_x: 0.0, along_z: 0.0, door: turn + std.f32.PI, room: SKATERS })
+            break
+        }
+    }
+}
+
+/// Whether this place wants somebody now.
+priv fn Crowd.calls(c: Crowd, s: Stop) -> bool {
+    if c.evening || s.taken >= s.room { return false }
+    match s.kind {
+        .Yard | .Teacher | .Inside => c.class_on
+        .Date | .Skate => true
+        _ => false
+    }
+}
+
+/// Whoever is nearest, has nothing to do and has the right age, or `walkers.len()`.
+priv fn Crowd.idle_near(c: Crowd, x: f32, z: f32, child: Option<bool>) -> u64 {
+    let who: u64 = c.walkers.len()
+    let nearest = GATHERS_FROM * GATHERS_FROM
+    for i in 0..c.walkers.len() {
+        let w = c.walkers[i]
+        if c.errands[i].stop != NO_STOP || w.seat != NO_SEAT || w.indoors || w.welcome_hops != 0u8 || c.ways[i].crosses { continue }
+        if child is .Some(young) && young != w.child { continue }
+        let far = (w.x - x) * (w.x - x) + (w.z - z) * (w.z - z)
+        if far < nearest { nearest = far; who = i }
+    }
+    who
+}
+
+/// Sends for people, rings the school bell and moves those on the ice.
+fn Crowd.step_gatherings(mut c: Crowd, hour: f32, has_time: bool, dt: f32) {
+    c.class_on = if has_time { hour > CLASS_FROM && hour < CLASS_UNTIL } else { std.f32.rem_euclid(c.time, CLASS_AGAIN) < CLASS_LASTS }
+    if c.errands.len() < c.walkers.len() || c.ways.len() < c.walkers.len() { return }
+    c.calls_in -= dt
+    if c.calls_in <= 0.0 && c.stops.len() > 0 {
+        c.calls_in = CALLS_EVERY
+        // One place after the other, so that no moment has much to do.
+        for _ in 0..c.stops.len() {
+            c.called = (c.called + 1) % c.stops.len()
+            let s = c.stops[c.called]
+            if !c.calls(s) { continue }
+            let child: Option<bool> = match s.kind {
+                .Yard | .Inside => .Some(true)
+                .Skate => .None
+                _ => .Some(false)
+            }
+            let who = c.idle_near(s.x, s.z, child)
+            if who >= c.walkers.len() { continue }
+            c.take_place(who, c.called.to_u8())
+            break
+        }
+    }
+    for i in 0..c.walkers.len() { if c.errands[i].busy { c.skate(i, dt) } }
+}
+
+/// Somebody sets out for a place.
+fn Crowd.take_place(mut c: Crowd, i: u64, stop: u8) {
+    let k = stop.to_u64()
+    let s = c.stops[k]
+    let p = s.spot(s.taken)
+    c.errands[i] = Errand { stop, place: s.taken }
+    c.stops[k].taken += 1
+    let w = c.walkers[i]
+    w.tx = p.0
+    w.tz = p.1
+    w.tool = false
+    w.going_out = true
+    w.wait = 0.0
+    c.walkers[i] = w
+}
+
+/// Somebody stands at their place in a gathering. Called again whenever their `wait` is over.
+fn Crowd.gather(mut c: Crowd, i: u64) {
+    let e = c.errands[i]
+    let s = c.stops[e.stop.to_u64()]
+    let w = c.walkers[i]
+    w.facing = s.door
+    w.tool = false
+    match s.kind {
+        .Date => {
+            let away: f32 = if e.place == 0 { 1.0 } else { -1.0 }
+            w.facing = std.f32.atan2(s.along_x * away, s.along_z * away)
+            e.since += 1.0
+            if c.partner_there(i) {
+                w.act = stage.pose(stage.HOLD, stage.STAND)
+                w.wait = HEART_EVERY
+                e.hearts += 1.0
+                if e.place == 0 {
+                    let y = 1.35
+                    c.met = .Some(math.Vec3 { x: s.x + s.along_x * DATE_STEP * 0.5, y, z: s.z + s.along_z * DATE_STEP * 0.5 })
+                }
+                e.done = e.hearts >= HEARTS
+            } else {
+                w.act = stage.pose(if (e.since / 4.0).to_u32() % 3 == 1 { stage.WAVE } else { stage.HANG }, stage.STAND)
+                w.wait = 0.5
+                e.done = e.hearts > 0.0 || e.since * 0.5 > WAITS_FOR_LOVE
+            }
+        }
+        .Yard => {
+            if c.class_on {
+                w.act = stage.pose(if i % 3 == 0 { stage.READ } else if i % 3 == 1 { stage.HANG } else { stage.POINT }, stage.SIT)
+                w.wait = 0.5
+            } else {
+                // The bell! Up they jump, one after the other, and off they run.
+                w.act = stage.pose(stage.CHEER, stage.DANCE)
+                w.wait = 0.5 + e.place.to_f32() * 0.3
+                e.done = true
+            }
+        }
+        .Teacher => {
+            w.act = stage.pose(if c.class_on && std.f32.sin(c.time * 0.8) > 0.0 { stage.POINT } else if c.class_on { stage.CHAT } else { stage.WAVE }, stage.STAND)
+            w.wait = if c.class_on { 0.5 } else { 4.0 }
+            e.done = !c.class_on
+        }
+        .Inside => {
+            w.indoors = c.class_on
+            w.wait = if c.class_on { 0.5 } else { 0.3 }
+            if !c.class_on {
+                // Through the door one at a time.
+                w.act = stage.pose(stage.CHEER, stage.STAND)
+                e.since += 1.0
+                w.indoors = e.since <= e.place.to_f32() * 2.0
+                e.done = !w.indoors
+            }
+        }
+        _ => {
+            e.busy = true
+            e.since = 0.0
+            e.y = c.ice_y
+        }
+    }
+    c.errands[i] = e
+    c.walkers[i] = w
+}
+
+/// Whether the other half of a couple stands at their place as well.
+priv fn Crowd.partner_there(c: Crowd, i: u64) -> bool {
+    let e = c.errands[i]
+    for k in 0..c.walkers.len() {
+        let o = c.errands[k]
+        if k == i || o.stop != e.stop { continue }
+        let p = c.stops[e.stop.to_u64()].spot(o.place)
+        return std.f32.hypot(c.walkers[k].x - p.0, c.walkers[k].z - p.1) < 0.2
+    }
+    false
+}
+
+/// One step on the ice: round and round, and one in the middle turns on the spot.
+priv fn Crowd.skate(mut c: Crowd, i: u64, dt: f32) {
+    let e = c.errands[i]
+    let s = c.stops[e.stop.to_u64()]
+    let w = c.walkers[i]
+    e.since += dt
+    let spins = e.place == SKATERS - 1
+    let r: f32 = if spins { 0.12 } else if e.place % 2 == 0 { 1.28 } else { 0.78 }
+    let a = e.place.to_f32() * 1.9 + e.since * (if spins { 0.4 } else { SKATE_SPEED / r })
+    let x = POND_X + std.f32.sin(a) * r
+    let z = POND_Z + std.f32.cos(a) * r
+    // On to the ice, and at the end off it again.
+    let on = std.f32.clamp(std.f32.min(e.since, SKATES - e.since) / GETS_ON, 0.0, 1.0)
+    on = on * on * (3.0 - 2.0 * on)
+    let old_x = w.x
+    let old_z = w.z
+    w.x = s.x + (x - s.x) * on
+    w.z = s.z + (z - s.z) * on
+    e.on = on
+    if spins && on >= 1.0 {
+        w.facing = std.f32.rem_euclid(e.since * 6.5, std.f32.TAU)
+        w.act = stage.pose(stage.OVERHEAD, stage.STAND)
+    } else {
+        if std.f32.hypot(w.x - old_x, w.z - old_z) > 0.001 { w.facing = std.f32.atan2(w.x - old_x, w.z - old_z) }
+        w.act = stage.pose(stage.GLIDE, stage.WALK)
+        w.phase = std.f32.rem_euclid(e.since * 3.2, std.f32.TAU)
+    }
+    w.wait = 0.2
+    if e.since >= SKATES {
+        w.x = s.x
+        w.z = s.z
+        e.busy = false
+        e.done = true
+    }
+    c.errands[i] = e
+    c.walkers[i] = w
+}
+
+/// How high somebody's feet are.
+fn Crowd.feet(c: Crowd, i: u64, ground: f32) -> f32 {
+    if i >= c.errands.len() || !c.errands[i].busy { return ground }
+    let e = c.errands[i]
+    if e.on >= 1.0 { e.y } else { std.f32.max(ground * (1.0 - e.on) + e.y * e.on, ground) }
+}

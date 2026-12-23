@@ -26,6 +26,8 @@ const WALKER_HOP_RATE: f32 = 11.0
 const STRIDE: f32 = 5.6
 /// How near two people who wait must be to talk with each other, in units.
 const TALKS_WITHIN: f32 = 2.4
+/// How long somebody who made way for a vehicle stays aside, in seconds.
+const LETS_PASS: f32 = 1.1
 /// Maximum step delta clamped per update, in seconds.
 const MAX_STEP_S: f32 = 0.05
 
@@ -241,6 +243,7 @@ pub fn Crowd.step_living(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, sky:
     let dt = std.f32.clamp(seconds, 0.0, MAX_STEP_S)
     c.music = sky.music > 0.25
     c.step(grid, obs, dt)
+    c.step_gatherings(sky.hour, has_time, dt)
     c.keep_hours(grid, obs, sky.hour, has_time)
 }
 
@@ -330,6 +333,12 @@ pub struct Crowd {
     /// Places in front of shops and workshops, and who is on the way to one.
     stops: Vec<Stop>
     errands: Vec<Errand>
+    /// The class sits together now; how high the ice is; where a couple has just met.
+    class_on: bool = false
+    ice_y: f32 = 0.0
+    pub met: Option<math.Vec3> = .None
+    called: u64 = 0
+    calls_in: f32 = 0.0
     /// Who goes first at the corners.
     pub crossings: Crossings = Crossings {}
     /// Who stands at a kerb and waits to cross.
@@ -565,30 +574,39 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
                 continue
             }
         }
+        // Whoever is on the ice is moved by `step_gatherings`.
+        if c.errands[i].busy { continue }
         if c.crossings.honk_count > 0 && !c.at_kerb[i] && !c.ways[i].off_kerb && c.crossings.is_in_the_way(w.x, w.z) {
             // Out of the way: onto the pavement, or else just away from the wheels.
             let aside = c.pavements.off_road(grid, obs, w.x, w.z)
             let gx = aside.0 - w.x
             let gz = aside.1 - w.z
-            if gx * gx + gz * gz < 0.000001 {
-                let from = c.crossings.honk_near(w.x, w.z)
-                gx = w.x - from.0
-                gz = w.z - from.1
-                if gx * gx + gz * gz < 0.0001 { gx = 1.0 }
-                let long = std.f32.hypot(gx, gz)
-                gx = gx / long
-                gz = gz / long
-            }
-            let left = std.f32.hypot(gx, gz)
-            let share = std.f32.min(1.0, w.speed * dt / left)
-            let to_x = w.x + gx * share
-            let to_z = w.z + gz * share
-            if grid.walkable_ground(to_x, to_z) && (!obs.hits(to_x, to_z, 0.0) || obs.hits(w.x, w.z, 0.0)) {
+            let from = c.crossings.honk_near(w.x, w.z)
+            let off_x = w.x - from.0
+            let off_z = w.z - from.1
+            if off_x * off_x + off_z * off_z < 0.0001 { off_x = 1.0 }
+            let ways: [(f32, f32); 5] = [(gx, gz), (off_x, off_z), (w.tx - w.x, w.tz - w.z), (off_z, -off_x), (-off_z, off_x)]
+            let went = false
+            for k in 0..5u64 {
+                let long = std.f32.hypot(ways[k].0, ways[k].1)
+                if long < 0.001 { continue }
+                let share = std.f32.min(w.speed * dt, if k == 0 || k == 2 { long } else { 1.0 }) / long
+                let to_x = w.x + ways[k].0 * share
+                let to_z = w.z + ways[k].1 * share
+                if !grid.walkable_ground(to_x, to_z) || (obs.hits(to_x, to_z, 0.0) && !obs.hits(w.x, w.z, 0.0)) { continue }
+                // Only the way to the pavement may lead past the wheels.
+                if k > 0 && std.f32.hypot(to_x - from.0, to_z - from.1) <= std.f32.hypot(off_x, off_z) { continue }
+                w.facing = std.f32.atan2(ways[k].0, ways[k].1)
                 w.x = to_x
                 w.z = to_z
-                w.facing = std.f32.atan2(gx, gz)
+                went = true
+                break
+            }
+            if went {
                 w.phase += dt * w.speed * STRIDE
-                w.wait = 0.0
+                // And stays there until it is past, or they would walk into its way again.
+                w.wait = LETS_PASS
+                w.act = 0u8
                 c.walkers[i] = w
                 continue
             }
@@ -886,7 +904,7 @@ pub fn Crowd.push_things_limited(c: Crowd, grid: HeightGrid, max_walkers: u64, h
             hop += std.f32.abs(std.f32.sin(c.time * 8.5 + idx.to_f32() * 1.7)) * JOY_HOP * joy
             if joy > 0.3 { act = stage.pose(stage.CHEER, stage.STAND) }
         }
-        let y = grid.height(w.x, w.z) + hop
+        let y = c.feet(idx, grid.height(w.x, w.z)) + hop
         let turn = if hush > 0.0 {
             math.Quat.from_rotation_y(w.facing).mul(math.Quat.from_rotation_x(-0.5 * hush))
         } else if tilt != 0.0 {
