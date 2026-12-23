@@ -1,0 +1,511 @@
+/// Milestone 5 drifting Oddity islet: holds up to 24 discovered Oddities offshore, plays the
+/// short silly reveal (~1.15 s), and lets the player pick up and throw any Oddity with comic
+/// bounce physics. Resting islet + Oddities emit as `stage.Still` (`shadow: false`, 1 copy each)
+/// so `draw/still.blood` bakes them at 0 extra draw calls; at most 1 active moving Oddity emits
+/// in `things()` (1 draw call max — well inside the <= 2 draw-call islet budget).
+namespace world
+
+/// Maximum Oddities displayed simultaneously on the first drifting islet.
+pub const MAX_ISLET_ODDITIES: u64 = 24
+/// Plateau top height of `forms.FORM_ODDITY_ISLET` (273), in world units.
+pub const ISLET_TOP_Y: f32 = 0.74
+/// Playable top radius of the drifting islet plateau, in world units.
+const ISLET_PLAY_RADIUS: f32 = 1.88
+/// Resting visual scale of an Oddity on the islet (radius-1 mesh -> ~0.54 u radius).
+const ODDITY_REST_SCALE: f32 = 0.54
+/// Slightly larger pop scale during the short silly reveal (still smaller than core discoveries).
+const ODDITY_REVEAL_SCALE: f32 = 0.68
+/// Vertical offset from plateau to radius-1 Oddity centre when resting.
+const ODDITY_FOOT_LIFT: f32 = 0.42
+/// Short silly reveal timing: 0..0.45 s wobble pop, 0.45..1.15 s playful arc to the islet.
+const REVEAL_POP_S: f32 = 0.45
+const REVEAL_TOTAL_S: f32 = 1.15
+/// Hover height above the islet while held by a finger.
+const HELD_LIFT_Y: f32 = 1.55
+/// Generous ray-hit radius for grabbing an Oddity on a phone screen.
+const PICK_RADIUS: f32 = 0.58
+/// Toy physics gravity and comic bounce parameters.
+const TOY_GRAVITY: f32 = 18.0
+const RETURN_DURATION_S: f32 = 0.72
+
+/// Open-water anchor for early islands (before Meadow rises): upper-right bay beside the
+/// volcano, clearly visible in open sea on BOTH 390x844 phones and 1344x756 laptops, well clear
+/// of the Ring, Charm, and waiting boats.
+const ISLET_EARLY_X: f32 = 9.2
+const ISLET_EARLY_Z: f32 = -9.8
+/// Open-water anchor once eastern plates rise: cosy front-left bay clear of ALL 19 plates forever.
+const ISLET_LATE_X: f32 = -8.5
+const ISLET_LATE_Z: f32 = 25.0
+
+/// One resting Oddity slot on the drifting islet (`<= 32` bytes -> Copy).
+@derive(Copy, Eq)
+pub struct IsletSlot {
+    pub id: u16 = 0
+    pub local_x: f32 = 0.0
+    pub local_z: f32 = 0.0
+    pub yaw: f32 = 0.0
+    pub active: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum OddityPhase {
+    Idle
+    Revealing
+    Held
+    Thrown
+    Returning
+}
+
+/// Complete state of the single drifting Oddity islet and its 1 active moving Oddity.
+pub struct OddityIslet {
+    pub slots: [IsletSlot; 24]
+    pub count: u64 = 0
+    pub phase: OddityPhase = .Idle
+    pub active_slot: u64 = 0
+    pub active_id: u16 = 0
+    pub timer: f32 = 0.0
+    pub place: math.Vec3 = math.Vec3.ZERO
+    pub start_place: math.Vec3 = math.Vec3.ZERO
+    pub vel: math.Vec3 = math.Vec3.ZERO
+    pub spin_yaw: f32 = 0.0
+    pub spin_pitch: f32 = 0.0
+    pub glow: u8 = 0
+    pub bounces: u8 = 0
+    pub finger: u32 = 0
+    pub has_finger: bool = false
+    pub plates: u32 = 1u32
+    /// True whenever the baked islet/resting-Oddity `Still` slice needs refreshing.
+    pub dirty: bool = false
+    /// Pending cheeky `"<name> — <line>"` sentence for `app` to forward to `page.line`.
+    pub line: str = ""
+}
+
+pub fn OddityIslet.new() -> OddityIslet {
+    OddityIslet {
+        slots: [IsletSlot {}; 24]
+    }
+}
+
+/// Deterministic open-water centre of the drifting Oddity islet for the risen `plates` bitmask.
+pub fn oddity_islet_center(plates: u32) -> math.Vec3 {
+    let ne_mask = (1u32 << content.PLATE_MEADOW.to_u32())
+        | (1u32 << content.PLATE_WORKS_SLOPE.to_u32())
+    if (plates & ne_mask) == 0u32 {
+        math.Vec3 { x: ISLET_EARLY_X, y: 0.0, z: ISLET_EARLY_Z }
+    } else {
+        math.Vec3 { x: ISLET_LATE_X, y: 0.0, z: ISLET_LATE_Z }
+    }
+}
+
+/// Spaced concentric golden-angle spot on the islet plateau for slot `idx` (0..23).
+priv fn default_slot_xz(idx: u64) -> (f32, f32, f32) {
+    if idx == 0 { return (0.0, 0.0, 0.25) }
+    let angle = idx.to_f32() * 2.3999632 + 0.35
+    let r = if idx <= 6 {
+        0.74
+    } else if idx <= 15 {
+        1.28
+    } else {
+        1.72
+    }
+    let lx = std.f32.cos(angle) * r
+    let lz = std.f32.sin(angle) * r
+    let yaw = std.f32.atan2(lx, lz) * 0.35
+    (lx, lz, yaw)
+}
+
+priv fn slot_world_pos(center: math.Vec3, slot: IsletSlot) -> math.Vec3 {
+    math.Vec3 {
+        x: center.x + slot.local_x
+        y: ISLET_TOP_Y + ODDITY_FOOT_LIFT
+        z: center.z + slot.local_z
+    }
+}
+
+/// Synchronises the islet with `SaveData.oddities` (called on boot, save reload, `#link`, NewIsland).
+pub fn OddityIslet.sync(mut o: OddityIslet, ids: [u16]) {
+    o.count = 0
+    for i in 0..MAX_ISLET_ODDITIES { o.slots[i] = IsletSlot {} }
+    for id in ids {
+        if !content.is_valid_oddity(id) { continue }
+        if o.find_slot(id).is_some() { continue }
+        if o.count >= MAX_ISLET_ODDITIES { break }
+        let idx = o.count
+        let pos = default_slot_xz(idx)
+        o.slots[idx] = IsletSlot { id, local_x: pos.0, local_z: pos.1, yaw: pos.2, active: true }
+        o.count += 1
+    }
+    o.phase = .Idle
+    o.has_finger = false
+    o.timer = 0.0
+    o.dirty = true
+}
+
+priv fn OddityIslet.find_slot(o: OddityIslet, id: u16) -> Option<u64> {
+    for i in 0..o.count {
+        if o.slots[i].active && o.slots[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Starts the short, silly ~1.15 s reveal at `from` and arcs the Oddity onto the drifting islet.
+pub fn OddityIslet.reveal(mut o: OddityIslet, id: u16, from: math.Vec3) {
+    if !content.is_valid_oddity(id) { return }
+    let slot_idx: u64 = match o.find_slot(id) {
+        .Some(i) => i
+        .None => {
+            if o.count < MAX_ISLET_ODDITIES {
+                let idx = o.count
+                let pos = default_slot_xz(idx)
+                o.slots[idx] = IsletSlot { id, local_x: pos.0, local_z: pos.1, yaw: pos.2, active: true }
+                o.count += 1
+                idx
+            } else {
+                // Islet full (24): still play the silly reveal and bounce onto slot 0's spot.
+                MAX_ISLET_ODDITIES
+            }
+        }
+    }
+    o.phase = .Revealing
+    o.active_slot = slot_idx
+    o.active_id = id
+    o.timer = 0.0
+    o.start_place = from
+    o.place = from
+    o.vel = math.Vec3.ZERO
+    o.spin_yaw = 0.0
+    o.spin_pitch = 0.0
+    o.glow = 110
+    o.bounces = 0
+    o.has_finger = false
+    o.line = "${content.oddity_name(id)} — ${content.oddity_line(id)}"
+    o.dirty = true
+}
+
+/// True when the drifting islet is visible (at least one Oddity discovered or revealing).
+pub fn OddityIslet.visible(o: OddityIslet) -> bool {
+    o.count > 0 || o.phase != .Idle
+}
+
+/// Ray distance from `(from, dir)` to sphere centre `p`.
+priv fn ray_point_dist_sq(from: math.Vec3, dir: math.Vec3, p: math.Vec3) -> f32 {
+    let diff = p.sub(from)
+    let t = diff.dot(dir)
+    if t < 0.0 { return 1.0e9 }
+    let closest = from.add(dir.scale(t))
+    let d = p.sub(closest)
+    d.dot(d)
+}
+
+/// Intersects a ray with horizontal plane `y = plane_y`, clamped to a sensible reach around `center`.
+priv fn ray_on_plane(from: math.Vec3, dir: math.Vec3, plane_y: f32, center: math.Vec3) -> math.Vec3 {
+    if std.f32.abs(dir.y) < 0.02 { return math.Vec3 { x: center.x, y: plane_y, z: center.z } }
+    let t = (plane_y - from.y) / dir.y
+    if t <= 0.0 || t > 180.0 { return math.Vec3 { x: center.x, y: plane_y, z: center.z } }
+    let hit = from.add(dir.scale(t))
+    let dx = hit.x - center.x
+    let dz = hit.z - center.z
+    let r = std.f32.hypot(dx, dz)
+    let max_reach: f32 = 16.0
+    if r > max_reach {
+        let s = max_reach / r
+        math.Vec3 { x: center.x + dx * s, y: plane_y, z: center.z + dz * s }
+    } else {
+        math.Vec3 { x: hit.x, y: plane_y, z: hit.z }
+    }
+}
+
+/// Handles pointer events on the drifting Oddity islet: pick up any resting Oddity, drag it,
+/// and throw it! Returns true when the event belongs to the islet.
+pub fn OddityIslet.touched(mut o: OddityIslet, e: wire.Event, view: stage.View) -> bool {
+    if !o.visible() { return false }
+    let center = oddity_islet_center(o.plates)
+
+    if e.kind == wire.IN_DOWN {
+        if o.has_finger { return false }
+        let ray = view.ray(e.x, e.y)
+        let best_idx: u64 = MAX_ISLET_ODDITIES
+        let best_d2: f32 = PICK_RADIUS * PICK_RADIUS
+        for i in 0..o.count {
+            if !o.slots[i].active { continue }
+            if o.phase != .Idle && o.active_slot == i { continue }
+            let pos = slot_world_pos(center, o.slots[i])
+            let d2 = ray_point_dist_sq(ray.0, ray.1, pos)
+            if d2 < best_d2 {
+                best_d2 = d2
+                best_idx = i
+            }
+        }
+        if best_idx >= MAX_ISLET_ODDITIES { return false }
+        let id = o.slots[best_idx].id
+        let start = slot_world_pos(center, o.slots[best_idx])
+        o.phase = .Held
+        o.active_slot = best_idx
+        o.active_id = id
+        o.finger = e.id
+        o.has_finger = true
+        o.timer = 0.0
+        o.place = math.Vec3 { x: start.x, y: ISLET_TOP_Y + HELD_LIFT_Y, z: start.z }
+        o.start_place = start
+        o.vel = math.Vec3.ZERO
+        o.spin_yaw = o.slots[best_idx].yaw
+        o.spin_pitch = 0.0
+        o.glow = 85
+        o.bounces = 0
+        o.line = "${content.oddity_name(id)} — ${content.oddity_line(id)}"
+        o.dirty = true
+        return true
+    }
+
+    if !o.has_finger { return false }
+    if e.kind == wire.IN_CANCEL || e.kind == wire.IN_HIDDEN {
+        o.has_finger = false
+        o.phase = .Thrown
+        o.vel = math.Vec3 { x: 0.0, y: 2.2, z: 0.0 }
+        o.timer = 0.0
+        return true
+    }
+    if e.id != o.finger { return false }
+
+    if e.kind == wire.IN_MOVE {
+        let ray = view.ray(e.x, e.y)
+        let target = ray_on_plane(ray.0, ray.1, ISLET_TOP_Y + HELD_LIFT_Y, center)
+        let delta = target.sub(o.place)
+        // Smooth velocity estimate for a juicy toss on release.
+        let inst = delta.scale(18.0)
+        o.vel = o.vel.scale(0.55).add(inst.scale(0.45))
+        let max_v: f32 = 16.0
+        let speed = std.f32.hypot(o.vel.x, o.vel.z)
+        if speed > max_v {
+            let s = max_v / speed
+            o.vel = math.Vec3 { x: o.vel.x * s, y: o.vel.y, z: o.vel.z * s }
+        }
+        o.place = target
+        return true
+    }
+
+    if e.kind == wire.IN_UP {
+        o.has_finger = false
+        o.phase = .Thrown
+        o.vel = math.Vec3 { x: o.vel.x, y: std.f32.max(3.6, o.vel.y + 3.2), z: o.vel.z }
+        o.timer = 0.0
+        o.bounces = 0
+        return true
+    }
+    false
+}
+
+/// Advances the active Oddity reveal, held wiggle, or bouncy throw physics. Zero allocs.
+pub fn OddityIslet.step(mut o: OddityIslet, seconds: f32, terrain: Terrain) {
+    if o.phase == .Idle { return }
+    if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
+    let dt = std.f32.clamp(seconds, 0.0, 0.05)
+    let center = oddity_islet_center(o.plates)
+    o.timer += dt
+
+    match o.phase {
+        .Revealing => {
+            let motion = content.ODDITIES[o.active_id.to_u64()].motion
+            let target = if o.active_slot < o.count {
+                slot_world_pos(center, o.slots[o.active_slot])
+            } else {
+                math.Vec3 { x: center.x, y: ISLET_TOP_Y + ODDITY_FOOT_LIFT, z: center.z }
+            }
+            if o.timer < REVEAL_POP_S {
+                let u = o.timer / REVEAL_POP_S
+                let hop = std.f32.abs(std.f32.sin(u * 6.283185)) * 0.45
+                let wob = std.f32.sin(u * 12.56637) * 0.35
+                o.place = math.Vec3 { x: o.start_place.x, y: o.start_place.y + hop, z: o.start_place.z }
+                o.spin_yaw = match motion {
+                    .Spin => u * 9.424778
+                    .Orbit => u * 6.283185
+                    _ => wob
+                }
+                o.spin_pitch = match motion {
+                    .Sway => wob * 0.9
+                    .Hop => -hop * 0.7
+                    _ => std.f32.sin(u * 9.424778) * 0.25
+                }
+                o.glow = (120.0 * (1.0 - u * 0.35)).to_u8()
+            } else if o.timer < REVEAL_TOTAL_S {
+                let u = (o.timer - REVEAL_POP_S) / (REVEAL_TOTAL_S - REVEAL_POP_S)
+                let arc = 4.0 * u * (1.0 - u) * 3.2
+                o.place = math.Vec3 {
+                    x: std.f32.lerp(o.start_place.x, target.x, u)
+                    y: std.f32.lerp(o.start_place.y, target.y, u) + arc
+                    z: std.f32.lerp(o.start_place.z, target.z, u)
+                }
+                o.spin_yaw += dt * 7.5
+                o.spin_pitch = std.f32.sin(u * 6.283185) * 0.45
+                o.glow = (80.0 * (1.0 - u)).to_u8()
+            } else {
+                o.phase = .Idle
+                o.glow = 0
+                o.dirty = true
+            }
+        }
+        .Held => {
+            o.spin_yaw += dt * 2.4
+            o.spin_pitch = std.f32.sin(o.timer * 7.0) * 0.22
+            o.glow = 75
+        }
+        .Thrown => {
+            o.vel.y -= TOY_GRAVITY * dt
+            o.place = o.place.add(o.vel.scale(dt))
+            o.spin_yaw += dt * 6.8
+            o.spin_pitch += dt * 5.2
+
+            // Comic bounce if thrown into another Oddity on the islet (never a recipe!).
+            for i in 0..o.count {
+                if !o.slots[i].active || i == o.active_slot { continue }
+                let other = slot_world_pos(center, o.slots[i])
+                let diff = o.place.sub(other)
+                let d = std.f32.hypot(diff.x, diff.z)
+                if d < 0.72 && std.f32.abs(diff.y) < 0.75 && o.vel.y < 3.0 {
+                    let nx = if d > 0.01 { diff.x / d } else { 1.0 }
+                    let nz = if d > 0.01 { diff.z / d } else { 0.0 }
+                    o.vel = math.Vec3 { x: nx * 3.4, y: 5.4, z: nz * 3.4 }
+                    o.glow = 135
+                    o.bounces += 1
+                    break
+                }
+            }
+
+            let dx = o.place.x - center.x
+            let dz = o.place.z - center.z
+            let dist = std.f32.hypot(dx, dz)
+            let on_islet = dist <= ISLET_PLAY_RADIUS
+            let floor_y = if on_islet {
+                ISLET_TOP_Y + ODDITY_FOOT_LIFT
+            } else {
+                std.f32.max(0.25, terrain.height(o.place.x, o.place.z) + ODDITY_FOOT_LIFT)
+            }
+
+            if o.place.y <= floor_y {
+                o.place.y = floor_y
+                if on_islet {
+                    if o.bounces < 2 && std.f32.abs(o.vel.y) > 2.2 {
+                        o.vel = math.Vec3 { x: o.vel.x * 0.45, y: std.f32.abs(o.vel.y) * 0.46, z: o.vel.z * 0.45 }
+                        o.bounces += 1
+                        o.glow = 70
+                    } else {
+                        // Settle neatly right where it landed on the islet!
+                        if o.active_slot < o.count {
+                            o.slots[o.active_slot].local_x = dx
+                            o.slots[o.active_slot].local_z = dz
+                            o.slots[o.active_slot].yaw = o.spin_yaw
+                        }
+                        o.phase = .Idle
+                        o.glow = 0
+                        o.dirty = true
+                    }
+                } else {
+                    // Thrown into the sea or onto the main island -> comic boing boomerang back home!
+                    o.phase = .Returning
+                    o.start_place = o.place
+                    o.timer = 0.0
+                    o.glow = 100
+                }
+            } else if o.timer > 3.0 {
+                // Safety fallback so a wild throw always returns home.
+                o.phase = .Returning
+                o.start_place = o.place
+                o.timer = 0.0
+            }
+        }
+        .Returning => {
+            let u = std.f32.clamp(o.timer / RETURN_DURATION_S, 0.0, 1.0)
+            let target = if o.active_slot < o.count {
+                slot_world_pos(center, o.slots[o.active_slot])
+            } else {
+                math.Vec3 { x: center.x, y: ISLET_TOP_Y + ODDITY_FOOT_LIFT, z: center.z }
+            }
+            let arc = 4.0 * u * (1.0 - u) * 2.8
+            o.place = math.Vec3 {
+                x: std.f32.lerp(o.start_place.x, target.x, u)
+                y: std.f32.lerp(o.start_place.y, target.y, u) + arc
+                z: std.f32.lerp(o.start_place.z, target.z, u)
+            }
+            o.spin_yaw += dt * 7.2
+            o.spin_pitch = std.f32.sin(u * 6.283185) * 0.4
+            o.glow = (95.0 * (1.0 - u)).to_u8()
+            if u >= 1.0 {
+                o.phase = .Idle
+                o.glow = 0
+                o.dirty = true
+            }
+        }
+        .Idle => {}
+    }
+}
+
+/// Appends the drifting islet rock (`FORM_ODDITY_ISLET`) and all resting Oddities (except the 1
+/// currently revealing/held/thrown) into `still`. All have `shadow: false` and 1 copy each, so
+/// `draw/still.blood` bakes them into `MESH_BAKED + 0` for 0 extra draw calls!
+pub fn OddityIslet.append_stills(o: OddityIslet, plates: u32, mut still: Vec<stage.Still>) {
+    if !o.visible() { return }
+    let center = oddity_islet_center(plates)
+    still.push(stage.Still {
+        plate: 0
+        fine: false
+        thing: stage.Thing {
+            form: forms.FORM_ODDITY_ISLET
+            place: center
+            turn: math.Quat.IDENTITY
+            wide: 1.0
+            tall: 1.0
+            shadow: false
+        }
+    })
+    for i in 0..o.count {
+        if !o.slots[i].active { continue }
+        if o.phase != .Idle && o.active_slot == i { continue }
+        let pos = slot_world_pos(center, o.slots[i])
+        still.push(stage.Still {
+            plate: 0
+            fine: false
+            thing: stage.Thing {
+                form: forms.oddity_form(o.slots[i].id)
+                place: pos
+                turn: math.Quat.from_rotation_y(o.slots[i].yaw)
+                wide: ODDITY_REST_SCALE
+                tall: ODDITY_REST_SCALE
+                shadow: false
+            }
+        })
+    }
+}
+
+/// Emits the single currently revealing, held, or thrown Oddity (0 or 1 Thing -> at most 1 draw call).
+pub fn OddityIslet.push_things(o: OddityIslet, mut things: Vec<stage.Thing>) {
+    if o.phase == .Idle { return }
+    let base_scale = if o.phase == .Revealing {
+        if o.timer < REVEAL_POP_S {
+            let u = o.timer / REVEAL_POP_S
+            let pop = 0.35 + 0.65 * std.f32.min(1.0, u * 3.0)
+            ODDITY_REVEAL_SCALE * pop
+        } else {
+            let u = (o.timer - REVEAL_POP_S) / (REVEAL_TOTAL_S - REVEAL_POP_S)
+            std.f32.lerp(ODDITY_REVEAL_SCALE, ODDITY_REST_SCALE, u)
+        }
+    } else if o.phase == .Held {
+        ODDITY_REST_SCALE * 1.24
+    } else {
+        ODDITY_REST_SCALE * 1.10
+    }
+    let squash = if o.phase == .Revealing && o.timer < REVEAL_POP_S {
+        std.f32.sin((o.timer / REVEAL_POP_S) * 12.56637) * 0.14
+    } else {
+        0.0
+    }
+    let turn = math.Quat.from_rotation_y(o.spin_yaw).mul(math.Quat.from_rotation_x(o.spin_pitch))
+    things.push(stage.Thing {
+        form: forms.oddity_form(o.active_id)
+        place: o.place
+        turn
+        wide: base_scale * (1.0 - squash)
+        tall: base_scale * (1.0 + squash)
+        glow: o.glow
+        shadow: false
+    })
+}
