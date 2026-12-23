@@ -207,7 +207,7 @@ Look at the home (`HOMESTEAD`), the lighthouse and the trees in `forms/scenery.b
 - **Compare with the old one in the game, at playing distance.** If you cannot see the difference there, spend the triangles elsewhere.
 - The big one on the island and the one on the Ring must be the same thing at a glance.
 
-Numbers for new models: `forms/buildings.blood` 320 to 359 (homes, city), `forms/shops.blood` 360 to 399, `forms/details.blood` 400 to 439, `forms/traffic.blood` 440 to 479.
+Numbers for new models: `forms/buildings.blood` 320 to 359 (homes, city), `forms/shops.blood` 360 to 399, `forms/details.blood` 400 to 419, `forms/plants.blood` 420 to 439, `forms/traffic.blood` 440 to 479.
 
 ## Writing it well
 
