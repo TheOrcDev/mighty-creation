@@ -1,0 +1,242 @@
+/// The score: one slow piece in one scale that nobody ever hears twice the same way. It starts
+/// empty. Every family adds its instrument with its first discovery, every era adds a deeper one,
+/// and Music adds a melody. Phrases of four bars choose anew who plays, and some are left nearly
+/// silent, so it can go on for hours.
+namespace sound
+
+/// Half a beat, in seconds.
+const EIGHTH: f32 = 0.42
+const STEPS_IN_BAR: u32 = 8
+const STEPS_IN_PHRASE: u32 = 32
+/// How loud the whole score is beside knocks and clashes.
+const SCORE_LOUDNESS: f32 = 0.75
+/// At most this many family voices in one phrase. The rest listen.
+const MOST_TOGETHER: u32 = 4
+/// A new voice waits this long, in seconds, so the discovery is seen before it is heard here.
+const VOICE_WAITS: f32 = 2.6
+
+/// Voices are numbered: 0 to 9 the families of `content`, 10 to 14 the eras from Embers, 15 Music.
+const VOICE_ERA: u32 = 10
+const VOICE_MELODY: u32 = 15
+const VOICES: u32 = 16
+
+/// Two phrases of harmony, three notes to a bar, in half tones from D. Nothing in the pentatonic
+/// scale of the discoveries clashes with any of them.
+const CHORDS: [[i32; 3]; 8] = [[0, 4, 7], [-3, 0, 4], [-7, -3, 0], [-5, 2, 7], [-8, -5, 0], [-7, -3, 0], [-3, 0, 4], [-5, -3, 2]]
+/// The melody's rhythms, in steps from the start of its two bars.
+const RHYTHMS: [[u32; 5]; 5] = [[0, 3, 4, 6, 8], [2, 4, 6, 8, 11], [0, 2, 4, 8, 12], [4, 6, 7, 8, 12], [0, 4, 6, 10, 12]]
+
+@derive(Copy, Eq)
+pub struct Score {
+    /// One bit for each voice that belongs to the island now.
+    voices: u32 = 0
+    /// Voices just earned, and the seconds until they may enter.
+    coming: u32 = 0
+    coming_in: f32 = 0.0
+    /// Who plays in this phrase, and who has just joined and must be heard in the next.
+    playing: u32 = 0
+    fresh: u32 = 0
+    step: u32 = 0
+    phrase: u32 = 0
+    /// Seconds until the next step.
+    left: f32 = 1.5
+    /// Turned down while the Keystone is in hand, silent during the Turning. It glides.
+    level: f32 = 1.0
+    aim: f32 = 1.0
+    /// The melody of this phrase: places in the scale, and its rhythm.
+    tune: [u64; 5] = [5; 5]
+    rhythm: u64 = 0
+}
+
+/// Which voices an island has earned.
+fn voices_of(found: game.Found, era: u8) -> u32 {
+    let voices: u32 = 0
+    for i in content.ELEMENT_COUNT..content.ITEM_COUNT {
+        if found.has(i.to_u8()) { voices = voices | (1u32 << content.family(i.to_u8()).to_u32()) }
+    }
+    for e in 0..era.to_u32() { voices = voices | (1u32 << (VOICE_ERA + e)) }
+    if found.has(content.ITEM_MUSIC) { voices = voices | (1u32 << VOICE_MELODY) }
+    voices
+}
+
+/// The voices this island has. `is_new` when they were earned just now; an opened island simply
+/// has them.
+fn Score.earn(mut c: Score, voices: u32, is_new: bool) {
+    if !is_new {
+        c.voices = voices
+        c.coming = 0
+        c.fresh = 0
+        return
+    }
+    let more = voices & ~c.voices
+    if more & ~c.coming != 0 {
+        c.coming = more
+        c.coming_in = VOICE_WAITS
+    }
+}
+
+/// Lets the voices that were waiting in.
+fn Score.let_in(mut c: Score) {
+    if c.coming == 0 { return }
+    let was_empty = c.voices == 0
+    c.voices = c.voices | c.coming
+    c.fresh = c.fresh | c.coming
+    c.playing = c.playing | c.coming
+    c.coming = 0
+    // The very first voice does not wait for a phrase to end.
+    if was_empty { c.begin_phrase_soon(0.4) }
+}
+
+fn Score.begin_phrase_soon(mut c: Score, wait: f32) {
+    c.step = 0
+    c.left = wait
+}
+
+/// Chooses who plays the next four bars, and the melody they carry.
+fn Score.begin_phrase(mut c: Score, mut dice: Dice) {
+    c.phrase += 1
+    let playing = c.fresh
+    let families: u32 = 0
+    // Every fifth phrase is a rest: only what sustains goes on.
+    let is_rest = c.phrase % 5 == 0
+    let first = dice.next() % VOICE_ERA
+    for i in 0..VOICE_ERA {
+        let v = (first + i) % VOICE_ERA
+        let bit = 1u32 << v
+        if c.voices & bit == 0 || families >= MOST_TOGETHER { continue }
+        let likely: f32 = if is_rest { if v == 2 || v == 6 { 0.8 } else { 0.0 } } else { 0.55 }
+        if dice.between(0.0, 1.0) < likely {
+            playing = playing | bit
+            families += 1
+        }
+    }
+    // The deepest voice nearly always plays; the older ones take turns above it.
+    let is_deepest = true
+    for back in 0..5u32 {
+        let bit = 1u32 << (VOICE_ERA + 4 - back)
+        if c.voices & bit == 0 { continue }
+        if dice.between(0.0, 1.0) < (if is_deepest { 0.85f32 } else if is_rest { 0.0 } else { 0.35 }) { playing = playing | bit }
+        is_deepest = false
+    }
+    let melody = 1u32 << VOICE_MELODY
+    if c.voices & melody != 0 && !is_rest && dice.between(0.0, 1.0) < 0.6 { playing = playing | melody }
+    // Somebody has to play, unless this is a rest or nobody is there yet.
+    if playing == 0 && !is_rest && c.voices != 0 { playing = c.voices & (~c.voices + 1) }
+    c.playing = playing
+    c.fresh = 0
+    c.rhythm = (dice.next() % 5).to_u64()
+    // A line that moves by single places, with one leap allowed, and comes to rest on D or A.
+    let at: i32 = 5 + (dice.next() % 4).to_i32()
+    for i in 0..5u64 {
+        c.tune[i] = std.num.max(3i32, std.num.min(10i32, at)).to_u64()
+        at += (dice.next() % 5).to_i32() - 2
+    }
+    c.tune[4] = if dice.next() % 2 == 0 { 5 } else { 8 }
+}
+
+/// Moves the score on and plays what falls in this frame, each note exactly in time.
+fn Sound.play_score(mut s: Sound, seconds: f32, mut out: wire.Out) {
+    let glide = std.f32.min(1.0, seconds * 1.6)
+    s.score.level += (s.score.aim - s.score.level) * glide
+    if s.score.coming != 0 && s.score.aim > 0.0 {
+        s.score.coming_in -= seconds
+        if s.score.coming_in <= 0.0 { s.score.let_in() }
+    }
+    if s.score.voices == 0 { return }
+    s.score.left -= seconds
+    while s.score.left <= 0.02 {
+        let when = std.f32.max(0.0, s.score.left)
+        if s.score.step == 0 { s.score.begin_phrase(mut s.dice) }
+        if s.score.aim > 0.0 { s.play_step(when, mut out) }
+        s.score.left += EIGHTH
+        s.score.step = (s.score.step + 1) % STEPS_IN_PHRASE
+    }
+}
+
+/// One note of the score, a hair early or late and never twice as loud.
+fn Sound.note(mut s: Sound, sample: u32, half_tones: i32, loud: f32, side: f32, when: f32, mut out: wire.Out) {
+    let human = when + s.dice.between(0.0, 0.022)
+    let force = loud * SCORE_LOUDNESS * s.score.level * s.dice.between(0.8, 1.05)
+    if force < 0.002 { return }
+    s.play(sample, instrument_pitch(sample, half_tones), force, side, human, mut out)
+}
+
+fn Sound.play_step(mut s: Sound, when: f32, mut out: wire.Out) {
+    let c = s.score
+    let at = c.step % STEPS_IN_BAR
+    let bar = c.step / STEPS_IN_BAR
+    let chord = CHORDS[((c.phrase % 2) * 4 + bar).to_u64()]
+    let root = chord[0]
+    for v in 0..VOICES {
+        if c.playing & (1u32 << v) == 0 { continue }
+        let luck = s.dice.between(0.0, 1.0)
+        let any = chord[(s.dice.next() % 3).to_u64()]
+        match v {
+            // Water: drops climbing the chord.
+            0 => if (at == 0 || at == 2 || at == 3 || at == 5 || at == 6) && luck < 0.62 {
+                s.note(SAMPLE_DROP, chord[(at % 3).to_u64()] + (if at > 3 { 12 } else { 0 }), 0.17, -0.35, when, mut out)
+            }
+            // Stone: a low bar at the front of each measure.
+            1 => {
+                if at == 0 { s.note(SAMPLE_BAR, root - 12, 0.26, 0.12, when, mut out) }
+                if at == 5 && luck < 0.5 { s.note(SAMPLE_BAR, chord[2] - 12, 0.17, 0.12, when, mut out) }
+            }
+            // Sky: a slow breath over two measures.
+            2 => if at == 0 && bar % 2 == 0 {
+                s.note(SAMPLE_PAD, root, 0.15, -0.5, when, mut out)
+                s.note(SAMPLE_PAD, chord[2], 0.11, 0.5, when, mut out)
+            }
+            // Fire: sparks between the beats.
+            3 => if at % 2 == 1 && luck < 0.42 { s.note(SAMPLE_NOTE, any, 0.12, 0.35, when, mut out) }
+            // Green: a pattern of three against the four.
+            4 => if (at == 0 || at == 3 || at == 6) && luck < 0.85 {
+                s.note(SAMPLE_BAR, chord[(at / 3 % 3).to_u64()], 0.17, -0.2, when, mut out)
+            }
+            // Creatures: somebody calls, and sometimes calls again.
+            5 => {
+                if bar % 2 == 1 && at == 4 { s.note(SAMPLE_OCARINA, 7, 0.1, 0.45, when, mut out) }
+                if bar % 2 == 1 && at == 5 { s.note(SAMPLE_OCARINA, if c.phrase % 2 == 0 { 9 } else { 4 }, 0.12, 0.45, when, mut out) }
+                if bar == 3 && at == 7 && luck < 0.6 { s.note(SAMPLE_OCARINA, 12, 0.07, 0.45, when, mut out) }
+            }
+            // Folk: humming, a measure to a note.
+            6 => if at == 0 {
+                s.note(SAMPLE_HUMMED, chord[1], 0.15, -0.12, when, mut out)
+                if bar % 2 == 0 { s.note(SAMPLE_HUMMED, chord[2], 0.1, 0.2, when, mut out) }
+            }
+            // Materials: glass, high and rare.
+            7 => if (at == 4 && luck < 0.55) || (at == 7 && luck < 0.2) { s.note(SAMPLE_TINE, any + 12, 0.08, 0.55, when, mut out) }
+            // Machines: a small wheel going round.
+            8 => s.note(SAMPLE_SHAKER, 0, if at % 4 == 2 { 0.14 } else if at % 2 == 0 { 0.06 } else { 0.035 }, -0.5, when, mut out)
+            // Town: a chime where a phrase turns.
+            9 => if at == 0 && (bar == 0 || (bar == 2 && luck < 0.5)) { s.note(SAMPLE_CHIME, chord[2] + 12, 0.11, 0.3, when, mut out) }
+            // Embers: a heart.
+            10 => {
+                if at == 0 { s.note(SAMPLE_SKIN, -24, 0.24, 0.0, when, mut out) }
+                if at == 1 { s.note(SAMPLE_SKIN, -22, 0.13, 0.0, when, mut out) }
+                if at == 5 && luck < 0.3 { s.note(SAMPLE_SKIN, -19, 0.1, 0.0, when, mut out) }
+            }
+            // Clay: a jar walks under the chord.
+            11 => {
+                if at == 0 { s.note(SAMPLE_POT, root - 24, 0.27, -0.08, when, mut out) }
+                if at == 3 && luck < 0.7 { s.note(SAMPLE_POT, chord[2] - 24, 0.18, -0.08, when, mut out) }
+                if at == 6 { s.note(SAMPLE_POT, root - 24, 0.2, -0.08, when, mut out) }
+            }
+            // Bells: one stroke every other measure.
+            12 => if at == 0 && bar % 2 == 0 { s.note(SAMPLE_LOW_BELL, root - 24, 0.2, 0.1, when, mut out) }
+            // Brass: a horn that carries over the hills.
+            13 => if at == 0 { s.note(SAMPLE_BRASS, if bar % 2 == 0 { root - 24 } else { chord[2] - 24 }, 0.15, -0.15, when, mut out) }
+            // Stars: the deepest floor.
+            14 => if at == 0 && bar % 2 == 0 { s.note(SAMPLE_DEEP, root - 36, 0.24, 0.0, when, mut out) }
+            // Music: the melody, said once and answered.
+            _ => {
+                let rhythm = RHYTHMS[c.rhythm]
+                for i in 0..5u64 {
+                    if rhythm[i] != c.step % 16 { continue }
+                    // The answer goes the same way, and ends the other way round.
+                    let place = if c.step < 16 || i < 3 { c.tune[i] } else if i == 3 { c.tune[1] } else { 5 }
+                    s.note(SAMPLE_FLUTE, SCALE[place], if i == 0 { 0.17 } else { 0.14 }, 0.05, when, mut out)
+                }
+            }
+        }
+    }
+}
