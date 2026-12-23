@@ -1,0 +1,203 @@
+/// Pure recipe resolution, clash outcomes, resting items, and Ring glimmer queries.
+namespace game
+
+@derive(Copy, Eq)
+pub enum Outcome {
+    New(u8)
+    Known(u8)
+    Oddity { id: u16, first: bool }
+    Nothing
+    Pending
+}
+
+/// Item made by clashing two items in either order, or .None.
+pub fn resolve(a: u8, b: u8) -> Option<u8> {
+    if !content.is_valid_item(a) || !content.is_valid_item(b) {
+        return .None
+    }
+    for i in 0..content.RECIPES.len() {
+        let r = content.RECIPES[i]
+        if (r.first == a && r.second == b) || (r.first == b && r.second == a) {
+            return .Some(r.result)
+        }
+    }
+    .None
+}
+
+/// Same as resolve, restricted to vertical slice pairs (PLAN.md section 14).
+pub fn resolve_slice(a: u8, b: u8) -> Option<u8> {
+    if !content.is_valid_item(a) || !content.is_valid_item(b) {
+        return .None
+    }
+    for i in 0..content.RECIPES.len() {
+        let r = content.RECIPES[i]
+        if content.is_slice_recipe(r)
+            && ((r.first == a && r.second == b) || (r.first == b && r.second == a))
+        {
+            return .Some(r.result)
+        }
+    }
+    .None
+}
+
+/// Outcome of clashing two items against the current found set (core tree only).
+pub fn clash(found: Found, a: u8, b: u8) -> Outcome {
+    match resolve(a, b) {
+        .Some(result) => {
+            if found.has(result) {
+                .Known(result)
+            } else {
+                .New(result)
+            }
+        }
+        .None => .Nothing
+    }
+}
+
+/// True when an item is in `found` and every discovery it can still help make has been found.
+pub fn is_resting(found: Found, item: u8) -> bool {
+    if !content.is_valid_item(item) || !found.has(item) {
+        return false
+    }
+    for i in 0..content.RECIPES.len() {
+        let r = content.RECIPES[i]
+        if (r.first == item || r.second == item) && !found.has(r.result) {
+            return false
+        }
+    }
+    true
+}
+
+/// Resting check restricted to vertical slice recipes.
+pub fn is_resting_slice(found: Found, item: u8) -> bool {
+    if !content.is_valid_item(item) || !found.has(item) {
+        return false
+    }
+    for i in 0..content.RECIPES.len() {
+        let r = content.RECIPES[i]
+        if content.is_slice_recipe(r)
+            && (r.first == item || r.second == item)
+            && !found.has(r.result)
+        {
+            return false
+        }
+    }
+    true
+}
+
+/// True when clashing `held` with `candidate` yields an undiscovered core item.
+pub fn has_undiscovered_partner(found: Found, held: u8, candidate: u8) -> bool {
+    if !found.has(held) || !found.has(candidate) {
+        return false
+    }
+    match resolve(held, candidate) {
+        .Some(result) => !found.has(result)
+        .None => false
+    }
+}
+
+/// True when `family` holds at least one found item that combines with `held` into a new discovery.
+pub fn family_glimmers(found: Found, held: u8, family: content.Family) -> bool {
+    if !content.is_valid_item(held) || !found.has(held) {
+        return false
+    }
+    for i in 0..content.ITEMS.len() {
+        let candidate = i.to_u8()
+        if found.has(candidate)
+            && content.ITEMS[i].family == family
+            && has_undiscovered_partner(found, held, candidate)
+        {
+            return true
+        }
+    }
+    false
+}
+
+/// All undiscovered core items craftable right now from two items in `found`, sorted by id.
+pub fn open_discoveries(found: Found) -> Vec<u8> {
+    let can_make: [bool; 140] = [false; 140]
+    for i in 0..content.RECIPES.len() {
+        let r = content.RECIPES[i]
+        if found.has(r.first) && found.has(r.second) && !found.has(r.result) {
+            can_make[r.result.to_u64()] = true
+        }
+    }
+    let result: Vec<u8> = []
+    for i in 0..content.ITEM_COUNT {
+        if can_make[i] {
+            result.push(i.to_u8())
+        }
+    }
+    result
+}
+
+/// All undiscovered vertical slice items craftable right now using slice recipes only.
+pub fn open_discoveries_slice(found: Found) -> Vec<u8> {
+    let can_make: [bool; 140] = [false; 140]
+    for i in 0..content.RECIPES.len() {
+        let r = content.RECIPES[i]
+        if content.is_slice_recipe(r)
+            && found.has(r.first)
+            && found.has(r.second)
+            && !found.has(r.result)
+        {
+            can_make[r.result.to_u64()] = true
+        }
+    }
+    let result: Vec<u8> = []
+    for i in 0..content.ITEM_COUNT {
+        if can_make[i] {
+            result.push(i.to_u8())
+        }
+    }
+    result
+}
+
+/// First craftable recipe producing `target` from items already in `found`, if any.
+pub fn first_open_recipe_for(found: Found, target: u8) -> Option<content.Recipe> {
+    if !content.is_valid_item(target) {
+        return .None
+    }
+    for i in 0..content.RECIPES.len() {
+        let r = content.RECIPES[i]
+        if r.result == target && found.has(r.first) && found.has(r.second) {
+            return .Some(r)
+        }
+    }
+    .None
+}
+
+/// All recipes producing `target` whose ingredients are already in `found`.
+pub fn open_recipes_for(found: Found, target: u8) -> Vec<content.Recipe> {
+    let out: Vec<content.Recipe> = []
+    if !content.is_valid_item(target) {
+        return out
+    }
+    for i in 0..content.RECIPES.len() {
+        let r = content.RECIPES[i]
+        if r.result == target && found.has(r.first) && found.has(r.second) {
+            out.push(r)
+        }
+    }
+    out
+}
+
+/// Found items in `family` ordered for the Ring: active items first, resting items at the end.
+pub fn family_items_ordered(found: Found, family: content.Family) -> Vec<u8> {
+    let active: Vec<u8> = []
+    let resting: Vec<u8> = []
+    for i in 0..content.ITEMS.len() {
+        let item = i.to_u8()
+        if found.has(item) && content.ITEMS[i].family == family {
+            if is_resting(found, item) {
+                resting.push(item)
+            } else {
+                active.push(item)
+            }
+        }
+    }
+    for item in resting {
+        active.push(item)
+    }
+    active
+}

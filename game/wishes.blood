@@ -1,0 +1,208 @@
+/// Pure wishes and hint progression (PLAN.md section 4).
+/// Stateful timing (the breath after arrivals, ignoring for 8 discoveries, 90s/5-dud nudges)
+/// belongs to world's director (section 8), not here.
+namespace game
+
+pub const MAX_WISH_SPOTS: u64 = 3
+
+@derive(Copy, Eq)
+pub enum WishRole {
+    TowardsFolk
+    TowardsShortage
+    TowardsNewWorld
+    OpenDiscovery
+}
+
+@derive(Copy, Eq)
+pub struct Wish {
+    pub item: u8
+    pub role: WishRole
+    pub first_ingredient: u8
+    pub second_ingredient: u8
+}
+
+@derive(Copy, Eq)
+pub enum HintLevel {
+    LineOnly
+    FirstIngredient(u8)
+    BothIngredients { first: u8, second: u8 }
+}
+
+@overflow(wrap)
+priv fn mix_wish_hash(seed: u32, found: Found, salt: u32) -> u32 {
+    let h: u32 = 0x811c9dc5u32 ^ seed ^ salt
+    for w in 0..FOUND_WORD_COUNT {
+        h = (h ^ found.bits[w]) * 0x01000193u32
+    }
+    h = (h ^ (h >> 16u32)) * 0x85ebca6bu32
+    h = (h ^ (h >> 13u32)) * 0xc2b2ae35u32
+    h ^ (h >> 16u32)
+}
+
+priv fn first_open_recipe_with_mode(
+    found: Found,
+    target: u8,
+    slice_only: bool,
+) -> Option<content.Recipe> {
+    if !content.is_valid_item(target) {
+        return .None
+    }
+    for i in 0..content.RECIPES.len() {
+        let r = content.RECIPES[i]
+        if slice_only && !content.is_slice_recipe(r) {
+            continue
+        }
+        if r.result == target && found.has(r.first) && found.has(r.second) {
+            return .Some(r)
+        }
+    }
+    .None
+}
+
+priv fn make_wish(found: Found, item: u8, role: WishRole, slice_only: bool) -> Option<Wish> {
+    let .Some(r) = first_open_recipe_with_mode(found, item, slice_only) else { return .None }
+    .Some(Wish {
+        item
+        role
+        first_ingredient: r.first
+        second_ingredient: r.second
+    })
+}
+
+/// Picks up to 3 wishes (or 2 if a shortage is being acted out, since it takes one spot).
+/// Every returned wish is craftable right now from `found`.
+/// The first wish always leads somewhere big: Folk, then the scarcest shortage, then New World.
+/// When `slice_only` is true, restricts all wishes and recipes to the vertical slice.
+priv fn wishes_with_mode(
+    found: Found,
+    era: u8,
+    seed: u32,
+    shortage_acted_out: bool,
+    slice_only: bool,
+) -> Vec<Wish> {
+    let out: Vec<Wish> = []
+    let max_count: u64 = if shortage_acted_out { MAX_WISH_SPOTS - 1 } else { MAX_WISH_SPOTS }
+    if max_count == 0 {
+        return out
+    }
+
+    // 1. One wish always leads somewhere big.
+    if !found.has(content.ITEM_FOLK) {
+        let targets: [u8; 1] = [content.ITEM_FOLK]
+        if first_step_toward(found, targets, slice_only) is .Some(step) {
+            if make_wish(found, step, .TowardsFolk, slice_only) is .Some(w) {
+                out.push(w)
+            }
+        }
+    } else if shortage_need(found, era) is .Some(need_id) {
+        let answers = shortage_answers_with_mode(found, era, need_id, slice_only)
+        if first_step_toward(found, answers.view_of(), slice_only) is .Some(step) {
+            if make_wish(found, step, .TowardsShortage, slice_only) is .Some(w) {
+                out.push(w)
+            }
+        }
+    } else if !slice_only && !found.has(content.ITEM_NEW_WORLD) {
+        let targets: [u8; 1] = [content.ITEM_NEW_WORLD]
+        if first_step_toward(found, targets, false) is .Some(step) {
+            if make_wish(found, step, .TowardsNewWorld, false) is .Some(w) {
+                out.push(w)
+            }
+        }
+    }
+
+    if out.len() >= max_count {
+        return out
+    }
+
+    // 2. Fill remaining wish spots deterministically from all open discoveries.
+    let open = if slice_only { open_discoveries_slice(found) } else { open_discoveries(found) }
+    if open.is_empty() {
+        return out
+    }
+
+    let picked: [bool; 140] = [false; 140]
+    for w in out {
+        picked[w.item.to_u64()] = true
+    }
+
+    let remaining: Vec<u8> = []
+    for item in open {
+        if !picked[item.to_u64()] {
+            remaining.push(item)
+        }
+    }
+
+    let slot: u32 = 1u32
+    while out.len() < max_count && !remaining.is_empty() {
+        let h = mix_wish_hash(seed, found, slot)
+        let idx = h.to_u64() % remaining.len()
+        let chosen = remaining[idx]
+        // Remove chosen deterministically while keeping order of remaining candidates.
+        let next_rem: Vec<u8> = Vec.with_capacity(remaining.len() - 1)
+        for i in 0..remaining.len() {
+            if i != idx {
+                next_rem.push(remaining[i])
+            }
+        }
+        remaining = move next_rem
+        if make_wish(found, chosen, .OpenDiscovery, slice_only) is .Some(w) {
+            out.push(w)
+        }
+        slot += 1u32
+    }
+
+    out
+}
+
+pub fn wishes(found: Found, era: u8, seed: u32, shortage_acted_out: bool) -> Vec<Wish> {
+    wishes_with_mode(found, era, seed, shortage_acted_out, false)
+}
+
+pub fn wishes_slice(found: Found, era: u8, seed: u32, shortage_acted_out: bool) -> Vec<Wish> {
+    wishes_with_mode(found, era, seed, shortage_acted_out, true)
+}
+
+/// Hint progression for tapping a wish (PLAN.md section 4):
+/// tap 1 -> wish line, tap 2 -> first ingredient hops, tap 3+ -> both ingredients hop.
+pub fn hint_for_wish(wish: Wish, taps: u8) -> HintLevel {
+    if taps <= 1u8 {
+        .LineOnly
+    } else if taps == 2u8 {
+        .FirstIngredient(wish.first_ingredient)
+    } else {
+        .BothIngredients { first: wish.first_ingredient, second: wish.second_ingredient }
+    }
+}
+
+/// Hint progression for tapping people acting out a shortage (PLAN.md section 4).
+/// Always points to a step craftable right now. Returns .None when no shortage is acted out.
+pub fn hint_for_shortage_with_mode(
+    found: Found,
+    era: u8,
+    taps: u8,
+    slice_only: bool,
+) -> Option<HintLevel> {
+    let steps = shortage_steps(found, era, slice_only)
+    if steps.is_empty() {
+        return .None
+    }
+    let next_item = steps[0]
+    let .Some(recipe) = first_open_recipe_with_mode(found, next_item, slice_only) else {
+        return .None
+    }
+    if taps <= 1u8 {
+        .Some(.LineOnly)
+    } else if taps == 2u8 {
+        .Some(.FirstIngredient(recipe.first))
+    } else {
+        .Some(.BothIngredients { first: recipe.first, second: recipe.second })
+    }
+}
+
+pub fn hint_for_shortage(found: Found, era: u8, taps: u8) -> Option<HintLevel> {
+    hint_for_shortage_with_mode(found, era, taps, false)
+}
+
+pub fn hint_for_shortage_slice(found: Found, era: u8, taps: u8) -> Option<HintLevel> {
+    hint_for_shortage_with_mode(found, era, taps, true)
+}

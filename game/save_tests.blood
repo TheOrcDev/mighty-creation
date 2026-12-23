@@ -1,0 +1,367 @@
+/// Save format, legacy migration, two-slot recovery, island link, and 100,000-input fuzz tests.
+namespace game
+
+@overflow(wrap)
+priv fn next_prng(mut state: u32) -> u32 {
+    state = state ^ (state << 13u32)
+    state = state ^ (state >> 17u32)
+    state = state ^ (state << 5u32)
+    state
+}
+
+test "save round-trip preserves state, tried pairs, oddities, settings, and island plan" {
+    let st = SaveData.new(42077u32)
+    st.found = Found.all_slice()
+    st.era = content.ERA_CLAY
+    st.era_started_at = 15u32
+    st.generation = 42u32
+    st.final_era_celebrated = false
+    st.tried.mark(content.ITEM_MUD, content.ITEM_MUD)
+    st.tried.mark(content.ITEM_LAKE, content.ITEM_STONE)
+    st.tried.mark(content.ITEM_PARK, content.ITEM_PARK)
+    st.oddities = [7u16, 128u16, 599u16]
+    st.settings = Settings {
+        quiet_people: true
+        reduced_motion: false
+        list_mode: true
+        muted: true
+        high_contrast: false
+    }
+
+    let bytes = encode_save(st)
+    assert bytes.len() < MAX_SAVE_BYTES
+    let decoded_res = decode_save(bytes.view_of())
+    assert decoded_res is .Ok(_)
+    if decoded_res is .Ok(decoded) {
+        assert decoded == st
+        assert plan(decoded.found, decoded.era, decoded.seed) == plan(st.found, st.era, st.seed)
+        assert plan_checksum(decoded.plan()) == plan_checksum(st.plan())
+    }
+}
+
+test "same save always gives the same island across repeated decodes" {
+    let st = SaveData.new(987654321u32)
+    st.found = Found.all_core().without(content.ITEM_NEW_WORLD)
+    st.era = content.ERA_STARS
+    st.era_started_at = 84u32
+    st.generation = 135u32
+
+    let bytes = encode_save(st)
+    let link = encode_link(st)
+    let want_plan = st.plan()
+    let want_chk = plan_checksum(want_plan)
+
+    for _ in 0..10 {
+        let r_save = decode_save(bytes.view_of())
+        assert r_save is .Ok(_)
+        if r_save is .Ok(s) {
+            assert plan_checksum(s.plan()) == want_chk
+        }
+        let r_link = decode_link(link)
+        assert r_link is .Ok(_)
+        if r_link is .Ok(s) {
+            assert plan_checksum(s.plan()) == want_chk
+        }
+    }
+}
+
+test "island link encodes compactly and round-trips with and without oddities" {
+    let st = SaveData.new(314159u32)
+    st.found = Found.all_slice()
+    st.era = content.ERA_CLAY
+    st.era_started_at = 14u32
+
+    let token = encode_link(st)
+    // 28 raw bytes (24 payload + 4 CRC-32) -> 38 base64url chars
+    assert token.len() == 38
+
+    // Accepts both bare token and leading '#'
+    let r1 = decode_link(token)
+    assert r1 is .Ok(_)
+    if r1 is .Ok(s1) {
+        assert s1.seed == st.seed
+        assert s1.era == st.era
+        assert s1.era_started_at == st.era_started_at
+        assert s1.found == st.found
+        assert plan_checksum(s1.plan()) == plan_checksum(st.plan())
+    }
+
+    let with_hash = "#$token"
+    let r2 = decode_link(with_hash)
+    assert r2 is .Ok(_)
+
+    // With oddities included
+    st.oddities = [1u16, 42u16, 300u16, 599u16]
+    let tok_odd = encode_link(st)
+    let r3 = decode_link(tok_odd)
+    assert r3 is .Ok(_)
+    if r3 is .Ok(s3) {
+        assert s3.oddities == st.oddities
+        assert s3.found == st.found
+    }
+
+    // Flipping any single character in the link must be rejected!
+    let raw_tok = std.bytes.of_str(token)
+    let rejected: u64 = 0
+    for i in 0..raw_tok.len() {
+        let tampered = raw_tok.clone()
+        tampered[i] = if tampered[i] == 65u8 { 66u8 } else { 65u8 }
+        let bad_str = std.text.from_utf8(tampered) ?? ""
+        assert decode_link(bad_str).is_err()
+        rejected += 1
+    }
+    assert rejected == 38
+}
+
+test "legacy v0 save migrates cleanly without losing discoveries or revoking eras" {
+    // Build a valid v0 save: [M, C, 0, seed:4, era:1, started:1, found:5*4, crc32:4] = 33 bytes
+    let raw: Vec<u8> = []
+    raw.push(SAVE_MAGIC_0)
+    raw.push(SAVE_MAGIC_1)
+    raw.push(0u8) // version 0
+    // seed = 0x11223344
+    raw.push(0x44u8)
+    raw.push(0x33u8)
+    raw.push(0x22u8)
+    raw.push(0x11u8)
+    // era = 2 (Clay), era_started_at = 15
+    raw.push(content.ERA_CLAY)
+    raw.push(15u8)
+    let f = Found.all_slice()
+    for w in 0..FOUND_WORD_COUNT {
+        let v = f.bits[w]
+        raw.push((v & 0xFFu32).to_u8())
+        raw.push(((v >> 8u32) & 0xFFu32).to_u8())
+        raw.push(((v >> 16u32) & 0xFFu32).to_u8())
+        raw.push(((v >> 24u32) & 0xFFu32).to_u8())
+    }
+    let chk = crc32(raw.view_of(), raw.len())
+    raw.push((chk & 0xFFu32).to_u8())
+    raw.push(((chk >> 8u32) & 0xFFu32).to_u8())
+    raw.push(((chk >> 16u32) & 0xFFu32).to_u8())
+    raw.push(((chk >> 24u32) & 0xFFu32).to_u8())
+    assert raw.len() == 33
+
+    let res = decode_save(raw.view_of())
+    assert res is .Ok(_)
+    if res is .Ok(migrated) {
+        assert migrated.version == CURRENT_SAVE_VERSION
+        assert migrated.seed == 0x11223344u32
+        assert migrated.era == content.ERA_CLAY
+        assert migrated.era_started_at == 15u32
+        assert migrated.found == f
+        assert people(migrated.found, migrated.era) == 35u32
+    }
+}
+
+test "two-slot recovery picks newest valid copy and falls back when newest is damaged" {
+    let older = SaveData.new(100u32)
+    older.found = Found.initial().with(content.ITEM_MUD)
+    older.generation = 1u32
+    let slot0 = encode_save(older)
+
+    let newer = SaveData.new(100u32)
+    newer.found = Found.all_slice()
+    newer.era = content.ERA_CLAY
+    newer.era_started_at = 15u32
+    newer.generation = 2u32
+    let slot1 = encode_save(newer)
+
+    // Both valid -> picks slot 1 (generation 2)
+    let both = load_best_slot(slot0.view_of(), slot1.view_of())
+    assert both is .Ok(_)
+    if both is .Ok(loaded) {
+        assert loaded.slot_index == 1u8
+        assert !loaded.used_backup
+        assert loaded.state.generation == 2u32
+    }
+
+    // Corrupt 1 bit in newer slot1 -> falls back cleanly to older slot0
+    let damaged1 = slot1.clone()
+    damaged1[10] = damaged1[10] ^ 0x01u8
+    let fallback = load_best_slot(slot0.view_of(), damaged1.view_of())
+    assert fallback is .Ok(_)
+    if fallback is .Ok(loaded) {
+        assert loaded.slot_index == 0u8
+        assert loaded.used_backup
+        assert loaded.state.generation == 1u32
+    }
+
+    // Both damaged -> BothSlotsDamaged
+    let damaged0 = slot0.clone()
+    damaged0[0] = 0x00u8
+    assert load_best_slot(damaged0.view_of(), damaged1.view_of()) == .Err(.BothSlotsDamaged)
+    assert next_save_slot(0u8) == 1u8
+    assert next_save_slot(1u8) == 0u8
+
+    // Text-encoded two-slot recovery works identically
+    let t0 = encode_save_text(older)
+    let t1 = encode_save_text(newer)
+    let text_both = load_best_slot_text(t0, t1)
+    assert text_both is .Ok(_)
+    if text_both is .Ok(loaded) {
+        assert loaded.slot_index == 1u8
+        assert loaded.state == newer
+    }
+    let text_fb = load_best_slot_text(t0, "corrupted!!!")
+    assert text_fb is .Ok(_)
+    if text_fb is .Ok(loaded) {
+        assert loaded.slot_index == 0u8
+        assert loaded.used_backup
+        assert loaded.state == older
+    }
+}
+
+test "starting over or adopting a link beats an older high-generation backup slot" {
+    let old_island = SaveData.new(111u32)
+    old_island.found = Found.all_core()
+    old_island.era = content.ERA_STARS
+    old_island.era_started_at = 84u32
+    old_island.generation = 135u32
+    let slot0 = encode_save(old_island)
+    let slot0_text = encode_save_text(old_island)
+
+    // 1. Start a fresh island replacing both slots -> must win over gen-135 slot0
+    let max_g = max_stored_generation(slot0.view_of(), [])
+    assert max_g == 135u32
+    let fresh = SaveData.new_replacing(222u32, max_g)
+    assert fresh.generation == 136u32
+    let slot1 = encode_save(fresh)
+    let reloaded = load_best_slot(slot0.view_of(), slot1.view_of())
+    assert reloaded is .Ok(_)
+    if reloaded is .Ok(loaded) {
+        assert loaded.slot_index == 1u8
+        assert loaded.state.seed == 222u32
+        assert loaded.state.found == Found.initial()
+    }
+
+    // 2. Adopt a visited island link over existing text slots -> must win over gen-136 slot1
+    let visited = SaveData.new(333u32)
+    visited.found = Found.all_slice()
+    visited.era = content.ERA_CLAY
+    visited.era_started_at = 14u32
+    let link = encode_link(visited)
+
+    let slot1_text = encode_save_text(fresh)
+    let max_text_g = max_stored_generation_text(slot0_text, slot1_text)
+    assert max_text_g == 136u32
+    let adopted_res = decode_link_replacing(link, max_text_g)
+    assert adopted_res is .Ok(_)
+    if adopted_res is .Ok(adopted) {
+        assert adopted.generation == 137u32
+        let slot0_new_text = encode_save_text(adopted)
+        let loaded_res = load_best_slot_text(slot0_new_text, slot1_text)
+        assert loaded_res is .Ok(_)
+        if loaded_res is .Ok(loaded) {
+            assert loaded.slot_index == 0u8
+            assert loaded.state.seed == 333u32
+            assert loaded.state.found == Found.all_slice()
+        }
+    }
+}
+
+test "damaged saves: every 1-bit flip and truncation is rejected without trapping" {
+    let st = SaveData.new(55u32)
+    st.found = Found.all_slice()
+    st.era = content.ERA_CLAY
+    st.tried.mark(content.ITEM_WATER, content.ITEM_MUD)
+    let valid = encode_save(st)
+
+    let flips_checked: u64 = 0
+    for i in 0..valid.len() {
+        let bad = valid.clone()
+        bad[i] = bad[i] ^ 0x80u8
+        assert decode_save(bad.view_of()).is_err()
+        flips_checked += 1
+    }
+    assert flips_checked == valid.len()
+
+    let truncs_checked: u64 = 0
+    for len in 0..valid.len() {
+        assert decode_save(valid.view_of()[0..len]).is_err()
+        truncs_checked += 1
+    }
+    assert truncs_checked == valid.len()
+}
+
+test "100,000 random and mutated inputs never crash save or link decoders" {
+    let rng: u32 = 0xC0FFEE11u32
+    let base_st = SaveData.new(7u32)
+    base_st.found = Found.all_slice()
+    base_st.era = content.ERA_CLAY
+    let base_save = encode_save(base_st)
+    let base_link = std.bytes.of_str(encode_link(base_st))
+
+    let buf: Vec<u8> = Vec.with_capacity(64)
+    let save_err_count: u64 = 0
+    let link_err_count: u64 = 0
+
+    // 50,000 random/mutated binary saves + 50,000 random/mutated island links = 100,000 inputs
+    for trial in 0..50000u64 {
+        buf.clear()
+        let mode = trial % 4
+        if mode == 0 {
+            // Pure random bytes (length 0..48)
+            let len = (next_prng(mut rng) % 49u32).to_u64()
+            for _ in 0..len {
+                buf.push((next_prng(mut rng) & 0xFFu32).to_u8())
+            }
+        } else if mode == 1 {
+            // Random bytes with valid MC magic header
+            buf.push(SAVE_MAGIC_0)
+            buf.push(SAVE_MAGIC_1)
+            let len = (next_prng(mut rng) % 46u32).to_u64()
+            for _ in 0..len {
+                buf.push((next_prng(mut rng) & 0xFFu32).to_u8())
+            }
+        } else if mode == 2 {
+            // Valid save with 1..3 mutated bytes
+            for b in base_save {
+                buf.push(b)
+            }
+            let pos = (next_prng(mut rng).to_u64()) % buf.len()
+            let mask = ((next_prng(mut rng) % 255u32) + 1u32).to_u8()
+            buf[pos] = buf[pos] ^ mask
+        } else {
+            // Valid magic + valid CRC-32 over random payload (exercises structural parser!)
+            buf.push(SAVE_MAGIC_0)
+            buf.push(SAVE_MAGIC_1)
+            buf.push((next_prng(mut rng) % 3u32).to_u8()) // version 0, 1, or 2
+            let body_len = (next_prng(mut rng) % 40u32).to_u64()
+            for _ in 0..body_len {
+                buf.push((next_prng(mut rng) & 0xFFu32).to_u8())
+            }
+            let chk = crc32(buf.view_of(), buf.len())
+            buf.push((chk & 0xFFu32).to_u8())
+            buf.push(((chk >> 8u32) & 0xFFu32).to_u8())
+            buf.push(((chk >> 16u32) & 0xFFu32).to_u8())
+            buf.push(((chk >> 24u32) & 0xFFu32).to_u8())
+        }
+        if decode_save(buf.view_of()).is_err() {
+            save_err_count += 1
+        }
+
+        // Link fuzz case
+        buf.clear()
+        if trial % 2 == 0 {
+            let len = (next_prng(mut rng) % 48u32).to_u64()
+            for _ in 0..len {
+                // Printable ASCII
+                buf.push((33u32 + (next_prng(mut rng) % 90u32)).to_u8())
+            }
+        } else {
+            for b in base_link {
+                buf.push(b)
+            }
+            let pos = (next_prng(mut rng).to_u64()) % buf.len()
+            buf[pos] = if buf[pos] == 65u8 { 66u8 } else { 65u8 }
+        }
+        let s = std.text.from_utf8(buf) ?? ""
+        if decode_link(s).is_err() {
+            link_err_count += 1
+        }
+    }
+
+    assert save_err_count > 49900
+    assert link_err_count == 50000
+}
