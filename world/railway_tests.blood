@@ -1,0 +1,99 @@
+/// Tests for the closed-loop island Railway (`world/railway.blood`): closed loop geometry,
+/// stone viaducts over water/low ground, authored stations & Factory goods siding, level
+/// crossings & signals, train braking and stopping at stations (`train_wait`, `train_brakes`),
+/// island cargo on flatcars, waiting passengers counted inside Charm cap, and zero per-frame allocs.
+namespace world
+
+test "railway loop truly closes and places track, viaducts, stations, crossings, and Factory siding" {
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    let t = Terrain.from_plan(plan)
+
+    // Verify closed loop continuity between last and first sample!
+    let cum: [f32; 154] = [0.0; 154]
+    let total = fill_rail_cum(mut cum)
+    assert total > 250.0 && total < 340.0
+    let p_start = sample_rail_at(cum, total, 0.0)
+    let p_wrap = sample_rail_at(cum, total, total - 0.01)
+    assert std.f32.hypot(p_start.0 - p_wrap.0, p_start.1 - p_wrap.1) < 0.05
+
+    let still: Vec<stage.Still> = []
+    let signs: Vec<stage.Sign> = []
+    let props: u64 = 0
+    push_railway_stills(t, plan, mut still, mut signs, mut props)
+
+    let tracks: u64 = 0
+    let viaducts: u64 = 0
+    let stations: u64 = 0
+    let crossings: u64 = 0
+    let signals: u64 = 0
+    let buffers: u64 = 0
+    for s in still {
+        let th = s.thing
+        assert std.f32.is_finite(th.place.x) && std.f32.is_finite(th.place.y) && std.f32.is_finite(th.place.z)
+        if th.form == forms.FORM_TRACK_SEG { tracks += 1 }
+        if th.form == forms.FORM_VIADUCT_ARCH { viaducts += 1 }
+        if th.form == forms.FORM_STATION { stations += 1 }
+        if th.form == forms.FORM_CROSSING { crossings += 1 }
+        if th.form == forms.FORM_SIGNAL { signals += 1 }
+        if th.form == forms.FORM_BUFFER_STOP { buffers += 1 }
+    }
+    assert tracks + viaducts >= RAIL_SEG_COUNT
+    assert tracks >= 10 && viaducts >= 60
+    assert stations == 5 && crossings >= 2 && signals >= 5 && buffers == 1
+    assert signs.len() >= 5
+}
+
+test "train slows with brakes, stops cleanly at stations, carries island cargo, and respects Charm cap" {
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    let rw = RailwayWorld.new(DEFAULT_SEED, 6u32)
+    rw.apply(plan)
+    assert rw.unlocks.train
+    assert rw.train_place().is_some()
+
+    // Wagons carry real items discovered on this island (Grain + Timber on a full island).
+    assert rw.cargo_a == content.ITEM_GRAIN && rw.cargo_b == content.ITEM_TIMBER
+
+    // Place the train just before Station 0 and verify brakes -> full stop -> wait countdown -> departure!
+    rw.train_dist = std.f32.rem_euclid(rw.station_dists[0] - 6.0, rw.loop_len)
+    rw.train_speed = RAIL_CRUISE_SPEED
+    let saw_brakes = false
+    let saw_stop = false
+    let saw_depart = false
+    for _ in 0..240u64 {
+        rw.step(0.05)
+        if rw.train_brakes { saw_brakes = true }
+        if rw.train_wait > 0.0 && rw.train_speed == 0.0 && rw.active_station == 0i8 { saw_stop = true }
+        if saw_stop && rw.train_wait == 0.0 && rw.train_speed > 0.5 { saw_depart = true }
+    }
+    assert saw_brakes && saw_stop && saw_depart
+
+    // Tapping near the engine gives a whistle speed boost!
+    let ep = rw.train_place() ?? math.Vec3.ZERO
+    assert rw.tap(ep)
+    assert rw.train_boost_timer > 3.0
+
+    // Moving train emits engine, coach, 2 flatcars, 2 cargo items, and Charm-capped waiting passengers.
+    let sky = stage.Sky { sun: 1.0, wind: 0.4, hour: 0.45 }
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(32)
+    rw.push_things(sky, content.ERA_STARS, 4u64, mut things)
+    let flatcars: u64 = 0
+    let passengers: u64 = 0
+    let saw_engine = false
+    let saw_coach = false
+    for th in things {
+        if th.form == content.ITEM_TRAIN.to_u16() { saw_engine = true }
+        if th.form == FORM_TRAIN_CAR { saw_coach = true }
+        if th.form == forms.FORM_FLATCAR { flatcars += 1 }
+        if th.form >= FORM_PERSON_0 && th.form < FORM_PERSON_0 + PERSON_OUTFIT_COUNT.to_u16() { passengers += 1 }
+    }
+    assert saw_engine && saw_coach && flatcars == 2u64 && passengers == 4u64
+
+    // Zero per-frame heap allocations across 600 frames!
+    let before = std.perf.heap_allocs()
+    for _ in 0..600u64 {
+        rw.step(1.0 / 60.0)
+        things.clear()
+        rw.push_things(sky, content.ERA_STARS, 6u64, mut things)
+    }
+    assert std.perf.heap_allocs() == before
+}
