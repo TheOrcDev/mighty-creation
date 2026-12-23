@@ -110,6 +110,8 @@ Also:
 - Freeze and slow motion belong to `hand`. The others get real seconds.
 - Tests run natively: feed it, then read `wire.records(out.words)`. See `app/app_tests.blood`.
 
+`app/opening.blood` holds the first minute and what steps back when nothing is touched: it decides `stage.Hush` for `page.hush`, `ring.sinks_to`, and `camera.free_goal`. A test that needs a new island without its opening starts with `past_opening()`.
+
 `app/game.blood` shows how all of it is joined, and `app/app_tests.blood` how to play the whole game in a test.
 
 | You write | With |

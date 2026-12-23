@@ -1,16 +1,17 @@
 /// Tests for the New World ending (world/new_world.blood): rocket carries a seed over the
-/// horizon, camera follows quietly and releases on touch or finish, folk watch during the
-/// sequence, LandRises/LandStands fire for sound, the bare rock stays permanently after reload,
-/// and stepping takes zero heap allocations.
+/// horizon, camera follows quietly and releases on touch without stopping the ending, folk
+/// watch during the sequence, four `Happening.NewWorld` beats (0..3) fire once each (also
+/// under reduced motion), the bare rock stays permanently after reload, and stepping takes
+/// zero heap allocations.
 namespace world
 
-test "new world reveal launches seed-carrying rocket, raises horizon rock, emits happenings, and frees camera" {
+test "new world reveal launches seed-carrying rocket, emits beats 0..3 once in order, raises horizon rock, and frees camera" {
     let t = Terrain.full_island(DEFAULT_SEED)
     let nw = NewWorld.new()
     let found = game.Found.all_core()
     let plan = game.plan(found, content.ERA_STARS, DEFAULT_SEED)
 
-    nw.reveal(plan, content.ITEM_NEW_WORLD)
+    nw.reveal(plan, t, content.ITEM_NEW_WORLD)
     assert nw.active && nw.phase == 1u8 && nw.is_watching()
     assert nw.gaze().is_some()
 
@@ -21,22 +22,37 @@ test "new world reveal launches seed-carrying rocket, raises horizon rock, emits
     assert things[0].form == content.ITEM_ROCKET.to_u16()
     assert things[1].form == content.ITEM_SPROUT.to_u16()
 
-    // Step across the full 13s ending sequence and capture happenings.
+    // Step across the full 13s ending sequence and capture all NewWorld beats.
     let told: Vec<stage.Happening> = Vec.with_capacity<stage.Happening>(8)
-    let saw_rise = false
-    let saw_stand = false
+    let beats: Vec<u8> = []
+    let saw_land_rises = false
     for _ in 0..270u64 {
         told.clear()
         nw.step(0.05, mut told)
         for h in told {
             match h {
-                .LandRises { plate, .. } => if plate == content.NO_PLATE { saw_rise = true }
-                .LandStands { plate, .. } => if plate == content.NO_PLATE { saw_stand = true }
+                .NewWorld { beat, place } => {
+                    beats.push(beat)
+                    if beat == 1u8 {
+                        // Rocket has just disappeared over the horizon.
+                        things.clear()
+                        nw.push_things(t, mut things)
+                        assert things.len() == 0
+                        assert std.f32.abs(place.x - NEW_WORLD_X) < 0.01
+                    } else if beat == 2u8 || beat == 3u8 {
+                        assert std.f32.abs(place.x - NEW_WORLD_X) < 0.01
+                        assert std.f32.abs(place.z - NEW_WORLD_Z) < 0.01
+                    }
+                }
+                .LandRises { .. } => saw_land_rises = true
+                .LandStands { .. } => saw_land_rises = true
                 _ => {}
             }
         }
     }
-    assert saw_rise && saw_stand
+    assert !saw_land_rises
+    assert beats.len() == 4
+    assert beats[0] == 0u8 && beats[1] == 1u8 && beats[2] == 2u8 && beats[3] == 3u8
     assert nw.phase == 4u8 && !nw.is_watching()
     assert nw.gaze().is_none()
 
@@ -50,7 +66,34 @@ test "new world reveal launches seed-carrying rocket, raises horizon rock, emits
     assert signs.len() == 2
 }
 
-test "reloading a save with new world shows the horizon rock settled immediately without replaying camera" {
+test "reduced motion settles the horizon rock at once and still tells all four NewWorld beats once" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let nw = NewWorld.new()
+    nw.reduced_motion = true
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+
+    nw.reveal(plan, t, content.ITEM_NEW_WORLD)
+    assert nw.active && nw.phase == 4u8
+    assert nw.gaze().is_none()
+
+    let told: Vec<stage.Happening> = Vec.with_capacity<stage.Happening>(8)
+    nw.step(0.016, mut told)
+    assert told.len() == 4
+    for b in 0..4u64 {
+        let matched = match told[b] {
+            .NewWorld { beat, .. } => beat == b.to_u8()
+            _ => false
+        }
+        assert matched
+    }
+
+    // Subsequent steps never repeat the beats.
+    told.clear()
+    nw.step(0.016, mut told)
+    assert told.len() == 0
+}
+
+test "reloading a save with new world shows the horizon rock settled immediately without replaying camera or beats" {
     let t = Terrain.full_island(DEFAULT_SEED)
     let nw = NewWorld.new()
     let plan = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
@@ -58,29 +101,41 @@ test "reloading a save with new world shows the horizon rock settled immediately
 
     assert nw.active && nw.phase == 4u8
     assert nw.gaze().is_none()
+    let told: Vec<stage.Happening> = Vec.with_capacity<stage.Happening>(8)
+    nw.step(0.05, mut told)
+    assert told.len() == 0
+
     let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(8)
     nw.push_things(t, mut things)
     assert things.len() == 1
     assert things[0].form == FORM_HORIZON_ROCK
 }
 
-test "player touch releases ending camera immediately and stepping allocates zero memory" {
+test "player touch releases ending camera immediately while rocket, rising rock, and beats continue with zero allocations" {
     let t = Terrain.full_island(DEFAULT_SEED)
     let nw = NewWorld.new()
     let plan = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
-    nw.reveal(plan, content.ITEM_NEW_WORLD)
+    nw.reveal(plan, t, content.ITEM_NEW_WORLD)
     assert nw.gaze().is_some()
     nw.leave_camera()
     assert nw.gaze().is_none()
+    // Rocket is still flying even though camera was released.
+    assert nw.phase == 1u8 && nw.is_watching()
 
     let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(8)
     let told: Vec<stage.Happening> = Vec.with_capacity<stage.Happening>(8)
+    let beat_count: u64 = 0
     let before = std.perf.heap_allocs()
-    for _ in 0..300u64 {
+    for _ in 0..800u64 {
         told.clear()
         things.clear()
         nw.step(1.0 / 60.0, mut told)
+        for h in told {
+            if h is .NewWorld { .. } { beat_count += 1 }
+        }
         nw.push_things(t, mut things)
     }
     assert std.perf.heap_allocs() == before
+    assert beat_count == 4
+    assert nw.phase == 4u8
 }
