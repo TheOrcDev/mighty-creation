@@ -5,6 +5,18 @@ namespace app
 /// A discovery counts for the people once it has landed, or after this long when a player caught it
 /// on the way or plays from the list, in seconds.
 const COUNTS_AFTER: f32 = 3.2
+/// A tap stays this close to where it began, in CSS pixels, and is over this soon, in milliseconds.
+const TAP_SLACK: f32 = 12.0
+const TAP_MS: f64 = 450.0
+
+/// A finger that may turn out to be a tap on the island.
+@derive(Copy)
+struct Tap {
+    finger: u32
+    x: f32
+    y: f32
+    at_ms: f64
+}
 
 /// Old saves may hold people from before there were eras.
 fn wake_people(mut state: game.SaveData) {
@@ -39,7 +51,9 @@ fn Game.step_asking(mut g: Game, seconds: f32) {
         g.unheard -= seconds
         if g.unheard <= 0.0 || g.page.is_list() { g.island_hears() }
     }
-    g.asks.step(seconds, hand.RingLayout.shoulder(g.view), g.people_spot(), mut g.told)
+    g.find_people()
+    g.asks.step(seconds, hand.RingLayout.shoulder(g.view), g.people_at, mut g.told)
+    if !g.bench.on { g.step_people(seconds) }
     g.page.asking(g.asks.asking())
     if g.asks.line.len() > 0 {
         g.page.line(g.asks.line)
@@ -47,8 +61,38 @@ fn Game.step_asking(mut g: Game, seconds: f32) {
     }
 }
 
-/// Where the people who are short stand.
-fn Game.people_spot(g: Game) -> math.Vec3 { math.Vec3 { x: 0.0, y: g.land.height(0.0, 3.0) + 0.6, z: 3.0 } }
+/// Where the people who are short stand. It stays put while the camera is on its way there.
+fn Game.find_people(mut g: Game) {
+    if g.asks.looking() { return }
+    g.people_at = g.land.focus_spot(g.view) ?? math.Vec3 { x: 0.0, y: g.land.height(0.0, 3.0) + 0.6, z: 3.0 }
+}
+
+/// The people act out what is short, and their boats come and go.
+fn Game.step_people(mut g: Game, seconds: f32) {
+    g.land.asking(g.asks.asking())
+    g.also_told.clear()
+    g.land.told(g.told, mut g.also_told)
+    for t in g.also_told { g.told.push(t) }
+    g.land.step_asking(seconds, g.view, mut g.told)
+}
+
+/// A finger that comes and goes on the spot, on the people or their sign, asks them. Things in the
+/// air and on the Ring go first.
+fn Game.people_touched(mut g: Game, e: wire.Event) {
+    if e.kind == wire.IN_DOWN {
+        let alone = g.tap.is_none() && g.selected.is_empty() && e.y < hand.RingLayout.of(g.view).top_at(g.view, e.x)
+        g.tap = if alone { .Some(Tap { finger: e.id, x: e.x, y: e.y, at_ms: g.now_ms }) } else { .None }
+        return
+    }
+    if e.kind == wire.IN_CANCEL || e.kind == wire.IN_HIDDEN { g.tap = .None }
+    let .Some(tap) = g.tap else { return }
+    if e.id != tap.finger || (e.kind != wire.IN_MOVE && e.kind != wire.IN_UP) { return }
+    if std.f32.hypot(e.x - tap.x, e.y - tap.y) > TAP_SLACK { g.tap = .None }
+    if e.kind != wire.IN_UP || g.tap.is_none() { return }
+    g.tap = .None
+    let ray = g.view.ray(tap.x, tap.y)
+    if g.now_ms - tap.at_ms < TAP_MS && g.land.tapped(ray.0, ray.1) { g.asks.help() }
+}
 
 /// Nobody made the Folk in time, so they came by themselves: they are a find like any other.
 fn Game.raft_lands(mut g: Game) {
