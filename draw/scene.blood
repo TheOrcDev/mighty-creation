@@ -142,6 +142,9 @@ pub struct Scene {
     /// The hand's shadow map has been drawn, and it is the hand's turn.
     hand_shadow: bool = false
     hand_cast: u32 = 0
+    /// What the last picture cost without shadows, and what the hand's shadow cost, in draw calls.
+    screen_calls: u32 = 0
+    hand_calls: u32 = 0
     hand_first: bool = false
 }
 
@@ -204,6 +207,9 @@ pub fn Scene.lost(mut s: Scene) {
 /// What a form turned out to be, once it has been drawn.
 pub fn Scene.shape(s: Scene, form: u16) -> forms.Shape { s.shapes[form.to_u64()] }
 
+/// The most draw calls of one frame on a phone, from section 10 of the plan.
+const PHONE_CALLS: u32 = 118
+
 pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [stage.Thing], seconds: f32) {
     if s.flags & wire.FLAG_NO_GRAPHICS != 0 { return }
     s.drawn = Drawn {}
@@ -214,21 +220,23 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     s.camera.showing = s.growth.brings_land()
     let seen = s.in_view(view)
     let distant = view.plane_width / view.eye.sub(view.middle).length() * view.eye.sub(s.camera.aim()).length() > distant_span(view.width / view.height)
+    let planned = s.things_due
     if seen != s.seen || distant != s.distant || s.things_due {
         s.seen = seen
         s.distant = distant
         s.send_still_things(mut out, LAYER_STILL, true)
         if s.things_due {
             s.send_still_things(mut out, LAYER_STILL_SHADOW, true)
-            s.bake(mut out)
+            s.things_due = false
+            s.plan_baking(mut out)
             s.shadow_fresh = false
         }
-        s.things_due = false
     } else if grew {
         s.send_still_things(mut out, LAYER_STILL, false)
         s.send_still_things(mut out, LAYER_STILL_SHADOW, false)
     }
     if grew { s.shadow_fresh = false }
+    if !planned { s.bake_next(mut out) }
 
     s.all.clear()
     for t in things {
@@ -255,6 +263,8 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     let hand_cast = hand_casting(s.all, view)
     let hand_due = held && (!s.hand_shadow || hand_cast != s.hand_cast)
     let hand_waits = hand_due && s.hand_shadow && !s.shadow_fresh && !s.hand_first
+    // On a phone the hand's shadow also waits while the picture alone needs almost every draw call.
+    let crowded = s.flags & wire.FLAG_TOUCH != 0 && s.hand_shadow && s.screen_calls + s.hand_calls > PHONE_CALLS
     let island_waits = hand_due && s.hand_shadow && !s.shadow_fresh && s.hand_first
     s.hand_first = hand_waits
     if !s.shadow_fresh && !island_waits { s.shadow_sun = sun }
@@ -269,7 +279,8 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         if cast != 0 { s.draw_casters(mut out) }
         s.shadow_fresh = true
     }
-    if hand_due && !hand_waits {
+    if hand_due && !hand_waits && !crowded {
+        let before = s.drawn.calls
         s.hand_shadow = true
         s.hand_cast = hand_cast
         out.pass(wire.PASS_SHADOW_HAND, SHADOW_HAND, wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
@@ -280,7 +291,9 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
             let n = s.counts[slot(LAYER_HAND, form)]
             if n > 0 && form != forms.FORM_RING && form != forms.FORM_FAMILY_STONE { s.one(mut out, PROGRAM_SHADOW_HAND, slot(LAYER_HAND, form).to_u32(), s.shapes[f.to_u64()].triangles * n) }
         }
+        s.hand_calls = s.drawn.calls - before
     }
+    let shadows = s.drawn.calls
 
     let haze = shown(s.mood.haze.scale(s.brightness()))
     out.pass(wire.PASS_SCREEN, 0, wire.PASS_CLEAR_COLOR | wire.PASS_CLEAR_DEPTH, haze.x, haze.y, haze.z)
@@ -309,6 +322,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         }
     }
     s.draw_sprites(mut out, 2)
+    s.screen_calls = s.drawn.calls - shadows
 }
 
 /// Hands on what the growing island did since the last time: things that came up, land that rises.
