@@ -1,0 +1,148 @@
+/// Story: in the evening somebody at the hearth tells what happened here. Things this island has found rise as dark
+/// shadows in the lit smoke, sway and are gone again, and whoever is near turns round and watches.
+namespace world
+
+/// Seconds a tale lasts, and until the next one: at least so many, and up to so many more.
+const TALE_LASTS: f32 = 8.5
+const TALE_RESTS: f32 = 9.0
+const TALE_RESTS_MORE: f32 = 7.0
+/// Each shadow comes a little after the one before it, rises for so long, and sinks again as fast.
+const SHADOW_AFTER: f32 = 0.7
+const SHADOW_RISES: f32 = 1.3
+/// How large they are, how far apart, how high over the fire, and how far they lean while they sway.
+const SHADOW_SIZE: f32 = 0.78
+const SHADOW_APART: f32 = 1.5
+const SHADOW_HIGH: f32 = 2.5
+const SHADOW_SWAYS: f32 = 0.3
+/// Nearly black, with a little of the evening in it.
+const SHADOW: (u8, u8, u8) = (26, 18, 34)
+/// The hearth among the sites.
+const TALES_SITE: u8 = 7
+/// Whoever is this near watches.
+const TALE_HEARD: f32 = 6.0
+
+/// What makes a good shadow: things with an outline everybody knows, and few triangles.
+const TOLD: [u8; 20] = [
+    content.ITEM_FISH, content.ITEM_BIRD, content.ITEM_TREE, content.ITEM_HOUSE, content.ITEM_SUN, content.ITEM_MOON, content.ITEM_MUSHROOM
+    content.ITEM_CACTUS, content.ITEM_TURTLE, content.ITEM_DEER, content.ITEM_WOLF, content.ITEM_SHEEP, content.ITEM_HORSE, content.ITEM_CAT
+    content.ITEM_BOAT, content.ITEM_SHIP, content.ITEM_KITE, content.ITEM_CART, content.ITEM_BELL, content.ITEM_PLANE
+]
+
+pub struct Tales {
+    /// What stands on the island: nothing else is ever told.
+    found: game.Found
+    /// Seconds since this tale began, or below 0 while nobody tells one.
+    pub age: f32 = -1.0
+    rests: f32 = 3.0
+    /// Story was found just now: the first tale does not wait for the evening.
+    first: bool = false
+    pub shows: [u8; 3] = [0; 3]
+    pub count: u64 = 0
+    rng: u32 = 77
+}
+
+fn Tales.new() -> Tales { Tales { found: game.Found.initial() } }
+
+/// What stands on the island now.
+pub fn World.knows(mut w: World, found: game.Found) { w.tales.found = found.clone() }
+
+/// Picks up to three different things that were found.
+fn Tales.begin(mut t: Tales) -> bool {
+    t.count = 0
+    let from = next_u32(mut t.rng).to_u64() % TOLD.len()
+    // Seven is no part of twenty, so this comes by every one of them.
+    for k in 0..TOLD.len() {
+        let item = TOLD[(from + k * 7) % TOLD.len()]
+        if !t.found.has(item) { continue }
+        t.shows[t.count] = item
+        t.count += 1
+        if t.count == 3 { break }
+    }
+    if t.count == 0 { return false }
+    t.age = 0.0
+    t.first = false
+    true
+}
+
+/// How far the `k`th shadow is there, 0 to 1.
+fn Tales.there(t: Tales, k: u64) -> f32 {
+    let since = t.age - 0.4 - k.to_f32() * SHADOW_AFTER
+    std.f32.smoothstep(0.0, 1.0, std.f32.min(since, TALE_LASTS - 0.3 - t.age) / SHADOW_RISES)
+}
+
+fn World.step_tales(mut w: World, hour: f32, has_time: bool, seconds: f32) {
+    let quiet = !w.crowd.party.is_on() && !w.crowd.parade.is_on()
+    if !has_bit(w.plan.laws, LAW_STORY) || !w.laws.has_hearth || !quiet {
+        w.tales.age = -1.0
+        return
+    }
+    let fire = site_world_pos(w.terrain, TALES_SITE, 0.0)
+    for i in 0..w.needs.group_count {
+        // Those who act out what is missing have the place to themselves.
+        if w.needs.is_acting() && std.f32.hypot(w.needs.groups[i].x - fire.x, w.needs.groups[i].z - fire.z) < TALE_HEARD { return }
+    }
+    if w.tales.age < 0.0 {
+        w.tales.rests -= seconds
+        let evening = has_time && hour > EVENING + 0.015 && hour < LATE - 0.01
+        if w.tales.rests > 0.0 || !(evening || w.tales.first) { return }
+        w.tales.rests = 2.0
+        if !w.tales.begin() { return }
+    }
+    w.tales.age += seconds
+    if w.tales.age > TALE_LASTS {
+        w.tales.age = -1.0
+        w.tales.rests = TALE_RESTS + next_f32(mut w.tales.rng) * TALE_RESTS_MORE
+        return
+    }
+    w.crowd.hear_tale(fire.x, fire.z, w.tales.age > TALE_LASTS - 1.6)
+}
+
+/// Whoever sits, dances or passes by looks at the hearth, and claps at the end.
+fn Crowd.hear_tale(mut c: Crowd, x: f32, z: f32, ends: bool) {
+    for i in 0..c.walkers.len() {
+        let w = c.walkers[i]
+        if std.f32.hypot(w.x - x, w.z - z) > TALE_HEARD || w.indoors { continue }
+        let arms = if ends { stage.CHEER } else { stage.HANG }
+        if w.seat != NO_SEAT {
+            // Still on their way to it.
+            if w.wait <= 0.0 || w.seat >= HEARTH_ALL { continue }
+            w.act = stage.pose(arms, if w.seat < HEARTH_SITS { stage.SIT } else { stage.STAND })
+            w.tool = false
+        } else {
+            if !c.may_stop(i) || w.fun != NO_FUN || c.at_kerb[i] { continue }
+            w.act = stage.pose(arms, stage.STAND)
+            w.facing = std.f32.atan2(x - w.x, z - w.z)
+            w.wait = std.f32.max(w.wait, 0.3)
+        }
+        c.walkers[i] = w
+    }
+}
+
+/// The shadows, side by side for whoever looks from the front.
+fn World.push_tales(w: World, mut things: Vec<stage.Thing>) {
+    if w.tales.age < 0.0 { return }
+    let fire = site_world_pos(w.terrain, TALES_SITE, 0.0)
+    for k in 0..w.tales.count {
+        let there = w.tales.there(k)
+        if there <= 0.02 { continue }
+        let beat = w.tales.age * 1.7 + k.to_f32() * 2.1
+        let sway = std.f32.sin(beat)
+        things.push(stage.Thing {
+            form: content.shape(w.tales.shows[k])
+            place: math.Vec3 {
+                x: fire.x + (k.to_f32() - (w.tales.count - 1).to_f32() * 0.5) * SHADOW_APART + 0.12 * sway
+                y: fire.y + SHADOW_HIGH * (0.45 + 0.55 * there) + 0.1 * std.f32.sin(beat * 1.6)
+                z: fire.z
+            }
+            turn: math.Quat.from_rotation_z(-sway * SHADOW_SWAYS * 0.5).mul(math.Quat.from_rotation_y(sway * SHADOW_SWAYS))
+            wide: SHADOW_SIZE * there, tall: SHADOW_SIZE * there, r: SHADOW.0, g: SHADOW.1, b: SHADOW.2
+        })
+    }
+}
+
+/// The lit smoke behind them.
+fn World.tale(w: World) -> stage.Tale {
+    if w.tales.age < 0.0 { return stage.Tale {} }
+    let place = site_world_pos(w.terrain, TALES_SITE, SHADOW_HIGH)
+    stage.Tale { light: std.f32.smoothstep(0.0, 1.0, std.f32.min(w.tales.age, TALE_LASTS - w.tales.age) / SHADOW_RISES), place }
+}
