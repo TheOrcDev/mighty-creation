@@ -53,6 +53,7 @@ pub fn hand.Hand.shake(h: Hand) -> f32                                     // ca
 // C, draw: the picture
 pub fn draw.Scene.new(flags: u32) -> Scene                                 // wire.FLAG_*
 pub fn draw.Scene.look(mut s: Scene, seconds: f32, width: f32, height: f32, look: stage.Look, shake: f32) -> stage.View
+pub fn draw.Scene.screen(mut s: Scene, pixel_ratio: f32)                   // the screen's real sharpness, on every IN_SIZE
 pub fn draw.Scene.told(mut s: Scene, told: [stage.Happening])              // sparks, dust, light
 pub fn draw.Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [stage.Thing], seconds: f32)
 pub fn draw.Scene.lost(mut s: Scene)                                       // send every program, mesh and batch again
