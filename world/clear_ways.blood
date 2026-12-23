@@ -6,6 +6,8 @@ namespace world
 
 /// Farther than this a thing does not step aside, in units: it would belong somewhere else.
 const ASIDE_AT_MOST: f32 = 0.6
+/// The same for a flower or a pot before a house: behind it is the wall.
+const TO_THE_WALL: f32 = 0.34
 /// Room left between a thing and the wheels, in units.
 const TO_SPARE: f32 = 0.02
 /// Half of what a train takes, in units.
@@ -55,20 +57,27 @@ fn half_size(form: u16) -> Option<(f32, f32)> {
 @derive(Copy)
 struct KeptFree { ax: f32, az: f32, bx: f32, bz: f32, half: f32 }
 
-/// All streets and rails of the island and then its doors, and how many of them are no doors.
-struct FreeWays { all: Vec<KeptFree>, streets: u64 }
+/// Everything to keep free, in one list: streets with their pavements, then the rails, then the wheels alone,
+/// and the doors at the end. `rails`, `wheels` and `doors` say where each begins.
+struct FreeWays { list: Vec<KeptFree>, rails: u64, wheels: u64, doors: u64 }
+
+/// The part of the list that counts for a pot or a floor beside a door, for flowers and grass, and for a tree or a bench.
+fn FreeWays.rolling(w: FreeWays) -> (u64, u64) { (w.rails, w.doors) }
+fn FreeWays.paved(w: FreeWays) -> (u64, u64) { (0, w.wheels) }
+fn FreeWays.with_doors(w: FreeWays) -> (u64, u64) { (w.rails, w.list.len()) }
+
+/// Flowers and grass do not grow through paving.
+fn grows(form: u16) -> bool { form == FORM_TUFT || (form >= FORM_FLOWER_0 && form <= FORM_FLOWER_2) || form == forms.FORM_WILD_FLOWERS }
 
 fn free_ways(net: RoadNet, still: Vec<stage.Still>) -> FreeWays {
-    let all: Vec<KeptFree> = Vec.with_capacity<KeptFree>(512)
-    for r in net.roads {
-        let turns = r.wheels + TURNS_ROUND_MORE
-        stage.add(mut all, KeptFree { ax: r.ax, az: r.az, bx: r.bx, bz: r.bz, half: r.wheels })
-        if r.turns_at_start { stage.add(mut all, KeptFree { ax: r.ax, az: r.az, bx: r.ax, bz: r.az, half: turns }) }
-        if r.turns_at_stop { stage.add(mut all, KeptFree { ax: r.bx, az: r.bz, bx: r.bx, bz: r.bz, half: turns }) }
-    }
+    let all: Vec<KeptFree> = Vec.with_capacity<KeptFree>(1024)
+    for r in net.roads { keep_street(r, r.half, mut all) }
+    let rails = all.len()
     for i in 0..content.RAILS.len() { stage.add(mut all, rails_between(content.RAILS[i], content.RAILS[(i + 1) % content.RAILS.len()])) }
     for i in 1..content.SIDING.len() { stage.add(mut all, rails_between(content.SIDING[i - 1], content.SIDING[i])) }
-    let streets = all.len()
+    let wheels = all.len()
+    for r in net.roads { keep_street(r, r.wheels, mut all) }
+    let doors = all.len()
     for s in still {
         let t = s.thing
         let f = t.form
@@ -80,7 +89,14 @@ fn free_ways(net: RoadNet, still: Vec<stage.Still>) -> FreeWays {
         let z = t.place.z + out.z * t.wide
         stage.add(mut all, KeptFree { ax: x, az: z, bx: x, bz: z, half: DOORWAY })
     }
-    FreeWays { all: move all, streets }
+    FreeWays { list: move all, rails, wheels, doors }
+}
+
+/// A street of this half width, with the round places at its ends.
+fn keep_street(r: Road, half: f32, mut all: Vec<KeptFree>) {
+    stage.add(mut all, KeptFree { ax: r.ax, az: r.az, bx: r.bx, bz: r.bz, half })
+    if r.turns_at_start { stage.add(mut all, KeptFree { ax: r.ax, az: r.az, bx: r.ax, bz: r.az, half: half + TURNS_ROUND_MORE }) }
+    if r.turns_at_stop { stage.add(mut all, KeptFree { ax: r.bx, az: r.bz, bx: r.bx, bz: r.bz, half: half + TURNS_ROUND_MORE }) }
 }
 
 fn rails_between(a: content.Corner, b: content.Corner) -> KeptFree {
@@ -89,9 +105,9 @@ fn rails_between(a: content.Corner, b: content.Corner) -> KeptFree {
 
 /// How far a spot is from the nearest wheels, train or door, in units: less than 0 in the middle of one,
 /// and never more than `most`: whoever needs little room is answered sooner.
-fn free_round(ways: [KeptFree], x: f32, z: f32, most: f32) -> f32 {
+fn FreeWays.free_round(ways: FreeWays, part: (u64, u64), x: f32, z: f32, most: f32) -> f32 {
     let free = most
-    for w in ways {
+    for w in ways.list[part.0..part.1] {
         let near = free + w.half
         if (x < w.ax - near && x < w.bx - near) || (x > w.ax + near && x > w.bx + near) || (z < w.az - near && z < w.bz - near) || (z > w.az + near && z > w.bz + near) { continue }
         free = std.f32.min(free, std.f32.sqrt(point_seg_dist2(x, z, w.ax, w.az, w.bx, w.bz)) - w.half)
@@ -100,18 +116,18 @@ fn free_round(ways: [KeptFree], x: f32, z: f32, most: f32) -> f32 {
 }
 
 /// Where a thing can stand so that nobody has to go round it: `.None` when there is no such place near.
-fn stands_aside(ways: [KeptFree], t: stage.Thing, half: (f32, f32)) -> Option<(f32, f32)> {
+fn FreeWays.stands_aside(ways: FreeWays, part: (u64, u64), t: stage.Thing, half: (f32, f32), at_most: f32) -> Option<(f32, f32)> {
     let x = t.place.x
     let z = t.place.z
     let right = t.turn.mul_vec3(math.Vec3.X)
     let ahead = t.turn.mul_vec3(math.Vec3.Z)
     for _ in 0..5 {
         let needs = std.f32.max(half.0, half.1) * t.wide
-        let free = free_round(ways, x, z, needs)
+        let free = ways.free_round(part, x, z, needs)
         if free >= needs { return .Some((x, z)) }
         // The way out is where there is more room.
-        let dx = free_round(ways, x + 0.02, z, FAR_OFF) - free_round(ways, x - 0.02, z, FAR_OFF)
-        let dz = free_round(ways, x, z + 0.02, FAR_OFF) - free_round(ways, x, z - 0.02, FAR_OFF)
+        let dx = ways.free_round(part, x + 0.02, z, FAR_OFF) - ways.free_round(part, x - 0.02, z, FAR_OFF)
+        let dz = ways.free_round(part, x, z + 0.02, FAR_OFF) - ways.free_round(part, x, z - 0.02, FAR_OFF)
         let long = std.f32.hypot(dx, dz)
         if long < 0.001 { return .None }
         let side = (dx * right.x + dz * right.z) / long * half.0
@@ -120,7 +136,7 @@ fn stands_aside(ways: [KeptFree], t: stage.Thing, half: (f32, f32)) -> Option<(f
         if short <= 0.0 { return .Some((x, z)) }
         x += dx / long * (short + TO_SPARE)
         z += dz / long * (short + TO_SPARE)
-        if std.f32.hypot(x - t.place.x, z - t.place.z) > ASIDE_AT_MOST { return .None }
+        if std.f32.hypot(x - t.place.x, z - t.place.z) > at_most { return .None }
     }
     .None
 }
@@ -128,7 +144,6 @@ fn stands_aside(ways: [KeptFree], t: stage.Thing, half: (f32, f32)) -> Option<(f
 /// Clears the streets, the rails and the doorways of the whole island. Called once for each change of it.
 fn clear_ways(net: RoadNet, land: HeightGrid, round: ObstacleGrid, mut still: Vec<stage.Still>) {
     let ways = free_ways(net, still)
-    let streets = ways.all[0..ways.streets]
     let kept: u64 = 0
     for i in 0..still.len() {
         let s = still[i]
@@ -136,7 +151,7 @@ fn clear_ways(net: RoadNet, land: HeightGrid, round: ObstacleGrid, mut still: Ve
         if t.form == forms.FORM_SLAB || t.form == FORM_FIELD_PLOT {
             // A floor and a field stay and get smaller. What lies higher is no floor but a table or a hat.
             let half = if t.form == FORM_FIELD_PLOT { HALF_FIELD } else { HALF_FLOOR }
-            let room = free_round(streets, t.place.x, t.place.z, half * t.wide) / half
+            let room = ways.free_round(ways.rolling(), t.place.x, t.place.z, half * t.wide) / half
             if room < t.wide && t.place.y - land.height(t.place.x, t.place.z) < 0.4 {
                 if room < LEAST_FLOOR { continue }
                 s.thing.wide = room
@@ -144,7 +159,7 @@ fn clear_ways(net: RoadNet, land: HeightGrid, round: ObstacleGrid, mut still: Ve
         } else if half_size(t.form) is .Some(half) {
             // What hangs on a house may stand beside its door.
             let at_home = half.0 == half.1 && half.0 < 0.2
-            let nearby = if at_home { stands_aside(streets, t, half) } else { stands_aside(ways.all, t, half) }
+            let nearby = ways.stands_aside(if grows(t.form) { ways.paved() } else if at_home { ways.rolling() } else { ways.with_doors() }, t, half, if at_home { TO_THE_WALL } else { ASIDE_AT_MOST })
             if nearby.is_none() { continue }
             let to = nearby ?? (0.0, 0.0)
             if to.0 != t.place.x || to.1 != t.place.z {
