@@ -6,10 +6,11 @@ namespace hand
 pub const MAX_HOVERING: u64 = 4
 /// Maximum number of tumbling clash chips alive at once.
 pub const MAX_CHIPS: u64 = 48
-/// Number of chips burst on a clash impact.
-const CLASH_CHIP_BURST: u64 = 24
+/// Minimum and maximum chips burst on a clash impact (scales with throw speed).
+const CLASH_CHIP_MIN: u64 = 22
+const CLASH_CHIP_MAX: u64 = 36
 /// Camera shake decay rate, in 1/s.
-const SHAKE_DECAY_RATE: f32 = 12.0
+const SHAKE_DECAY_RATE: f32 = 11.0
 /// Extra downward drop for floating labels below a model's foot, in CSS pixels.
 const LABEL_DROP_PIXELS: f32 = 16.0
 /// Clearance above the Ring's token centre kept free for hovering objects and their names, in CSS pixels.
@@ -417,29 +418,38 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
             let world_mid = view.hand_to_world(h.clash.place)
             h.burst_chips(world_mid, h.clash.speed)
             if !h.reduced_motion {
-                h.shake_amount = CLASH_SHAKE_AMOUNT
+                let force = std.f32.clamp(h.clash.speed / CLASH_HARD_SPEED, 0.0, 1.0)
+                h.shake_amount = std.f32.max(h.shake_amount, std.f32.lerp(CLASH_SHAKE_AMOUNT, CLASH_SHAKE_HARD, force))
             }
         }
         let made_delay: f32 = if h.clash.first { CLASH_MADE_FIRST_SECONDS } else { CLASH_MADE_KNOWN_SECONDS }
-        // Between 250 ms and pop, pull both ingredients inward into a glowing point.
+        // Between 250 ms and pop, spiral both ingredients inward with accelerating tension into a bright point.
         if h.clash.made.is_some() && h.clash.elapsed >= CLASH_SUCK_SECONDS && h.clash.elapsed < made_delay {
             let span = std.f32.max(0.05, made_delay - CLASH_SUCK_SECONDS)
             let progress = std.f32.clamp((h.clash.elapsed - CLASH_SUCK_SECONDS) / span, 0.0, 1.0)
-            let shrink = std.f32.max(0.15, 1.0 - progress * 0.85)
+            let ease_in = progress * progress
+            let shrink = std.f32.max(0.14, 1.0 - ease_in * 0.86)
+            let orbit_radius = (1.0 - ease_in) * 0.42
+            let angle = progress * 5.2
             let ia = h.clash.index_a
             let ib = h.clash.index_b
             let mid = h.clash.place
+            let spiral_a = math.Vec3 { x: mid.x + std.f32.cos(angle) * orbit_radius, y: mid.y + std.f32.sin(angle) * orbit_radius * 0.65, z: mid.z }
+            let spiral_b = math.Vec3 { x: mid.x - std.f32.cos(angle) * orbit_radius, y: mid.y - std.f32.sin(angle) * orbit_radius * 0.65, z: mid.z }
+            let pull_rate = std.f32.min(1.0, dt * (10.0 + 18.0 * progress))
             if ia < h.bodies.len() && h.bodies[ia].active {
-                h.bodies[ia].place = h.bodies[ia].place.lerp(mid, std.f32.min(1.0, dt * 14.0))
+                h.bodies[ia].place = h.bodies[ia].place.lerp(spiral_a, pull_rate)
                 h.bodies[ia].velocity = math.Vec3.ZERO
                 h.bodies[ia].scale = shrink
-                h.bodies[ia].spin = math.Vec3 { x: 0.0, y: 12.0, z: 4.0 }
+                h.bodies[ia].squash = 1.0 - 0.22 * progress
+                h.bodies[ia].spin = math.Vec3 { x: 2.0, y: 12.0 + 10.0 * progress, z: 5.0 }
             }
             if ib < h.bodies.len() && h.bodies[ib].active {
-                h.bodies[ib].place = h.bodies[ib].place.lerp(mid, std.f32.min(1.0, dt * 14.0))
+                h.bodies[ib].place = h.bodies[ib].place.lerp(spiral_b, pull_rate)
                 h.bodies[ib].velocity = math.Vec3.ZERO
                 h.bodies[ib].scale = shrink
-                h.bodies[ib].spin = math.Vec3 { x: 0.0, y: -12.0, z: -4.0 }
+                h.bodies[ib].squash = 1.0 - 0.22 * progress
+                h.bodies[ib].spin = math.Vec3 { x: -2.0, y: -12.0 - 10.0 * progress, z: -5.0 }
             }
         }
         if h.clash.made.is_some() && !h.clash.made_emitted && h.clash.elapsed >= made_delay {
@@ -451,15 +461,20 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
             let ib = h.clash.index_b
             if ia < h.bodies.len() { h.bodies[ia].active = false }
             if ib < h.bodies.len() { h.bodies[ib].active = false }
-            let spawned = h.spawn_crafting_body(made_item, mid, math.Vec3 { x: 0.0, y: 1.2, z: 0.0 }, BodyMode.Hovering)
+            let pop_vy: f32 = if h.clash.first { 1.35 } else { 1.1 }
+            let spawned = h.spawn_crafting_body(made_item, mid, math.Vec3 { x: 0.0, y: pop_vy, z: 0.0 }, BodyMode.Hovering)
             if spawned.is_some() {
                 let .Some(bi) = spawned else { return }
                 h.bodies[bi].scale = if h.clash.first { MADE_POP_SCALE } else { KNOWN_POP_SCALE }
-                h.bodies[bi].squash = 0.78
-                h.bodies[bi].squash_speed = 4.2
-                h.bodies[bi].spin = math.Vec3 { x: 0.8, y: 3.4, z: 0.4 }
+                // Elastic squash-and-stretch burst on pop so the new object feels bouncy and alive.
+                h.bodies[bi].squash = if h.clash.first { 0.64 } else { 0.78 }
+                h.bodies[bi].squash_speed = if h.clash.first { 9.5 } else { 4.8 }
+                h.bodies[bi].spin = math.Vec3 { x: 0.6, y: 3.6, z: 0.3 }
                 h.bodies[bi].clash_cooldown = DUD_COOLDOWN_SECONDS
                 queue_landing(mut h.landings, bi, made_item, h.clash.first, h.clash.aim_spot, h.clash.has_aim)
+            }
+            if h.clash.first && !h.reduced_motion {
+                h.shake_amount = std.f32.max(h.shake_amount, CLASH_POP_SHAKE)
             }
             told.push(stage.Happening.Made { item: made_item, first: h.clash.first, place: world_mid })
             h.clash.active = false
@@ -531,10 +546,13 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
         h.detach_body_finger(ia)
         h.detach_body_finger(ib)
         h.sync_ring_know()
-        h.bodies[ia].squash = 0.72
-        h.bodies[ib].squash = 0.72
-        h.bodies[ia].squash_speed = -3.0
-        h.bodies[ib].squash_speed = -3.0
+        let force = std.f32.clamp(pair.speed / CLASH_HARD_SPEED, 0.0, 1.0)
+        let impact_squash = std.f32.lerp(0.72, 0.52, force)
+        let impact_squash_v = std.f32.lerp(-2.2, -9.5, force)
+        h.bodies[ia].squash = impact_squash
+        h.bodies[ib].squash = impact_squash
+        h.bodies[ia].squash_speed = impact_squash_v
+        h.bodies[ib].squash_speed = impact_squash_v
         h.bodies[ia].magnet_seeking = false
         h.bodies[ib].magnet_seeking = false
         h.clash = ClashState {
@@ -552,7 +570,7 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
             speed: pair.speed
             place: pair.place
         }
-        h.freeze_left = if h.reduced_motion { 0.0 } else { CLASH_FREEZE_SECONDS }
+        h.freeze_left = if h.reduced_motion { 0.0 } else { CLASH_FREEZE_SECONDS + CLASH_FREEZE_HARD_EXTRA * force }
         let world_mid = view.hand_to_world(pair.place)
         h.clash_world_place = world_mid
         told.push(stage.Happening.Clash { a: item_a, b: item_b, speed: pair.speed, place: world_mid })
@@ -574,15 +592,25 @@ pub fn Hand.answer(mut h: Hand, made: Option<u8>, first: bool) {
         let _ = h.known_tried.mark(item_a, item_b)
         let sep = h.bodies[ib].place.sub(h.bodies[ia].place)
         let dir = if sep.length_sq() > 1e-6 { sep.normalize_or_zero() } else { math.Vec3.X }
+        let force = std.f32.clamp(h.clash.speed / CLASH_HARD_SPEED, 0.0, 1.0)
+        let bounce = std.f32.lerp(3.4, 5.4, force)
+        let spin_boost = std.f32.lerp(1.0, 1.5, force)
         h.bodies[ia].mode = BodyMode.Hovering
         h.bodies[ib].mode = BodyMode.Hovering
-        h.bodies[ia].velocity = dir.scale(-3.8)
-        h.bodies[ib].velocity = dir.scale(3.8)
-        h.bodies[ia].spin = math.Vec3 { x: 1.5, y: -3.2, z: 2.0 }
-        h.bodies[ib].spin = math.Vec3 { x: -1.5, y: 3.2, z: -2.0 }
+        h.bodies[ia].velocity = dir.scale(-bounce)
+        h.bodies[ib].velocity = dir.scale(bounce)
+        h.bodies[ia].squash = 0.68
+        h.bodies[ib].squash = 0.68
+        h.bodies[ia].squash_speed = -3.5
+        h.bodies[ib].squash_speed = -3.5
+        h.bodies[ia].spin = math.Vec3 { x: 1.5 * spin_boost, y: -3.2 * spin_boost, z: 2.0 * spin_boost }
+        h.bodies[ib].spin = math.Vec3 { x: -1.5 * spin_boost, y: 3.2 * spin_boost, z: -2.0 * spin_boost }
         h.bodies[ia].clash_cooldown = DUD_COOLDOWN_SECONDS
         h.bodies[ib].clash_cooldown = DUD_COOLDOWN_SECONDS
         h.freeze_left = 0.0
+        if !h.reduced_motion {
+            h.shake_amount = std.f32.max(h.shake_amount, DUD_SHAKE_AMOUNT)
+        }
         h.clash.active = false
         h.queue_happening(stage.Happening.Dud { a: item_a, b: item_b, place: h.clash_world_place })
         h.sync_ring_know()
@@ -792,9 +820,13 @@ priv fn Hand.take_from(mut h: Hand, item: u8, place: math.Vec3, size: f32, view:
             h.queue_happening(stage.Happening.Taken { item, place: view.hand_to_world(place) })
         }
     } else {
-        // Launch smoothly up to the middle of the crafting plane (well clear of the Ring and its names).
-        let target_place = math.Vec3 { x: std.f32.clamp(place.x * 0.45, -0.55, 0.55), y: TAKE_HOVER_Y, z: 0.0 }
-        let rise_vel = target_place.sub(place).scale(HOVER_LINEAR_DAMPING + 0.35)
+        // Launch smoothly up into the clear crafting zone above both one-row and two-row Ring layouts.
+        let lay = h.ring.layout(view)
+        let floor_y = view.on_plane(view.width * 0.5, lay.high_y() - HOVER_CLEARANCE_PIXELS).y
+        let ceiling_y = view.on_plane(view.width * 0.5, TOP_CLEARANCE_PIXELS).y
+        let goal_y = std.f32.clamp(std.f32.max(TAKE_HOVER_Y, floor_y + 0.65), floor_y + 0.35, std.f32.max(floor_y + 0.35, ceiling_y - 0.55))
+        let target_place = math.Vec3 { x: std.f32.clamp(place.x * 0.45, -0.55, 0.55), y: goal_y, z: 0.0 }
+        let rise_vel = target_place.sub(place).scale(HOVER_LINEAR_DAMPING + 0.55)
         let clamped_vel = clamp_speed(rise_vel, MAX_THROW_SPEED)
         let spawned = h.spawn_crafting_body(item, place, clamped_vel, BodyMode.Hovering)
         if spawned.is_some() {
@@ -1084,16 +1116,19 @@ priv fn next_random(mut state: u32) -> f32 {
 }
 
 priv fn Hand.burst_chips(mut h: Hand, world_origin: math.Vec3, impact_speed: f32) {
-    let speed_boost = std.f32.clamp(impact_speed * 0.25, 0.8, 2.4)
+    let force = std.f32.clamp(impact_speed / CLASH_HARD_SPEED, 0.0, 1.0)
+    let target_count = CLASH_CHIP_MIN + ((CLASH_CHIP_MAX - CLASH_CHIP_MIN).to_f32() * force).to_u64()
+    let speed_boost = std.f32.lerp(0.95, 2.35, force)
     let spawned: u64 = 0
     for i in 0..h.chips.len() {
-        if spawned >= CLASH_CHIP_BURST { break }
+        if spawned >= target_count { break }
         if h.chips[i].active { continue }
         let angle = next_random(mut h.rng) * std.f32.PI * 2.0
-        let out_speed = (1.6 + next_random(mut h.rng) * 3.4) * speed_boost
-        let up_speed = (2.5 + next_random(mut h.rng) * 4.0) * speed_boost
-        let spin_y = (next_random(mut h.rng) - 0.5) * 14.0
-        let size = 0.10 + next_random(mut h.rng) * 0.08
+        let hero = spawned < 8
+        let out_speed = (if hero { 1.4 + next_random(mut h.rng) * 2.6 } else { 2.4 + next_random(mut h.rng) * 4.2 }) * speed_boost
+        let up_speed = (2.8 + next_random(mut h.rng) * 4.6) * speed_boost
+        let spin_y = (next_random(mut h.rng) - 0.5) * 18.0
+        let size = if hero { 0.15 + next_random(mut h.rng) * 0.07 } else { 0.07 + next_random(mut h.rng) * 0.06 }
         h.chips[i] = Chip {
             active: true
             place: world_origin
