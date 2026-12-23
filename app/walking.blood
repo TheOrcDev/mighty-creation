@@ -29,6 +29,11 @@ const PITCH_HIGHEST: f32 = 0.42
 /// How quickly it glides to its place, per second, and how near it is behind somebody with their back to a wall.
 const CAMERA_GLIDES: f32 = 8.0
 const NEAREST: f32 = 1.35
+/// For somebody on a bench so many views are tried, so far apart in radians, and a radian away from what the
+/// bench looks at counts as much as this share of the picture.
+const SEAT_VIEWS: u32 = 23
+const SEAT_TURNS: f32 = 0.2
+const SEAT_KEEPS_VIEW: f32 = 0.45
 /// With less than this share of the room it wants, it looks for a better way, and swings there so quickly.
 const CROWDED: f32 = 0.7
 const FINDS_ROOM: f32 = 1.6
@@ -436,8 +441,11 @@ fn Game.walk_does(mut g: Game) {
         .Sit => {
             g.walking.seat = g.land.bench_near(g.walking.x, g.walking.z)
             g.let_go_of_walk()
-            // The camera comes round to see what they see.
-            if g.walking.seat is .Some(s) { g.walking.yaw += stage.turn_between(g.walking.yaw, s.1) * 0.999 }
+            // The camera comes round to see what they see, from the freer side.
+            if g.walking.seat is .Some(s) {
+                g.walking.pitch = PITCH
+                g.walking.yaw += stage.turn_between(g.walking.yaw, g.view_from_seat(s.0, s.1)) * 0.999
+            }
             stage.tell(mut g.told, .Visitor { beat: 0, place: g.body() })
         }
         .GetUp => g.walking.seat = .None
@@ -676,6 +684,28 @@ fn Game.street_camera(mut g: Game, seconds: f32) -> stage.Street {
     look.pitch = std.f32.atan2(to.y, std.f32.max(0.01, std.f32.hypot(to.x, to.z)))
     look.far = std.f32.max(0.3, to.length())
     look
+}
+
+/// Which way the camera looks at somebody on a bench: along the bench's own view, but turned to the side
+/// where no wall and no crown fills the picture.
+fn Game.view_from_seat(g: Game, seat: math.Vec3, along: f32) -> f32 {
+    let middle = seat.add(math.Vec3 { x: 0.0, y: OVER_GROUND, z: 0.0 })
+    let half = std.f32.atan(stage.tangent(STREET_LENS * 0.5) * g.width / g.height)
+    let best: f32 = -9.0
+    let way = along
+    for k in 0..SEAT_VIEWS {
+        // Straight on first, then a little farther to each side.
+        let aside = ((k + 1) / 2).to_f32() * SEAT_TURNS * (if k % 2 == 0 { 1.0 } else { -1.0 })
+        let look = stage.Street { eye: middle, yaw: along + aside, pitch: PITCH, lens: STREET_LENS, far: 1.0 }
+        let .Some(eye) = g.land.camera_spot(middle, look.ahead(), g.wants_behind()) else { continue }
+        let shown = std.f32.atan2(middle.x - eye.x, middle.z - eye.z)
+        let good = g.land.picture_free(eye, shown, half) - SEAT_KEEPS_VIEW * std.f32.abs(stage.turn_between(along, shown))
+        if good > best + 0.01 {
+            best = good
+            way = along + aside
+        }
+    }
+    way
 }
 
 /// Houses are close: the view swings round to where there is room behind them, unless the player looks round.
