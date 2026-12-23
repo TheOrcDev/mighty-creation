@@ -385,7 +385,7 @@ pub fn push_railway_stills(
                 fine: false
                 thing: stage.Thing {
                     form: forms.FORM_TRACK_SEG
-                    place: math.Vec3 { x: p.0, y: RAIL_Y - 0.14, z: p.1 }
+                    place: math.Vec3 { x: p.0, y: std.f32.max(RAIL_Y - 0.14, gy - 0.02), z: p.1 }
                     turn: math.Quat.from_rotation_y(p.2)
                     shadow: false
                 }
@@ -608,12 +608,13 @@ fn rail_sea_wall(t: Terrain, plate: u8, mut out: Vec<wire.Vertex>) {
         let yaw = p.2
 
         // Keep active station platforms clear of sea-wall stone curbs.
-        let near_station = false
-        for si in 0..5u64 {
+        let near_station = for si in 0..5u64 {
             if t.plates[RAIL_STATION_PLATES[si].to_u64()] <= 0.001 { continue }
             let sx_st = content.STATIONS[si].x_centi.to_f32() / 100.0
             let sz_st = content.STATIONS[si].z_centi.to_f32() / 100.0
-            if std.f32.hypot(px - sx_st, pz - sz_st) < 2.1 { near_station = true; break }
+            if std.f32.hypot(px - sx_st, pz - sz_st) < 2.1 { break true }
+        } else {
+            false
         }
         if near_station { continue }
 
@@ -955,16 +956,25 @@ pub fn build_active_rail_loop(t: Terrain, mut pts: [(f32, f32); 153], mut cum: [
                 let aa = std.f32.atan2(pa.1, pa.0)
                 let ab = std.f32.atan2(pb.1, pb.0)
                 let da = std.f32.rem_euclid(ab - aa, std.f32.TAU)
+                let mid_r = std.f32.hypot((pa.0 + pb.0) * 0.5, (pa.1 + pb.1) * 0.5)
+                let use_arc = mid_r < home_clear
                 let count = (k - span_start).to_f32()
                 for j in span_start..k {
                     let f = ((j - span_start + 1).to_f32()) / (count + 1.0)
-                    let ang = aa + da * f
-                    let rad = std.f32.max(home_clear, std.f32.lerp(ra, rb, f))
-                    let cx = std.f32.cos(ang) * rad
-                    let cz = std.f32.sin(ang) * rad
+                    let cx: f32 = 0.0
+                    let cz: f32 = 0.0
+                    if use_arc {
+                        let ang = aa + da * f
+                        let rad = std.f32.max(home_clear, std.f32.lerp(ra, rb, f))
+                        cx = std.f32.cos(ang) * rad
+                        cz = std.f32.sin(ang) * rad
+                    } else {
+                        cx = std.f32.lerp(pa.0, pb.0, f)
+                        cz = std.f32.lerp(pa.1, pb.1, f)
+                    }
                     let ci = (start_pin + j) % 153
-                    pts[ci] = if t.shore(cx, cz) > 0.35 {
-                        pull_to_risen_rim(t, cx, cz, -0.35, 8.2)
+                    pts[ci] = if t.shore(cx, cz) > -1.35 {
+                        pull_to_risen_rim(t, cx, cz, -1.95, 8.2)
                     } else {
                         (cx, cz)
                     }
@@ -973,14 +983,14 @@ pub fn build_active_rail_loop(t: Terrain, mut pts: [(f32, f32); 153], mut cum: [
         }
     } else {
         for i in 0..153u64 {
-            pts[i] = pull_to_risen_rim(t, pts[i].0, pts[i].1, -0.35, 8.2)
+            pts[i] = pull_to_risen_rim(t, pts[i].0, pts[i].1, -1.95, 8.2)
         }
     }
 
-    // Smooth unpinned transitions cleanly while preventing any corner from drifting out to open sea
-    // or encroaching on any bathing/fishing/picnic pastime.
+    // Smooth unpinned transitions cleanly while keeping missing-quarter shortcuts solidly inland
+    // behind beaches & coves (`t.shore <= -1.35`), clear of Home's pond, and clear of all pastimes.
     let next: [(f32, f32); 153] = pts
-    for _ in 0..10u64 {
+    for _ in 0..12u64 {
         for i in 0..153u64 {
             if pinned[i] {
                 next[i] = pts[i]
@@ -997,24 +1007,38 @@ pub fn build_active_rail_loop(t: Terrain, mut pts: [(f32, f32); 153], mut cum: [
                 sx = (sx / sr) * home_clear
                 sz = (sz / sr) * home_clear
             }
-            // Never bow out into water (> 0.20 u offshore) over a missing bay: hug the dry rim!
-            if t.shore(sx, sz) > 0.20 {
-                let pulled = pull_to_risen_rim(t, sx, sz, -0.35, 7.2)
+            // Pull unpinned missing-quarter chords inland behind beaches & open coves!
+            if t.shore(sx, sz) > -1.35 {
+                let pulled = pull_to_risen_rim(t, sx, sz, -1.95, 7.2)
                 sx = pulled.0
                 sz = pulled.1
             }
             // Keep clear of all active bathing, fishing, dancing, and picnic pastimes!
+            // If pushing straight out would land on beach/water, push radially inward instead.
             for pi in 0..ROWS {
                 let p = PASTIMES[pi]
                 if t.plates[p.plate.to_u64()] <= 0.001 { continue }
                 let dx = sx - p.x
                 let dz = sz - p.z
                 let d = std.f32.hypot(dx, dz)
-                if d < 5.0 {
+                if d < 4.6 {
                     let nx = if d > 0.05 { dx / d } else { 0.0 }
                     let nz = if d > 0.05 { dz / d } else { -1.0 }
-                    sx = p.x + nx * 5.0
-                    sz = p.z + nz * 5.0
+                    let cand_x = p.x + nx * 4.6
+                    let cand_z = p.z + nz * 4.6
+                    if t.shore(cand_x, cand_z) > -1.0 {
+                        let pr = std.f32.hypot(p.x, p.z)
+                        if pr > 0.1 {
+                            sx = p.x - (p.x / pr) * 4.6
+                            sz = p.z - (p.z / pr) * 4.6
+                        } else {
+                            sx = cand_x
+                            sz = cand_z
+                        }
+                    } else {
+                        sx = cand_x
+                        sz = cand_z
+                    }
                 }
             }
             next[i] = (sx, sz)
@@ -1022,7 +1046,30 @@ pub fn build_active_rail_loop(t: Terrain, mut pts: [(f32, f32); 153], mut cum: [
         pts = next
     }
 
-    // Final pass: if any unpinned segment's midpoint still grazes a pastime, nudge its unpinned endpoints out.
+    // Two gentle post-smoothing passes on unpinned points to remove any kinks while preserving pastime clearance.
+    for _ in 0..2u64 {
+        let sm: [(f32, f32); 153] = pts
+        for i in 0..153u64 {
+            if pinned[i] { continue }
+            let a = pts[(i + 152) % 153]
+            let b = pts[i]
+            let c = pts[(i + 1) % 153]
+            let sx = a.0 * 0.25 + b.0 * 0.50 + c.0 * 0.25
+            let sz = a.1 * 0.25 + b.1 * 0.50 + c.1 * 0.25
+            let ok = t.shore(sx, sz) <= -0.9
+            if ok {
+                for pi in 0..ROWS {
+                    let p = PASTIMES[pi]
+                    if t.plates[p.plate.to_u64()] <= 0.001 { continue }
+                    if std.f32.hypot(sx - p.x, sz - p.z) < 3.0 { ok = false; break }
+                }
+            }
+            if ok { sm[i] = (sx, sz) }
+        }
+        pts = sm
+    }
+
+    // Final pass: if any unpinned segment's midpoint still grazes a pastime, nudge its unpinned endpoints clear.
     for _ in 0..2u64 {
         for i in 0..153u64 {
             let j = (i + 1) % 153
@@ -1035,10 +1082,10 @@ pub fn build_active_rail_loop(t: Terrain, mut pts: [(f32, f32); 153], mut cum: [
                 let dx = mx - p.x
                 let dz = mz - p.z
                 let d = std.f32.hypot(dx, dz)
-                if d < 3.6 {
+                if d < 3.4 {
                     let nx = if d > 0.05 { dx / d } else { 0.0 }
                     let nz = if d > 0.05 { dz / d } else { -1.0 }
-                    let push = 3.8 - d
+                    let push = 3.6 - d
                     if !pinned[i] { pts[i] = (pts[i].0 + nx * push, pts[i].1 + nz * push) }
                     if !pinned[j] { pts[j] = (pts[j].0 + nx * push, pts[j].1 + nz * push) }
                 }
