@@ -118,8 +118,9 @@ struct Place {
     y: f32 = 0.0
     z: f32 = 0.0
     yaw: f32 = 0.0
-    /// From its middle to its front.
+    /// From its middle to its front, and to where people stand before it: still on the pavement.
     reach: f32 = 1.0
+    door: f32 = 1.0
 }
 
 fn place_of(plan: game.Plan, t: Terrain, item: u8) -> Place {
@@ -129,7 +130,7 @@ fn place_of(plan: game.Plan, t: Terrain, item: u8) -> Place {
     if s.plate == content.NO_PLATE || t.plates[s.plate.to_u64()] <= 0.001 { return Place {} }
     let x = s.x_centi.to_f32() / 100.0
     let z = s.z_centi.to_f32() / 100.0
-    Place { on: true, x, y: t.height(x, z), z, yaw: front(s.yaw), reach: s.radius_centi.to_f32() / 100.0 }
+    Place { on: true, x, y: t.height(x, z), z, yaw: front(s.yaw), reach: s.radius_centi.to_f32() / 100.0, door: s.footprint() + 0.1 }
 }
 
 /// A spot as the house sees it: `right` and `ahead` of its middle, and `up`.
@@ -307,19 +308,21 @@ fn ways_from(corner: u8, open: [bool; 256]) -> Ways {
 /// Half of a street with its pavements, in units.
 fn half_of(kind: content.StreetKind) -> f32 { if kind == .Avenue { 1.0 } else if kind == .Street { 0.8 } else { 0.5 } }
 
+/// How far a spot is from the middle of a street, in units.
+fn from_middle(s: content.Street, x: f32, z: f32) -> f32 {
+    let a = corner_at(s.from)
+    let b = corner_at(s.to)
+    let dx = b.0 - a.0
+    let dz = b.1 - a.1
+    let u = std.f32.clamp(((x - a.0) * dx + (z - a.1) * dz) / std.f32.max(0.01, dx * dx + dz * dz), 0.0, 1.0)
+    std.f32.hypot(x - a.0 - dx * u, z - a.1 - dz * u)
+}
+
 /// Whether something at (x, z) leaves everybody room who walks along any open street.
 fn is_beside_streets(open: [bool; 256], x: f32, z: f32, room: f32) -> bool {
     for i in 0..content.STREETS.len() {
-        if !open[i] { continue }
         let s = content.STREETS[i]
-        let a = content.CORNERS[s.from.to_u64()]
-        let b = content.CORNERS[s.to.to_u64()]
-        let ax = a.x_centi.to_f32() / 100.0
-        let az = a.z_centi.to_f32() / 100.0
-        let dx = b.x_centi.to_f32() / 100.0 - ax
-        let dz = b.z_centi.to_f32() / 100.0 - az
-        let u = std.f32.clamp(((x - ax) * dx + (z - az) * dz) / std.f32.max(0.01, dx * dx + dz * dz), 0.0, 1.0)
-        if std.f32.hypot(x - ax - dx * u, z - az - dz * u) < walks_at(s.kind) + SHOULDER + room { return false }
+        if open[i] && from_middle(s, x, z) < walks_at(s.kind) + SHOULDER + room { return false }
     }
     true
 }
@@ -389,7 +392,8 @@ pub fn MainStreet.push_stills(m: MainStreet, grid: HeightGrid, obs: ObstacleGrid
     if m.cafe.on {
         for side in [-1.0f32, 1.0] {
             let p = m.cafe.table(side)
-            if !grid.walkable_ground(p.x, p.z) { continue }
+            // Only where it stands in nobody's way.
+            if !grid.walkable_ground(p.x, p.z) || !is_beside_streets(m.open, p.x, p.z, 0.5) { continue }
             still.push(stage.Still { plate: content.PLATE_UPTOWN, fine: true, thing: stage.Thing { form: forms.FORM_CORNER_TABLE, place: p, turn: math.Quat.from_rotation_y(m.cafe.yaw), wide: 0.8, tall: 0.8 } })
         }
         signs.push(stage.Sign { kind: .Steam, place: m.cafe.at(0.0, 0.0, 2.4), size: 0.5 })
@@ -408,6 +412,9 @@ fn corner_piece(p: Post, form: u16) -> stage.Still {
 }
 
 fn Place.table(p: Place, side: f32) -> math.Vec3 { p.at(side * 0.75, p.reach + 0.35, 0.0) }
+
+/// Two sit down side by side before the cafe.
+fn Place.seat(p: Place, side: f32) -> math.Vec3 { p.at(side * 0.42, p.door, 0.0) }
 
 pub fn MainStreet.step(mut m: MainStreet, sky: stage.Sky, dt: f32, mut crossings: Crossings) {
     m.time = std.f32.rem_euclid(m.time + dt, 4200.0)
@@ -625,7 +632,7 @@ fn MainStreet.push_pegs(m: MainStreet, grid: HeightGrid, era: u8, pegs: u64, mut
         for k in 0..3u32 {
             if things.len() >= most { return }
             let a = t * (0.7 + 0.1 * k.to_f32()) + k.to_f32() * 2.1
-            let far = m.playground.reach + 0.3
+            let far = m.playground.door
             let p = m.playground.at(std.f32.sin(a) * far, std.f32.cos(a) * far, 0.0)
             stand(grid, 6 + k, era, true, p, m.playground.yaw + a + std.f32.HALF_PI, stage.pose(stage.CHEER, stage.RUN), t * 9.0 + k.to_f32(), 0.0, mut things)
         }
@@ -634,7 +641,7 @@ fn MainStreet.push_pegs(m: MainStreet, grid: HeightGrid, era: u8, pegs: u64, mut
         for k in 0..2u32 {
             if things.len() >= most { return }
             let a = -t * 0.8 + k.to_f32() * 2.6
-            let far = m.fountain.reach + 0.2
+            let far = m.fountain.door - 0.04
             let p = m.fountain.at(std.f32.sin(a) * far, std.f32.cos(a) * far, 0.0)
             stand(grid, 9 + k, era, true, p, m.fountain.yaw + a - std.f32.HALF_PI, stage.pose(stage.CHEER, stage.RUN), t * 9.0, 0.0, mut things)
         }
@@ -651,9 +658,8 @@ fn MainStreet.push_pegs(m: MainStreet, grid: HeightGrid, era: u8, pegs: u64, mut
         for k in 0..2u32 {
             if things.len() >= most { return }
             let side: f32 = if k == 0 { -1.0 } else { 1.0 }
-            let p = m.cafe.table(-1.0)
-            let across = side * 0.44
-            stand(grid, 13 + k, era, false, math.Vec3 { x: p.x + across * std.f32.cos(m.cafe.yaw), y: p.y, z: p.z - across * std.f32.sin(m.cafe.yaw) }, m.cafe.yaw - side * std.f32.HALF_PI, stage.pose(if k == 0 { stage.EAT } else { stage.CHAT }, stage.SIT), t * 2.0 + side, 0.0, mut things)
+            let p = m.cafe.seat(side)
+            stand(grid, 13 + k, era, false, p, m.cafe.yaw - side * 0.9, stage.pose(if k == 0 { stage.EAT } else { stage.CHAT }, stage.SIT), t * 2.0 + side, 0.0, mut things)
         }
     }
     if m.museum.on {
@@ -661,8 +667,8 @@ fn MainStreet.push_pegs(m: MainStreet, grid: HeightGrid, era: u8, pegs: u64, mut
             if things.len() >= most { return }
             // One behind the other up to the door, where the first goes in and lines up again at the end.
             let u = std.f32.rem_euclid(t * 0.16 + k.to_f32() * 0.25, 1.0)
-            let p = m.museum.at(0.9 - 0.9 * u, m.museum.reach + 0.75 - 0.7 * u, 0.0)
-            stand(grid, 15 + k, era, true, p, m.museum.yaw + std.f32.PI + 0.9 * (1.0 - u), stage.pose(if k == 0 { stage.WAVE } else { stage.HANG }, stage.WALK), t * 6.0 + k.to_f32(), 0.0, mut things)
+            let p = m.museum.at(1.5 - 1.5 * u, m.museum.door, 0.0)
+            stand(grid, 15 + k, era, true, p, m.museum.yaw - std.f32.HALF_PI - (if u > 0.85 { std.f32.HALF_PI } else { 0.0 }), stage.pose(if k == 0 { stage.WAVE } else { stage.HANG }, stage.WALK), t * 6.0 + k.to_f32(), 0.0, mut things)
         }
     }
     if m.hall.on {
@@ -670,7 +676,7 @@ fn MainStreet.push_pegs(m: MainStreet, grid: HeightGrid, era: u8, pegs: u64, mut
         for k in 0..4u32 {
             if things.len() >= most { return }
             let a = (k.to_f32() - 1.5) * 0.5
-            let p = m.hall.at(a * 1.3, m.hall.reach + 0.3 + (if k % 2 == 0 { 0.2 } else { 0.0 }), 0.0)
+            let p = m.hall.at(a * 1.3, m.hall.door + (if k % 2 == 0 { 0.1 } else { 0.0 }), 0.0)
             let act = if noon { stage.pose(stage.CHEER, stage.STAND) } else { stage.pose(stage.CHAT, stage.STAND) }
             stand(grid, 19 + k, era, false, p, if noon { m.hall.yaw + std.f32.PI } else { m.hall.yaw + (if k % 2 == 0 { std.f32.HALF_PI } else { -std.f32.HALF_PI }) }, act, t * 3.0 + k.to_f32(), 0.0, mut things)
         }
@@ -679,9 +685,9 @@ fn MainStreet.push_pegs(m: MainStreet, grid: HeightGrid, era: u8, pegs: u64, mut
         for k in 0..2u32 {
             if things.len() >= most { return }
             let u = std.f32.rem_euclid(t * 0.11 + k.to_f32() * 0.5, 1.0)
-            let p = m.mall.at((if k == 0 { -1.0 } else { 1.0 }) * u, m.mall.reach + 0.05 + 0.5 * u, 0.0)
+            let p = m.mall.at((if k == 0 { -1.0 } else { 1.0 }) * 1.5 * u, m.mall.door, 0.0)
             let y = std.f32.max(p.y, grid.height(p.x, p.z))
-            stand(grid, 23 + k, era, false, p, m.mall.yaw + (if k == 0 { -1.0 } else { 1.0 }), stage.pose(stage.OVERHEAD, stage.WALK), t * 5.0, 0.0, mut things)
+            stand(grid, 23 + k, era, false, p, m.mall.yaw + (if k == 0 { -std.f32.HALF_PI } else { std.f32.HALF_PI }), stage.pose(stage.OVERHEAD, stage.WALK), t * 5.0, 0.0, mut things)
             // A wobbling stack of boxes.
             for b in 0..2u32 {
                 let lean = std.f32.sin(t * 5.0 + b.to_f32()) * 0.02
@@ -733,6 +739,6 @@ fn MainStreet.push_pegs(m: MainStreet, grid: HeightGrid, era: u8, pegs: u64, mut
     }
     if m.bank.on && things.len() < most {
         let hop = std.f32.max(0.0, std.f32.sin(t * 3.4)) * 0.12
-        stand(grid, 25, era, false, m.bank.at(0.55, m.bank.reach + 0.15, 0.0), m.bank.yaw, stage.pose(stage.SHOULDER, stage.STAND), t, hop, mut things)
+        stand(grid, 25, era, false, m.bank.at(0.55, m.bank.door, 0.0), m.bank.yaw, stage.pose(stage.SHOULDER, stage.STAND), t, hop, mut things)
     }
 }
