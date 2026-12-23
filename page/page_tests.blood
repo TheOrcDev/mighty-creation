@@ -1,0 +1,160 @@
+namespace page
+
+const FRAME: f32 = 0.0167
+
+/// Where the browser would now show each label.
+@derive(Copy, Eq)
+struct Shown { x: f32 = 0.0, y: f32 = 0.0, opacity: f32 = 0.0, letters: f32 = 0.0, wide: f32 = 0.0 }
+
+/// Follows the records the way the loader does.
+fn follow(mut screen: [Shown; 12], out: wire.Out, letters: f32) fails { std.Malformed } {
+    for r in wire.records(out.words) {
+        let slot = out.words[r.at].to_u64()
+        if r.op == wire.OUT_LABEL_TEXT { screen[slot].wide = width_of(wire.text_of(out.words, r, 1)?) }
+        if r.op == wire.OUT_LABEL_AT {
+            screen[slot].x = std.f32.from_bits(out.words[r.at + 1])
+            screen[slot].y = std.f32.from_bits(out.words[r.at + 2])
+            screen[slot].opacity = std.f32.from_bits(out.words[r.at + 3])
+            screen[slot].letters = std.f32.from_bits(out.words[r.at + 4]) * letters
+        }
+    }
+}
+
+fn cover(a: Shown, b: Shown) -> bool {
+    a.opacity > 0.1 && b.opacity > 0.1
+        && std.f32.abs(a.x - b.x) < (a.wide * a.letters + b.wide * b.letters) * 0.5
+        && std.f32.abs(a.y - b.y) < (a.letters + b.letters) * 0.5 * LINE - 0.1
+}
+
+fn none_cover(screen: [Shown; 12]) -> bool {
+    for i in 0..12u64 { for k in 0..i { if cover(screen[i], screen[k]) { return false } } }
+    true
+}
+
+/// Shows the labels for half a second on a window this big, and returns the screen.
+fn settle(labels: [stage.Label], width: f32, height: f32, letters: f32) -> [Shown; 12] fails { std.Malformed } {
+    let n = Names.new()
+    n.resize(width, height, letters)
+    let out = wire.Out.new()
+    let screen: [Shown; 12] = [Shown {}; 12]
+    for _ in 0..30 {
+        out.clear()
+        n.step(labels, FRAME, mut out)
+        follow(mut screen, out, letters)?
+    }
+    screen
+}
+
+test "a name appears under its thing, and its text is sent once" {
+    let n = Names.new()
+    let out = wire.Out.new()
+    let texts: u64 = 0
+    let screen: [Shown; 12] = [Shown {}; 12]
+    for i in 0..60u32 {
+        out.clear()
+        n.step([stage.Label { item: 1, x: 200.0 + i.to_f32(), y: 300.0 }], FRAME, mut out)
+        texts += wire.count_op(out.words, wire.OUT_LABEL_TEXT)
+        follow(mut screen, out, 16.0)?
+    }
+    assert texts == 1
+    assert std.f32.abs(screen[8].x - 259.0) < 0.1
+    assert screen[8].opacity > 0.98
+    assert screen[8].letters > 16.0
+}
+
+test "a name nobody asks for fades, then costs nothing" {
+    let n = Names.new()
+    let out = wire.Out.new()
+    for _ in 0..20 { n.step([stage.Label { item: 1, x: 200.0, y: 300.0 }], FRAME, mut out) }
+    for _ in 0..40 { n.step([], FRAME, mut out) }
+    out.clear()
+    n.step([], FRAME, mut out)
+    assert out.words.is_empty()
+}
+
+test "the first frame hides labels left over from a crash" {
+    let n = Names.new()
+    let out = wire.Out.new()
+    n.step([], FRAME, mut out)
+    assert wire.count_op(out.words, wire.OUT_LABEL_AT) == 12
+}
+
+test "names in the air stay inside the window" {
+    let screen = settle([stage.Label { item: 5, x: -30.0, y: 2.0 }, stage.Label { item: 6, x: 400.0, y: 900.0 }], 390.0, 844.0, 16.0)?
+    for i in 8..10u64 {
+        let half = screen[i].wide * screen[i].letters * 0.5
+        assert screen[i].x - half >= 0.0 && screen[i].x + half <= 390.0
+        assert screen[i].y > 8.0 && screen[i].y < 836.0
+    }
+}
+
+test "four names in one place make way for each other" {
+    let pile = [
+        stage.Label { item: 0, x: 200.0, y: 400.0 }, stage.Label { item: 1, x: 210.0, y: 402.0 }
+        stage.Label { item: 5, x: 195.0, y: 398.0 }, stage.Label { item: 7, x: 204.0, y: 405.0 }
+    ]
+    for letters in [16.0f32, 24.0, 32.0] {
+        let screen = settle(pile, 390.0, 844.0, letters)?
+        for i in 8..12u64 { assert screen[i].opacity > 0.9 }
+        assert none_cover(screen)
+    }
+}
+
+test "five names fit across a phone, at any text size" {
+    for letters in [16.0f32, 20.0, 32.0] {
+        for first in 0..10u8 {
+            let labels = [stage.Label { item: first + i, x: 39.0 + i.to_f32() * 78.0, y: 700.0, room: 78.0, on_ring: true } for i in 0..5u8]
+            let screen = settle(labels, 390.0, 844.0, letters)?
+            assert none_cover(screen)
+            for i in 0..5u64 {
+                assert screen[i].opacity > 0.9
+                assert screen[i].letters >= SMALLEST_LETTERS - 0.01
+            }
+        }
+    }
+}
+
+test "with more tokens than labels, the ones in the middle keep their names" {
+    let labels = [stage.Label { item: i, x: 50.0 + i.to_f32() * 100.0, y: 700.0, room: 100.0, on_ring: true } for i in 0..13u8]
+    let screen = settle(labels, 1300.0, 800.0, 16.0)?
+    let seen: u64 = 0
+    for i in 0..8u64 {
+        if screen[i].opacity > 0.9 {
+            seen += 1
+            assert std.f32.abs(screen[i].x - 650.0) < 410.0
+        }
+    }
+    assert seen >= 7
+}
+
+test "after a crash a short note says so, then leaves" {
+    let p = Page.new(wire.FLAG_RECOVERED)
+    let out = wire.Out.new()
+    p.step(mut out, [], [], FRAME)
+    let first = wire.records(out.words)[0]
+    assert first.op == wire.OUT_REGION && out.words[first.at] == wire.REGION_MESSAGE
+    assert wire.text_of(out.words, first, 1)?.contains("hiccuped")
+    let cleared = false
+    for _ in 0..700 {
+        out.clear()
+        p.step(mut out, [], [], FRAME)
+        for r in wire.records(out.words) { if r.op == wire.OUT_REGION { cleared = wire.text_of(out.words, r, 1)? == "" } }
+    }
+    assert cleared
+}
+
+test "showing names takes no memory" {
+    let p = Page.new(0)
+    let out = wire.Out.new()
+    let labels = [stage.Label { item: i, x: 50.0 + i.to_f32() * 90.0, y: 500.0, on_ring: i > 3 } for i in 0..9u8]
+    for _ in 0..5 { p.step(mut out, [], labels, FRAME) }
+    out.clear()
+    let before = std.perf.heap_allocs()
+    for i in 0..600u32 {
+        out.clear()
+        labels[i.to_u64() % 9].item = (i % 14).to_u8()
+        labels[2].x = i.to_f32()
+        p.step(mut out, [], labels, FRAME)
+    }
+    assert std.perf.heap_allocs() == before
+}

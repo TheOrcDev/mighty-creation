@@ -1,0 +1,201 @@
+/// The names that float over the picture: under each token on the Ring, and by things in the air.
+/// `hand` says where each should go. This decides which of the twelve labels carries it, how big
+/// it can be, and keeps them from running into each other.
+namespace page
+
+/// Labels 0 to 7 are for the Ring, 8 to 11 for the air.
+const RING_LABELS: u64 = 8
+const ALL_LABELS: u64 = 12
+/// Letter sizes, as a part of the player's own text size.
+const RING_SIZE: f32 = 0.875
+const AIR_SIZE: f32 = 1.125
+/// No name gets smaller than this, in CSS pixels, however little room it has.
+const SMALLEST_LETTERS: f32 = 11.0
+/// Free space kept between a name and its neighbour, or the edge of the window, in CSS pixels.
+const GAP: f32 = 4.0
+const EDGE: f32 = 8.0
+/// The height of a line, as a multiple of its letters.
+const LINE: f32 = 1.4
+/// How fast names fade and make way for each other: the share of the way left after a second is
+/// e to the minus this.
+const EASE: f32 = 14.0
+/// Too faint to see.
+const GONE: f32 = 0.02
+
+/// How often names in the air are pushed apart in one frame. Enough for four in one place.
+const PASSES: u32 = 12
+
+const NO_ITEM: u32 = 0xFFFF
+
+/// One of the twelve labels.
+@derive(Copy, Eq)
+priv struct Name {
+    item: u32 = NO_ITEM
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// Letter size and the size of the whole name, in CSS pixels.
+    letters: f32 = 16.0
+    wide: f32 = 0.0
+    /// How visible it should be, 0 when nobody asked for it this frame, and how visible it is.
+    goal: f32 = 0.0
+    shown: f32 = 0.0
+    /// How far it has moved up or down to make way.
+    aside: f32 = 0.0
+    /// What the browser heard last. It has heard nothing at first, not even that a label is hidden.
+    sent_item: u32 = NO_ITEM
+    sent_x: f32 = 0.0
+    sent_y: f32 = 0.0
+    sent_letters: f32 = 0.0
+    sent_shown: f32 = -1.0
+}
+
+pub struct Names {
+    all: [Name; 12] = [Name {}; 12]
+    width: f32 = 800.0
+    height: f32 = 600.0
+    /// The player's own text size, in CSS pixels.
+    letters: f32 = 16.0
+}
+
+pub fn Names.new() -> Names { Names {} }
+
+/// The window or the player's text size changed.
+pub fn Names.resize(mut n: Names, width: f32, height: f32, letters: f32) {
+    n.width = std.f32.max(1.0, width)
+    n.height = std.f32.max(1.0, height)
+    n.letters = if letters >= 8.0 && letters <= 100.0 { letters } else { 16.0 }
+}
+
+/// Shows these names, and lets all others fade. Call once a frame.
+pub fn Names.step(mut n: Names, labels: [stage.Label], seconds: f32, mut out: wire.Out) {
+    for name in mut n.all { name.goal = 0.0 }
+    n.give_all(labels, true, 0, RING_LABELS)
+    n.give_all(labels, false, RING_LABELS, ALL_LABELS)
+    let share = 1.0 - std.f32.exp(-EASE * std.f32.max(0.0, seconds))
+    n.make_way(share)
+    for i in 0..ALL_LABELS {
+        n.all[i].shown += (n.all[i].goal - n.all[i].shown) * share
+        if n.all[i].goal == 0.0 && n.all[i].shown < GONE { n.all[i].shown = 0.0 }
+        n.send(i, mut out)
+    }
+}
+
+priv fn Names.give_all(mut n: Names, labels: [stage.Label], on_ring: bool, first: u64, last: u64) {
+    let reach = n.reach_of(labels, on_ring, last - first)
+    for label in labels {
+        if label.on_ring == on_ring && label.opacity > GONE && std.f32.abs(label.x - n.width * 0.5) <= reach {
+            n.give(label, first, last)
+        }
+    }
+}
+
+/// How far from the middle a name may be when there are more names than labels: the nearest win.
+priv fn Names.reach_of(n: Names, labels: [stage.Label], on_ring: bool, places: u64) -> f32 {
+    let reach: f32 = 1.0e9
+    loop {
+        let inside: u64 = 0
+        let farthest: f32 = 0.0
+        for label in labels {
+            let away = std.f32.abs(label.x - n.width * 0.5)
+            if label.on_ring == on_ring && label.opacity > GONE && away <= reach {
+                inside += 1
+                farthest = std.f32.max(farthest, away)
+            }
+        }
+        if inside <= places { break }
+        reach = farthest - 0.01
+    }
+    reach
+}
+
+/// Puts a name on a label: the one that shows it already, else the faintest free one.
+priv fn Names.give(mut n: Names, label: stage.Label, first: u64, last: u64) {
+    let item = label.item.to_u32()
+    let best = last
+    for i in first..last {
+        if n.all[i].goal > 0.0 { continue }
+        if n.all[i].item == item {
+            best = i
+            break
+        }
+        if best == last || n.all[i].shown < n.all[best].shown { best = i }
+    }
+    if best == last { return }
+    if n.all[best].item != item {
+        n.all[best].item = item
+        n.all[best].shown = 0.0
+        n.all[best].aside = 0.0
+    }
+    let part = if label.on_ring { RING_SIZE } else { AIR_SIZE }
+    let natural = part * n.letters * label.size
+    let wide = width_of(name_of(label.item))
+    let fitted = std.f32.min(natural, (label.room - GAP) / std.f32.max(0.1, wide))
+    let letters = std.f32.max(std.f32.min(natural, SMALLEST_LETTERS), fitted)
+    n.all[best].goal = std.f32.min(1.0, label.opacity)
+    n.all[best].letters = letters
+    n.all[best].wide = wide * letters
+    // On the Ring a name leaves the window with its token. In the air it stays whole inside it.
+    n.all[best].x = if label.on_ring { label.x } else { inside(label.x, wide * letters, n.width) }
+    n.all[best].y = if label.on_ring { label.y } else { inside(label.y, letters * LINE, n.height) }
+}
+
+/// Moves names in the air up and down until none covers another, or a name on the Ring.
+priv fn Names.make_way(mut n: Names, share: f32) {
+    let aside: [f32; 12] = [0.0; 12]
+    for _ in 0..PASSES {
+        for i in RING_LABELS..ALL_LABELS {
+            for k in 0..i {
+                let a = n.all[k]
+                let b = n.all[i]
+                if a.goal == 0.0 || b.goal == 0.0 { continue }
+                if std.f32.abs(a.x - b.x) >= (a.wide + b.wide) * 0.5 + GAP { continue }
+                let apart = (a.letters + b.letters) * 0.5 * LINE
+                let below = b.y + aside[i] - a.y - aside[k]
+                if k < RING_LABELS {
+                    if below > -apart && below < apart { aside[i] -= apart + below }
+                    continue
+                }
+                // Whoever is lower now stays lower, so two names never swap back and forth.
+                if b.y + b.aside >= a.y + a.aside {
+                    let push = std.f32.max(0.0, apart - below) * 0.5
+                    aside[i] += push
+                    aside[k] -= push
+                } else {
+                    let push = std.f32.max(0.0, apart + below) * 0.5
+                    aside[i] -= push
+                    aside[k] += push
+                }
+            }
+        }
+    }
+    for i in RING_LABELS..ALL_LABELS {
+        // A name that is just appearing takes its place at once.
+        let part: f32 = if n.all[i].shown == 0.0 { 1.0 } else { share }
+        n.all[i].aside += (aside[i] - n.all[i].aside) * part
+    }
+}
+
+/// Tells the browser what changed about one label.
+priv fn Names.send(mut n: Names, i: u64, mut out: wire.Out) {
+    let name = n.all[i]
+    if name.shown == 0.0 && name.sent_shown == 0.0 { return }
+    if name.item != name.sent_item && name.item != NO_ITEM {
+        out.text(wire.OUT_LABEL_TEXT, [i.to_u32()], name_of(name.item.to_u8()))
+        n.all[i].sent_item = name.item
+    }
+    let y = if i < RING_LABELS { name.y } else { inside(name.y + name.aside, name.letters * LINE, n.height) }
+    let still = std.f32.abs(name.x - name.sent_x) < 0.05 && std.f32.abs(y - name.sent_y) < 0.05
+        && std.f32.abs(name.letters - name.sent_letters) < 0.02 && std.f32.abs(name.shown - name.sent_shown) < 0.004
+    if still && (name.shown > 0.0) == (name.sent_shown > 0.0) { return }
+    out.label_at(i.to_u32(), name.x, y, name.shown, name.letters / n.letters)
+    n.all[i].sent_x = name.x
+    n.all[i].sent_y = y
+    n.all[i].sent_letters = name.letters
+    n.all[i].sent_shown = name.shown
+}
+
+/// The middle of something `long`, moved so both ends stay inside a window `room` long.
+fn inside(middle: f32, long: f32, room: f32) -> f32 {
+    let half = std.f32.min(long * 0.5 + EDGE, room * 0.5)
+    std.f32.clamp(middle, half, room - half)
+}
