@@ -15,18 +15,24 @@ const BUOYS_TURN: f32 = 350.0
 const RAFT_SIZE: f32 = 0.75
 const COURT_SIZE: f32 = 0.72
 const SLIP_SIZE: f32 = 0.9
+const LAGOON_SIZE: f32 = 1.35
+const WRECK_SIZE: f32 = 0.8
+const MARINA_SIZE: f32 = 1.0
+const CRUISE_SIZE: f32 = 1.4
+const PIRATES_SIZE: f32 = 0.95
 /// How far from its place, out into the sea, the Marina floats.
 const MARINA_OUT: f32 = 2.8
-/// The water under a model from the Ring lies so deep below the sea, as a part of its size.
-const SINKS: f32 = 0.075
 /// One lap of each round the island in seconds, and how far off the coast.
 const REGATTA_LAP: f32 = 110.0
-const REGATTA_OFF: f32 = 4.0
+const REGATTA_OFF: f32 = 4.6
 const REGATTA_EVERY: f32 = 210.0
 const PIRATES_LAP: f32 = 260.0
-const PIRATES_OFF: f32 = 7.5
+const PIRATES_OFF: f32 = 9.6
 const CRUISE_LAP: f32 = 380.0
-const CRUISE_OFF: f32 = 11.0
+const CRUISE_OFF: f32 = 13.0
+/// Everything that sails round goes farther out at the lagoon, at the buoys and the shark, at the wreck
+/// and at the raft: the direction, how wide in degrees, and how much farther.
+const DETOURS: [(f32, f32, f32); 4] = [(60.0, 26.0, 4.0), (343.0, 30.0, 2.6), (292.0, 20.0, 1.8), (16.0, 14.0, 1.0)]
 /// Confetti: every so often, for so long.
 const CONFETTI_EVERY: f32 = 16.0
 const CONFETTI_FOR: f32 = 2.4
@@ -61,15 +67,16 @@ const GUESTS_THERE: [Guest; 10] = [
 pub struct OnTheWater {
     time: f32 = 0.0
     hour: f32 = 0.42
-    /// Which of the finds from Swimming on are there, how deep their middle is, and where they stand.
+    /// Which of the finds from Swimming on are there, and where they stand.
     found: [bool; 18] = [false; 18]
-    foot: [f32; 18] = [0.5; 18]
-    size: [f32; 18] = [1.0; 18]
     at: [Place; 18] = [Place {}; 18]
     /// How far the land reaches, all round from the front to the right.
     coast: [f32; 48] = [10.0; 48]
     /// Where the canoe goes round, and how wide.
     lake: Place = Place {}
+    /// Where on its round the canoe is and where its bow looks, in radians.
+    canoe: f32 = 0.0
+    canoe_looks: f32 = 0.0
     /// Seconds since the sails set off, or since the last came home.
     racing: bool = false
     raced: f32 = 0.0
@@ -88,6 +95,9 @@ fn is_found(plan: game.Plan, item: u8) -> bool {
         _ => false
     }
 }
+
+/// The shorter way from one direction to another, in radians.
+fn turn_between(from: f32, to: f32) -> f32 { std.f32.rem_euclid(to - from + std.f32.PI, std.f32.TAU) - std.f32.PI }
 
 fn nth(item: u8) -> u64 { (item - content.ITEM_SWIMMING).to_u64() }
 
@@ -120,15 +130,13 @@ pub fn sea_place(t: Terrain, item: u8) -> Option<math.Vec3> {
 }
 
 /// Takes over what stands now.
-pub fn OnTheWater.apply(mut f: OnTheWater, plan: game.Plan, t: Terrain, on_phone: bool, mut feet: ItemFeet) {
+pub fn OnTheWater.apply(mut f: OnTheWater, plan: game.Plan, t: Terrain, on_phone: bool) {
     f.on_phone = on_phone
     for i in 0..f.found.len() {
         let item = content.ITEM_SWIMMING + i.to_u8()
         f.found[i] = is_found(plan, item)
         if !f.found[i] { continue }
         f.at[i] = if sea_place(t, item) is .Some(p) { Place { on: true, x: p.x, y: SEA_LEVEL, z: p.z } } else { place_of(plan, t, item) }
-        f.foot[i] = feet.foot(item)
-        f.size[i] = feet.site_size(item, f.at[i].reach).0
     }
     // The visitors look at the statue, or at the well.
     let sight = place_of(plan, t, content.ITEM_STATUE)
@@ -138,6 +146,8 @@ pub fn OnTheWater.apply(mut f: OnTheWater, plan: game.Plan, t: Terrain, on_phone
         f.at[m].z += MARINA_OUT
         f.at[m].y = SEA_LEVEL
     }
+    // The net shows its face, and the court lies across the beach.
+    f.at[nth(content.ITEM_VOLLEYBALL)].yaw = 0.95
     let raw: [f32; 48] = [0.0; 48]
     for k in 0..COAST_POINTS { raw[k] = last_land(t, k.to_f32() / COAST_POINTS.to_f32() * std.f32.TAU, 1.0) }
     // Boats keep outside of every cape.
@@ -155,6 +165,24 @@ pub fn OnTheWater.apply(mut f: OnTheWater, plan: game.Plan, t: Terrain, on_phone
 
 fn OnTheWater.has(f: OnTheWater, item: u8) -> bool { f.found[nth(item)] }
 
+/// Where the boats of others must not go: the place, with how far around it as its height.
+pub fn OnTheWater.keeps(f: OnTheWater) -> [math.Vec3; 4] {
+    let out: [math.Vec3; 4] = [math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 4]
+    let k: u64 = 0
+    for (item, r) in [(content.ITEM_SWIMMING, 2.6f32), (content.ITEM_LAGOON, 4.0), (content.ITEM_SHIPWRECK, 3.0), (content.ITEM_MARINA, 3.6)] {
+        let p = f.at[nth(item)]
+        if f.has(item) && p.on { out[k] = math.Vec3 { x: p.x, y: r, z: p.z } }
+        k += 1
+    }
+    out
+}
+
+/// How near this direction is to another, in degrees: 1 there, 0 from `wide` on.
+fn nearness(turn: f32, degrees: f32, wide: f32) -> f32 {
+    let far = std.f32.abs(std.f32.rem_euclid(turn - degrees / 180.0 * std.f32.PI + std.f32.PI, std.f32.TAU) - std.f32.PI)
+    1.0 - std.f32.smoothstep(0.4, 1.0, far / wide * 180.0 / std.f32.PI)
+}
+
 /// On the way round the island: the place, and which way is ahead.
 fn OnTheWater.way(f: OnTheWater, turn: f32, off: f32, right: bool) -> (math.Vec3, f32) {
     let a = f.out_there(turn, off)
@@ -166,15 +194,16 @@ fn OnTheWater.out_there(f: OnTheWater, turn: f32, off: f32) -> math.Vec3 {
     let u = std.f32.rem_euclid(turn / std.f32.TAU, 1.0) * COAST_POINTS.to_f32()
     let k = std.num.min(COAST_POINTS - 1, u.to_u64())
     let r = std.f32.lerp(f.coast[k], f.coast[(k + 1) % COAST_POINTS], std.f32.smoothstep(0.0, 1.0, u - k.to_f32())) + off
+    for d in DETOURS { r += d.2 * nearness(turn, d.0, d.1) }
     math.Vec3 { x: std.f32.sin(turn) * r, y: SEA_LEVEL, z: std.f32.cos(turn) * r }
 }
 
-/// The model of a find from the Ring, with the water it stands on just below the sea.
-fn OnTheWater.afloat(f: OnTheWater, item: u8, place: math.Vec3, yaw: f32, size: f32, rolls: f32) -> stage.Thing {
-    let bob = std.f32.sin(f.time * 1.3 + place.x * 0.2) * 0.02 * rolls
+/// A find from the Ring without its water: `deep` of it is under the sea, at size 1.
+fn OnTheWater.afloat(f: OnTheWater, form: u16, place: math.Vec3, yaw: f32, size: f32, deep: f32, rolls: f32) -> stage.Thing {
+    let bob = std.f32.sin(f.time * 1.3 + place.x * 0.2) * 0.03 * rolls
     stage.Thing {
-        form: content.shape(item)
-        place: math.Vec3 { x: place.x, y: place.y + (f.foot[nth(item)] - SINKS + bob) * size, z: place.z }
+        form
+        place: math.Vec3 { x: place.x, y: SEA_LEVEL + (bob - deep) * size, z: place.z }
         turn: creature_turn(yaw, 0.0, bob, false)
         wide: size, tall: size
     }
@@ -182,15 +211,14 @@ fn OnTheWater.afloat(f: OnTheWater, item: u8, place: math.Vec3, yaw: f32, size: 
 
 /// What stands still, on land and in the sea.
 pub fn OnTheWater.push_stills(f: OnTheWater, t: Terrain, seed: u32, mut still: Vec<stage.Still>, mut signs: Vec<stage.Sign>) {
-    for item in [content.ITEM_LAGOON, content.ITEM_SHIPWRECK, content.ITEM_MARINA] {
-        if !f.has(item) { continue }
+    for (item, form, size, deep) in [(content.ITEM_LAGOON, forms.FORM_LAGOON_AT_SEA, LAGOON_SIZE, 0.08f32), (content.ITEM_SHIPWRECK, forms.FORM_WRECK_AT_SEA, WRECK_SIZE, 0.12), (content.ITEM_MARINA, forms.FORM_MARINA_AT_SEA, MARINA_SIZE, 0.12)] {
+        if !f.has(item) || !f.at[nth(item)].on { continue }
         let p = f.at[nth(item)]
-        let size: f32 = if item == content.ITEM_LAGOON { 2.5 } else if item == content.ITEM_SHIPWRECK { 1.6 } else { f.size[nth(item)] }
-        still.push(stage.Still { plate: t.nearest_plate(p.x, p.z), thing: f.afloat(item, math.Vec3 { x: p.x, y: SEA_LEVEL, z: p.z }, p.yaw, size, 0.0) })
+        still.push(stage.Still { plate: t.nearest_plate(p.x, p.z), thing: f.afloat(form, p.at(0.0, 0.0, 0.0), p.yaw, size, deep, 0.0) })
         if item != content.ITEM_LAGOON { signs.push(stage.Sign { kind: .Light, place: p.at(0.1, 0.2, 0.6), size: 1.0 }) }
     }
     for (item, form, size) in [(content.ITEM_SWIMMING, forms.FORM_RAFT, RAFT_SIZE), (content.ITEM_VOLLEYBALL, forms.FORM_COURT, COURT_SIZE), (content.ITEM_SHIPYARD, forms.FORM_SLIPWAY, SLIP_SIZE)] {
-        if !f.has(item) { continue }
+        if !f.has(item) || !f.at[nth(item)].on { continue }
         let p = f.at[nth(item)]
         still.push(stage.Still { plate: t.nearest_plate(p.x, p.z), thing: stage.Thing { form, place: p.at(0.0, 0.0, if p.y <= SEA_LEVEL { -0.06 } else { 0.02 }), turn: math.Quat.from_rotation_y(p.yaw), wide: size, tall: size, shadow: p.y > SEA_LEVEL } })
     }
@@ -228,18 +256,26 @@ pub fn OnTheWater.push_stills(f: OnTheWater, t: Terrain, seed: u32, mut still: V
 fn OnTheWater.buoy(f: OnTheWater, k: u32) -> math.Vec3 {
     let p = f.at[nth(content.ITEM_BUOY)]
     let turn = BUOYS_TURN / 180.0 * std.f32.PI
-    let out = (k / 2u32).to_f32() * 2.1
+    let out = (k / 2u32).to_f32() * 1.2
     let side: f32 = if k % 2u32 == 0u32 { -1.2 } else { 1.2 }
     math.Vec3 { x: p.x + std.f32.sin(turn) * out + std.f32.cos(turn) * side, y: SEA_LEVEL, z: p.z + std.f32.cos(turn) * out - std.f32.sin(turn) * side }
 }
 
-pub fn OnTheWater.step(mut f: OnTheWater, sky: stage.Sky, dt: f32) {
+/// `boat`: where the rowing boat of the lake is.
+pub fn OnTheWater.step(mut f: OnTheWater, sky: stage.Sky, boat: Option<(f32, f32)>, dt: f32) {
     // A whole number of laps of the pirates and the liner, so that nothing jumps.
     f.time = std.f32.rem_euclid(f.time + dt, PIRATES_LAP * 38.0)
     let noon = f.hour < 0.5 && sky.hour >= 0.5
     f.hour = sky.hour
     f.fired = std.f32.max(0.0, f.fired - dt)
     f.raced += dt
+    // The canoe stays on the other side of the lake.
+    let across = if boat is .Some(b) { std.f32.atan2(b.0 - f.lake.x, b.1 - f.lake.z) } else { 0.0 }
+    let to = across + std.f32.PI + std.f32.sin(f.time * 0.1) * 1.6
+    let goes = std.f32.clamp(turn_between(f.canoe, to), -0.5 * dt, 0.5 * dt)
+    f.canoe = std.f32.rem_euclid(f.canoe + goes, std.f32.TAU)
+    f.canoe_looks += std.f32.clamp(turn_between(f.canoe_looks, f.canoe + (if goes >= 0.0 { std.f32.HALF_PI } else { -std.f32.HALF_PI })), -1.2 * dt, 1.2 * dt)
+    f.canoe_looks = std.f32.rem_euclid(f.canoe_looks, std.f32.TAU)
     if f.racing && f.raced > REGATTA_LAP * 1.15 {
         f.racing = false
         f.raced = 0.0
@@ -281,13 +317,13 @@ pub fn OnTheWater.push_things(f: OnTheWater, grid: HeightGrid, era: u8, pegs: u6
                 if u > 1.0 { continue }
                 let at = f.way(u * std.f32.TAU, REGATTA_OFF + (k % 3u32).to_f32() * 0.9, true)
                 let c = SAILS[(k % 6u32).to_u64()]
-                things.push(stage.Thing { form: forms.FORM_SAILBOAT, place: at.0, turn: creature_turn(at.1, 0.0, 0.2 + std.f32.sin(t * 1.6 + k.to_f32()) * 0.07, false), wide: 1.05, tall: 1.1, r: c.0, g: c.1, b: c.2 })
+                things.push(stage.Thing { form: forms.FORM_SAILBOAT, place: at.0, turn: creature_turn(at.1, 0.0, 0.2 + std.f32.sin(t * 1.6 + k.to_f32()) * 0.07, true), wide: 1.05, tall: 1.1, r: c.0, g: c.1, b: c.2 })
             }
         }
         // Both have their bows to the right of their model.
         if f.has(content.ITEM_CRUISE) {
             let at = f.way(6.0 + t / CRUISE_LAP * std.f32.TAU, CRUISE_OFF, true)
-            let ship = f.afloat(content.ITEM_CRUISE, at.0, at.1 - std.f32.HALF_PI, 3.0, 0.3)
+            let ship = f.afloat(forms.FORM_CRUISE_AT_SEA, at.0, at.1 - std.f32.HALF_PI, CRUISE_SIZE, 0.16, 0.3)
             ship.glow = if dark { 70 } else { 0 }
             things.push(ship)
         }
@@ -300,9 +336,9 @@ pub fn OnTheWater.push_things(f: OnTheWater, grid: HeightGrid, era: u8, pegs: u6
             }
         }
         if f.lake.on && f.has(content.ITEM_CANOE) {
-            let a = t * 0.16
+            let a = f.canoe
             let p = f.lake
-            things.push(stage.Thing { form: forms.FORM_CANOE_ALONE, place: math.Vec3 { x: p.x + std.f32.sin(a) * p.reach, y: p.y + 0.02 + std.f32.sin(t * 2.0) * 0.015, z: p.z + std.f32.cos(a) * p.reach }, turn: creature_turn(a + std.f32.HALF_PI, 0.0, std.f32.sin(t * 2.6) * 0.06, false) })
+            things.push(stage.Thing { form: forms.FORM_CANOE_ALONE, place: math.Vec3 { x: p.x + std.f32.sin(a) * p.reach, y: p.y + 0.02 + std.f32.sin(t * 2.0) * 0.015, z: p.z + std.f32.cos(a) * p.reach }, turn: creature_turn(f.canoe_looks, 0.0, std.f32.sin(t * 2.6) * 0.06, true) })
         }
     }
     if f.has(content.ITEM_SHIPYARD) && f.at[nth(content.ITEM_SHIPYARD)].on { f.push_hull(mut things) }
@@ -311,7 +347,7 @@ pub fn OnTheWater.push_things(f: OnTheWater, grid: HeightGrid, era: u8, pegs: u6
 
 fn OnTheWater.push_pirates(f: OnTheWater, mut things: Vec<stage.Thing>) {
     let at = f.pirates()
-    things.push(f.afloat(content.ITEM_PIRATES, at.0, at.1 - std.f32.HALF_PI, 2.2, 1.0))
+    things.push(f.afloat(forms.FORM_PIRATES_AT_SEA, at.0, at.1 - std.f32.HALF_PI, PIRATES_SIZE, 0.16, 1.0))
     let since = if f.fired > 0.0 { CONFETTI_FOR - f.fired } else { std.f32.rem_euclid(f.time, CONFETTI_EVERY) }
     if since > CONFETTI_FOR { return }
     let u = since / CONFETTI_FOR
