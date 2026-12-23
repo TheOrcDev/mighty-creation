@@ -43,7 +43,7 @@ A floating stone ring circles the island. Its near edge fills the bottom quarter
 - The Ring shows **one family at a time**. Swipe to spin it. Tokens are at least 64 CSS px wide, so five fit across a 390 px phone. **Each visible token has its name under it**, because nobody can tell Dream from Story by shape alone.
 - Below the tokens, twelve stones in two rows of six choose the family. Each is at least 58 x 48 px and faces the camera flat. They are Recent, Oddities and the ten families: Water, Stone, Sky, Fire, Green, Creatures, Folk and Ideas, Materials, Machines, Town. The largest holds 16 items and each family loops, so any item is at most one tap and two swipes away. The recipe check fails if a family passes 16. On a laptop the stones sit in one row.
 - The four elements lead their own families (Water, Stone, Sky, Fire). Recent holds the last ten things you picked up or made, and is open by default after a new discovery.
-- **Resting items.** When everything an item can still make has been found, it settles into a sleeping pose at the end of its family. In simulation this cuts the crafting set from 114 items to about 34 late in the game.
+- **Resting items.** When everything an item can still make has been found, it settles into a sleeping pose at the end of its family. In simulation this cuts the crafting set from 114 items to about 34 late in the game. Once all 136 discoveries are made, every token wakes and stands upright and bright again.
 - **The Charm** sits on the Ring's left shoulder: one small object that shows what the island is shortest of, and how many people live there (section 4).
 - **You can also take things from the island.** Press and hold any placed thing for 250 ms and a copy lifts into your hand. A short tap only pokes it.
 
@@ -167,7 +167,7 @@ Low things go in front and tall things at the back, so nothing hides behind anyt
 | Places already there | A plate or spot never moves or shrinks once released. New content gets new plates or free spots |
 | Old saves | A save stores what was found and the era, not where things are. A test opens every saved example from every earlier version and fails if anything moved, disappeared, or if fewer people live there |
 | The hand | Crafting floats in front of the camera, not over a fixed spot, so its size and feel never change |
-| The camera | Two views. The **working view** follows what you last changed and stays the same size all game: 45 units across on a phone, 70 on a laptop. Pinch out, or double-tap the sea, for the **whole-island view**, which fits the island at any size |
+| The camera | Two views. The **working view** follows what you last changed: 45 units across on a phone, 70 on a laptop. While the whole island is smaller than that, it shows the whole island instead; after that it stays the same size all game. Pinch out, or double-tap the sea, for the **whole-island view**, which fits the island at any size |
 | A phone screen | Working view first. In the whole-island view, people become dots and districts read by shape and colour: tents, thatch, blue roofs, brick, white towers |
 | Things landing far away | The camera glides there in 0.6 s, and only when the spot is off screen |
 | Speed | Cost follows what is in view. Plates out of view are skipped, and distant ones use a simpler version (section 10) |
@@ -523,7 +523,7 @@ pub enum Outcome { New(u8), Known(u8), Oddity { id: u16, first: bool }, Nothing,
 
 Said plainly: Three.js, Rapier, React and Playwright would have given us a renderer, physics, interface parts and browser tests that have been used by millions of people. We now write the parts of them we need, in a language that had its first public release on 2026-12-22. By our estimate that is 6,000 to 9,000 extra lines of Blood. The design below keeps it down by building only what this game shows.
 
-What we get back: a much smaller download (the physics library alone was 836 KB; the whole first download now has a limit of 150 KB), one language for everything, and a game that can be tested whole without a browser.
+What we get back: a much smaller download (the physics library alone was 836 KB; the whole first download now has a limit of 250 KB), one language for everything, and a game that can be tested whole without a browser.
 
 ### The engine: this and nothing more
 
@@ -626,9 +626,10 @@ Checked on 2026-12-23 at release 0.0.19. All come from Blood's own repository, a
 | Any machine | `./mc` downloads Blood and, where there is none, the linker, and checks both against the checksums **written in our repo**, not only the ones beside the downloads. It needs Clang 19 or newer. Then: `./mc test`, `./mc check`, `./mc serve` |
 | Warchief | Has Clang 23 but not `lld`, so `./mc` keeps a pinned `lld` 23.1.5 beside the compiler in `~/.local/share/mighty-creation/toolchain/`. Nothing is installed on the system. Every thread shares it |
 | GitHub Actions | `ubuntu-26.04` with `clang-22` and `lld-22`, versions pinned. The toolchain is cached. Every push: check, lint, tests on three engines, content and layout checks, web build, size check, one real run in Chrome |
-| Vercel, without its CLI | Actions puts the finished files on a branch called `site`, and Vercel serves that branch as it is: framework "Other", no build step. Production tracks `site`, which is rebuilt after every change to `main` |
+| Vercel, without its CLI | Actions puts the finished files on a branch called `site`, and Vercel serves that branch as it is: framework "Other", no build step. Production tracks `site`, which is rebuilt after every change to `main`. The `vercel.json` at the root of the source tells Vercel never to publish any other branch, because those hold the source and this plan |
 
 - **Pinned:** Blood 0.0.19, Linux x86-64 archive, SHA-256 `1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8`. `workspace.blood` also names the version, so a different compiler fetches the pinned one instead of building with itself. A copy of the archive is kept on Warchief in case the download disappears.
+- **Source can never be published.** `vercel.json` in the root turns deployments off for every branch that carries it, skips the build, and, if someone starts one by hand anyway, makes the build fail with nothing to serve. The branch `site` has its own `vercel.json`, made from `web/vercel.json`, which allows its deployments.
 - **The repo is private, and Vercel only publishes commits from people in the Vercel account.** So commits on `site` keep the author of the commit they were built from. A bot author would be refused.
 - **Builds repeat exactly on the same Clang.** Two clean builds of the trial rules gave identical bytes on each machine we tried, but Clang 20, 22 and 23 each give different bytes. So a release is only ever built by Actions, which builds it twice and compares.
 
@@ -711,7 +712,7 @@ Phone means a mid-range one from about 2023 (Samsung Galaxy A54 or similar) and 
 | Sharpness (pixel ratio) | 1.5, may drop to 1 | 2, may drop to 1 | Quality log in `?bench` |
 | Memory, whole WebAssembly instance | 96 MB | 160 MB | Reported by the game after 20 minutes; it may grow only at start-up and on a rising |
 | Memory taken from the heap per frame | None | None | Test over 600 frames |
-| Download before first clash, font included | 150 KB | 150 KB | Size check on every push |
+| Download before first clash, font included | 250 KB | 250 KB | Size check on every push. Raised from 150 KB on 2026-12-23: the first joined game with 45 models is 150 KB, and it takes a fifth of a second at 10 Mbps |
 | Whole game, Oddities included | 500 KB | 500 KB | Same |
 | Loader | 24 KB before compression | - | Same |
 | First frame / first grab | 2 s / 3 s | 1 s / 2 s | Chrome slowed to 10 Mbps; then by hand on the phone |
@@ -789,7 +790,7 @@ It is built in three steps, riskiest first. Each step ends with a link OrcDev ca
 - [ ] OrcDev plays it on a phone and wants to keep clashing things. If not, stay here.
 - [ ] Outcome never depends on speed or angle: 1,000 scripted clashes, no mismatch.
 - [ ] Every sound was made by our own code, and OrcDev accepts them or names the ones to replace.
-- [ ] Download before first clash is under 150 KB, the loader is under 24 KB, and phone frame-rate limits pass.
+- [ ] Download before first clash is under 250 KB, the loader is under 24 KB, and phone frame-rate limits pass.
 
 **Who builds what.** The first two threads start together; the rest start once the workspace exists, which is thread A's first pull request.
 

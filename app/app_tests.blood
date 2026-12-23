@@ -1,100 +1,421 @@
 /// The whole game, driven the way the loader drives it, with no browser: touches in, records out.
 namespace app
 
-fn game() -> Game {
-    let g = Game.new([], 0)
-    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: 0x40000000 }]), 0.0)
+const WATER: u8 = 0
+const EARTH: u8 = 1
+const AIR: u8 = 2
+
+fn started(saves: str) -> Game {
+    let g = Game.new(std.bytes.of_str(saves), 0)
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: (3.0f32).to_bits(), b: (16.0f32).to_bits() }]), 1000.25)
     g
 }
 
-/// Plays `frames` quiet frames at 60 a second.
-fn wait(mut g: Game, frames: u64) {
-    for _ in 0..frames { g.frame([], g.now_ms + 16.6667) }
+/// Plays quiet frames at 60 a second and returns the last thing written to a save slot, if any.
+fn play(mut g: Game, frames: u64) -> str fails { std.Malformed } {
+    let saved = ""
+    for _ in 0..frames {
+        g.frame([], g.now_ms + 16.6667)
+        for r in wire.records(g.out.words) { if r.op == wire.OUT_SAVE { saved = wire.text_of(g.out.words, r, 1)? } }
+    }
+    saved
 }
 
-fn touch(kind: u32, x: f32, y: f32, time: u32) -> wire.Event { wire.Event { kind, id: 7, x, y, a: 1, time } }
+/// Adds the meshes sent this frame to `seen`. Answers false if one was there already.
+fn all_new(g: Game, mut seen: Vec<u32>) -> bool {
+    let fine = true
+    for r in wire.records(g.out.words) {
+        if r.op != wire.OUT_MESH { continue }
+        let id = g.out.words[r.at]
+        if seen.contains(id) { fine = false }
+        seen.push(id)
+    }
+    fine
+}
 
-test "the first frame sends everything, later frames only what moves" {
-    let g = game()
-    assert wire.count_op(g.out.words, wire.OUT_PROGRAM) == 2
-    assert wire.count_op(g.out.words, wire.OUT_MESH) == 2
-    assert wire.count_op(g.out.words, wire.OUT_SAMPLE) == 1
-    assert g.out.draws == 3
-    wait(mut g, 1)
-    assert wire.count_op(g.out.words, wire.OUT_PROGRAM) == 0
-    assert wire.count_op(g.out.words, wire.OUT_MESH) == 0
-    assert wire.count_op(g.out.words, wire.OUT_BATCH) == 1
-    assert g.out.draws == 3
+test "the first frame draws, and no mesh or program is sent twice" {
+    let g = started("")
+    assert g.out.draws > 3
+    assert wire.count_op(g.out.words, wire.OUT_PROGRAM) >= 2
+    let seen: Vec<u32> = []
+    assert all_new(g, mut seen)
+    for _ in 0..90 {
+        g.frame([], g.now_ms + 16.6667)
+        assert all_new(g, mut seen)
+        assert wire.count_op(g.out.words, wire.OUT_PROGRAM) == 0
+    }
 }
 
 test "a lost graphics context gets everything again" {
-    let g = game()
-    g.frame(wire.encode_events([wire.Event { kind: wire.IN_GRAPHICS_LOST }]), 16.0)
-    assert wire.count_op(g.out.words, wire.OUT_PROGRAM) == 2
-    assert wire.count_op(g.out.words, wire.OUT_MESH) == 2
+    let g = started("")
+    let programs = wire.count_op(g.out.words, wire.OUT_PROGRAM)
+    let sent: Vec<u32> = []
+    let _ = all_new(g, mut sent)
+    for _ in 0..90 {
+        g.frame([], g.now_ms + 16.6667)
+        let _ = all_new(g, mut sent)
+    }
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_GRAPHICS_LOST }]), g.now_ms + 16.0)
+    let again: Vec<u32> = []
+    assert all_new(g, mut again)
+    assert wire.count_op(g.out.words, wire.OUT_PROGRAM) == programs
+    for id in sent { assert again.contains(id) }
 }
 
 test "without graphics nothing is drawn, and the game still runs" {
     let g = Game.new([], wire.FLAG_NO_GRAPHICS)
-    wait(mut g, 3)
+    let _ = play(mut g, 3)?
     assert g.out.draws == 0
 }
 
-test "a tap makes it hop with a sound" {
-    let g = game()
-    g.frame(wire.encode_events([touch(wire.IN_DOWN, 200.0, 400.0, 100), touch(wire.IN_UP, 201.0, 400.0, 900)]), 100.0)
-    assert wire.count_op(g.out.words, wire.OUT_PLAY) == 1
-    wait(mut g, 6)
-    assert g.toy.lift > 0.2
-    wait(mut g, 240)
-    assert g.toy.lift == 0.0
-    assert std.f32.abs(g.toy.squash - 1.0) < 0.01
+test "water and earth make mud, which is heard, named and kept" {
+    let g = started("")
+    let _ = play(mut g, 90)? // every sound is made by now
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SOUND_READY }]), g.now_ms + 16.0)
+    let mud = game.resolve(WATER, EARTH) ?? 255
+    g.hand.take(WATER)
+    let _ = play(mut g, 30)?
+    g.hand.take(EARTH)
+    let saved = ""
+    let plays: u64 = 0
+    let made: u64 = 0
+    for _ in 0..240 {
+        let now = play(mut g, 1)?
+        if now != "" { saved = now }
+        plays += wire.count_op(g.out.words, wire.OUT_PLAY)
+        for h in g.told { if h is .Made { item, first, .. } { if item == mud && first { made += 1 } } }
+    }
+    assert g.island.found.has(mud)
+    assert made == 1
+    assert plays >= 4
+    assert g.recent[0] == mud
+
+    // Close the page and come back.
+    let again = started("$saved\n\n")
+    assert again.island.found.has(mud)
+    assert !again.fresh
+    // The other slot works as well, and a damaged one is passed over.
+    let other = started("not a save\n$saved\n")
+    assert other.island.found.has(mud)
 }
 
-/// How fast it still turns after a quick drag that ends with `last`.
-fn spin_after(last: u32) -> f32 {
-    let g = game()
-    g.frame(wire.encode_events([touch(wire.IN_DOWN, 100.0, 400.0, 0)]), 16.0)
-    for i in 1..=6u32 { g.frame(wire.encode_events([touch(wire.IN_MOVE, 100.0 + i.to_f32() * 20.0, 400.0, i * 167)]), g.now_ms + 16.7) }
-    g.frame(wire.encode_events([touch(last, 220.0, 400.0, 1100)]), g.now_ms + 16.7)
-    g.toy.spin.length()
+test "a pair that makes nothing keeps both, and discovers nothing" {
+    let g = started("")
+    let _ = play(mut g, 5)?
+    let before = g.island.found.count()
+    let a = WATER
+    // Clay-like pairs need a found item, so use a pair the rules refuse whatever is found.
+    let dud: Option<(u8, u8)> = .None
+    for x in 4..20u8 { if dud.is_none() && game.resolve(a, x).is_none() { dud = .Some((a, x)) } }
+    let .Some(pair) = dud else { assert false; return }
+    g.clashed(pair.0, pair.1)
+    assert g.island.found.count() == before
 }
 
-test "a flick spins it, and a cancelled finger does not throw" {
-    assert spin_after(wire.IN_UP) > 8.0
-    assert spin_after(wire.IN_CANCEL) < 2.0
+test "saves take turns between the two slots" {
+    let g = started("")
+    let first = g.slot
+    g.save()
+    let second = g.slot
+    g.save()
+    assert second != first
+    assert g.slot == first
 }
 
-test "a second finger does not disturb the first" {
-    let g = game()
-    g.frame(wire.encode_events([touch(wire.IN_DOWN, 100.0, 400.0, 0)]), 16.0)
-    let before = g.toy.turn
-    g.frame(wire.encode_events([wire.Event { kind: wire.IN_MOVE, id: 8, x: 300.0, y: 100.0, a: 1, time: 160 }]), 33.0)
-    assert g.toy.turn == before
+test "a new island gets its own seed" {
+    let a = started("")
+    let b = Game.new([], 0)
+    b.frame([], 1000.75)
+    assert a.island.seed != b.island.seed
 }
 
 test "a long pause does not make it jump" {
-    let g = game()
-    wait(mut g, 2)
-    let before = g.toy.turn
+    let g = started("")
+    g.hand.take(AIR)
+    let _ = play(mut g, 60)?
+    let before = g.things.len()
     g.frame([], g.now_ms + 60_000.0)
-    assert std.f32.abs(g.toy.turn.dot(before)) > 0.999
+    assert g.things.len() == before
 }
 
 test "playing takes no memory" {
-    let g = game()
-    wait(mut g, 5)
+    let g = started("")
+    g.hand.take(AIR)
+    let _ = play(mut g, 200)? // every sound is made, every list has its size
     let before = std.perf.heap_allocs()
-    wait(mut g, 600)
+    for _ in 0..600 { g.frame([], g.now_ms + 16.6667) }
     assert std.perf.heap_allocs() == before
 }
 
-test "every edge of the bevelled box is closed and faces outward" {
-    let o = wire.Out.new()
-    o.begin_mesh(0)
-    bevelled_box(mut o, 1.0, 0.25, [1, 2, 3])
-    o.end()
-    // 6 faces and 12 edges of two triangles, and 8 corners.
-    let triangles: u64 = 6 * 2 + 12 * 2 + 8
-    assert o.words.len() == 2 + triangles * 3 * wire.VERTEX_WORDS.to_u64()
+test "Recent keeps ten, newest first, each once" {
+    let g = started("")
+    assert g.recent.len() == 4
+    for i in 20..40u8 { g.remember(i) }
+    assert g.recent.len() == 10
+    assert g.recent[0] == 39
+    assert g.recent[9] == 30
+    g.remember(35)
+    assert g.recent[0] == 35
+    assert g.recent[1] == 39
+    assert g.recent[9] == 30
+    g.remember(35)
+    assert g.recent[1] == 39
+}
+
+test "the test pages never write a save" {
+    let g = Game.new([], wire.FLAG_NAMES_TEST)
+    g.save()
+    assert wire.count_op(g.out.words, wire.OUT_SAVE) == 0
+    assert g.island.found.has(139)
+}
+
+test "the bench gives an honest verdict" {
+    let steady: Vec<f32> = Vec.filled(1000, 16.7f32)
+    assert verdict(steady, false) == Verdict { passed: true, median_fps: 60, low_fps: 60, low_limit: 55 }
+    let stutter = steady.clone()
+    for i in 0..20u64 { stutter[i * 7] = 22.0 }
+    assert !verdict(stutter, false).passed
+    assert verdict(stutter, true).passed
+    assert !verdict([], true).passed
+}
+
+test "the bench flies over the full island and finishes" {
+    let g = Game.new([], wire.FLAG_BENCH | wire.FLAG_TOUCH)
+    let words = ""
+    for i in 0..1400u64 {
+        g.frame([], 1000.0 + i.to_f64() * 50.0)
+        for r in wire.records(g.out.words) { if r.op == wire.OUT_REPORT { words = "$words${wire.text_of(g.out.words, r, 0)?}\n" } }
+    }
+    assert words.contains("bench finished")
+    assert words.contains("10 clashes")
+    // The plan's limit for a phone, with the Ring and the clashes on.
+    assert g.bench.draws <= 120
+}
+
+test "families have the numbers the Ring uses" {
+    for i in 0..FAMILIES.len() { assert FAMILIES[i].index() == i }
+}
+
+/// The most draw calls and triangles in one frame of the bench flight, after the first.
+fn heaviest(people: u32, flags: u32, width: f32, height: f32) -> (u32, u32) {
+    let scene = draw.Scene.new(flags)
+    let island = world.World.test_island(people)
+    scene.scenery(island.scenery())
+    let out = wire.Out.new()
+    let things: Vec<stage.Thing> = []
+    let calls: u32 = 0
+    let triangles: u32 = 0
+    for i in 0..300u32 {
+        out.clear()
+        things.clear()
+        island.step(0.05)
+        scene.gaze(.Some(world.World.bench_gaze(i.to_f32() * 0.2)))
+        let view = scene.look(0.2, width, height, stage.Look {}, 0.0)
+        island.things(mut things)
+        scene.draw(mut out, view, things, 0.2)
+        if i > 0 {
+            calls = std.num.max(calls, scene.drawn.calls)
+            triangles = std.num.max(triangles, scene.drawn.triangles)
+        }
+    }
+    (calls, triangles)
+}
+
+test "the full island stays inside the plan's limits" {
+    let phone = heaviest(120, wire.FLAG_TOUCH, 390.0, 844.0)
+    assert phone.0 <= 120
+    assert phone.1 <= 350_000
+    let laptop = heaviest(240, 0, 1344.0, 756.0)
+    assert laptop.0 <= 200
+    assert laptop.1 <= 900_000
+}
+
+test "a discovery comes to stand on the island, and is there next time" {
+    let g = started("")
+    let _ = play(mut g, 5)?
+    let empty = g.land.scenery().things.len()
+    let mud = game.resolve(WATER, EARTH) ?? 255
+    g.hand.take(WATER)
+    let _ = play(mut g, 30)?
+    g.hand.take(EARTH)
+    let saved = play(mut g, 500)?
+    assert g.island.found.has(mud)
+    assert g.land.scenery().things.len() > empty
+    let again = started("$saved\n\n")
+    assert again.land.scenery().things.len() == g.land.scenery().things.len()
+}
+
+test "a result is thrown to its own place on the island" {
+    let g = started("")
+    let _ = play(mut g, 5)?
+    let mud = game.resolve(WATER, EARTH) ?? 255
+    g.hand.take(WATER)
+    let _ = play(mut g, 30)?
+    g.hand.take(EARTH)
+    let landed: Option<math.Vec3> = .None
+    for _ in 0..600 {
+        let _ = play(mut g, 1)?
+        for h in g.told { if h is .Landed { item, place } { if item == mud { landed = .Some(place) } } }
+    }
+    let .Some(place) = landed else { assert false; return }
+    let spot = g.land.spot(mud)
+    assert std.f32.abs(place.x - spot.x) < 0.3
+    assert std.f32.abs(place.z - spot.z) < 0.3
+}
+
+/// A recipe whose result is in a family the elements are not in.
+fn recipe_beyond_the_elements() -> content.Recipe {
+    for r in content.RECIPES { if content.family(r.result) > 3 { return r } }
+    assert false
+    content.RECIPES[0]
+}
+
+/// Taps the screen and plays a third of a second, adding what was told to `told`.
+fn tap(mut g: Game, x: f32, y: f32, mut told: Vec<stage.Happening>) {
+    for kind in [wire.IN_DOWN, wire.IN_UP] {
+        g.frame(wire.encode_events([wire.Event { kind, id: 5, x, y, a: 1, time: (g.now_ms * 10.0).to_u32() }]), g.now_ms + 50.0)
+        for h in g.told { told.push(h) }
+    }
+    for _ in 0..20 {
+        g.frame([], g.now_ms + 16.6667)
+        for h in g.told { told.push(h) }
+    }
+}
+
+/// Taps every family stone. Answers whether exactly the families with a discovery in them opened.
+fn only_filled_families_open(mut g: Game) -> bool {
+    let ring = hand.RingLayout.of(g.view)
+    let told: Vec<stage.Happening> = []
+    for stone in 0..12u32 {
+        let at = ring.stone(stone)
+        tap(mut g, at.0, at.1, mut told)
+    }
+    for family in 0..10u8 {
+        let filled = false
+        for i in 0..content.item_count() { if content.family(i.to_u8()) == family && g.island.found.has(i.to_u8()) { filled = true } }
+        let opened = false
+        for h in told { if h is .Family { family: f } { if f == family { opened = true } } }
+        if opened != filled { return false }
+    }
+    true
+}
+
+/// Taps the token in the middle of the Ring. Answers how many things were taken.
+fn tap_the_middle(mut g: Game) -> u64 {
+    let told: Vec<stage.Happening> = []
+    let middle = hand.RingLayout.of(g.view).spot(g.view, 0.0, 0.0)
+    let .Some(token) = g.view.on_screen(g.view.hand_to_world(middle)) else { return 0 }
+    tap(mut g, token.0, token.1, mut told)
+    let taken: u64 = 0
+    for h in told { if h is .Taken { item, place } { taken += 1 } }
+    taken
+}
+
+test "in a new game only the families of the elements open" {
+    let g = started("")
+    assert !g.island.found.has(139)
+    assert only_filled_families_open(mut g)
+}
+
+test "after a finger took something, exactly the families with a discovery in them open" {
+    let g = started("")
+    let r = recipe_beyond_the_elements()
+    let _ = g.island.found.insert(r.first)
+    let _ = g.island.found.insert(r.second)
+    g.clashed(r.first, r.second)
+    let _ = play(mut g, 60)?
+    assert tap_the_middle(mut g) == 1
+    assert only_filled_families_open(mut g)
+}
+
+test "putting back empties the hands" {
+    let g = started("")
+    g.hand.take(WATER)
+    let _ = play(mut g, 5)?
+    assert g.hand.active_body_count() == 1
+    g.carry_out(.PutBack)
+    assert g.hand.active_body_count() == 0
+}
+
+/// The page `?names`, opened at this moment.
+fn names_test(now_ms: f64) -> Game {
+    let g = Game.new([], wire.FLAG_NAMES_TEST | wire.FLAG_TOUCH)
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: (3.0f32).to_bits(), b: (16.0f32).to_bits() }]), now_ms)
+    g
+}
+
+test "the names test asks for other items each time" {
+    assert names_test(1000.25).names.finding.wanted != names_test(2345.5).names.finding.wanted
+}
+
+/// Whether exactly those tokens rest that the rules say have nothing left to make.
+fn rests_as_usual(g: Game) -> bool {
+    let same = true
+    for i in 0..content.item_count() {
+        let item = i.to_u8()
+        if g.hand.ring.resting.has(item) != game.is_resting(g.island.found, item) { same = false }
+    }
+    same
+}
+
+test "a finished island has no sleeping tokens: after the last discovery, from a save, until a new start" {
+    let last = game.Found.all_core().without(content.ITEM_NEW_WORLD)
+    let island = game.SaveData.new(5)
+    island.found = last
+    island.era = content.ERA_STARS
+    let g = started("${game.encode_save_text(island)}\n\n")
+    let _ = play(mut g, 5)?
+    // One short of the end, tokens rest as always.
+    assert g.island.found.discovery_count() == 135
+    assert g.hand.ring.resting.has(content.ITEM_FIRE)
+    assert rests_as_usual(g)
+
+    g.clashed(content.ITEM_ROCKET, content.ITEM_CIVILIZATION)
+    assert g.island.found.remaining_core() == 0
+    assert g.hand.ring.resting == game.Found.empty()
+
+    // Close the page and come back. Taking something tells the Ring again, and changes nothing.
+    let again = started("${game.encode_save_text(g.island)}\n\n")
+    let _ = play(mut again, 5)?
+    assert again.island.found.remaining_core() == 0
+    assert again.hand.ring.resting == game.Found.empty()
+    again.hand.take(WATER)
+    let _ = play(mut again, 30)?
+    assert again.hand.ring.resting == game.Found.empty()
+
+    again.carry_out(.NewIsland)
+    assert again.island.found == game.Found.initial()
+    assert rests_as_usual(again)
+    // And the ordinary rule is back for the new island.
+    again.island.found = last
+    again.tell_what_is_known()
+    assert again.hand.ring.resting.has(content.ITEM_FIRE)
+}
+
+test "in the names test no token lies asleep" {
+    let g = names_test(1000.25)
+    let _ = play(mut g, 30)?
+    for item in 0..content.item_count() { assert !g.hand.ring.resting.has(item.to_u8()) }
+}
+
+test "in the names test what was taken goes back, and nothing clashes" {
+    let g = names_test(1000.25)
+    let _ = play(mut g, 10)?
+    for _ in 0..4 {
+        assert tap_the_middle(mut g) == 1
+        let _ = play(mut g, 10)?
+        assert g.hand.active_body_count() == 0
+    }
+    assert g.names.finding.part != .Ready
+}
+
+test "in the names test a thing stays in a finger that holds it" {
+    let g = names_test(1000.25)
+    let _ = play(mut g, 10)?
+    let middle = hand.RingLayout.of(g.view).spot(g.view, 0.0, 0.0)
+    let .Some(token) = g.view.on_screen(g.view.hand_to_world(middle)) else { assert false; return }
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_DOWN, id: 5, x: token.0, y: token.1, a: 1, time: 100 }]), g.now_ms + 16.0)
+    for i in 1..20u32 { g.frame(wire.encode_events([wire.Event { kind: wire.IN_MOVE, id: 5, x: token.0, y: token.1 - i.to_f32() * 15.0, a: 1, time: 100 + i * 160 }]), g.now_ms + 16.0) }
+    let _ = play(mut g, 60)?
+    assert g.hand.active_body_count() == 1
 }

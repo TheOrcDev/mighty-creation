@@ -10,19 +10,21 @@ pub const MAX_CHIPS: u64 = 48
 const CLASH_CHIP_BURST: u64 = 24
 /// Camera shake decay rate, in 1/s.
 const SHAKE_DECAY_RATE: f32 = 12.0
-/// Vertical position of the resting shelf as a fraction of `view.plane_height` below centre.
-const SHELF_Y_FRACTION: f32 = 0.34
-/// Scale of resting items sitting along the bottom shelf.
-const SHELF_SCALE: f32 = 0.38
 /// Extra downward drop for floating labels below a model's foot, in CSS pixels.
 const LABEL_DROP_PIXELS: f32 = 16.0
+/// Clearance above the Ring's token centre kept free for hovering objects and their names, in CSS pixels.
+pub const HOVER_CLEARANCE_PIXELS: f32 = 130.0
+/// Top screen clearance kept free of the sound and settings buttons for hovering objects, in CSS pixels.
+pub const TOP_CLEARANCE_PIXELS: f32 = 72.0
+/// Target height in hand space where a tapped token rises to hover (above centre of crafting plane).
+const TAKE_HOVER_Y: f32 = 0.30
 /// Radians of camera orbit per CSS pixel dragged on empty space.
 pub const ORBIT_RADIANS_PER_PIXEL: f32 = 0.0065
 /// Distance multiplier per CSS pixel of mouse wheel scroll.
 pub const WHEEL_ZOOM_PER_PIXEL: f32 = 0.0012
 /// Distance multiplier per CSS pixel of trackpad pinch (`IN_WHEEL` with `id == 1`).
 pub const TRACKPAD_PINCH_PER_PIXEL: f32 = 0.0085
-/// Pick radius around a crafting or shelf object, in world units.
+/// Pick radius around a crafting object in hand space, in world units.
 const PICK_MARGIN: f32 = 0.28
 /// Lifetime of a clash chip before it vanishes, in seconds.
 const CHIP_LIFETIME: f32 = 1.8
@@ -45,10 +47,10 @@ pub struct Hand {
     rng: u32
     /// Reduced-motion preference from `wire.FLAG_REDUCED_MOTION`.
     pub reduced_motion: bool = false
-    /// Active family index shown on the Ring / shelf.
+    /// Active family index shown on the Ring.
     pub family: u8 = 0
-    /// Items currently resting on the Ring / shelf.
-    ring_items: Vec<u8>
+    /// The spinning Ring of tokens and family stones along the bottom of hand space.
+    pub ring: Ring
     /// Two-finger gesture tracker.
     pub tracker: GestureTracker
     /// Pre-allocated rigid-body pool (`MAX_BODIES` slots).
@@ -63,8 +65,11 @@ pub struct Hand {
     chips: Vec<Chip>
     /// Pre-allocated discovery landing queue (`MAX_LANDINGS` slots).
     landings: Vec<LandingSlot>
-    /// Remembered dud pairs (`pack_pair`) so holding one dims its dud partners.
-    duds: Vec<u16>
+    /// Cached discovery state passed to `Ring.know` on pickup, release or clash (never per frame).
+    known_found: game.Found
+    known_tried: game.TriedPairs
+    /// Scratch buffer of currently held item ids passed to `Ring.know` (zero per-frame allocs).
+    held_scratch: Vec<u8>
     /// Camera movement accumulated from empty-space gestures since the last `step`.
     look: stage.Look
     /// Leftover seconds waiting for the next 120 Hz step.
@@ -89,10 +94,9 @@ pub fn Hand.new(seed: u32) -> Hand {
     for _ in 0..MAX_CHIPS { chips.push(Chip {}) }
     let landings: Vec<LandingSlot> = Vec.with_capacity(MAX_LANDINGS)
     for _ in 0..MAX_LANDINGS { landings.push(LandingSlot {}) }
-    let ring_items: Vec<u8> = Vec.with_capacity(160)
     Hand {
         rng: if seed == 0 { 0x9E37_79B9 } else { seed }
-        ring_items
+        ring: Ring.new()
         tracker: GestureTracker.new()
         bodies
         contacts: Vec.with_capacity(MAX_CONTACTS)
@@ -100,76 +104,111 @@ pub fn Hand.new(seed: u32) -> Hand {
         pending_told: Vec.with_capacity(16)
         chips
         landings
-        duds: Vec.with_capacity(MAX_DUDS)
+        known_found: game.Found.empty()
+        known_tried: game.TriedPairs.empty()
+        held_scratch: Vec.with_capacity(4)
         look: stage.Look {}
         clash: ClashState {}
     }
 }
 
-/// Sets the family and items resting on the Ring / shelf.
+/// Sets the family and items resting on the Ring.
 pub fn Hand.set_ring(mut h: Hand, family: u8, items: [u8]) {
     h.family = family
-    h.ring_items.clear()
-    let cap: u64 = 160
-    let count = if items.len() < cap { items.len() } else { cap }
-    for i in 0..count {
-        h.ring_items.push(items[i])
-    }
+    h.ring.set(family, items)
 }
 
-/// Feeds one pointer, wheel or lifecycle event into `Hand`.
+/// Updates what the player has found and tried, forwarding to `Ring.know` with the currently held
+/// items. Called by `app` only when discoveries or tried pairs change (never every frame).
+pub fn Hand.know(mut h: Hand, found: game.Found, tried: game.TriedPairs) {
+    h.known_found = found
+    let n = if tried.bytes.len() < h.known_tried.bytes.len() { tried.bytes.len() } else { h.known_tried.bytes.len() }
+    for i in 0..n {
+        h.known_tried.bytes[i] = tried.bytes[i]
+    }
+    h.sync_ring_know()
+}
+
+/// Feeds one pointer, wheel, key or lifecycle event into `Hand`.
 pub fn Hand.touched(mut h: Hand, e: wire.Event, view: stage.View) {
     if e.kind == wire.IN_FLAGS {
         h.reduced_motion = (e.id & wire.FLAG_REDUCED_MOTION) != 0
         return
     }
-    if e.kind == wire.IN_KEY {
-        if e.id == wire.KEY_HOME {
-            h.look.whole = true
-        } else if e.id == wire.KEY_ESCAPE {
-            // Put back the most recently active crafting body.
-            if h.find_any_crafting_body() is .Some(bi) {
-                let item = h.bodies[bi].item
-                h.detach_body_finger(bi)
-                h.bodies[bi].active = false
-                h.queue_happening(stage.Happening.PutBack { item })
-            }
-        }
-        return
-    }
     if e.kind == wire.IN_HIDDEN {
+        let _ = h.ring.touched(e, view)
         h.release_all_fingers(true, view)
         let _ = h.tracker.on_event(e)
         return
     }
+    if e.kind == wire.IN_KEY {
+        if h.ring.touched(e, view) != .Pass { return }
+        if e.id == wire.KEY_HOME {
+            h.look.whole = true
+        } else if e.id == wire.KEY_ESCAPE {
+            // Put back the most recently active crafting body onto the Ring.
+            if h.find_any_crafting_body() is .Some(bi) {
+                let item = h.bodies[bi].item
+                let place = h.bodies[bi].place
+                let vel = h.bodies[bi].velocity
+                let sc = h.bodies[bi].scale
+                h.detach_body_finger(bi)
+                h.bodies[bi].active = false
+                h.ring.back(item, place, vel, sc)
+                h.queue_happening(stage.Happening.PutBack { item })
+                h.sync_ring_know()
+            }
+        }
+        return
+    }
 
     if e.kind == wire.IN_DOWN {
-        let .Some(slot) = h.tracker.on_event(e) else { return }
-        let touch = h.tracker.fingers[slot].touch
+        let touch = e.a == 1
         let lifted = lifted_pixels(e.x, e.y, touch)
         let spot = view.on_plane(lifted.0, lifted.1)
-        let raw_spot = view.on_plane(e.x, e.y)
 
         // 1. Try picking an already-active crafting body first.
         let picked = h.pick_body(spot)
         if picked.is_some() {
             let .Some(bi) = picked else { return }
-            h.attach_finger_to_body(slot, bi, spot)
+            let .Some(slot) = h.tracker.on_event(e) else { return }
+            h.attach_finger_to_body(slot, bi, clamp_to_hand_view(spot, view))
             h.queue_happening(stage.Happening.Taken { item: h.bodies[bi].item, place: view.hand_to_world(h.bodies[bi].place) })
             return
         }
-        // 2. Otherwise check if the finger landed on a resting shelf item (using raw finger spot).
-        let shelf_hit = h.pick_shelf_item(raw_spot, view)
-        if shelf_hit.is_some() {
-            let .Some(item) = shelf_hit else { return }
-            let spawned = h.spawn_crafting_body(item, spot, math.Vec3.ZERO, BodyMode.Held)
-            if spawned.is_some() {
-                let .Some(bi) = spawned else { return }
-                h.attach_finger_to_body(slot, bi, spot)
-                h.queue_happening(stage.Happening.Taken { item, place: view.hand_to_world(spot) })
+
+        // 2. Offer the touch to the Ring before the gesture tracker so Ring swipes never orbit the camera.
+        match h.ring.touched(e, view) {
+            .Mine => { return }
+            .Lift { item, place, size } => {
+                h.start_lift_from_ring(e, view, item, place, size)
+                return
             }
+            .Take { item, place, size } => {
+                h.take_from(item, place, size, view)
+                return
+            }
+            .Pass => {}
         }
+
+        // 3. Empty space: hand to gesture tracker for camera orbit, pinch, double-tap or hold.
+        let _ = h.tracker.on_event(e)
         return
+    }
+
+    // For move, up, cancel and wheel: let the Ring handle any finger it owns first.
+    match h.ring.touched(e, view) {
+        .Mine => { return }
+        .Lift { item, place, size } => {
+            let synthetic_down = wire.Event { kind: wire.IN_DOWN, id: e.id, x: e.x, y: e.y, a: e.a, b: e.b, time: e.time }
+            h.start_lift_from_ring(synthetic_down, view, item, place, size)
+            return
+        }
+        .Take { item, place, size } => {
+            h.take_from(item, place, size, view)
+            return
+        }
+        .Pass => {}
     }
 
     if e.kind == wire.IN_MOVE {
@@ -241,20 +280,25 @@ pub fn Hand.touched(mut h: Hand, e: wire.Event, view: stage.View) {
                     }
                     h.queue_happening(stage.Happening.LetGo { item, place: view.hand_to_world(h.bodies[bi].place) })
                 } else {
-                    let in_shelf_zone = h.bodies[bi].place.y < -view.plane_height * (SHELF_Y_FRACTION - 0.05)
-                    if flick_down || in_shelf_zone {
+                    let vx = view.units(vel_px.0)
+                    let vy = -view.units(vel_px.1)
+                    let throw_vel = clamp_speed(math.Vec3 { x: vx, y: vy, z: 0.0 }, MAX_THROW_SPEED)
+                    // Use the finger's raw spot (not lifted) when checking if released over the Ring.
+                    let over_ring = h.ring.covers(e.x, e.y, view)
+                    if flick_down || over_ring {
+                        let place = h.bodies[bi].place
+                        let sc = h.bodies[bi].scale
                         h.bodies[bi].active = false
+                        h.ring.back(item, place, throw_vel, sc)
                         h.queue_happening(stage.Happening.PutBack { item })
                     } else {
-                        let vx = view.units(vel_px.0)
-                        let vy = -view.units(vel_px.1)
-                        let throw_vel = clamp_speed(math.Vec3 { x: vx, y: vy, z: 0.0 }, MAX_THROW_SPEED)
                         h.bodies[bi].mode = BodyMode.Hovering
                         h.bodies[bi].velocity = throw_vel
                         h.bodies[bi].magnet_seeking = false
                         h.queue_happening(stage.Happening.LetGo { item, place: view.hand_to_world(h.bodies[bi].place) })
                     }
                 }
+                h.sync_ring_know()
             }
         } else if was_double_tap {
             // Double-tap on empty space toggles whole-island view.
@@ -394,12 +438,16 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
                 h.bodies[bi].squash_speed = 4.2
                 h.bodies[bi].spin = math.Vec3 { x: 0.8, y: 3.4, z: 0.4 }
                 h.bodies[bi].clash_cooldown = DUD_COOLDOWN_SECONDS
-                queue_landing(mut h.landings, bi, made_item, h.clash.first)
+                queue_landing(mut h.landings, bi, made_item, h.clash.first, h.clash.aim_spot, h.clash.has_aim)
             }
             told.push(stage.Happening.Made { item: made_item, first: h.clash.first, place: world_mid })
             h.clash.active = false
         }
     }
+
+    // Advance Ring motion even during the 60 ms clash freeze so it never sticks under the thumb.
+    h.ring.step(dt, view, mut told)
+    h.family = h.ring.family
 
     // Advance queued result launches and falling-result settlements on the island.
     h.step_landings(dt, view, ground, mut told)
@@ -415,7 +463,12 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
     // 120 Hz fixed-step accumulator: frame-rate independent feel across 30 / 60 / 120 / 144 Hz.
     h.accumulator += dt
     let hand_half_x = std.f32.max(0.6, view.plane_width * 0.48)
-    let hand_half_y = std.f32.max(0.6, view.plane_height * 0.48)
+    let raw_max_y = std.f32.max(0.6, view.plane_height * 0.48)
+    let top_bar_y = view.on_plane(view.width * 0.5, TOP_CLEARANCE_PIXELS).y
+    let hand_max_y = std.f32.clamp(top_bar_y, 0.5, raw_max_y)
+    let lay = RingLayout.of(view)
+    let ring_floor_y = view.on_plane(view.width * 0.5, lay.token_y - HOVER_CLEARANCE_PIXELS).y
+    let hand_min_y = std.f32.clamp(ring_floor_y, -raw_max_y, hand_max_y - 0.6)
     h.knocks.clear()
     let met: Option<MetPair> = .None
     let steps_run: u32 = 0
@@ -426,7 +479,7 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
         let detect = !h.clash.active
         let hit = step_bodies(
             mut h.bodies, mut h.contacts, mut h.knocks,
-            ground, hand_half_x, hand_half_y, h.world_wall_half, detect,
+            ground, hand_half_x, hand_min_y, hand_max_y, h.world_wall_half, detect,
         )
         if met.is_none() && hit.is_some() {
             met = hit
@@ -452,6 +505,7 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
         // Release any fingers holding these two bodies so the clash plays cleanly.
         h.detach_body_finger(ia)
         h.detach_body_finger(ib)
+        h.sync_ring_know()
         h.bodies[ia].squash = 0.72
         h.bodies[ib].squash = 0.72
         h.bodies[ia].squash_speed = -3.0
@@ -492,7 +546,7 @@ pub fn Hand.answer(mut h: Hand, made: Option<u8>, first: bool) {
         let ib = h.clash.index_b
         let item_a = h.clash.item_a
         let item_b = h.clash.item_b
-        record_dud(mut h.duds, item_a, item_b)
+        let _ = h.known_tried.mark(item_a, item_b)
         let sep = h.bodies[ib].place.sub(h.bodies[ia].place)
         let dir = if sep.length_sq() > 1e-6 { sep.normalize_or_zero() } else { math.Vec3.X }
         h.bodies[ia].mode = BodyMode.Hovering
@@ -506,37 +560,28 @@ pub fn Hand.answer(mut h: Hand, made: Option<u8>, first: bool) {
         h.freeze_left = 0.0
         h.clash.active = false
         h.queue_happening(stage.Happening.Dud { a: item_a, b: item_b, place: h.clash_world_place })
+        h.sync_ring_know()
     }
 }
 
-/// Appends every visible object owned by `Hand` (shelf items, held/hovering/free bodies, chips)
-/// into `things` in world space.
+/// Sets the world-space spot where the result of the active clash must land upright in an arc.
+/// Called by `app` right after `Hand.answer` with a made item.
+pub fn Hand.aim(mut h: Hand, spot: math.Vec3) {
+    if !h.clash.active { return }
+    if !spot.is_finite() { return }
+    h.clash.aim_spot = spot
+    h.clash.has_aim = true
+}
+
+/// Appends every visible object owned by `Hand` (Ring tokens/stones, held/hovering/free bodies,
+/// chips) into `things` in world space.
 pub fn Hand.things(h: Hand, view: stage.View, mut things: Vec<stage.Thing>) {
     let hand_rot = view.hand_turn()
     let held_item = h.active_held_item()
     let sucking = h.clash.active && h.clash.made.is_some() && h.clash.elapsed >= CLASH_SUCK_SECONDS
 
-    // 1. Resting shelf items along the bottom ledge of hand space.
-    let shelf_n = h.ring_items.len()
-    let shown = if shelf_n > 5 { 5u64 } else { shelf_n }
-    for i in 0..shown {
-        let item = h.ring_items[i]
-        let p = shelf_slot_place(i, shown, view)
-        let dimmed = if held_item is .Some(hi) { is_dud_pair(h.duds, hi, item) } else { false }
-        things.push(stage.Thing {
-            form: item.to_u16()
-            place: view.hand_to_world(p)
-            turn: hand_rot
-            wide: SHELF_SCALE
-            tall: SHELF_SCALE
-            r: if dimmed { 145u8 } else { 255u8 }
-            g: if dimmed { 145u8 } else { 255u8 }
-            b: if dimmed { 155u8 } else { 255u8 }
-            alpha: if dimmed { 175u8 } else { 255u8 }
-            in_hand: true
-            shadow: false
-        })
-    }
+    // 1. The Ring (groove, tokens, returning tokens and family stones; Ring.know handles dimming).
+    h.ring.things(view, mut things)
 
     // 2. Active rigid bodies (held, hovering, or free in world space).
     for i in 0..h.bodies.len() {
@@ -564,7 +609,7 @@ pub fn Hand.things(h: Hand, view: stage.View, mut things: Vec<stage.Thing>) {
             let p = math.Vec3 { x: h.bodies[i].place.x, y: h.bodies[i].place.y + bob, z: h.bodies[i].place.z }
             let is_clashing_part = sucking && (i == h.clash.index_a || i == h.clash.index_b)
             let dimmed = if h.bodies[i].mode == BodyMode.Hovering {
-                if held_item is .Some(hi) { is_dud_pair(h.duds, hi, h.bodies[i].item) } else { false }
+                if held_item is .Some(hi) { h.known_tried.is_known_dud(hi, h.bodies[i].item) } else { false }
             } else {
                 false
             }
@@ -603,26 +648,9 @@ pub fn Hand.things(h: Hand, view: stage.View, mut things: Vec<stage.Thing>) {
     }
 }
 
-/// Appends floating labels for shelf tokens and hovering items into `labels`, in CSS pixels.
+/// Appends floating labels for Ring tokens/stones and hovering items into `labels`, in CSS pixels.
 pub fn Hand.labels(h: Hand, view: stage.View, mut labels: Vec<stage.Label>) {
-    let shelf_n = h.ring_items.len()
-    let shown = if shelf_n > 5 { 5u64 } else { shelf_n }
-    let ring_room: f32 = if shown > 0 { std.f32.min(110.0, view.width / shown.to_f32() - 8.0) } else { 110.0 }
-    for i in 0..shown {
-        let p = shelf_slot_place(i, shown, view)
-        let under = math.Vec3 { x: p.x, y: p.y - SHELF_SCALE * 1.15, z: p.z }
-        if view.on_screen(view.hand_to_world(under)) is .Some(screen) {
-            labels.push(stage.Label {
-                item: h.ring_items[i]
-                x: screen.0
-                y: screen.1 + LABEL_DROP_PIXELS * 0.75
-                room: std.f32.max(48.0, ring_room)
-                on_ring: true
-                opacity: 1.0
-                size: 0.92
-            })
-        }
-    }
+    h.ring.labels(view, mut labels)
     for i in 0..h.bodies.len() {
         if !h.bodies[i].active || h.bodies[i].mode == BodyMode.Free { continue }
         let p = h.bodies[i].place
@@ -681,14 +709,48 @@ pub fn Hand.active_chip_count(h: Hand) -> u64 {
 
 // ---- Private helpers -----------------------------------------------------------------------
 
-priv fn shelf_slot_place(index: u64, shown: u64, view: stage.View) -> math.Vec3 {
-    let span = std.f32.min(view.plane_width * 0.78, (shown.to_f32() - 1.0) * 0.85)
-    let x: f32 = if shown <= 1 {
-        0.0
-    } else {
-        -span * 0.5 + span * (index.to_f32() / (shown - 1).to_f32())
+/// Spawns a body lifted straight off the Ring at `place` (at `size`) and attaches `e.id` so the
+/// hold spring glides it smoothly to 48 px above the finger without jumping.
+priv fn Hand.start_lift_from_ring(mut h: Hand, e: wire.Event, view: stage.View, item: u8, place: math.Vec3, size: f32) {
+    let .Some(slot) = h.tracker.on_event(e) else { return }
+    let lifted = lifted_pixels(e.x, e.y, h.tracker.fingers[slot].touch)
+    let target = clamp_to_hand_view(view.on_plane(lifted.0, lifted.1), view)
+    let spawned = h.spawn_crafting_body(item, place, math.Vec3.ZERO, BodyMode.Held)
+    if spawned.is_some() {
+        let .Some(bi) = spawned else { return }
+        h.bodies[bi].scale = std.f32.clamp(size, 0.2, 1.5)
+        h.attach_finger_to_body(slot, bi, target)
+        h.queue_happening(stage.Happening.Taken { item, place: view.hand_to_world(place) })
     }
-    math.Vec3 { x, y: -view.plane_height * SHELF_Y_FRACTION, z: 0.0 }
+}
+
+/// Spawns a tapped Ring token at `place` (at `size`), either launching it into a hovering partner
+/// for a quick clash or floating it up into the crafting area.
+priv fn Hand.take_from(mut h: Hand, item: u8, place: math.Vec3, size: f32, view: stage.View) {
+    let partner = h.find_any_crafting_body()
+    if partner.is_some() {
+        let .Some(pi) = partner else { return }
+        let p_pos = h.bodies[pi].place
+        let toward = p_pos.sub(place).normalize_or_zero().scale(5.5)
+        let spawned = h.spawn_crafting_body(item, place, toward, BodyMode.Hovering)
+        if spawned.is_some() {
+            let .Some(bi) = spawned else { return }
+            h.bodies[bi].scale = std.f32.clamp(size, 0.2, 1.5)
+            h.bodies[bi].magnet_seeking = true
+            h.queue_happening(stage.Happening.Taken { item, place: view.hand_to_world(place) })
+        }
+    } else {
+        // Launch smoothly up to the middle of the crafting plane (well clear of the Ring and its names).
+        let target_place = math.Vec3 { x: std.f32.clamp(place.x * 0.45, -0.55, 0.55), y: TAKE_HOVER_Y, z: 0.0 }
+        let rise_vel = target_place.sub(place).scale(HOVER_LINEAR_DAMPING + 0.35)
+        let clamped_vel = clamp_speed(rise_vel, MAX_THROW_SPEED)
+        let spawned = h.spawn_crafting_body(item, place, clamped_vel, BodyMode.Hovering)
+        if spawned.is_some() {
+            let .Some(bi) = spawned else { return }
+            h.bodies[bi].scale = std.f32.clamp(size, 0.2, 1.5)
+            h.queue_happening(stage.Happening.Taken { item, place: view.hand_to_world(place) })
+        }
+    }
 }
 
 priv fn clamp_to_hand_view(p: math.Vec3, view: stage.View) -> math.Vec3 {
@@ -746,22 +808,6 @@ priv fn Hand.pick_body(h: Hand, spot: math.Vec3) -> Option<u64> {
     best
 }
 
-priv fn Hand.pick_shelf_item(h: Hand, spot: math.Vec3, view: stage.View) -> Option<u8> {
-    let shelf_n = h.ring_items.len()
-    let shown = if shelf_n > 5 { 5u64 } else { shelf_n }
-    let best: Option<u8> = .None
-    let best_d: f32 = SHELF_SCALE + PICK_MARGIN
-    for i in 0..shown {
-        let p = shelf_slot_place(i, shown, view)
-        let d = p.distance(spot)
-        if d < best_d {
-            best_d = d
-            best = .Some(h.ring_items[i])
-        }
-    }
-    best
-}
-
 priv fn Hand.attach_finger_to_body(mut h: Hand, slot: u64, bi: u64, target: math.Vec3) {
     cancel_landing_for_body(mut h.landings, bi)
     h.tracker.fingers[slot].grabbed_body = bi.to_i32()
@@ -771,6 +817,21 @@ priv fn Hand.attach_finger_to_body(mut h: Hand, slot: u64, bi: u64, target: math
     h.bodies[bi].sleeping = false
     h.bodies[bi].magnet_seeking = false
     h.bodies[bi].squash_speed -= 2.2
+    h.sync_ring_know()
+}
+
+priv fn Hand.sync_ring_know(mut h: Hand) {
+    h.held_scratch.clear()
+    for i in 0..MAX_FINGERS {
+        let bi_i = h.tracker.fingers[i].grabbed_body
+        if bi_i >= 0 {
+            let bi = bi_i.to_u64()
+            if bi < h.bodies.len() && h.bodies[bi].active {
+                h.held_scratch.push(h.bodies[bi].item)
+            }
+        }
+    }
+    h.ring.know(h.known_found, h.known_tried, h.held_scratch)
 }
 
 priv fn Hand.active_held_item(h: Hand) -> Option<u8> {
@@ -809,22 +870,27 @@ priv fn Hand.step_landings(mut h: Hand, dt: f32, view: stage.View, ground: stage
             h.landings[i].timer = next_t
             if next_t <= 0.0 {
                 if slot.first {
-                    // Launch from hand space into world space toward the island ground!
+                    // Launch from hand space into world space in a ballistic arc onto `target_spot`.
                     let world_pos = view.hand_to_world(h.bodies[bi].place)
                     let world_rot = view.hand_turn().mul(h.bodies[bi].turn)
-                    let target_y = ground.at(0.0, 0.0) + h.bodies[bi].shape.ball_radius()
+                    let aim = if slot.has_aim { slot.target_spot } else { math.Vec3 { x: 0.0, y: ground.at(0.0, 0.0), z: 0.0 } }
+                    let r = h.bodies[bi].shape.ball_radius()
+                    let target_y = aim.y + r
                     let flight: f32 = if rate > 1.5 { 0.35 } else { 0.60 }
-                    let vx = (0.0 - world_pos.x) / flight
-                    let vz = (0.0 - world_pos.z) / flight
+                    let vx = (aim.x - world_pos.x) / flight
+                    let vz = (aim.z - world_pos.z) / flight
                     let vy = (target_y - world_pos.y + 0.5 * GRAVITY * flight * flight) / flight
                     h.bodies[bi].mode = BodyMode.Free
                     h.bodies[bi].place = world_pos
                     h.bodies[bi].turn = world_rot
                     h.bodies[bi].velocity = clamp_speed(math.Vec3 { x: vx, y: vy, z: vz }, MAX_THROW_SPEED)
-                    h.bodies[bi].spin = math.Vec3 { x: 2.2, y: 4.5, z: -1.8 }
+                    h.bodies[bi].spin = math.Vec3 { x: 1.4, y: 3.5, z: -1.1 }
                     h.bodies[bi].sleeping = false
                     h.bodies[bi].sleep_timer = 0.0
                     h.landings[i].phase = LandingPhase.Falling
+                    h.landings[i].flight = flight
+                    h.landings[i].elapsed = 0.0
+                    h.landings[i].target_spot = aim
                 } else {
                     // Already-known copy vanishes gently after its short pop.
                     h.bodies[bi].active = false
@@ -832,15 +898,30 @@ priv fn Hand.step_landings(mut h: Hand, dt: f32, view: stage.View, ground: stage
                 }
             }
         } else if slot.phase == LandingPhase.Falling {
-            // Emit `Landed` once the falling result touches down on the island ground.
+            let next_elapsed = slot.elapsed + dt
+            h.landings[i].elapsed = next_elapsed
+            let frac = std.f32.clamp(next_elapsed / std.f32.max(0.1, slot.flight), 0.0, 1.0)
+            // Straighten upright smoothly over the second half of the arc so the prop lands upright.
+            if frac > 0.45 {
+                h.bodies[bi].turn = h.bodies[bi].turn.slerp(math.Quat.IDENTITY, std.f32.min(1.0, dt * 10.0))
+                h.bodies[bi].spin = h.bodies[bi].spin.scale(std.f32.exp(-8.0 * dt))
+            }
             let p = h.bodies[bi].place
             let r = h.bodies[bi].shape.ball_radius()
-            let floor_y = ground.at(p.x, p.z)
-            if !slot.landed_emitted && p.y <= floor_y + r + 0.08 && h.bodies[bi].velocity.y <= 1.5 {
+            let target = slot.target_spot
+            let floor_y = if slot.has_aim { target.y } else { ground.at(p.x, p.z) }
+            let reached_time = next_elapsed >= slot.flight
+            let reached_ground = p.y <= floor_y + r + 0.08 && h.bodies[bi].velocity.y <= 1.5
+            if !slot.landed_emitted && (reached_time || reached_ground) {
+                let land_place = if slot.has_aim { target } else { math.Vec3 { x: p.x, y: floor_y, z: p.z } }
+                h.bodies[bi].place = math.Vec3 { x: land_place.x, y: land_place.y + r, z: land_place.z }
+                h.bodies[bi].turn = math.Quat.IDENTITY
+                h.bodies[bi].velocity = math.Vec3.ZERO
+                h.bodies[bi].spin = math.Vec3.ZERO
                 h.landings[i].landed_emitted = true
-                told.push(stage.Happening.Landed { item: slot.item, place: math.Vec3 { x: p.x, y: floor_y, z: p.z } })
+                told.push(stage.Happening.Landed { item: slot.item, place: land_place })
             }
-            if slot.landed_emitted && h.bodies[bi].sleeping {
+            if slot.landed_emitted && (h.bodies[bi].sleeping || next_elapsed >= slot.flight + 0.40) {
                 h.bodies[bi].active = false
                 h.landings[i].phase = LandingPhase.Empty
             }
@@ -872,6 +953,7 @@ priv fn Hand.release_body_gently(mut h: Hand, bi: u64, view: stage.View) {
     h.bodies[bi].spin = h.bodies[bi].spin.scale(0.1)
     h.bodies[bi].magnet_seeking = false
     h.queue_happening(stage.Happening.LetGo { item, place: view.hand_to_world(h.bodies[bi].place) })
+    h.sync_ring_know()
 }
 
 priv fn Hand.release_all_fingers(mut h: Hand, gentle: bool, view: stage.View) {

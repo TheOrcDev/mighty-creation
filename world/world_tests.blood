@@ -101,17 +101,24 @@ test "full test island stands every land object on dry land and sorts still thin
     assert w.prop_count >= 300
 
     let prev_plate: u8 = 0
+    let turbines: u64 = 0
     for s in sc.things {
         assert s.plate >= prev_plate
+        assert s.plate < PLATE_COUNT.to_u8()
         prev_plate = s.plate
         let p = s.thing.place
         assert std.f32.is_finite(p.x) && std.f32.is_finite(p.y) && std.f32.is_finite(p.z)
-        if s.plate != NO_PLATE {
+        if s.thing.form == FORM_TURBINE {
+            assert s.plate == content.PLATE_FAR_FIELD
+            assert p.y == SEA_LEVEL
+            turbines += 1
+        } else {
             assert w.terrain.is_dry_land(p.x, p.z)
             let ground_y = w.terrain.height(p.x, p.z)
             assert p.y >= ground_y - 0.01 && p.y <= ground_y + 1.0
         }
     }
+    assert turbines == 3
 }
 
 test "counts stay inside section 10 draw call and people budgets" {
@@ -224,4 +231,128 @@ test "non-finite inputs never trap" {
     assert !w.terrain.is_dry_land(nan, 0.0)
     w.step(nan)
     w.step(-1.0)
+}
+
+/// Mirrors `draw.Camera.view` for the initial 20x20 dark rock at the given screen dimensions.
+fn dark_island_view(width: f32, height: f32) -> stage.View {
+    let aspect = width / height
+    let tilt: f32 = 0.63
+    let lens: f32 = 0.6
+    let ring_leaves: f32 = 0.72
+    let raised: f32 = 0.07
+    let island_span: f32 = 22.4
+    let up_span = island_span * std.f32.sin(tilt) * aspect / ring_leaves
+    let span = std.f32.clamp(std.f32.max(island_span * 1.06, up_span), 14.0, 150.0)
+    let half_up = std.f32.tan(lens * 0.5)
+    let away = span * 0.5 / (half_up * aspect)
+    let toward = math.Vec3 { x: 0.0, y: std.f32.sin(tilt), z: std.f32.cos(tilt) }
+    let right = math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    let up = toward.cross(right)
+    let target = math.Vec3.ZERO.sub(up.scale(away * half_up * 2.0 * raised))
+    let eye = target.add(toward.scale(away))
+    stage.View.looking(eye, target, lens, 9.0, width, height)
+}
+
+test "dark island builds rounded dome rock with embers, empty sea, and ten perimeter boulders" {
+    let w = World.dark_island(42)
+    let sc = w.scenery()
+    assert sc.version == 1
+    assert sc.lands.len() == 1
+    assert sc.lands[0].plate == content.PLATE_HOME
+    assert sc.lands[0].corners.len() / 3 > 400
+    // Dome rises to ~2.5..3.0 units in the middle/back with a steeper visible flank toward the front.
+    let peak = dark_height(0.0, -3.5)
+    assert peak >= 2.4 && peak <= 3.1
+    assert dark_height(0.0, 0.0) >= 2.2
+    assert dark_height(0.0, 6.2) < dark_height(0.0, 0.0) - 0.6
+    // Empty sea lets draw/sea.blood trace exact foam around the dark rock.
+    assert sc.sea.len() == 0
+    // Many glowing ember cracks on the back crest (glow >= 150 spawns rising embers in draw).
+    let embers: u64 = 0
+    for c in sc.lands[0].corners {
+        if c.glow >= 150 { embers += 1 }
+    }
+    assert embers >= 30
+    // Ten perimeter boulders stand on dry rock.
+    assert sc.things.len() == 10
+    for s in sc.things {
+        assert s.plate == content.PLATE_HOME
+        assert dark_is_dry(s.thing.place.x, s.thing.place.z)
+    }
+}
+
+test "every first-ten result has its own dry spot inside phone and laptop views and clear of the Ring" {
+    let w = World.dark_island(42)
+    let phone = dark_island_view(390.0, 844.0)
+    let laptop = dark_island_view(1280.0, 800.0)
+    // Ring covers the bottom 28% on phone (RING_LEAVES = 0.72 in draw/camera.blood).
+    let ring_top_phone = 844.0 * 0.72
+
+    let spots: Vec<math.Vec3> = []
+    for i in 0..FIRST_TEN_COUNT {
+        let item = FIRST_TEN_START + i.to_u8()
+        let p = w.spot(item)
+        spots.push(p)
+        // Dry rock, above surface, clear of boulders.
+        assert dark_is_dry(p.x, p.z)
+        assert p.y >= dark_height(p.x, p.z)
+        for b in w.scenery().things {
+            let d = std.f32.hypot(p.x - b.thing.place.x, p.z - b.thing.place.z)
+            assert d >= 1.6
+        }
+        // Inside phone viewport and strictly above the Ring.
+        let .Some(ps) = phone.on_screen(p) else { assert false; return }
+        assert ps.0 >= 24.0 && ps.0 <= 366.0
+        assert ps.1 >= 40.0 && ps.1 <= ring_top_phone - 16.0
+        // Inside laptop viewport and clear of the bottom Ring.
+        let .Some(ls) = laptop.on_screen(p) else { assert false; return }
+        assert ls.0 >= 80.0 && ls.0 <= 1200.0
+        assert ls.1 >= 40.0 && ls.1 <= 800.0 * 0.72
+    }
+
+    // All ten spots are pairwise separated in world space and in phone screen pixels.
+    for i in 0..FIRST_TEN_COUNT {
+        let .Some(pi) = phone.on_screen(spots[i]) else { assert false; return }
+        for j in (i + 1)..FIRST_TEN_COUNT {
+            let d = std.f32.hypot(spots[i].x - spots[j].x, spots[i].z - spots[j].z)
+            assert d >= 2.2
+            let .Some(pj) = phone.on_screen(spots[j]) else { assert false; return }
+            let px_d = std.f32.hypot(pi.0 - pj.0, pi.1 - pj.1)
+            assert px_d >= 30.0
+        }
+    }
+}
+
+test "place and sync update dark island props, bump version only on change, and take no memory on step" {
+    let w = World.dark_island(42)
+    let v0 = w.scenery().version
+    let base_count = w.scenery().things.len()
+
+    // Placing Mud bumps version once; placing again is idempotent.
+    w.place(content.ITEM_MUD)
+    assert w.scenery().version == v0 + 1
+    assert w.scenery().things.len() == base_count + 1
+    w.place(content.ITEM_MUD)
+    assert w.scenery().version == v0 + 1
+    assert w.scenery().things.len() == base_count + 1
+
+    // Syncing all ten first discoveries places all 10; syncing again is a no-op.
+    let found = game.Found.initial()
+    for i in 0..FIRST_TEN_COUNT { let _ = found.insert(FIRST_TEN_START + i.to_u8()) }
+    w.sync(found)
+    let v_all = w.scenery().version
+    assert v_all == v0 + 2
+    assert w.scenery().things.len() == base_count + FIRST_TEN_COUNT
+    w.sync(found)
+    assert w.scenery().version == v_all
+
+    // Stepping and collecting things on the dark island takes zero memory.
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(32)
+    let before = std.perf.heap_allocs()
+    for _ in 0..600u64 {
+        w.step(1.0 / 60.0)
+        things.clear()
+        w.things(mut things)
+    }
+    assert std.perf.heap_allocs() == before
 }

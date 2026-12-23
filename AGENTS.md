@@ -106,7 +106,7 @@ Also:
 - Freeze and slow motion belong to `hand`. The others get real seconds.
 - Tests run natively: feed it, then read `wire.records(out.words)`. See `app/app_tests.blood`.
 
-`app/toy.blood` is a small complete example: a mesh, a shadow, a label, a sound, touch. It goes away when the real packages arrive.
+`app/game.blood` shows how all of it is joined, and `app/app_tests.blood` how to play the whole game in a test.
 
 | You write | With |
 | --- | --- |

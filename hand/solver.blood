@@ -30,6 +30,18 @@ pub const HOLD_SPRING: f32 = 260.0
 pub const HOLD_DAMPING: f32 = 24.0
 /// Gentle rotational swing from finger acceleration while dragging.
 pub const HOLD_SWING: f32 = 0.25
+/// Forward pitch tilting held and hovering objects toward the player so their sunlit top shows,
+/// in radians (~23 degrees).
+pub const HELD_TILT_RADIANS: f32 = 0.40
+/// Soft settle rate bringing a held object's turn back toward `HELD_TILT_RADIANS` after a swing,
+/// in 1/s.
+pub const HELD_ORIENT_RATE: f32 = 4.5
+/// Gentle settle rate bringing a hovering object back toward `HELD_TILT_RADIANS` after a tumble,
+/// in 1/s.
+pub const HOVER_ORIENT_RATE: f32 = 2.2
+/// Angular speed below which a tumbling hovering body begins settling back to its best side,
+/// in radians a second.
+const HOVER_SETTLE_SPIN: f32 = 3.0
 /// Spring pulling hovering bodies back onto the z = 0 crafting plane, in 1/s^2.
 pub const HOVER_PLANE_SPRING: f32 = 42.0
 /// Linear damping while hovering in the crafting air, in 1/s.
@@ -157,6 +169,11 @@ pub struct MetPair {
 /// Creates an inactive default body slot for pre-allocation.
 pub fn empty_body() -> Body { Body {} }
 
+/// Presentation orientation for held and hovering bodies in hand space.
+pub fn held_rest_turn() -> math.Quat {
+    math.Quat.from_rotation_x(HELD_TILT_RADIANS)
+}
+
 /// Resets a body slot to a fresh active rigid body.
 pub fn init_body(
     mut bodies: Vec<Body>,
@@ -176,7 +193,7 @@ pub fn init_body(
     bodies[slot].mode = mode
     bodies[slot].place = place
     bodies[slot].velocity = velocity
-    bodies[slot].turn = math.Quat.IDENTITY
+    bodies[slot].turn = if mode == BodyMode.Free { math.Quat.IDENTITY } else { held_rest_turn() }
     bodies[slot].spin = math.Vec3.ZERO
     bodies[slot].pvel = math.Vec3.ZERO
     bodies[slot].pspin = math.Vec3.ZERO
@@ -213,7 +230,8 @@ pub fn step_bodies(
     mut knocks: Vec<KnockReport>,
     ground: stage.Ground,
     hand_half_x: f32,
-    hand_half_y: f32,
+    hand_min_y: f32,
+    hand_max_y: f32,
     world_wall_half: f32,
     detect_clashes: bool,
 ) -> Option<MetPair> {
@@ -233,7 +251,7 @@ pub fn step_bodies(
     let dt = FIXED_STEP / substeps.to_f32()
     let met: Option<MetPair> = .None
     for _ in 0..substeps {
-        let hit = step_sub(mut bodies, mut contacts, mut knocks, dt, ground, hand_half_x, hand_half_y, world_wall_half, detect_clashes)
+        let hit = step_sub(mut bodies, mut contacts, mut knocks, dt, ground, hand_half_x, hand_min_y, hand_max_y, world_wall_half, detect_clashes)
         if met.is_none() && hit.is_some() {
             met = hit
         }
@@ -248,7 +266,8 @@ priv fn step_sub(
     dt: f32,
     ground: stage.Ground,
     hand_half_x: f32,
-    hand_half_y: f32,
+    hand_min_y: f32,
+    hand_max_y: f32,
     world_wall_half: f32,
     detect_clashes: bool,
 ) -> Option<MetPair> {
@@ -343,7 +362,7 @@ priv fn step_sub(
 
     for i in 0..n {
         if !bodies[i].active || bodies[i].sleeping { continue }
-        add_boundary_contacts(mut contacts, i, bodies[i].mode, bodies[i].shape, bodies[i].place, bodies[i].turn, ground, hand_half_x, hand_half_y, world_wall_half)
+        add_boundary_contacts(mut contacts, i, bodies[i].mode, bodies[i].shape, bodies[i].place, bodies[i].turn, bodies[i].velocity.y, ground, hand_half_x, hand_min_y, hand_max_y, world_wall_half)
     }
 
     for i in 0..n {
@@ -413,6 +432,7 @@ priv fn step_sub(
     }
 
     // 4. Integrate positions & rotations with (vel + pvel), enforce hard wall safety, update sleep.
+    let rest_turn = held_rest_turn()
     for i in 0..n {
         if !bodies[i].active { continue }
         if bodies[i].sleeping && bodies[i].mode == BodyMode.Free { continue }
@@ -420,10 +440,26 @@ priv fn step_sub(
         let step_spin = bodies[i].spin.add(bodies[i].pspin)
         let next_place = bodies[i].place.add(step_vel.scale(dt))
         bodies[i].place = next_place
-        bodies[i].turn = bodies[i].turn.integrate(step_spin, dt).normalize_or_identity()
+        let integrated = bodies[i].turn.integrate(step_spin, dt).normalize_or_identity()
+        // Softly return held and hovering objects to their presentation tilt after a swing or tumble.
+        if bodies[i].mode == BodyMode.Held {
+            let blend = 1.0 - std.f32.exp(-HELD_ORIENT_RATE * dt)
+            bodies[i].turn = integrated.slerp(rest_turn, blend)
+        } else if bodies[i].mode == BodyMode.Hovering {
+            let spin_mag = bodies[i].spin.length()
+            if spin_mag < HOVER_SETTLE_SPIN {
+                let weight = std.f32.clamp(1.0 - spin_mag / HOVER_SETTLE_SPIN, 0.0, 1.0)
+                let blend = 1.0 - std.f32.exp(-HOVER_ORIENT_RATE * weight * dt)
+                bodies[i].turn = integrated.slerp(rest_turn, blend)
+            } else {
+                bodies[i].turn = integrated
+            }
+        } else {
+            bodies[i].turn = integrated
+        }
 
         // Hard containment safety clamp so extreme corner impacts can never tunnel through a wall.
-        clamp_inside_walls(mut bodies, i, ground, hand_half_x, hand_half_y, world_wall_half)
+        clamp_inside_walls(mut bodies, i, ground, hand_half_x, hand_min_y, hand_max_y, world_wall_half)
 
         if bodies[i].mode == BodyMode.Free {
             let lin_sq = bodies[i].velocity.length_sq()
@@ -456,9 +492,11 @@ priv fn add_boundary_contacts(
     shape: Shape,
     place: math.Vec3,
     turn: math.Quat,
+    bodies_vel_y: f32,
     ground: stage.Ground,
     hand_half_x: f32,
-    hand_half_y: f32,
+    hand_min_y: f32,
+    hand_max_y: f32,
     world_wall_half: f32,
 ) {
     let count = shape.ball_count()
@@ -530,21 +568,21 @@ priv fn add_boundary_contacts(
                     })
                 }
             }
-            if hand_half_y > 0.0 {
-                if wp.y + r > hand_half_y {
+            if hand_max_y > hand_min_y {
+                if wp.y + r > hand_max_y {
                     push_contact(mut contacts, Contact {
                         a: idx, b: STATIC_BODY
-                        point: math.Vec3 { x: wp.x, y: hand_half_y, z: wp.z }
+                        point: math.Vec3 { x: wp.x, y: hand_max_y, z: wp.z }
                         normal: math.Vec3.NEG_Y
-                        penetration: wp.y + r - hand_half_y
+                        penetration: wp.y + r - hand_max_y
                     })
                 }
-                if wp.y - r < -hand_half_y {
+                if wp.y - r < hand_min_y && (place.y >= hand_min_y || bodies_vel_y <= 0.0) {
                     push_contact(mut contacts, Contact {
                         a: idx, b: STATIC_BODY
-                        point: math.Vec3 { x: wp.x, y: -hand_half_y, z: wp.z }
+                        point: math.Vec3 { x: wp.x, y: hand_min_y, z: wp.z }
                         normal: math.Vec3.Y
-                        penetration: -hand_half_y - (wp.y - r)
+                        penetration: hand_min_y - (wp.y - r)
                     })
                 }
             }
@@ -715,7 +753,8 @@ priv fn clamp_inside_walls(
     i: u64,
     ground: stage.Ground,
     hand_half_x: f32,
-    hand_half_y: f32,
+    hand_min_y: f32,
+    hand_max_y: f32,
     world_wall_half: f32,
 ) {
     let r = bodies[i].shape.ball_radius()
@@ -753,13 +792,14 @@ priv fn clamp_inside_walls(
                 if bodies[i].velocity.x < 0.0 { bodies[i].velocity.x = -bodies[i].velocity.x * RESTITUTION }
             }
         }
-        if hand_half_y > 0.0 {
-            let ly = std.f32.max(0.1, hand_half_y - r)
-            if bodies[i].place.y > ly {
-                bodies[i].place.y = ly
+        if hand_max_y > hand_min_y {
+            let hi_y = std.f32.max(hand_min_y + 0.1, hand_max_y - r)
+            let lo_y = std.f32.min(hi_y, hand_min_y + r)
+            if bodies[i].place.y > hi_y {
+                bodies[i].place.y = hi_y
                 if bodies[i].velocity.y > 0.0 { bodies[i].velocity.y = -bodies[i].velocity.y * RESTITUTION }
-            } else if bodies[i].place.y < -ly {
-                bodies[i].place.y = -ly
+            } else if bodies[i].place.y < lo_y && bodies[i].velocity.y <= 0.0 {
+                bodies[i].place.y = lo_y
                 if bodies[i].velocity.y < 0.0 { bodies[i].velocity.y = -bodies[i].velocity.y * RESTITUTION }
             }
         }
