@@ -21,6 +21,13 @@ const MESH_JOINED: u32 = 650
 const BATCH_BAKED: u32 = 3100
 const BATCH_BAKED_FAR: u32 = 3105
 const BATCH_JOINED: u32 = 3110
+/// What is on its way and has no batch of its own: on the screen, and in the shadow map.
+const MESH_STIRRING: u32 = 660
+const BATCH_STIRRING: u32 = 3116
+/// So many kinds of buildings and props may have one while they are on their way: the heaviest. The
+/// others share a mesh that is made anew each frame, or a whole quarter would cost two draw calls
+/// for each kind of house.
+const OWN_BATCHES: u64 = 6
 
 /// Which part each plate of `content` belongs to: middle, left, back, right, far right.
 const PART_OF: [u8; 19] = [0, 2, 1, 1, 3, 3, 0, 2, 1, 2, 1, 3, 4, 0, 4, 2, 2, 4, 4]
@@ -57,6 +64,9 @@ pub struct Stills {
     apart: Vec<u32>
     /// Things that stand still but are in no shared mesh yet. They keep a place in a batch until then.
     loose: Vec<bool>
+    /// Forms on their way that share the mesh made anew each frame, for each of the two layers.
+    shares: Vec<bool>
+    stirring: [u32; 2] = [0, 0]
     /// Triangles of the lands of a part that rest, in one mesh, or 0 while they are drawn one by one,
     /// and which plates those are, one bit each.
     joined: [u32; 5] = [0, 0, 0, 0, 0]
@@ -66,7 +76,7 @@ pub struct Stills {
 }
 
 pub fn Stills.new() -> Stills {
-    Stills { home_of: [], order: [], first: Vec.filled((FORMS + 1).to_u64(), 0u32), few: Vec.filled(FORMS.to_u64(), false), newly_few: Vec.filled(FORMS.to_u64(), false), apart: [], loose: [], weights: Vec.filled(FORMS.to_u64(), 0u32), stirs: Vec.filled(FORMS.to_u64(), false) }
+    Stills { home_of: [], order: [], first: Vec.filled((FORMS + 1).to_u64(), 0u32), few: Vec.filled(FORMS.to_u64(), false), newly_few: Vec.filled(FORMS.to_u64(), false), apart: [], loose: [], shares: Vec.filled((FORMS * 2).to_u64(), false), weights: Vec.filled(FORMS.to_u64(), 0u32), stirs: Vec.filled(FORMS.to_u64(), false) }
 }
 
 /// Keeps the island that stands still. Costs nothing while its version is the one kept.
@@ -388,6 +398,9 @@ fn Scene.send_still_things(mut s: Scene, mut out: wire.Out, layer: u32, all: boo
     // What is baked in this very frame needs no place of its own.
     if s.stills.hurry { for l in mut s.stills.loose { l = false } }
     let detail = s.detail(layer)
+    if all { s.choose_sharers(layer) }
+    // On a phone a house goes up in its simple shape: a whole quarter may rise at once.
+    s.send_stirring(mut out, layer, if s.flags & wire.FLAG_TOUCH != 0 { .Far } else { detail })
     for f in 0..FORMS {
         let at = f.to_u64()
         if !all && !s.stills.stirs[at] { continue }
@@ -398,6 +411,7 @@ fn Scene.send_still_things(mut s: Scene, mut out: wire.Out, layer: u32, all: boo
         if from == to { continue }
         // On a phone a rare thing gets its shadow when it stands: each one would be a draw call more.
         if layer == LAYER_STILL_SHADOW && s.stills.few[at] && s.flags & wire.FLAG_TOUCH != 0 { continue }
+        if s.shares_mesh(at, layer) { continue }
         let open = false
         for k in from..to {
             let i = s.stills.order[k].to_u64()
@@ -413,6 +427,76 @@ fn Scene.send_still_things(mut s: Scene, mut out: wire.Out, layer: u32, all: boo
         }
         if open { out.end() }
     }
+}
+
+fn shares_at(form: u64, layer: u32) -> u64 { form + (if layer == LAYER_STILL_SHADOW { FORMS.to_u64() } else { 0 }) }
+fn Scene.shares_mesh(s: Scene, form: u64, layer: u32) -> bool { s.stills.shares[shares_at(form, layer)] }
+
+/// Whether a thing of a baked form has to be drawn by itself, because no shared mesh has it yet.
+fn Scene.is_apart(s: Scene, i: u64, layer: u32) -> bool { s.wanted(i, layer) && (s.stills.loose[i] || s.growth.unsettled(i)) }
+
+/// Finds the forms on their way that get no batch of their own: all but the few heaviest.
+fn Scene.choose_sharers(mut s: Scene, layer: u32) {
+    let hidden = layer == LAYER_STILL_SHADOW && s.flags & wire.FLAG_TOUCH != 0
+    for f in 0..FORMS.to_u64() {
+        let shares = false
+        if s.stills.few[f] && !hidden {
+            for k in s.stills.first[f].to_u64()..s.stills.first[f + 1].to_u64() {
+                if s.is_apart(s.stills.order[k].to_u64(), layer) {
+                    shares = true
+                    break
+                }
+            }
+        }
+        s.stills.shares[shares_at(f, layer)] = shares
+    }
+    for _ in 0..OWN_BATCHES {
+        let heaviest: u32 = 0
+        let which: u64 = 0
+        for f in 0..FORMS.to_u64() {
+            let weight = s.stills.weights[f] * (s.stills.first[f + 1] - s.stills.first[f])
+            if s.stills.shares[shares_at(f, layer)] && weight > heaviest {
+                heaviest = weight
+                which = f
+            }
+        }
+        if heaviest == 0 { return }
+        s.stills.shares[shares_at(which, layer)] = false
+    }
+}
+
+/// Makes the mesh of everything on its way that has no batch, as it is this very moment.
+fn Scene.send_stirring(mut s: Scene, mut out: wire.Out, layer: u32, detail: forms.Detail) {
+    let which: u64 = if layer == LAYER_STILL_SHADOW { 1 } else { 0 }
+    s.stills.stirring[which] = 0
+    let open = false
+    for f in 0..FORMS.to_u64() {
+        if !s.shares_mesh(f, layer) { continue }
+        let built = false
+        for k in s.stills.first[f].to_u64()..s.stills.first[f + 1].to_u64() {
+            let i = s.stills.order[k].to_u64()
+            if !s.is_apart(i, layer) { continue }
+            let .Some(now) = s.growth.thing(s.kept.things[i].thing, i) else { continue }
+            if !open {
+                out.begin_mesh(MESH_STIRRING + which.to_u32())
+                open = true
+            }
+            if !built {
+                let _ = s.mesh.build(f.to_u16(), detail)
+                built = true
+            }
+            bake_thing(mut out, s.mesh, now)
+            s.stills.stirring[which] += s.mesh.triangles().to_u32()
+        }
+    }
+    if open {
+        out.end()
+        once(mut out, BATCH_STIRRING + which.to_u32(), MESH_STIRRING + which.to_u32(), 1.0)
+    }
+}
+
+fn Scene.draw_stirring(mut s: Scene, mut out: wire.Out, program: u32, which: u64) {
+    if s.stills.stirring[which] > 0 { s.one(mut out, program, BATCH_STIRRING + which.to_u32(), s.stills.stirring[which]) }
 }
 
 fn Scene.wanted(s: Scene, i: u64, layer: u32) -> bool {
