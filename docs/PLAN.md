@@ -12,8 +12,8 @@ You hold two chunky things above a small dark island and smash them together. If
 
 1. Combining makes land and homes. New land rises from the sea when something needs it.
 2. Homes bring people. You see them arrive by boat, move in and walk about.
-3. People run short of something: food first, then water, washing, music, light and more. They act it out where you can see them.
-4. That gives you a reason to combine. Answer a need and more people come. Answer enough of them and the island turns to a new era, with new land, new homes and new needs.
+3. More people outgrow what the island has: food first, then warmth, water, cleanliness, culture and more. The next boats wait offshore, and one small object shows what is short.
+4. That shortage is your reason to combine. Invent the farm, and people pour in until the farm is too small. When the island is full it turns to a new era, with new land, new homes and new needs.
 
 Four rules make this its own game. When a decision is unclear, choose what serves them.
 
@@ -22,7 +22,7 @@ Four rules make this its own game. When a decision is unclear, choose what serve
 3. **Nothing you made is ever erased, and nothing ever gets worse.** Things grow and get neighbours, but one of every discovery stays visible forever. People never leave, starve or fall ill for good.
 4. **The island asks for things.** Hints are small scenes in the world: a dry hollow, a person holding an empty bowl. There is no hint button in a menu and no row of meters.
 
-**Size:** 4 elements, 136 discoveries, 241 working pairs, all made by hand. AI-made extras (Oddities) sit beside this set and never inside it. 18 needs across five eras.
+**Size:** 4 elements, 136 discoveries, 251 working pairs, all made by hand. AI-made extras (Oddities) sit beside this set and never inside it. 9 needs that keep growing across five eras.
 
 **Not in version 1:** accounts, multiplayer, purchases, ads, app-store builds, translation, free building on the main island.
 
@@ -44,6 +44,7 @@ A floating stone ring circles the island. Its near edge fills the bottom quarter
 - Below the tokens, twelve stones in two rows of six choose the family. Each is at least 58 x 48 px and faces the camera flat. They are Recent, Oddities and the ten families: Water, Stone, Sky, Fire, Green, Creatures, Folk and Ideas, Materials, Machines, Town. The largest holds 16 items and each family loops, so any item is at most one tap and two swipes away. The recipe check fails if a family passes 16. On a laptop the stones sit in one row.
 - The four elements lead their own families (Water, Stone, Sky, Fire). Recent holds the last ten things you picked up or made, and is open by default after a new discovery.
 - **Resting items.** When everything an item can still make has been found, it settles into a sleeping pose at the end of its family. In simulation this cuts the crafting set from 114 items to about 34 late in the game.
+- **The Charm** sits on the Ring's left shoulder: one small object that shows what the island is shortest of, and how many people live there (section 4).
 - **You can also take things from the island.** Press and hold any placed thing for 250 ms and a copy lifts into your hand. A short tap only pokes it.
 
 Rejected: a scrolling side list (the 2D game again), and island-only picking (you cannot pick up Wind, and houses hide each other).
@@ -114,28 +115,28 @@ Rejected: rules only (100+ objects without composition become a junk pile); play
 The island is made of plates that rise out of the sea and join up. Two things raise land, and nothing else does:
 
 - **A discovery that needs room.** Volcano raises Crag, Farm raises Meadow. If the new land would stand apart from the rest, the land between rises with it, so the island is always one piece.
-- **A new era.** Four plates are home quarters. No discovery needs them; only a new era raises them, so every era is certain to bring land.
+- **A new era.** Four plates are home quarters. No discovery needs them; only a new era raises them, so every Turning is certain to bring land.
 
-This is how big it gets for a player who follows the needs about half the time (middle of 300 simulated games):
+This is how big it gets for a player who follows the shortages about half the time (middle of 300 simulated games):
 
 | Moment | Discoveries | Across x deep, in units | Land compared with the start | People |
 | --- | --- | --- | --- | --- |
 | Start | 0 | 19 x 19 | 1 x | 0 |
-| First people | 12 | 30 x 31 | 2 x | 3 |
-| Second era, Clay | 19 | 47 x 48 | 4 x | 26 |
-| Third era, Bells | 37 | 57 x 66 | 7 x | 69 |
-| Fourth era, Brass | 54 | 80 x 68 | 11 x | 130 |
-| Fifth era, Stars | 70 | 89 x 75 | 14 x | 202 |
-| Everything found | 136 | 97 x 77 | 17 x | 304 |
+| First people | 7 | 19 x 19 | 1.1 x | 3 |
+| Second era, Clay | 15 | 35 x 39 | 3.6 x | 25 |
+| Third era, Bells | 28 | 52 x 69 | 7 x | 70 |
+| Fourth era, Brass | 59 | 80 x 69 | 11 x | 131 |
+| Fifth era, Stars | 84 | 86 x 72 | 14 x | 210 |
+| Everything found | 136 | 97 x 77 | 17 x | 300 |
 | With all six future plates | later updates | 112 x 87 | 23 x | set by the update |
 
-One unit is about one stride of a peg-person; a house is 1.7 units wide. +z faces the camera. Positions are starting values, to be tuned in milestone 3. A script has checked them: no two plates overlap by more than 2 units, each touches the one it is joined to, and every building and home fits with clear space around it.
+Sizes are measured along the shoreline, including the rounded joins between plates; the bare plate circles alone add up to 14 times the start. One unit is about one stride of a peg-person; a house is 1.7 units wide. +z faces the camera. Positions are starting values, to be tuned in milestone 3. A script has checked them: no two plates overlap by more than 2 units, each touches the one it is joined to, and every building and home fits with clear space around it.
 
 | Plate | Centre x, z | Radius | Joined to | Raised by | Holds |
 | --- | --- | --- | --- | --- | --- |
 | Home | 0, 0 | 10 | - | There from the start | Mud, Magma, Steam, Sand, Hill, Lake, Stone, Glass, Lightning, Sprout, Flower, Brick, Folk, House, River, Turtle, Hearth, Dream, Bridge, Paint, Book, Garden, Feast, Statue |
 | Crag | -2.5, -16.5 | 7.5 | Home | Its first discovery | Volcano, Geyser, Dragon |
-| Grove | -16, -1 | 7 | Home | Its first discovery | Tree, Marsh, Frog, Herbs |
+| Grove | -16, -1 | 7 | Home | Its first discovery | Tree, Marsh, Frog, Herbs, School |
 | Long beach | -11.5, 11.5 | 7 | Home | Its first discovery | Salt, Clay, Boat, Pottery, Soap, Bath |
 | Village green | 15, 10 | 9 | Home | Its first discovery | Bee, Dog, Cat, Family, Love, Story, Tools, Wheel, Cloth, Bread, Village, Market, Festival, Well, Canal |
 | Meadow | 16.5, -7 | 9 | Home | Its first discovery | Sheep, Horse, Cart, Kite, Farm, Grain, Orchard, Honey, Mill |
@@ -143,8 +144,8 @@ One unit is about one stride of a peg-person; a house is 1.7 units wide. +z face
 | High crag | -17.5, -19.5 | 9 | Crag | Its first discovery | Mountain, Snow, Ice, Aurora, Waterfall, Cave, Crystal, Fossil, Tower, Lens, Observatory, Radio |
 | Deepwood | -30.5, -5.5 | 9 | Grove | Its first discovery | Forest, Mushroom, Deer, Wolf, Timber, Paper |
 | Works slope | 10, -24 | 8.5 | Crag | Its first discovery | Coal, Kiln, Ore, Metal, Gold, Electricity, Engine, Factory, Robot |
-| Harbour point | -24.5, 16.5 | 8 | Long beach | Its first discovery | Harbour, Lighthouse |
-| Uptown | 33, 9 | 9.5 | Village green | Its first discovery | Bell, Clock, Library, Theatre, Town, Hospital, School |
+| Harbour point | -24.5, 16.5 | 8 | Long beach | Its first discovery | Harbour, Lighthouse, Hospital |
+| Uptown | 33, 9 | 9.5 | Village green | Its first discovery | Bell, Clock, Library, Theatre, Town |
 | Dunes | 32.5, -9 | 8 | Meadow | Its first discovery | Desert, Cactus |
 | Bell quarter | 12.5, 27.5 | 9 | Low cottages | **The Bells era** | 9 homes |
 | Brass terraces | 30, 27 | 9.5 | Bell quarter | **The Brass era** | 11 homes |
@@ -173,25 +174,23 @@ Low things go in front and tall things at the back, so nothing hides behind anyt
 
 ### The people
 
-**What sets the number.** Two things multiply: how many homes there are, and how well people live.
+**One rule sets the number: people keep arriving until the scarcest thing runs out.** Every need has a supply, counted in how many people it can serve. The island holds as many people as its smallest supply allows, up to what the current era can hold (section 4).
 
-`people = 3 + 2 x answers + homes x (1.4 + 0.05 x answers)`, where *answers* counts the need answers found in the eras reached so far, up to the number each need takes (section 4). The first three people arrive with Folk.
+`people = the smallest of: rooms, food, warmth, water ... for the needs of this era, and the era's limit`
 
-- **More land and buildings, more homes.** House builds the first home. From then on (or from the second era, if a cave was their shelter) every plate raised by a discovery gets a homestead. Village adds 5 homes, Town 8, City 9 towers, Skyscraper the equal of 4. The four era quarters add 7, 9, 11 and 9.
-- **Better lives, fuller homes.** Each need answered brings a boat of at least two people and makes every home a little fuller.
-- **The number only rises.** In 950 simulated games it never fell once.
+- **Rooms come from homes and land.** A lean-to sleeps 6. House adds 5. Once House is found, every plate raised by a discovery gets a homestead for 4. Village adds 24, Town 36, City 60, Skyscraper 24. The four era quarters add 21, 36, 55 and 63.
+- **So a growing island always outgrows something.** More homes mean more mouths; a farm that fed the village cannot feed the town.
+- **The number only rises.** Supplies never shrink, and an era can only turn when the island is full. In 2,800 simulated games the number never fell once. The finished island holds 300 people in 74 homes and towers.
 
-The finished island has 77 homes' worth of rooms and 304 people.
+**How many are drawn.** Up to 240 on a laptop and 120 on a phone. Until the fourth era that is everyone who lives there. After that a phone draws the people nearest the camera first, and lit windows stand for the rest. Every person is the same simple figure of about 150 triangles, drawn in at most five batches, so 120 people cost about 18,000 triangles and no shadows.
 
-**How many are drawn.** Up to 240 on a laptop and 120 on a phone. Through most of the third era everyone who lives there is really out there or behind a door. After that a phone draws the people nearest the camera first, and lit windows stand for the rest. Every person is the same simple figure of about 150 triangles, drawn in at most five batches, so 120 people cost about 18,000 triangles and no shadows.
+**What they do.** Each person has a home and a place they go: the farm, the well, the school, the forge, the bench by the lake. They hop there, stay a while, meet someone, and go home. Farmers wear a basket, children trail behind, somebody always jumps when you look at them. After Time is found they wake at dawn, gather at dusk, and most go indoors at night while windows light up. New places are visited within seconds of appearing.
 
-**What they do.** Each person has a home and a place they go: the farm, the well, the school, the forge, the bench by the lake. They walk there, act for a while, meet someone, and go home. Farmers carry baskets, children trail behind, somebody always waves at the camera. After Time is found they wake at dawn, gather at dusk, and most go indoors at night while windows light up. New places are visited within seconds of appearing.
-
-**How you see growth without a counter:** boats unload newcomers with bundles; dark windows light one by one; grass wears into paths between homes; queues, crowds and washing lines get longer; footsteps and chatter grow in the sound mix; each quarter keeps the look of its era, so the island reads like tree rings, from thatch by the lake to white towers at the edge.
+**How you see growth:** boats unload newcomers with bundles; dark windows light one by one; grass wears into paths between homes; queues, crowds and washing lines get longer; footsteps and chatter grow in the sound mix; each quarter keeps the look of its era, so the island reads like tree rings, from thatch by the lake to white towers at the edge.
 
 ### Growing without breaking what is there
 
-- **The world is a pure function.** `planWorld(found, era, seed)` returns the whole island: land, homes, people and needs. Order does not matter. A returning player's island is rebuilt by calling it once, with no replay.
+- **The world is a pure function.** `planWorld(found, era, seed)` returns the whole island: land, homes, people and supplies. Order does not matter. A returning player's island is rebuilt by calling it once, with no replay.
 - **Live growth is the difference between two plans.** After a discovery the game calls `planWorld` again, compares, and animates only what changed.
 - **Scatter never reshuffles.** Every possible tree has a fixed position and rank from the seed. More trees means going further down the list. A new building only removes the trees standing on its own spot, and they shrink away.
 - **An effect that mentions something you do not have yet waits.** If Paint comes before the village, it paints the one house. New houses arrive painted.
@@ -210,70 +209,78 @@ New World sends a rocket over the horizon, and a small bare rock rises there und
 
 ## 4. What the island asks for
 
-Aimless guessing is this genre's main failure. In 600 simulated playthroughs, a random pair works 100% of the time at the start, 6% after 20 discoveries and about 1% after 60. Even with resting items out of the way it is only 3 to 4% for most of the game. So the island always gives you something to aim at: small wishes from the land, and needs from its people. Both are free and need no AI.
+Aimless guessing is this genre's main failure. In 600 simulated playthroughs, a random pair works 100% of the time at the start, 7% after 20 discoveries and under 2% after 60. Even with resting items out of the way it is only 3 to 5% for most of the game. So the island always gives you something to aim at: small wishes from the land, and shortages among its people. Both are free and need no AI.
 
-### Needs
+### Shortages
 
-**What we take from city builders.** In Caesar III and Pharaoh a house improves one step at a time as water, food, worship, entertainment and washing reach it, always in a known order. In Anno 1800 each supply you add makes room for more people, and a full house can move up a class. ([Caesar III housing](https://www.teoalida.com/games/caesar3/), [Pharaoh housing](https://strategywiki.org/wiki/Pharaoh/Housing), [Anno 1800 population](https://anno1800.fandom.com/wiki/Population)) We keep the ladder of needs, homes that visibly improve, and services carried to each door. We leave out routes, money, workers, stock levels, menus, and houses that slip back.
+**What we take from city builders.** In Caesar III and Pharaoh a house improves step by step as water, food, worship, entertainment and washing reach it. In Anno 1800 each supply you add makes room for more people, and a full house can move up a class. ([Caesar III housing](https://www.teoalida.com/games/caesar3/), [Pharaoh housing](https://strategywiki.org/wiki/Pharaoh/Housing), [Anno 1800 population](https://anno1800.fandom.com/wiki/Population)) We keep the pressure: growth outruns supply, and the shortage tells you what to invent next. We leave out routes, money, workers, stock piles, menus, and houses that slip back.
 
-**A need is a wish with people behind it, not a drain.** Nothing is used up and no clock runs. A need is unanswered until you discover something that answers it, and then it is answered for good.
+**A supply is a size, not a store.** A farm feeds 20 more people, for good. Nothing is eaten up and no clock runs. When the island outgrows its food, the next boats wait offshore until you find something better. Nobody goes hungry, falls ill or leaves.
 
-**In the first era one answer settles a need. From the second era it takes two different ones:** the first eases it, the second settles it. Water may be a well and jars, or a river and a well. Every one of those needs has at least three answers, so there is always a choice.
+There are nine needs. Each starts in one era and keeps coming back as the island grows.
 
-| Era | Need | What people do | What settles it | What every home gains |
-| --- | --- | --- | --- | --- |
-| Embers | **Food** | Sit with empty bowls, scratch rows in bare ground | Any one of Farm, Feast, Boat | A basket of vegetables by the door |
-| Embers | **Shelter** | Sleep under big leaves, hold a leaf up against the drizzle | Any one of House, Cave | A door mat and shutters |
-| Embers | **Warmth** | Huddle, shiver, blow on their hands | Any one of Hearth, Cloth, Coal | Smoke from the roof |
-| Clay | **Water** | Walk from the lake with cupped, dripping hands | Any two of Well, River, Pottery | A water jar |
-| Clay | **Cleanliness** | Scratch, trail flies and mud, hold their noses | Any two of Bath, Soap, Canal, Cloth | A washing line |
-| Clay | **Carrying** | Stagger under huge bundles, sink in muddy ruts | Any two of Cart, Road, Horse, Bridge | A paved doorstep and a little barrow |
-| Clay | **Health** | Sneeze in chorus, wrap up in blankets | Any two of Herbs, Honey, Hospital | A herb pot on the sill |
-| Bells | **Culture** | Sit in a ring facing an empty tree stump, waiting | Any two of Music, Story, Theatre, Statue, Paint | A painted door |
-| Bells | **Learning** | Children hold a stick like a pen and argue over a drawing in the sand | Any two of Book, School, Library, Clock | Books in the window |
-| Bells | **Trade** | Stand behind empty boxes, swap hats back and forth | Any two of Market, Harbour, Ship, Gold | A small striped awning |
-| Bells | **Play** | Chin on hands, kick a pebble, yawn | Any two of Kite, Festival, Dog, Cat | A toy on the step |
-| Brass | **Plenty** | A long queue with bowls winds round the square | Any two of Bread, Orchard, Greenhouse, Mill | Full shelves in the window |
-| Brass | **Power** | Ten people push one giant wheel by hand | Any two of Engine, Electricity, Sunfield | A lamp over the door |
-| Brass | **Fresh air** | Cough, wave soot away, wipe a grey leaf | Any two of Park, Garden, Turbine | A roof garden |
-| Brass | **Distance** | Shout across the island through cupped hands, wave tired feet | Any two of Train, Plane, Balloon, Radio | A mailbox with a flag |
-| Stars | **Harmony** | Two groups turn their backs on each other over a line in the sand | Any two of Peace, Love, Civilization | Lanterns strung to the next home |
-| Stars | **Wonder** | Stand still and look up, one points at nothing | Any two of Observatory, Fireworks, Aurora | A little telescope |
-| Stars | **Future** | Children draw a circle in the sand, point to the horizon | Any two of Rocket, Robot, Moonbase | A pennant with this island on it |
+| Need | From | Alone | What answers it | The scene | Floating sign | Every home gets |
+| --- | --- | --- | --- | --- | --- | --- |
+| **Food** | Embers | 3 | Farm 20, Feast 15, Boat 16, Grain 22, Honey 15, Orchard 27, Bread 38, Harbour 48, Market 52, Greenhouse 75 | Hop round a giant empty bowl that rocks | Empty bowl | Basket |
+| **Homes** | Embers | 6 | House 5, Village 24, Town 36, City 60, Skyscraper 24; a homestead for 4 on each new plate | Lie in rows on the grass, hats slid over their faces | Roof with nothing under it | Shutters |
+| **Warmth** | Embers | 9 | Hearth 16, Cloth 21, Coal 21, Kiln 18, Lamp 30, Electricity 71, Sunfield 63, Turbine 63 | Pack tight together and tremble, puffing blue | Cold grey ember | Smoking chimney |
+| **Water** | Clay | 25 | Well 21, River 23, Pottery 21, Waterfall 36, Mill 42, Canal 57, Engine 74, Ice 33 | Queue from the lake with buckets on their heads, spilling | Upturned bucket with one drop | Water jar |
+| **Cleanliness** | Clay | 40 | Soap 22, Bath 34, Herbs 23, Geyser 26, Hospital 67, Park 72, Robot 64 | A few are splashed brown and circled by flies; everyone hops away from them | Muddy hat with flies | Washing line |
+| **Culture** | Bells | 70 | Music 27, Story 23, Paint 17, Statue 23, Bell 24, Theatre 51, Festival 53, Fireworks 47 | Sit in a ring round an empty stage, sway out of time, stop | Silent grey drum | Painted door |
+| **Carrying** | Bells | 74 | Wheel 19, Horse 22, Bridge 23, Cart 29, Road 52, Ship 46, Train 78 | One wobbles under a crate three times its size and tips over | Giant crate | Little barrow |
+| **Learning** | Brass | 131 | Paper 19, Book 28, Library 46, School 44, Observatory 37, Radio 44 | Stack blocks into a tower that falls down, again and again | Toppling blocks | Books in the window |
+| **Wonder** | Stars | 210 | Aurora 21, Dragon 23, Rocket 37, Moonbase 33, Peace 38, Civilization 44 | Everyone stands dead still, tilted back, looking up | Unlit star | Small telescope |
 
-**Why these and no more.** Each need sends the player to a different part of the recipe tree and has a pose you can tell apart at arm's length. Food comes back in the fourth era as Plenty, because a city eating is a different sight from a camp eating. Left out: crime, war and fire (they punish), money and taxes (a spreadsheet), and religion (section 5 keeps it out of the game).
+Each number is how many more people that discovery serves. "Alone" is how many manage before you find anything. Every new era also brings 10 more to each need already running, because newcomers bring provisions.
 
-**How a need shows itself.** Three things, always in the world:
+**An example, from one simulated game.** Food ran short at 3, 55, 140, 155, 171, 229 and 281 people. In between, other things were scarcer: homes at 6, warmth at 35, water at 25, culture at 70 and learning at 131.
 
-1. **People act it out.** Two or three small groups stop and mime it. One group is always in the current view.
-2. **One floating object** hangs over the nearest group: an empty bowl, a bar of soap with flies, a blank page. It is a real 3D thing drawn at least 40 px high, because a person is only about 11 px tall in a phone's working view.
-3. **Homes show what is settled.** Each settled need adds one small thing to every home: a basket, a water jar, a washing line, a painted door, a bookshelf in the window. A home with everything looks loved.
+**Why nine.** Each sends the player to a different part of the recipe tree, and each has a scene that cannot be mistaken for another. An earlier draft had eighteen. "Plenty" was food again, "Health" and "Fresh air" looked like cleanliness, and "Power" like warmth, so they were merged. Left out: crime, war and fire (they punish), money and taxes (a spreadsheet), and religion (section 5 keeps it out of the game).
 
-**One at a time.** However many needs are open, only one is acted out. They come in the table's order, the next one waits until the last is answered, and there is a pause of at least one discovery or 40 seconds between them. If a need is ignored for eight discoveries, its people shrug and another need takes a turn.
+### Seeing how the island is doing
 
-**It points without telling.** The mime shows the shape of the answer, never the recipe. Hungry people scratch rows in bare ground with a stick, plant a pebble, water it and wait. Tap them for a line of text ("Berries again. If only something grew where we wanted it"). Tap again and one ingredient hops on the Ring; a third tap makes the second hop. When the answer is more than one step away, the help is always for a step you can make right now.
+**The Charm: one small object that always shows the scarcest thing.** It sits on the left shoulder of the Ring, about 56 px across, in every view. It is a real 3D thing, and it changes: an empty bowl when food is short, a dry bucket when water is, a cold ember for warmth. The number of people is carved under it.
 
-**Answering one is a small celebration (about 3 s, crafting never stops).** Someone carries the new thing from door to door, and each home brightens as they pass. A boat lands with newcomers. They bring news from elsewhere, so the next wish starts with its first ingredient already showing.
+- It **fills up** with room to grow. Just after a good harvest the bowl is heaped. As boats arrive it empties, and at the limit it is bare and rocks gently. So one glance answers "how are we doing, and what is running out?"
+- **Tap it** and the camera glides to the people who are short, with one plain sentence: "33 people. Food for 33. A boat is waiting."
+- When the island is full and ready for a new era, it turns into a small glowing copy of the Keystone.
+- Only ever one object. There is no row of meters. Plain list mode shows every supply as text: "Food 33 of 33, Water 46, Warmth 35".
 
-**The Keystone is the gauge.** It is a standing stone by the lake that rises with the first people. It has three sockets. When a need is settled, a small model of what settled it drops into a socket with a clunk; a need that is only eased fills its socket halfway. To know how the island is doing, look at the stone. Tap it for one plain sentence: "26 people. Fed, housed and warm. Water is a long walk." Plain list mode shows every open need as text.
+**In the world:**
+
+1. **Boats wait offshore**, one to three of them, flying the missing thing as a flag. They are the people who would live here if they could.
+2. **People act it out.** Two or three small groups play the scene in the table, one of them always in view. People are pegs with no arms, legs or mouths, so every scene uses only what they can do: hop, tilt, lie down, tremble, spin, crowd together, and carry things on their heads.
+3. **One big floating object** hangs over the nearest group, at least 40 px high, because a person is only about 11 px tall in a phone's working view. It is the same object as the Charm.
+4. **Every home shows it.** Each need gives every home one small thing: a basket, a chimney, a water jar, a washing line. When that need is short, the basket stands empty.
+
+**One at a time.** Only the scarcest thing is ever acted out. After each arrival the island takes a breath: nobody asks for anything until you have made two more discoveries or a minute has passed. If a shortage is ignored for eight discoveries, the acting stops and only the Charm and the boats remain.
+
+**It points without telling.** Hungry people hop around an empty bowl beside rows scratched in bare ground. Tap them for a line of text ("Berries again. If only something grew where we wanted it"). Tap again and one ingredient hops on the Ring; a third tap makes the second hop. When the answer is more than one step away, the help is always for a step you can make right now.
+
+**Answering one is a small celebration (about 3 s, crafting never stops).** The new thing is carried from door to door on somebody's head, and each home brightens as it passes. The boats race in and people jump off. The Charm fills. Newcomers bring news, so the next wish starts with its first ingredient already showing. Once in a while two things are equally short; then the boat stays and simply changes its flag.
+
+### People come first, and early
+
+- **They arrive by discovery 16 at the latest.** Most players make them sooner: Folk is three steps from the elements (Lake + Sun makes Life, Life + Mud makes Folk). If 15 discoveries pass without them, a raft drifts out of the fog with three people on it, and Folk counts as found.
+- **Nothing people build can come before people.** Before them you can make 58 things, all of them nature: weather, mountains, forest, animals. Wells, towers, lamps, pottery and boats all need a person somewhere in their recipe. The recipe check fails if one does not.
 
 ### Eras
 
-There are five, after a wordless opening with no people at all. Eras are never announced in advance and have no tech tree.
+There are five, after a wordless opening with no people at all. **An era ends when the island is full**, which means every supply has caught up with it.
 
-| Era | Begins when | Looks like | Homes | Land and homes it brings |
-| --- | --- | --- | --- | --- |
-| **Embers** | Folk is found | Mud, firelight, bare feet | One lean-to, then the first house and homesteads | None; Farm and others raise land here |
-| **Clay** | Embers' 3 needs are settled | Thatch, pots, gardens, dirt paths | Round clay huts | Low cottages: 7 homes at the front |
-| **Bells** | 3 of Clay's 4 needs | Blue tile roofs, squares, banners, lanterns | Tall timber houses | Bell quarter: 9 homes |
-| **Brass** | 3 of Bells' 4 needs | Brick, chimneys, lamps, engines, warm haze | Brick terraces with lit windows | Brass terraces: 11 homes |
-| **Stars** | 3 of Brass's 4 needs | White towers, roof gardens, clean light | Round towers with trees on top | Star gardens: 9 towers at the back |
+| Era | Full at | Looks like | Homes | New needs | Land and homes the next Turning brings |
+| --- | --- | --- | --- | --- | --- |
+| **Embers** | 15 | Mud, firelight, bare ground | One lean-to, then the first house and homesteads | Food, Homes, Warmth | Low cottages: 7 round clay huts at the front |
+| **Clay** | 60 | Thatch, pots, gardens, dirt paths | Clay huts | Water, Cleanliness | Bell quarter: 9 tall timber houses |
+| **Bells** | 120 | Blue tile roofs, squares, banners, lanterns | Timber houses | Culture, Carrying | Brass terraces: 11 brick homes |
+| **Brass** | 200 | Brick, chimneys, lamps, engines, warm haze | Brick terraces | Learning | Star gardens: 9 white towers at the back |
+| **Stars** | 300 | Roof gardens, glass, clean light | Towers with trees on top | Wonder | The lantern night, below |
 
-**You may skip a need.** The Keystone has three sockets in every era, and Clay, Bells and Brass each have four needs. The skipped one can still be answered later and still brings people.
+**The Keystone** is a standing stone by the lake that rises with the first people. Three gems are set in it. They light one after another as the island fills: a third, two thirds, full.
 
 **The Turning: how a new era begins.** This is meant to be the best moment in the game, and it uses the game's own verb.
 
-When the third socket fills, the Keystone hums, its cracks glow, and people gather round it. Nothing else happens until you want it to; it will wait forever. Lift the stone off the island like anything else. It is heavy, and the light dims a little while you hold it. Then **smash it down on the island.**
+When the third gem lights, the Keystone hums, its cracks glow, and people gather round it. Nothing else happens until you want it to; it will wait forever. Lift the stone off the island like anything else. It is heavy, and the light dims a little while you hold it. Then **smash it down on the island.**
 
 | Time | What happens |
 | --- | --- |
@@ -281,48 +288,58 @@ When the third socket fills, the Keystone hums, its cracks glow, and people gath
 | 0.2 s | A ring of light runs outward from the lake. Everything it passes hops. Homes gain the new era's touches, people's hats change |
 | 1.5 s | The camera eases back to the whole island. The sea draws away from one shore |
 | 2.5 s | The new quarter heaves up, water pouring off it |
-| 4 s | Its homes pop up one by one, each with a note, building a tune. Boats race in and newcomers jump off |
+| 4 s | Its homes pop up one by one, each with a note, building a tune. The waiting boats race in and newcomers jump off |
 | 6.5 s | Everyone cheers. The music gains a new voice for good. The era's name stands over the island in big stone letters, then crumbles |
-| 9 s | The stone lands back by the lake with one more band around it and three empty sockets |
+| 9 s | The stone lands back by the lake with one more band around it and three dark gems |
 
-A tap after two seconds speeds it up. `prefers-reduced-motion` replaces the camera move and shake with a cross-fade. After the fifth era's needs are settled, the last smash sends paper lanterns up from every home, and they return every night.
+A Turning always brings at least ten people and always raises land. A tap after two seconds speeds it up. `prefers-reduced-motion` replaces the camera move and shake with a cross-fade. When the last era is full, the final smash sends paper lanterns up from every home, and they return every night.
 
-**What a new era does to combining. Decision: it opens land, homes, people and new things to want. It never opens or closes a recipe.** All 241 pairs work from the first minute, in any era.
+**What a new era does to combining. Decision: it opens land, homes, people and new things to want. It never opens or closes a recipe.** All 251 pairs work from the first minute, in any era.
 
 Rejected: recipes, elements or items that only work once an era has begun. It would make correct ideas bounce, which teaches players to stop trying, and it would let someone get stuck behind a need they dislike.
 
-**Players who race ahead are rewarded.** Find Engine while people still live in huts, and it works, thumps, and draws a crowd of amazed onlookers. When its era comes, it counts straight away: the socket fills by itself with a cheer. If that makes three, the Keystone is ready again at once. The player still smashes each Turning in order, so no one misses one.
+**Players who race ahead are rewarded.** Find Engine while people still live in huts, and it works, thumps, and draws an amazed crowd. Its water pump and everything else you found early counts the moment its era comes, so newcomers pour in. **Each era still lasts at least 5 discoveries**: after a Turning the stone is cold and needs that long to warm up, so eras never flash past in a row. The wait is dropped once fewer than ten discoveries are left, so a late player can always reach the last era.
 
 ### The rules that keep it fair
 
 | Worry | Rule | How it is checked |
 | --- | --- | --- |
-| Asking for the impossible | A need is acted out only when an answer is **three discoveries away or closer**. If every open need is further off, nobody asks, and a wish leads towards the nearest one instead | Every step of 950 simulated games: farthest answer 3, average under 2, and one of the steps could always be made at once |
-| Food must come first | Every answer to Food needs people first, and people plus earth makes a farm. So everyone meets hunger before the farm, and is always one step from it | Checked in every one of those games, and by proof over the tree |
-| Being locked out | No recipe depends on a need, an era or the number of people | A player who avoids answering needs whenever possible still finds 63 discoveries before running out of anything else to make, and then finishes the game |
-| Ignoring needs | Nothing gets worse. That boat of newcomers just has not come yet | Number of people never falls, in any game |
-| Leaving for a week | Nothing happens while the game is closed: no hunger, no decay, no missed reward. People gather at the shore and wave when you return | The world does not read the date |
-| Becoming a chore | One need at a time, no timers, no upkeep, no red marks. A settings switch, "Quiet people", stops the miming and leaves everything else working | Playtest question in milestones 2 and 4 |
+| Asking for the impossible | A shortage is acted out only when an answer is **three discoveries away or closer**. Otherwise only the Charm shows it, and one wish leads towards the answer | Every step of 2,800 simulated games. 2.0% of shortages were too far to act out; in the rest one step could always be made at once |
+| Food must come first | Every answer to Food needs people somewhere in its recipe, and people plus earth makes a farm. So the first shortage is always food, and its answer is always one step away | Every one of those games, and by proof over the tree |
+| Being locked out | No recipe depends on a supply, an era or the number of people. Every need has at least five answers and its answers add up to at least 17% more than a full island needs | A player who avoids every answer still finds 62 discoveries before nothing else is left to make, and then finishes the game |
+| Ignoring a shortage | Nothing gets worse. The boats wait | The number of people never falls, in any game |
+| Leaving for a week | Nothing happens while the game is closed: no hunger, no decay, no missed reward. People gather at the shore and jump when you return | The world does not read the date |
+| Becoming a chore | One shortage at a time, a breath after each, no timers, no upkeep, no red marks. A settings switch, "Quiet people", stops the acting and leaves everything else working | Playtest question in milestones 2 and 4 |
 
-**Pacing.** Simulated players who follow the needs about half the time reach the eras at about 12, 19, 37, 54 and 70 discoveries, and settle the last at 85. Players combining at random reach them at about 46, 67, 81, 98 and 113. Either way most of an era is spent on things nobody asked for, which is what keeps it a toy.
+**Pacing.** Number of discoveries at each point, middle of 200 to 1,500 simulated games for each kind of player:
+
+| Player | People arrive | Clay | Bells | Brass | Stars | Last era full |
+| --- | --- | --- | --- | --- | --- | --- |
+| Follows every shortage | 4 | 9 | 19 | 40 | 61 | 88 |
+| Follows about half | 7 | 15 | 28 | 59 | 84 | 114 |
+| Follows one in four | 11 | 23 | 40 | 74 | 100 | 126 |
+| Combines at random | 16 | 50 | 71 | 103 | 121 | 132 |
+| Avoids every answer | 16 | 86 | 97 | 109 | 122 | 131 |
+
+A person combining purely at random therefore meets people after 16 discoveries, on an island about 36 units wide, and still gets five eras. For most players the last Turning comes past discovery 80. Only someone who answers every shortage and tries nothing else gets there at about 60, and most of the tree is still ahead of them.
 
 ### Wishes
 
-Needs belong to people. Wishes belong to the land, and carry the game before people arrive and between needs.
+Shortages belong to people. Wishes belong to the land, and carry the game before people arrive and between shortages.
 
-- Up to three spots on the island show something missing: a dry hollow, an empty jetty, a bare patch of sky. When a need is being acted out it takes one of the three places. Each wish is for something you can make right now.
-- **One wish always leads somewhere big:** towards the first people, then towards the next need, then towards New World. The others are picked from anything open.
+- Up to three spots on the island show something missing: a dry hollow, an empty jetty, a bare patch of sky. When a shortage is being acted out it takes one of the three places. Each wish is for something you can make right now.
+- **One wish always leads somewhere big:** towards the first people, then towards whatever is scarcest, then towards New World. The others are picked from anything open.
 - **Tap a wish** for one line of text. Tap again and one ingredient hops on the Ring. Tap a third time and the second hops too.
-- **A gentle nudge.** After five duds in a row, or 90 seconds without a discovery, the nearest need or wish calls out by itself. Once you hold something, tokens in a family that still has a partner for it glimmer.
-- **Common sense counts.** 83 results have more than one recipe, and everything that gates a large part of the tree has several or is a pair of basic things. Playtests from milestone 2 log every dud pair and every hint used. A pair three testers try should become a recipe; an item most testers needed a hint for gets another one.
+- **A gentle nudge.** After five duds in a row, or 90 seconds without a discovery, the nearest shortage or wish calls out by itself. Once you hold something, tokens in a family that still has a partner for it glimmer.
+- **Common sense counts.** 86 results have more than one recipe, and everything that gates a large part of the tree has several or is a pair of basic things. Playtests from milestone 2 log every dud pair and every hint used. A pair three testers try should become a recipe; an item most testers needed a hint for gets another one.
 
-In simulation at least one hand-made discovery is always open until the last one is found, and usually nine to twenty-one are.
+In simulation at least one hand-made discovery is always open until the last one is found, and usually ten to twenty-five are.
 
 ## 5. Oddities: the AI-made layer
 
 **Decision: make the AI combos in advance and ship them as a file.** Live AI is a later, separate choice.
 
-The 140 core items form 9,870 pairs, of which 241 are recipes. The other 9,629 are few enough to go through in advance. Builders use the Claude and Gemini subscriptions OrcDev already has to pick the **3,000 or so pairs that suggest something** (about 31%) and give them about **600 Oddities** (a tea volcano, a cloud with shoes). No Oddity answers more than six pairs. The rest stay honest duds, which dim and so help the player narrow things down. Covering nearly everything would put 14 or more unrelated pairs on each Oddity, and players would see the filler.
+The 140 core items form 9,870 pairs, of which 251 are recipes. The other 9,619 are few enough to go through in advance. Builders use the Claude and Gemini subscriptions OrcDev already has to pick the **3,000 or so pairs that suggest something** (about 31%) and give them about **600 Oddities** (a tea volcano, a cloud with shoes). No Oddity answers more than six pairs. The rest stay honest duds, which dim and so help the player narrow things down. Covering nearly everything would put 14 or more unrelated pairs on each Oddity, and players would see the filler.
 
 This gives instant answers, offline play, no moderation risk while playing, and no running cost. The whole file is about 100 KB before compression.
 
@@ -352,17 +369,17 @@ type Oddity = {
 Rejected: voxels (they read as another famous game, and small outlines blur together at phone size); smooth clay (pleasant, but needs denser meshes and softer shading, and small things lose their edges).
 
 - **Every model is built in code from one parts kit** of about 40 pieces: bevelled box, cylinder, cone, blob, roof, ball and so on. A model is a list of parts, positions and palette colours.
-- **Nothing has a skeleton.** People are pegs: a cone body, a ball head, two dots for eyes, a hat. They hop. Animals bob. This is a style, and it also removes rigging, animation files and their cost.
+- **Nothing has a skeleton.** People are pegs: a cone body, a ball head, two dots for eyes, a hat. They hop, tilt, lie down, tremble and carry things on their heads. Animals bob. This is a style, and it also removes rigging, animation files and their cost.
 - One 32-colour palette, stored as vertex colours with a slight darkening toward the base. One shared material, no textures.
 - Eyes and other tiny balls use 8 triangles, small balls 20, large ones 80; bevels have one step.
 - Limits: 3 to 12 parts and up to 600 triangles per ordinary model; up to 1,500 for ten hero models (volcano rim, dragon, whale, rocket, city tower and so on).
 - Same colour, same meaning everywhere: orange is hot, cream is lived in, brass is a machine, violet is strange.
-- **Five home styles**, one per era, plus the first house and the city towers. Each settled need adds one shared prop to every home, so 18 small props make hundreds of looks.
+- **Five home styles**, one per era, plus the first house and the city towers. Each need adds one shared prop to every home, in a full and an empty version, so nine small props make hundreds of looks.
 - Four lighting states: first twilight (violet, lit only by embers), day, dusk, night with lit windows.
 - Almost no interface: a settings gear, names under the Ring's tokens and the name of what you just made, in one rounded open-licence font shipped with the game.
 
 **Why not downloaded models.** Free sets (Kenney, Quaternius, KayKit) cover most of the list and their licence (CC0) allows it, but they differ in proportion and bevel, which recolouring does not fix. They also could not build Oddities. A scratch test settled it: 16 models written as part lists produced a full island that already holds together as one style, at about 80,000 triangles once small parts are kept coarse.
-- **What that test did not cover is animals.** So the three hardest, dragon, whale and horse, are built in milestone 2, long before the rest. If OrcDev turns one down twice, all 13 or so animals come from CC0 packs (Quaternius first), flattened and recoloured to the palette by a script and credited in `docs/CREDITS.md`. People, buildings, props and Oddities stay code-built either way.
+- **What that test did not cover is animals.** So the three hardest, dragon, whale and horse, are built beside milestone 2, long before the rest. If OrcDev turns one down twice, all 13 or so animals come from CC0 packs (Quaternius first), flattened and recoloured to the palette by a script and credited in `docs/CREDITS.md`. People, buildings, props and Oddities stay code-built either way.
 
 ## 7. Sound
 
@@ -411,18 +428,19 @@ type Effect =
   | { kind: 'law'; law: LawId };
 
 type Need = {
-  key: string; era: 1 | 2 | 3 | 4 | 5; order: number;
-  answers: ItemKey[]; settles: 1 | 2;           // how many different answers settle it
-  mime: MimeId; sign: FormSpec;                 // what people act out; the object that floats above them
-  homeProp: FormId; line: string;               // what each home gains; the tap text
+  key: string; from: 1 | 2 | 3 | 4 | 5;          // the era it starts in
+  alone: number;                                // people it serves before anything is found
+  answers: { item: ItemKey; serves: number }[]; // how many more people each one serves
+  scene: SceneId; sign: FormSpec;               // what people act out; the object on the Charm, the flag and overhead
+  homeProp: { full: FormId; empty: FormId }; line: string;
 };
 type Plate = { id: PlateId; at: [x: number, z: number]; radius: number; joins: PlateId | null; era?: 2 | 3 | 4 | 5 };
 type WorldPlan = {
   plates: PlateId[]; sites: SiteId[]; homes: HomeId[]; laws: LawId[];
-  people: number;                               // from homes and answers, section 3
-  needs: { key: string; found: number; settled: boolean }[];
-  asking: { need: string; steps: ItemKey[] } | null;   // at most one, within three discoveries
-  canTurn: boolean;                             // three sockets filled
+  people: number; full: boolean;                // full: the Keystone may be smashed
+  supplies: { need: string; serves: number }[]; // scarcest first; the first one is the shortage
+  steps: ItemKey[];                             // shortest way to answer it, empty if over three discoveries
+  waiting: number;                              // people in the boats: who would come if it were answered
 };
 declare function planWorld(found: ReadonlySet<ItemKey>, era: 0 | 1 | 2 | 3 | 4 | 5, seed: number): WorldPlan;
 
@@ -431,15 +449,17 @@ type Outcome =
   | { type: 'oddity'; id: number; isNew: boolean } | { type: 'nothing' } | { type: 'pending' };
 ```
 
-**People** are not simulated in the rules. The plan gives a number, and `world/` turns it into walkers: each picks a home and a place from the plan, decides where to go five times a second at most, and is moved in between by a cheap interpolation. They have no memory and are not saved.
+**People** are not simulated in the rules. The plan gives a number, and `world/` turns it into walkers: each picks a home and a place from the plan, decides where to go five times a second at most, and is moved in between by a cheap interpolation. They are not saved.
+
+**The plan is pure; timing is not its job.** `planWorld` says what is scarcest. The `director` decides when to show it: the breath after an arrival, the eight discoveries before people stop acting, the nudge. It keeps that in memory only, and forgetting it does no harm.
 
 **Terrain** is one height function, split into one mesh per plate: the plates joined with rounded seams, plus a sum of layers (hill, lake, volcano, river), each with a strength from 0 to 1. Growing means moving one strength while everything standing on the ground follows it.
 
-**Drawing.** Repeated things use one instanced mesh per model. Finished buildings are merged into one mesh per plate, and only the building being built is separate. Wind sway and water run in the shader. The shadow map (1024 on phones, 2048 on laptops) is redrawn when something static changes, and once the sun has moved half a degree, which is about 1.5 times a second during the day cycle. People, animals and clouds use a soft blob shadow on the ground. Grass, flowers and pebbles cast none, and swaying plants keep a still shadow.
+**Drawing.** Repeated things use one instanced mesh per model. Finished buildings, homes and all home props are merged into one mesh per plate, rebuilt when something on that plate changes, so props cost no extra draw calls. Only the building being built is separate. In the whole-island view small props, homes and people cast no shadow. Wind sway and water run in the shader. The shadow map (1024 on phones, 2048 on laptops) is redrawn when something static changes, and once the sun has moved half a degree, which is about 1.5 times a second during the day cycle. People, animals and clouds use a soft blob shadow on the ground. Grass, flowers and pebbles cast none, and swaying plants keep a still shadow.
 
 **Physics** covers only what is in the hand, the debris and the falling result: at most 40 bodies, on a simplified copy of the terrain. Nothing standing on the island is a physics body.
 
-**Checks on every push:** types, lint, unit tests for `game/`, the recipe check (every item reachable, no pair with two results, no family over 16, every effect present, every wish written), the needs check (section 4's table of rules, over simulated games), the layout check, the old-saves check, the order and "something always stays" tests, and a browser run that plays the slice from start to finish and records the performance counters.
+**Checks on every push:** types, lint, unit tests for `game/`, the recipe check (every item reachable, no pair with two results, no family over 16, every effect present, every wish written, nothing people build possible before people), the needs check (section 4's fairness table, over simulated games of every play style), the layout check, the old-saves check, the order and "something always stays" tests, and a browser run that plays the slice from start to finish and records the performance counters.
 
 ## 9. Stack
 
@@ -477,18 +497,23 @@ Pin exact versions. Three.js and Rapier upgrades happen between milestones, not 
 
 ```ts
 interface Rules {
-  load(content: Uint8Array): void;                       // recipes, needs, plates: built from content/*.ts into one flat table
-  resolve(a: number, b: number): number;                 // item ids in; result id, or -1 for no recipe
-  plan(found: Uint8Array, era: number, seed: number, out: Int32Array): number; // fills out, returns its length
+  load(content: Uint8Array): void;                              // recipes, needs, plates: built from content/*.ts into one flat table
+  resolve(a: number, b: number): number;                        // item ids in; result id, or -1 for no recipe
+  plan(found: Uint8Array, era: number, seed: number): Int32Array; // called once per discovery or Turning
+  dispose(): void;
 }
-interface Crowd {                                        // the one per-frame part, kept separate
-  step(ms: number, plan: Int32Array, out: Float32Array): number; // x, z, facing, pose for each person drawn
+interface Crowd {                                               // the one per-frame part, kept separate
+  setPlan(plan: Int32Array): void;                              // once per discovery or Turning
+  step(ms: number): Float32Array;                               // x, z, facing, pose for each person drawn
+  dispose(): void;
 }
 ```
 
+- **The module owns every buffer it returns.** The caller reads it before the next call and copies it to keep it. That lets a WebAssembly version hand out a view of its own memory with no copying, and lets it move that memory when it grows.
+- **Timing stays outside.** The rules know no clock and no history. Breaths, nudges and the 5 discoveries between Turnings belong to the `director` and the save. Oddities are looked up by the wrapper when `resolve` returns -1.
 - `src/game/` implements `Rules` and `src/world/crowd.ts` implements `Crowd`. A thin wrapper turns the numbers into the friendly `WorldPlan` of section 8, and it is the only code that calls them.
 - **Forbidden inside:** strings, objects crossing the line, callbacks, the clock, `Math.random`, and imports from outside the folder. A lint rule enforces it from milestone 1.
-- **Whole-number arithmetic in `Rules`,** so two languages cannot round differently. The number of people is `3 + 2a + round(h x (28 + a) / 20)`, the same formula as in section 3.
+- **Whole-number arithmetic in `Rules`,** so two languages cannot round differently. The number of people is the smallest of a few sums, so there is nothing to round.
 - **A golden file** of 1,000 cases (found, era, seed, and a checksum of the plan) is written in milestone 2. Any new version, in any language, must match all of them.
 - Calls stay few and large. In the test, asking Blood about one person at a time was about 200 times slower than sharing one block of numbers.
 
@@ -502,7 +527,7 @@ Phone means a mid-range one from about 2023 (Samsung Galaxy A54 or similar) and 
 
 | Measure | Phone | Laptop | How it is measured |
 | --- | --- | --- | --- |
-| Frame rate, full island, 304 people, in both views | 60 fps median, 1% low at least 40 | 60 fps, 1% low at least 55 | `?bench` on the real device |
+| Frame rate, full island, 300 people, in both views | 60 fps median, 1% low at least 40 | 60 fps, 1% low at least 55 | `?bench` on the real device |
 | Worst frame in a clash, a rising and a Turning | 33 ms | 20 ms | `?bench` |
 | People drawn and moving | 120 | 240 | Counter in `?bench` |
 | Draw calls, shadows included | 120 | 200 | `renderer.info`, automatic on every push |
@@ -520,16 +545,16 @@ When frames run long, reduce in this order: pixel ratio, shadow size, grass and 
 
 **A bigger island must not cost more per frame.** Plates outside the view are skipped. In the whole-island view each plate switches to a simpler version without grass, flowers or small props. The terrain is about 9,000 triangles at full size, because empty sea has none.
 
-A scratch render of this version's layout, at full size with 77 homes' worth of buildings, drew **163,000 triangles in 106 batches with 240 people**, and about 146,000 with 120 people in a phone's whole-island view, shadows included. The 25-discovery slice drew 27,000. That test skipped nothing and used about 45 simple models rather than all of them, so builders should treat 250,000 at milestone 3 as the warning line. It ran on a desktop graphics card and says nothing about a phone's frame rate.
+A scratch render of this version's layout, at full size with all 74 homes and towers, drew **163,000 triangles in 106 batches with 240 people**, and 146,000 with 120 people in a phone's whole-island view, shadows included. The 27-discovery slice drew 32,000. That test skipped nothing and used about 45 simple models rather than all of them, so builders should treat 250,000 triangles and 110 batches at milestone 3 as the warning line. It ran on a desktop graphics card and says nothing about a phone's frame rate.
 
 When milestone 3 is over budget, the order of cuts is: people drawn, trees per plate, props per home. The number of people living there is never cut.
 
 ## 11. Saves
 
-- Saved in the browser (`localStorage`) after every discovery: found items, the era, tried pairs, Oddities, seed, settings. Land, homes, people and needs are worked out from those, never saved. Under 10 KB.
-- **An island fits in a link.** Because the world depends only on what was found and the era, a version byte, the seed, the era and one bit per item come to 23 bytes: 31 characters. Adding Oddities makes about 130. "Copy my island" gives a link that opens a view-only visit, with a button to continue it as your own.
+- Saved in the browser (`localStorage`) after every discovery: found items, the era and when it began, tried pairs, Oddities, seed, settings. Land, homes, people and needs are worked out from those, never saved. Under 10 KB.
+- **An island fits in a link.** Because the world depends only on what was found and the era, a version byte, the seed, the era, the discovery it began at and one bit per item come to 24 bytes: 32 characters. Adding Oddities makes about 130. "Copy my island" gives a link that opens a view-only visit, with a button to continue it as your own.
 - The link is also the backup. Safari deletes a site's stored data after seven days without a visit unless it is on the home screen, so the game offers the link at 10 discoveries and again at 50.
-- Item ids are permanent. New items may be added; none is renumbered. An old save opens in a new version with everything it had, in the same places, with at least as many people. An era already reached is never taken back, even if an update adds needs to it.
+- Item ids are permanent. New items may be added; none is renumbered. An old save opens in a new version with everything it had, in the same places, with at least as many people. An era already reached is never taken back, even if an update changes the needs. If an update would leave a save with fewer people than before, the check fails and the update's supply numbers are raised.
 - **Closing the game for a week changes nothing.** The date is not saved or read.
 - No account and no server. Accounts would be needed only for automatic sync between devices.
 
@@ -572,48 +597,51 @@ Exit:
 
 ### Milestone 2: The vertical slice
 
-**Play:** all 25 discoveries of section 14 with their real effects. A twilight rock becomes a green island with a volcano and a lake. Three people arrive hungry. You feed, house and warm them, then smash the Keystone and turn the island to Clay: a new quarter rises, seven huts pop up, and 26 people live there. Saves, the island link, wishes and the first growing score.
-**Build:** `planWorld`, director, terrain, plates Home, Crag, Grove, Meadow and Low cottages, scatter, first laws, wishes, saves; the first three needs, people walking and miming, the Keystone, one Turning. Off the island: dragon, whale and horse as an art test.
-**Left out on purpose:** needs that take two answers, and everything Clay asks for. After the Turning nobody asks for anything, so nothing is requested that this build cannot make.
-**Riskiest assumption:** that hungry people and a growing island make players want to combine, and that it feels like play rather than chores.
+**Play:** all 27 discoveries of section 14 with their real effects. A twilight rock becomes a green island with a volcano and a lake. Three people arrive and food is short. You invent the farm, a house and a hearth, and the island fills to 15. You smash the Keystone and it turns to Clay: a new quarter rises and 25 people live there. Then the lake is too far to walk, so you dig a well; more people come, **and the farm is no longer enough**, so you grow grain. It ends at 35 people. Saves, the island link, wishes and the first growing score.
+**Build:** `planWorld`, director, terrain, plates Home, Crag, Grove, Meadow, Village green and Low cottages, scatter, first laws, wishes, saves; the first four needs, the Charm, waiting boats, people walking and acting, the Keystone, one Turning.
+**Left out on purpose:** the other five needs and eras. When this build has no answer left to offer, nobody asks.
+**Riskiest assumption:** that running short makes players want to invent, and that it feels like play rather than chores.
 
 Exit:
-- [ ] Five new players, no instructions: at least four reach the Turning within 30 minutes, and at least three find all 25.
-- [ ] At least four of them, asked "what do these people want?" within a minute of the first mime, say food.
+- [ ] Five new players, no instructions: at least four reach the Turning within 30 minutes, and at least three find all 27.
+- [ ] At least four of them, asked "what does the island need?" within a minute of the first shortage, say food.
 - [ ] At least four find the farm within three minutes of that, and none needs more than two taps for help.
+- [ ] **The second time food runs short, at least four say why without help: there are more people now.**
+- [ ] At any moment they are asked, at least four can say what is running out by looking at the Charm.
 - [ ] Asked afterwards what they were trying to do, at least three name the people or the island, not "finding combinations".
-- [ ] At most one calls the people a chore. If more do, needs go back to being wishes and people simply follow homes. That is a change to one table, not to the code.
+- [ ] At most one calls the people a chore. If more do, the supply numbers are raised until shortages are rare. That is a change to one table, not to the code.
 - [ ] Shown the first and last picture, all five say unprompted that the island got bigger and more people live there.
 - [ ] At least four of them react out loud to the Turning, or ask for the next one.
 - [ ] Every order gives the same island: 500 random orders, identical plans. The golden file of 1,000 cases is written and passes.
 - [ ] Reload rebuilds the island in under 1 s, identical. A save opened with the clock set a month ahead is identical too.
 - [ ] Phone budget passes at slice scale; the art matches the approved direction in OrcDev's judgement.
-- [ ] OrcDev accepts the dragon, whale and horse, or the animals move to CC0 packs.
 - [ ] **OrcDev decides whether to continue.**
+
+**Beside it, not blocking it: the animal test.** Dragon, whale and horse are built from the parts kit on a plain page while the playtests run. OrcDev accepts them, or the animals move to CC0 packs. This has to be settled before milestone 4, not before milestone 2 closes.
 
 ### Milestone 3: The whole island in grey
 
 **Play:** two sliders, discoveries from 0 to 136 and era from 0 to 5. Every plate, home, site, person and moving thing is present as a plain grey-box stand-in, with final sizes and positions.
-**Build:** all plates and sites, risings, the two camera views, caps, detail-by-distance, merging, `?bench`, a rough mime for all 18 needs.
-**Riskiest assumption:** that an island five times as wide as it began, with 304 people, stays readable and fast. Testing it before the art is made keeps a bad answer cheap.
+**Build:** all plates and sites, risings, the two camera views, caps, detail-by-distance, merging, `?bench`, a rough scene for all 9 needs.
+**Riskiest assumption:** that an island five times as wide as it began, with 300 people, stays readable and fast. Testing it before the art is made keeps a bad answer cheap.
 
 Exit:
 - [ ] The full phone and laptop budgets pass on real devices, in the working view and the whole-island view.
 - [ ] Nothing overlaps and the land is always one piece: script check at every stage, over 200 random orders.
 - [ ] Shown the full island on a phone, five people each name at least 12 of 15 landmarks from outline.
-- [ ] Shown the 18 mimes on a phone, five people each name the need for at least 14.
+- [ ] Shown the 9 scenes on a phone, five people each name at least eight needs.
 - [ ] A dummy update placed on a spare plate opens 50 old saves: nothing moves, nobody leaves.
 - [ ] The "something always stays" test passes for all 136.
 
 ### Milestone 4: The complete hand-made game
 
 **Play:** everything, start to finish, with no AI anywhere.
-**Build:** in three playable batches that follow the eras: everything up to the end of Clay; Bells; Brass, Stars and the ending. Each batch includes models, homes, effects, wishes, mimes, its Turning and sound.
-**Riskiest assumption:** that code-built models stay charming 136 times over. Every batch ships a contact sheet for approval, and the hardest shapes were settled in milestone 2.
+**Build:** in three playable batches that follow the eras: everything up to the end of Clay; Bells; Brass, Stars and the ending. Each batch includes models, homes, effects, wishes, scenes, its Turning and sound.
+**Riskiest assumption:** that code-built models stay charming 136 times over. Every batch ships a contact sheet for approval, and the hardest shapes, dragon, whale and horse, are settled before this starts.
 
 Exit:
 - [ ] All 136 found, and all five eras reached, by a scripted player and by at least two people.
-- [ ] No tester is stuck for more than 3 minutes with needs and wishes available.
+- [ ] No tester is stuck for more than 3 minutes with shortages and wishes available.
 - [ ] Two testers told to ignore the people still reach New World.
 - [ ] At least three of five testers name a Turning among their favourite moments.
 - [ ] OrcDev approves the contact sheet; anything rejected twice uses the CC0 fallback.
@@ -655,17 +683,21 @@ Exit:
 
 ## 14. The vertical slice recipes
 
-25 discoveries from 43 working pairs, five steps deep, with three needs and one Turning. All ten ways to pair the four elements work, so a new player's first clashes cannot fail. New land rises four times: Crag for Volcano, Grove for Tree, Meadow for Farm, and Low cottages at the Turning. In 1,000 simulated games using only these pairs, people arrived after 10 to 22 discoveries, an answer to their need was never more than three discoveries away, and every game reached the Turning.
+27 discoveries from 48 working pairs, five steps deep, with four needs and one Turning. All ten ways to pair the four elements work, so a new player's first clashes cannot fail. New land rises five times: Crag for Volcano, Grove for Tree, Meadow for Farm, Low cottages at the Turning, and Village green for Well. In 1,000 simulated games combining purely at random with only these pairs, people arrived after 5 to 16 discoveries, no answer was ever more than three discoveries away, and every game reached the Turning.
 
-| State of the slice | Land across x deep | Homes | People |
+What a player following the shortages sees, with everything else already found:
+
+| Step | People | Now short of | Homes |
 | --- | --- | --- | --- |
-| Everything except Farm, House and Hearth | 32 x 33 | 0 | 3, asking for food |
-| Farm added | 48 x 33 | 0 | 5, asking for shelter |
-| House added | 48 x 33 | 4 | 13, asking for warmth |
-| Hearth added | 48 x 33 | 4 | 15, Keystone glowing |
-| After the Turning | 48 x 47 | 11 | 26 |
+| Three people arrive | 3 | Food | 0 |
+| Farm | 6 | Homes | 0 |
+| House | 9 | Warmth | 4 |
+| Hearth | 15 | Nothing: the island is full | 4 |
+| **The Turning** | 25 | Water | 11 |
+| Well | 33 | Food | 12 |
+| Grain | 35 | Warmth | 12 |
 
- A slice pair is one whose two ingredients and result are all in this table; section 15 lists a few more pairs for the same results, which need later items.
+After Grain nothing in this build can answer the next shortage, so nobody asks. A slice pair is one whose two ingredients and result are all in this table; section 15 lists a few more pairs for the same results, which need later items.
 
 | # | Discovery | Pairs | Exactly what changes on the island | Its wish |
 | --- | --- | --- | --- | --- |
@@ -688,16 +720,18 @@ Exit:
 | 17 | Sprout | Rain + Mud; Rain + Earth | A wave of green runs outward from the lake: about 260 grass tufts on all soft ground | "The mud is waiting for something." |
 | 18 | Flower | Sprout + Water; Sprout + Rain; Sprout + Wind | Drifts of about 130 flowers open in the grass, in three colours chosen by this island's seed | "The grass could use some colour." |
 | 19 | Tree | Sprout + Sun; Sprout + Earth | **Grove rises.** Twelve round trees pop up one by one on the left, each with a bounce and a note | "No shade anywhere." |
-| 20 | Life | Lightning + Lake; Lightning + Water; Lightning + Ocean; Lightning + Mud | A soft pulse crosses the island. The lake ripples from below, bushes rustle, eyes blink in dark places | "The lake feels lonely." |
-| 21 | Brick | Mud + Fire; Mud + Sun | A stack of bricks and a half-laid path appear beside the lake | "Mud is no good for walls." |
-| 22 | Folk | Life + Mud; Life + Earth | Three peg-people climb out of the mud, shake themselves clean and wave when tapped. **The Keystone rises by the lake.** Soon they rub their bellies and scratch rows in the ground | "Footprints, but no feet." |
-| 23 | House | Brick + Folk | People carry the bricks over, and a red-roofed house builds itself by the lake, with a smoking chimney. A homestead pops up on every other piece of land. Settles **Shelter** | "They have nowhere to sleep." |
-| 24 | Farm | Folk + Earth; Folk + Sprout | **Meadow rises.** A red barn and four striped plots; people carry baskets home. The plots show bare rows until Sprout is found, then crops. Settles **Food** | "Berries again. If only something grew where we wanted it." |
-| 25 | Hearth | Fire + Folk | A fire ring with log seats by the lake. People gather, hold out their hands and lean on each other. Settles **Warmth** | "It gets cold when nobody is moving." |
+| 20 | Life | Lake + Sun; Lightning + Lake; Lightning + Water; Lightning + Ocean; Lightning + Mud | A soft pulse crosses the island. The lake ripples from below, bushes rustle, eyes blink in dark places | "The lake feels lonely." |
+| 21 | Brick | Mud + Fire; Mud + Sun | A slab of mud beside the lake bakes hard and cracks into neat blocks | "Mud is no good for walls." |
+| 22 | Folk | Life + Mud; Life + Earth; Life + Fire | Three peg-people climb out of the mud, shake themselves clean and jump when tapped. **The Keystone rises by the lake.** Soon they hop round an empty bowl beside rows scratched in the ground. Arrives by raft if not made by discovery 15 | "Footprints, but no feet." |
+| 23 | House | Brick + Folk | People carry the bricks over, and a red-roofed house builds itself by the lake, with a smoking chimney. A homestead pops up on every other piece of land. Adds **rooms for 5**, and 4 for each homestead | "They have nowhere to sleep." |
+| 24 | Farm | Folk + Earth; Folk + Sprout | **Meadow rises.** A red barn and four striped plots; people carry baskets home. The plots show bare rows until Sprout is found, then crops. **Feeds 20** | "Berries again. If only something grew where we wanted it." |
+| 25 | Hearth | Fire + Folk | A fire ring with log seats by the lake. People gather, lean on each other and stop trembling. **Warms 16** | "It gets cold when nobody is moving." |
+| 26 | Well | Folk + Lake; House + Water | **Village green rises.** A round stone well with a bucket on a crank; people queue, chat and splash each other. **Water for 21** | "It is a long way to the lake with a bucket on your head." |
+| 27 | Grain | Farm + Sun | The plots turn gold and ripple once Wind is found. **Feeds 22** | "One farm was plenty when there were fewer of us." |
 
 ## 15. The core tree
 
-136 discoveries, 241 pairs. ◆ marks the slice. Checked by script on 2026-12-23: every item is reachable from the four elements, no pair has two results, no family exceeds 16, and the slice is complete by itself. Nine discoveries are new in this version because needs lacked answers: Well, Canal, Soap, Bath, Herbs, Hospital, School, Statue and Park. Milestone 1 turns these tables into `content/items.ts` and moves the check into the repo; after that the code is the source of truth.
+136 discoveries, 251 pairs. ◆ marks the slice. Checked by script on 2026-12-23: every item is reachable from the four elements, no pair has two results, no family exceeds 16, and the slice is complete by itself. Nine discoveries are new in this version because needs lacked answers: Well, Canal, Soap, Bath, Herbs, Hospital, School, Statue and Park. Things people build now always need people somewhere in their recipe. Milestone 1 turns these tables into `content/items.ts` and moves the check into the repo; after that the code is the source of truth.
 
 Item wording here describes the usual case. An effect that refers to something not yet found leaves that part out until it is. "The Vale" means Home and the Village green together; "the Works" is the Works slope.
 
@@ -713,7 +747,7 @@ Item wording here describes the usual case. An effect that refers to something n
 | River | Rain + Hill; Mountain + Rain; Mountain + Lake | Home | terrain | Water cuts a channel from the ridge through the lake to the shore. |
 | Waterfall | River + Mountain | High crag | terrain | The river now drops off the crag in a white sheet with spray at its foot. |
 | Geyser | Steam + Stone; Steam + Magma | Crag | site | A stone-rimmed pool at the volcano's foot erupts every forty seconds. |
-| Well | Tools + Water; Brick + Water; Folk + Lake | Village green | site | A round stone well with a bucket on a crank; people queue, chat and splash each other. |
+| ◆ Well | Tools + Water; House + Water; Folk + Lake | Village green | site | A round stone well with a bucket on a crank; people queue, chat and splash each other. |
 | Canal | River + Tools; River + Village | Village green | dress | Tiled channels with little wooden gates run past the houses and carry leaves and toy boats. |
 | Bath | Hearth + Water; Hearth + Lake; Soap + Water; Geyser + Folk | Long beach | site | A steaming open-air bath with a tiled rim; people go in muddy and come out pink. |
 
@@ -726,7 +760,7 @@ Item wording here describes the usual case. An effect that refers to something n
 | ◆ Hill | Earth + Earth | Home | terrain | Two round hills push up behind the Vale and carry anything on them upward. |
 | ◆ Stone | Magma + Water; Magma + Wind | Home | scatter | Boulders and flat slabs drop in along the lake, the ridge and the beach. |
 | Mountain | Hill + Hill; Hill + Stone | High crag | terrain | A tall crag rises beside the volcano and becomes the island's highest point. |
-| Salt | Ocean + Sun | Long beach | site | Four white salt pans dry in a row behind the beach. |
+| Salt | Ocean + Sun | Long beach | site | Four white salt pools dry in a row behind the beach. |
 | Desert | Sand + Sun | Dunes | terrain | Dunes and a red rock arch fill the far right corner, with heat shimmer. |
 | Cave | Mountain + Magma; Mountain + Water; Mountain + Tools | High crag | site | A dark mouth opens at the base of the crag, with a warm glow inside. |
 | Crystal | Cave + Steam; Cave + Water | High crag | dress | Large crystals grow out of the cave mouth and light the rocks at night. |
@@ -759,9 +793,9 @@ Item wording here describes the usual case. An effect that refers to something n
 | ◆ Volcano | Hill + Magma | Crag | terrain | The ridge heaves into a cone with a lava lake; it smokes, and burps sparks every minute. |
 | ◆ Lightning | Cloud + Spark; Cloud + Energy | Home | law | Now and then a cloud flashes and a bolt strikes the highest point. |
 | ◆ Hearth | Fire + Folk | Home | site | A fire ring with log seats becomes the place where people gather at dusk and warm their hands. |
-| Kiln | Brick + Fire | Works slope | site | A beehive-shaped kiln glows on the right-hand slope. |
+| Kiln | Brick + Hearth; Tools + Fire | Works slope | site | A beehive-shaped kiln glows on the right-hand slope. |
 | Electricity | Energy + Metal; Lightning + Metal | Works slope | site | Poles and wires walk from the Works to the Vale; blue sparks run along them. |
-| Lamp | Electricity + Glass; Fire + Glass | Everywhere | dress | Lanterns on posts light the lakeside path; street lamps and window lights join as places are built. |
+| Lamp | Electricity + Glass; Hearth + Glass | Everywhere | dress | Lanterns on posts light the lakeside path; street lamps and window lights join as places are built. |
 | Fireworks | Festival + Spark; Festival + Fire | Sky | law | Rockets burst over the harbour at festivals and when the player taps the night sky. |
 | Sunfield | Electricity + Sun | Far field | site | Blue panels on the desert's edge turn to follow the sun. |
 | Turbine | Electricity + Wind; Mill + Electricity | Sea | site | Three white turbines stand in the sea and turn with the wind. |
@@ -779,19 +813,19 @@ Item wording here describes the usual case. An effect that refers to something n
 | Forest | Tree + Tree | Deepwood | scatter | The left side thickens to about a hundred trees of three shapes with a path through. |
 | Mushroom | Forest + Rain; Moss + Tree | Deepwood | scatter | Big red and blue caps push up under the trees; they glow a little at night. |
 | ◆ Farm | Folk + Earth; Folk + Sprout; Tools + Sprout; Tools + Earth | Meadow | site | A red barn and four striped plots are laid out on the right-hand plain, and people start carrying baskets home. |
-| Grain | Farm + Sun | Meadow | dress | The plots turn gold and ripple in the wind. |
+| ◆ Grain | Farm + Sun | Meadow | dress | The plots turn gold and ripple in the wind. |
 | Orchard | Farm + Tree | Meadow | scatter | Neat rows of fruit trees fill the slope behind the barn. |
 | Garden | Flower + Folk; Pottery + Flower | Home | dress | A fenced flower garden with hedges is laid out by the lake; each house also gets its own beds. |
-| Honey | Bee + Tree | Meadow | site | Pastel beehives line up beside the orchard. |
+| Honey | Bee + Folk; Bee + House; Bee + Timber | Meadow | site | Pastel beehives line up beside the orchard. |
 | Greenhouse | Garden + Glass | Far field | site | A glass house full of giant plants glows at night. |
-| Herbs | Folk + Moss; Flower + Tools; Moss + Flower | Grove | site | A crooked herb hut with bundles hung to dry opens at the edge of the grove. |
+| Herbs | Folk + Moss; Folk + Mushroom; Flower + Tools | Grove | site | A crooked herb hut with bundles hung to dry opens at the edge of the grove. |
 | Park | Town + Tree; Garden + Town; City + Tree | City shelf | site | A round green with a pond, big trees and a bandstand opens between the towers. |
 
 **Creatures** (15)
 
 | Result | Made from | Plate or zone | Kind | What changes on the island |
 | --- | --- | --- | --- | --- |
-| ◆ Life | Lightning + Lake; Lightning + Ocean; Lightning + Water; Lightning + Mud | Everywhere | law | A soft pulse crosses the island: water ripples from below, bushes rustle, eyes blink in the dark. |
+| ◆ Life | Lake + Sun; Lightning + Lake; Lightning + Ocean; Lightning + Water; Lightning + Mud | Everywhere | law | A soft pulse crosses the island: water ripples from below, bushes rustle, eyes blink in the dark. |
 | Bird | Life + Air; Life + Wind | Sky | life | A small flock circles, lands on the highest thing in view and scatters when tapped. |
 | Fish | Life + Ocean; Life + River | Sea | life | Fish shadows move through the water and one leaps every few seconds. |
 | Turtle | Life + Stone | Home | life | Two mossy turtles cross the beach, very slowly, all day. |
@@ -811,7 +845,7 @@ Item wording here describes the usual case. An effect that refers to something n
 
 | Result | Made from | Plate or zone | Kind | What changes on the island |
 | --- | --- | --- | --- | --- |
-| ◆ Folk | Life + Mud; Life + Earth; Life + Clay | Home | life | Three peg-people climb out of the mud, shake themselves clean and wave. The Keystone rises by the lake, and from now on people have needs. |
+| ◆ Folk | Life + Mud; Life + Earth; Life + Clay; Life + Fire | Home | life | Three peg-people climb out of the mud, shake themselves clean and hop about. The Keystone rises by the lake, and from now on there are people to look after. |
 | Time | Sun + Moon | Sky | law | Days begin: an eight-minute cycle of dawn, noon, dusk and night, with lights and sleep to match. |
 | Family | Folk + Folk | Village green | life | Children half the usual size appear, play tag and follow the grown-ups to work. |
 | Love | Family + Flower | Village green | law | Folk pair up and hold hands; small hearts rise when two of them meet. |
@@ -833,17 +867,17 @@ Item wording here describes the usual case. An effect that refers to something n
 | Result | Made from | Plate or zone | Kind | What changes on the island |
 | --- | --- | --- | --- | --- |
 | ◆ Glass | Sand + Fire | Home | scatter | Sea-glass pebbles glitter round a knee-high glass arch on the beach; every house built later has shining windows. |
-| ◆ Brick | Mud + Fire; Mud + Sun; Clay + Sun | Home | site | A neat brick stack and a half-laid garden path appear beside the lake. |
+| ◆ Brick | Mud + Fire; Mud + Sun; Clay + Sun; Clay + Fire | Home | site | A slab of mud by the lake bakes hard and cracks into neat blocks. |
 | Clay | Mud + Sand | Long beach | terrain | An orange bank is exposed at the river bend. |
 | Timber | Tree + Tools; Tree + Folk; Forest + Tools | Deepwood | site | A log pile and sawhorse at the forest edge; houses gain porches and shutters. |
 | Cloth | Sheep + Tools; Sheep + Folk | Village green | dress | A long washing line flaps beside the workbench; bright awnings appear on buildings as they arrive. |
-| Pottery | Clay + Fire; Clay + Kiln | Long beach | dress | A row of big pots stands behind the beach; smaller ones, planted with flowers, appear at every door. |
-| Paint | Flower + Clay; Rainbow + Clay | Home | dress | Paint pots and a striped fence appear by the lake; every wall, now and later, takes a colour from this island's palette. |
+| Pottery | Clay + Folk; Clay + Hearth; Clay + Kiln | Long beach | dress | A row of big pots stands behind the beach; smaller ones, planted with flowers, appear at every door. |
+| Paint | Rainbow + Folk; Rainbow + House; Flower + Kiln | Home | dress | Paint pots and a striped fence appear by the lake; every wall, now and later, takes a colour from this island's palette. |
 | Paper | Timber + Water; Marsh + Tools | Deepwood | site | Sheets dry on racks beside the river and paper lanterns hang between trees. |
 | Bread | Grain + Fire; Grain + Kiln; Grain + Mill | Village green | site | A domed bakery oven smokes in the village and folk carry loaves home. |
 | Metal | Ore + Fire; Ore + Kiln; Ore + Coal | Works slope | site | A forge with an anvil rings beside the kiln; gates, hinges and rails turn to metal. |
 | Gold | Ore + Sun | Works slope | dress | Bright nuggets and a gold seam gleam at the mine mouth; later roof tips and the bell catch the light too. |
-| Soap | Salt + Flower; Flower + Coal | Long beach | site | Pastel soap bars dry on a rack by the beach and bubbles drift inland on every breeze. |
+| Soap | Salt + Folk; Herbs + Salt | Long beach | site | Pastel soap bars dry on a rack by the beach and bubbles drift inland on every breeze. |
 | Statue | Stone + Story; Clay + Story; Stone + Love | Home | site | A tall statue of one of this island's own creatures or people, picked by its seed, stands in the open with a bird on its head. |
 
 **Machines** (15)
@@ -858,7 +892,7 @@ Item wording here describes the usual case. An effect that refers to something n
 | Kite | Cloth + Wind | Meadow | life | Three kites fly over the meadow, held by whoever lives here. |
 | Mill | House + Wind | Meadow | site | A windmill turns on the rise above the plots, faster in a storm. |
 | Bell | Metal + Wind; Metal + Music | Uptown | site | A bell tower at the edge of the village rings at dawn and on every discovery from now on. |
-| Lens | Glass + Glass; Crystal + Glass | High crag | site | A big brass lens on the hill; pressing it zooms the camera into a random folk's day. |
+| Lens | Glass + Tools; Glass + Folk; Crystal + Tools | High crag | site | A big brass lens on the hill; pressing it zooms the camera into a random folk's day. |
 | Engine | Steam + Metal; Steam + Tools | Works slope | site | A brass steam engine thumps beside the forge and drives a belt. |
 | Train | Engine + Road | Everywhere | life | A toy train loops from the Works through the Vale to the harbour. |
 | Radio | Electricity + Music; Electricity + Crystal | High crag | site | A mast on the hill blinks red; tapping it changes the music's mood. |
@@ -872,9 +906,9 @@ Item wording here describes the usual case. An effect that refers to something n
 | --- | --- | --- | --- | --- |
 | ◆ House | Brick + Folk; Timber + Folk | Home | site | The folk carry bricks over and the first house builds itself by the lake. Every other piece of land, now and later, gets a homestead. |
 | Road | Brick + Wheel; Stone + Wheel | Everywhere | terrain | Paved roads link every built place; new buildings connect themselves. |
-| Bridge | Timber + River; Stone + River | Home | site | A humpback bridge crosses the river and folk begin to use both banks. |
+| Bridge | Timber + River; Folk + River | Home | site | A humpback bridge crosses the river and folk begin to use both banks. |
 | Village | House + House; Family + House | Village green | evolve | Five more homes rise round a square and fill with people. The first house stays as it was built. |
-| Tower | Brick + Hill | High crag | site | A lone watchtower stands on the hill with a flag. |
+| Tower | House + Hill; Village + Hill | High crag | site | A lone watchtower stands on the hill with a flag. |
 | Market | Cart + Village | Village green | site | Striped stalls fill the village square with whatever the island produces. |
 | Harbour | Village + Ocean | Harbour point | site | A stone quay replaces the jetty; boats and ships now dock there. |
 | Lighthouse | Harbour + Fire; Tower + Lamp | Harbour point | site | A striped lighthouse on the front-left point sweeps its beam over the sea. |
@@ -884,8 +918,8 @@ Item wording here describes the usual case. An effect that refers to something n
 | Town | Village + Road; Market + Village | Uptown | evolve | Eight tall homes rise along the roads of Uptown, with people at the windows; the village stays as its centre. |
 | City | Town + Electricity; Factory + Town | City shelf | evolve | Nine towers full of people step up toward the back of new land behind the Works. |
 | Skyscraper | City + Glass | City shelf | site | One glass tower rises over the city, with clouds reflected in it and people moving on every floor. |
-| Hospital | Herbs + House; Herbs + Village | Uptown | site | A white house with a big round window and a garden bench; people hobble in and skip out. |
-| School | Book + Family; Tools + Family | Uptown | site | A schoolhouse with a bell and a chalkboard; children stream out of it every afternoon. |
+| Hospital | Herbs + House; Herbs + Village | Harbour point | site | A white house with a big round window and a garden bench; people hobble in and skip out. |
+| School | Book + Family; Tools + Family | Grove | site | A schoolhouse with a bell and a chalkboard; children stream out of it every afternoon. |
 
 ## 16. Risks and open choices
 
@@ -894,11 +928,12 @@ Item wording here describes the usual case. An effect that refers to something n
 | The clash is not fun enough | Milestone 1, OrcDev on a phone | Stay and tune; nothing else matters until it is |
 | The Ring is slow with 100+ items | Milestone 1, all 140 names | Two rows of smaller tokens; then a pull-up shelf, still in 3D |
 | The full island is a mess or too slow | Milestone 3, grey boxes | Fewer moving things, then merge minor sites; cut discoveries last |
-| Code-built models look cheap or alike | Milestone 2, dragon, whale and horse | Animals from CC0 packs, recoloured to the palette |
-| Needs feel like chores | Milestone 2, five new players | Needs go back to being wishes; people follow homes only. One table changes |
-| Mimes are unreadable on a phone | Milestone 2 for three, milestone 3 for all | Bigger floating object, fewer needs per era |
+| Code-built models look cheap or alike | Beside milestone 2: dragon, whale and horse | Animals from CC0 packs, recoloured to the palette |
+| Shortages feel like chores | Milestone 2, five new players | Raise the supply numbers until they are rare. One table changes |
+| Players do not see what is short | Milestone 2, "what is running out?" | Bigger Charm; then a word beside it |
+| Scenes are unreadable on a phone | Milestone 2 for four, milestone 3 for all | Rely on the floating object and the boats' flags |
 | The Turning gets tiresome | Milestone 4 | It shortens to 4 s after the second one |
-| A crowd of 304 is too slow or too busy | Milestone 3, grey boxes | Draw fewer; more lit windows |
+| A crowd of 300 is too slow or too busy | Milestone 3, grey boxes | Draw fewer; more lit windows |
 | Five eras of homes and nine more models is too much work | End of milestone 2 | Merge Brass and Stars; the needs table allows it |
 | Fixed places feel impersonal | Milestone 2 playtest question | Let players nudge or swap houses within a plate |
 | Blood is chosen and a compiler fault stops work | Milestone 2, before any 3D depends on it | Rewrite three functions in TypeScript behind the same boundary |
