@@ -637,7 +637,7 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 - The front left shore of the Promenade stays free in all batches, from x -9 to -0.4 and from z 45 to the water: people bathe there once the Promenade has filled the cove of Sandy bay.
 - Circus is a low, wide striped tent, because nothing tall may stand on Green shore.
 
-**On open water.** A fixed place would lie far out while the island is small. So each of these four keeps one direction from the middle of Home and lies just off the coast as it is now, like the waiting boats. When land rises there, it moves out. Calculated on six stages of the island, clear of all boats, the islet of the oddities, the turbines and New world. Proposed on 2026-12-23, open to change until batch 5 is built.
+**On open water.** A fixed place would lie far out while the island is small. So each of these four keeps one direction from the middle of Home and lies just off the coast as it is now, like the waiting boats. When land rises there, it moves out. Calculated on six stages of the island, clear of all boats, the islet of the oddities, the turbines and New world. Agreed with the thread that builds the boats on 2026-12-23; its lanes keep clear of these four directions.
 
 | Batch | Find | Radius | Direction (0 front, 90 right) | Water to the coast | On the first island (x, z) | On the whole island (x, z) |
 | --- | --- | --- | --- | --- | --- | --- |
