@@ -77,6 +77,7 @@ pub fn sound.Sound.new(seed: u32) -> Sound
 pub fn sound.Sound.step(mut s: Sound, mut out: wire.Out, told: [stage.Happening], view: stage.View, seconds: f32)  // `view` gives left and right
 pub fn sound.Sound.pace(mut s: Sound, frame_ms: f32)                       // how long the last frame really took: slower screens make more samples in each
 pub fn sound.Sound.sky(mut s: Sound, sky: stage.Sky)                       // before `step`: the hour and the weather, for birds, crickets, surf, rain and thunder
+pub fn sound.Sound.mood(mut s: Sound, mood: u8)                            // before `step`: what the radio is tuned to, 0 to 3
 pub fn sound.Sound.ready(mut s: Sound)                                     // the browser allows sound from now on
 pub fn sound.Sound.mute(mut s: Sound, on: bool)
 pub fn page.Page.new(flags: u32) -> Page

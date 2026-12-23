@@ -23,6 +23,7 @@ pub enum Result {
     New { item: u8, a: u8, b: u8 }
     Known { item: u8, a: u8, b: u8 }
     Dud { a: u8, b: u8 }
+    Odd { id: u16, a: u8, b: u8, first: bool }
 }
 
 /// What list mode shows. The game's own state is copied in by `know`; the rest it works out
@@ -30,6 +31,8 @@ pub enum Result {
 pub struct List {
     found: game.Found
     tried: game.TriedPairs
+    /// The Oddities found so far, oldest first.
+    oddities: Vec<u16>
     /// What the island asks for, and whether `app` has told us at all.
     asking: stage.Asking = stage.Asking {}
     is_told: bool = false
@@ -65,7 +68,7 @@ pub struct List {
 
 pub fn List.new() -> List {
     let l = List {
-        found: game.Found.initial(), tried: game.TriedPairs.empty(), supplies: [], news: Vec.with_capacity(4)
+        found: game.Found.initial(), tried: game.TriedPairs.empty(), oddities: [], supplies: [], news: Vec.with_capacity(4)
         in_hand: Vec.with_capacity(8), recent: Vec.with_capacity(16), used: Vec.with_capacity(16)
     }
     l.remember_found()
@@ -78,6 +81,8 @@ pub fn List.know(mut l: List, state: game.SaveData) {
     let count = l.found.count()
     l.found = state.found
     l.tried = state.tried.clone()
+    l.oddities = state.oddities.clone()
+    if l.family == ODDITIES && l.oddities.is_empty() { l.family = ALL }
     l.supplies = if game.people(state.found, state.era) > 0 { game.supplies(state.found, state.era) } else { [] }
     if !l.is_wishing_told {
         let now = wishing_from(state)
@@ -219,6 +224,11 @@ pub fn List.hear(mut l: List, h: stage.Happening) -> bool {
             l.tried.mark(a, b)
             l.result = .Dud { a, b }
         }
+        .Odd { id, a, b, first, .. } => {
+            l.clashing = .None
+            if !l.oddities.contains(id) { l.oddities.push(id) }
+            l.result = .Odd { id, a, b, first }
+        }
         _ => return false
     }
     true
@@ -241,6 +251,7 @@ priv fn List.items(l: List) -> Vec<u8> {
 /// A family with nothing in it yet is not shown.
 priv fn List.has_any(l: List, family: u8) -> bool {
     if family == ALL || family == RECENT { return true }
+    if family == ODDITIES { return !l.oddities.is_empty() }
     if family.to_u64() >= FAMILIES.len() { return false }
     for i in 0..content.item_count() {
         if l.found.has(i.to_u8()) && content.family(i.to_u8()) == family { return true }
@@ -257,10 +268,14 @@ pub fn List.write(l: List, mut html: str) {
     l.write_family(mut html, ALL)
     l.write_family(mut html, RECENT)
     for f in 0..FAMILIES.len() { l.write_family(mut html, f.to_u8()) }
+    l.write_family(mut html, ODDITIES)
     html.push("</ul></nav><section aria-labelledby=\"family\"><h2 id=\"family\">")
     words(mut html, family_name(l.family))
-    html.push("</h2><ul class=\"things\">")
+    html.push("</h2>")
+    if l.family == ODDITIES { words(mut html, "${l.oddities.len()} of ${content.ODDITY_COUNT}. They are toys: they live on their islet and clash with nothing.") }
+    html.push(if l.family == ODDITIES { "<ul class=\"oddities\">" } else { "<ul class=\"things\">" })
     for item in l.items() { l.write_item(mut html, item) }
+    if l.family == ODDITIES { l.write_oddities(mut html) }
     html.push("</ul></section></div><section class=\"there\" aria-labelledby=\"island\"><div class=\"head\"><h2 id=\"island\">The island</h2>")
     button(mut html, BUTTON_TO_THINGS, "quiet back", .Plain, "Back to my things")
     html.push("</div>")
@@ -300,6 +315,13 @@ priv fn List.write_hands(l: List, mut html: str) {
             pair(mut html, a, b)
             html.push(" make nothing.")
         }
+        .Odd { id, a, b, first } => {
+            pair(mut html, a, b)
+            html.push(if first { " make an Oddity: <b>" } else { " make the Oddity <b>" })
+            words(mut html, content.oddity_name(id))
+            html.push(if first { "</b>. " } else { "</b> again." })
+            if first { words(mut html, content.oddity_line(id)) }
+        }
     }
     html.push("</p><div class=\"held\"><p>")
     if l.in_hand.is_empty() {
@@ -333,11 +355,24 @@ priv fn List.write_family(l: List, mut html: str, family: u8) {
     html.push("</li>")
 }
 
+/// The newest first. They are read, not pressed.
+priv fn List.write_oddities(l: List, mut html: str) {
+    for back in 1..=l.oddities.len() {
+        let id = l.oddities[l.oddities.len() - back]
+        html.push("<li><b>")
+        words(mut html, content.oddity_name(id))
+        html.push("</b> ")
+        words(mut html, content.oddity_line(id))
+        html.push("</li>")
+    }
+}
+
 priv fn List.write_item(l: List, mut html: str, item: u8) {
     // On a finished island nothing rests, here as on the Ring.
     let resting = game.is_resting(l.found, item) && l.found.remaining_core() > 0
     let held = l.in_hand.contains(item)
-    let dud = l.in_hand.len() == 1 && l.tried.is_known_dud(l.in_hand[0], item)
+    // A pair that makes an Oddity was tried as well, but it does make something.
+    let dud = l.in_hand.len() == 1 && l.tried.is_known_dud(l.in_hand[0], item) && game.resolve_oddity(l.in_hand[0], item).is_none()
     let family = content.family(item)
     html.push("<li>")
     let class = if held { " held" } else if dud { " dud" } else if resting { " resting" } else { "" }
@@ -476,11 +511,13 @@ pub fn List.spoken(l: List, h: stage.Happening, is_list: bool) -> str {
             if first { "New: ${name_of(item)}. ${content.ITEMS[item.to_u64()].description} ${l.found.count()} of ${content.item_count()} found." } else { "${name_of(item)} again." }
         }
         .Dud { a, b, .. } => "${pair_text(a, b)} make nothing."
+        .Odd { id, first, .. } => {
+            if first { "An Oddity: ${content.oddity_name(id)}. ${content.oddity_line(id)}" } else { "${content.oddity_name(id)} again." }
+        }
         .Hinted { item } => "Try ${name_of(item)}."
         // The words that came with New World have told the rest.
         .NewWorld { beat, .. } => if beat == 2 { "Far out at sea the small rock rises." } else { "" }
         .WishGranted { .. } => "A wish came true."
-        .NeedAnswered { need, .. } => if need.to_u64() < content.NEEDS.len() { "${content.NEEDS[need.to_u64()].name} for everyone again." } else { "" }
         // In the picture it calls and shines.
         .WishCalls { item, .. } if is_list => "The island still wishes for something. ${content.ITEMS[item.to_u64()].wish}"
         // Only the last smash brings nothing that `ask` would tell.
