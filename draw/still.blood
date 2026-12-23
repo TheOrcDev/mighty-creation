@@ -17,10 +17,13 @@ const BAKED_TRIANGLES: u32 = 6000
 pub const PARTS: u64 = 5
 const MESH_BAKED: u32 = 700
 const MESH_BAKED_FAR: u32 = 705
+/// For the shadow map.
+const MESH_BAKED_SHADE: u32 = 710
 const MESH_JOINED: u32 = 650
 const BATCH_BAKED: u32 = 3100
 const BATCH_BAKED_FAR: u32 = 3105
 const BATCH_JOINED: u32 = 3110
+const BATCH_BAKED_SHADE: u32 = 3120
 /// What is on its way and has no batch of its own: on the screen, and in the shadow map.
 const MESH_STIRRING: u32 = 660
 const BATCH_STIRRING: u32 = 3116
@@ -54,7 +57,8 @@ pub struct Stills {
     stirs: Vec<bool>
     /// What was baked into each part, as one number, so it is baked again only when it differs.
     baked: [u32; 5] = [0, 0, 0, 0, 0]
-    baked_triangles: [u32; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    /// In detail, in simple shapes, and for the shadow map.
+    baked_triangles: [u32; 15] = [0; 15]
     /// Shared meshes still to be baked, one bit each: one a frame, because each is about a megabyte.
     /// Until then the old one stays in the picture.
     waits: u32 = 0
@@ -520,7 +524,7 @@ fn Scene.plan_baking(mut s: Scene, mut out: wire.Out) {
     for part in 0..PARTS {
         if wants[part] == s.stills.baked[part] { continue }
         s.stills.baked[part] = wants[part]
-        s.stills.waits = s.stills.waits | (33u32 << part.to_u32())
+        s.stills.waits = s.stills.waits | (1057u32 << part.to_u32())
     }
     while s.stills.hurry && s.stills.waits != 0 { s.bake_next(mut out) }
     s.stills.hurry = false
@@ -530,21 +534,21 @@ fn Scene.plan_baking(mut s: Scene, mut out: wire.Out) {
 fn Scene.bake_next(mut s: Scene, mut out: wire.Out) {
     if s.stills.waits == 0 { return }
     // The far ones first: they are smaller, and the shadows need them.
-    let at = PARTS * 2 - 1
+    let at = PARTS * 3 - 1
     while (s.stills.waits >> at.to_u32()) & 1 == 0 { at -= 1 }
     s.stills.waits = s.stills.waits ^ (1u32 << at.to_u32())
-    let far = at >= PARTS
-    let part = if far { at - PARTS } else { at }
+    let part = at % PARTS
+    let kind = at / PARTS
     s.stills.baked_triangles[at] = 0
     // 1 is a part with nothing in it.
     if s.stills.baked[part] != 1 {
-        let mesh = (if far { MESH_BAKED_FAR } else { MESH_BAKED }) + part.to_u32()
+        let mesh = [MESH_BAKED, MESH_BAKED_FAR, MESH_BAKED_SHADE][kind] + part.to_u32()
         out.begin_mesh(mesh)
-        s.stills.baked_triangles[at] = s.bake_part(mut out, part, if far { .Far } else { .Near })
+        s.stills.baked_triangles[at] = s.bake_part(mut out, part, if kind == 0 { .Near } else { .Far }, kind == 2)
         out.end()
-        once(mut out, (if far { BATCH_BAKED_FAR } else { BATCH_BAKED }) + part.to_u32(), mesh, 1.0)
+        once(mut out, [BATCH_BAKED, BATCH_BAKED_FAR, BATCH_BAKED_SHADE][kind] + part.to_u32(), mesh, 1.0)
     }
-    if far { s.shadow_fresh = false }
+    if kind == 2 { s.shadow_fresh = false }
     if s.stills.waits != 0 { return }
     for l in mut s.stills.loose {
         if l { s.things_due = true }
@@ -555,7 +559,7 @@ fn Scene.bake_next(mut s: Scene, mut out: wire.Out) {
 fn Scene.is_baked(s: Scene, i: u64) -> bool { s.stills.few[known(s.kept.things[i].thing.form).to_u64()] && !s.growth.unsettled(i) }
 
 /// Writes the corners of one part and answers how many triangles they are.
-fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, detail: forms.Detail) -> u32 {
+fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, detail: forms.Detail, shade: bool) -> u32 {
     let triangles: u32 = 0
     let built: u16 = 65535
     for k in 0..s.stills.order.len() {
@@ -564,15 +568,75 @@ fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, detail: forms.Det
         // What homes hang out is too small to see from afar, and throws no shadow.
         if detail == .Far && s.kept.things[i].fine { continue }
         let t = s.kept.things[i].thing
+        if shade && !t.shadow { continue }
         // Things come sorted by form, so each mesh is built once.
         if built != t.form {
             let _ = s.mesh.build(t.form, detail)
+            if shade && s.flags & wire.FLAG_TOUCH != 0 && is_house(t.form) { simplify(mut s.mesh) }
             built = t.form
         }
         bake_thing(mut out, s.mesh, t)
         triangles += s.mesh.triangles().to_u32()
     }
     triangles
+}
+
+/// Homes, shops, offices, barns: what has walls and a roof.
+priv fn is_house(form: u16) -> bool {
+    (form >= forms.FORM_LEAN_TO && form <= forms.FORM_CITY_TOWER) || form == forms.FORM_BARN || (form >= forms.FORM_BUILDINGS && form < forms.FORM_DETAILS)
+}
+
+/// Turns a house into what its shadow needs: four walls up to the eaves, and a roof that goes in to
+/// its ridge. That is 18 triangles, and a phone draws the shadows of two hundred houses.
+fn simplify(mut m: forms.Mesh) {
+    if m.triangles() <= 24 { return }
+    let low = math.Vec3.splat(1.0e6)
+    let high = math.Vec3.splat(-1.0e6)
+    let ridge: f32 = -1.0e6
+    for t in 0..m.corners.len() / 3 {
+        let a = corner_place(m.corners[t * 3])
+        let b = corner_place(m.corners[t * 3 + 1])
+        let c = corner_place(m.corners[t * 3 + 2])
+        low = low.min(a.min(b.min(c)))
+        high = high.max(a.max(b.max(c)))
+        // Chimneys and poles are too thin to count.
+        if b.sub(a).cross(c.sub(a)).length() > 0.2 { ridge = std.f32.max(ridge, std.f32.max(a.y, std.f32.max(b.y, c.y))) }
+    }
+    if ridge < low.y { return }
+    let middle = low.add(high).scale(0.5)
+    let half = high.sub(low).scale(0.5)
+    let eaves: f32 = low.y
+    let top_low = math.Vec3 { x: 1.0e6, y: ridge, z: 1.0e6 }
+    let top_high = math.Vec3 { x: -1.0e6, y: ridge, z: -1.0e6 }
+    for c in m.corners {
+        let out_x = std.f32.abs(c.x - middle.x) / std.f32.max(0.01, half.x)
+        let out_z = std.f32.abs(c.z - middle.z) / std.f32.max(0.01, half.z)
+        if out_x + out_z > 1.3 && out_x > 0.35 && out_z > 0.35 && c.y <= ridge { eaves = std.f32.max(eaves, c.y) }
+        if std.f32.abs(c.y - ridge) < 0.06 {
+            top_low = math.Vec3 { x: std.f32.min(top_low.x, c.x), y: ridge, z: std.f32.min(top_low.z, c.z) }
+            top_high = math.Vec3 { x: std.f32.max(top_high.x, c.x), y: ridge, z: std.f32.max(top_high.z, c.z) }
+        }
+    }
+    m.corners.clear()
+    let foot = around(low, high, low.y)
+    let wall = around(low, high, eaves)
+    let top = around(top_low, top_high, ridge)
+    for k in 0..4u64 {
+        let n = (k + 1) % 4
+        four(mut m, foot[k], foot[n], wall[n], wall[k])
+        four(mut m, wall[k], wall[n], top[n], top[k])
+    }
+    four(mut m, top[0], top[1], top[2], top[3])
+}
+
+/// The four corners of a box seen from above, at one height.
+fn around(low: math.Vec3, high: math.Vec3, y: f32) -> [math.Vec3; 4] {
+    [math.Vec3 { x: low.x, y, z: high.z }, math.Vec3 { x: high.x, y, z: high.z }, math.Vec3 { x: high.x, y, z: low.z }, math.Vec3 { x: low.x, y, z: low.z }]
+}
+
+fn four(mut m: forms.Mesh, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) {
+    let n = b.sub(a).cross(d.sub(a)).normalize_or_zero()
+    for p in [a, b, c, a, c, d] { m.corners.push(wire.Vertex { x: p.x, y: p.y, z: p.z, nx: n.x, ny: n.y, nz: n.z, r: 255, g: 255, b: 255 }) }
 }
 
 /// Does to a form's corners what the vertex shader does to those of an instance.
@@ -598,14 +662,22 @@ priv fn bake_thing(mut out: wire.Out, m: forms.Mesh, t: stage.Thing) {
     }
 }
 
-/// Draws the baked parts: into the shadow map all of them in their simple shapes, on the screen those
-/// in view, and in detail only the ones near enough to where the player looks.
-fn Scene.draw_baked(mut s: Scene, mut out: wire.Out, program: u32, seen: u32, close: [bool; 5]) {
+/// Draws the baked parts on the screen: those in view, and in detail only the ones near enough to where
+/// the player looks.
+fn Scene.draw_baked(mut s: Scene, mut out: wire.Out, seen: u32, close: [bool; 5]) {
     let visible = s.parts_in(seen)
     for part in 0..PARTS {
         let far = !close[part]
         let n = s.stills.baked_triangles[part + (if far { PARTS } else { 0 })]
-        if n > 0 && visible[part] { s.one(mut out, program, (if far { BATCH_BAKED_FAR } else { BATCH_BAKED }) + part.to_u32(), n) }
+        if n > 0 && visible[part] { s.one(mut out, PROGRAM_SOLID, (if far { BATCH_BAKED_FAR } else { BATCH_BAKED }) + part.to_u32(), n) }
+    }
+}
+
+/// Draws all of them into the shadow map.
+fn Scene.draw_baked_shade(mut s: Scene, mut out: wire.Out) {
+    for part in 0..PARTS {
+        let n = s.stills.baked_triangles[part + PARTS * 2]
+        if n > 0 { s.one(mut out, PROGRAM_SHADOW, BATCH_BAKED_SHADE + part.to_u32(), n) }
     }
 }
 
