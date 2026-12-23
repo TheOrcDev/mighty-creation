@@ -25,7 +25,7 @@ The whole game is written in **Blood**. The plan is `docs/PLAN.md`: read section
 | `content/`, `game/` | Tables and pure rules | B, Rules |
 | `forms/`, `draw/` | Parts kit, meshes, light, camera, picking | C, Engine |
 | `hand/` | Gestures, held objects, physics, the Ring, the clash | D, Hand |
-| `sound/`, `page/` | Sounds and score; labels and plain list mode | E, Sound and page |
+| `sound/`, `page/`, `web/page.css` | Sounds and score; labels, settings and plain list mode | E, Sound and page |
 | `world/` | Terrain, crowd, director | Milestone 2 |
 
 ## How the game talks to the browser
@@ -39,9 +39,11 @@ They never call each other. Each keeps one value, `app` holds them all, and once
 ```blood
 // D, hand: everything the fingers touch
 pub fn hand.Hand.new(seed: u32) -> Hand
-pub fn hand.Hand.set_ring(mut h: Hand, family: u8, items: [u8])            // what the Ring shows; app calls it when that changes
+pub fn hand.Hand.set_ring(mut h: Hand, family: u8, items: [u8])            // what the Ring shows; app calls it when that changes. Before the Ring exists they rest along the bottom of hand space
 pub fn hand.Hand.touched(mut h: Hand, e: wire.Event, view: stage.View)     // pointers and wheel
 pub fn hand.Hand.take(mut h: Hand, item: u8)                               // from a key or plain list mode
+pub fn hand.Hand.rest(mut h: Hand, item: u8, place: math.Vec3)             // let an item hover at a spot in hand space (first light, tests)
+pub fn hand.Hand.looked(h: Hand) -> stage.Look                             // how fingers on empty space moved the view this frame
 pub fn hand.Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Ground, mut told: Vec<stage.Happening>)
 pub fn hand.Hand.answer(mut h: Hand, made: Option<u8>, first: bool)        // right after a Clash: what the rules said
 pub fn hand.Hand.things(h: Hand, view: stage.View, mut things: Vec<stage.Thing>)
@@ -50,7 +52,7 @@ pub fn hand.Hand.shake(h: Hand) -> f32                                     // ca
 
 // C, draw: the picture
 pub fn draw.Scene.new(flags: u32) -> Scene                                 // wire.FLAG_*
-pub fn draw.Scene.look(mut s: Scene, seconds: f32, width: f32, height: f32, shake: f32) -> stage.View
+pub fn draw.Scene.look(mut s: Scene, seconds: f32, width: f32, height: f32, look: stage.Look, shake: f32) -> stage.View
 pub fn draw.Scene.told(mut s: Scene, told: [stage.Happening])              // sparks, dust, light
 pub fn draw.Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [stage.Thing], seconds: f32)
 pub fn draw.Scene.lost(mut s: Scene)                                       // send every program, mesh and batch again
@@ -58,7 +60,7 @@ pub fn draw.Scene.pace(mut s: Scene, frame_ms: f32)                        // lo
 
 // E, sound and page
 pub fn sound.Sound.new(seed: u32) -> Sound
-pub fn sound.Sound.step(mut s: Sound, mut out: wire.Out, told: [stage.Happening], seconds: f32)  // makes at most one sample a frame until all are sent
+pub fn sound.Sound.step(mut s: Sound, mut out: wire.Out, told: [stage.Happening], view: stage.View, seconds: f32)  // makes at most one sample a frame until all are sent; `view` gives left and right
 pub fn sound.Sound.ready(mut s: Sound)                                     // the browser allows sound from now on
 pub fn sound.Sound.mute(mut s: Sound, on: bool)
 pub fn page.Page.new(flags: u32) -> Page
@@ -75,8 +77,8 @@ pub fn game.resolve(a: u8, b: u8) -> Option<u8>
 
 One frame in `app`:
 
-1. Every event goes to `hand.touched` and `page.touched`. Commands from the page are carried out.
-2. `view = draw.look(..)`, then `hand.step(..)`, which adds to the list `told`.
+1. Every event, of every kind, goes to `hand.touched` and `page.touched`; each takes what it needs (flags, hidden, size too). Commands from the page are carried out.
+2. `view = draw.look(..)` with what `hand.looked` says, then `hand.step(..)`, which adds to the list `told`.
 3. For each `Clash`, `app` asks `game.resolve`, remembers the discovery, saves it, and calls `hand.answer`.
 4. `draw.told`, then `hand.things` and `draw.draw`.
 5. `sound.step` and `page.step`, with the same list.
@@ -102,7 +104,7 @@ Also:
 | Words on screen | `OUT_LABEL_TEXT` when they change, `out.label_at(..)` when they move |
 | Page text | `OUT_REGION` with HTML made from our own tables, never from a player |
 
-Ids are yours to number, inside your range, so packages never collide: meshes, batches and programs belong to `draw`; samples and voices to `sound`; label slots 0 to 7 to the Ring's names and 8 to 11 to everything else, all through `page`.
+Ids are yours to number, so packages never collide: meshes, batches and programs belong to `draw`; samples 0 to 127 and voices 1 to 15 to `sound`; label slots 0 to 7 (the Ring's names) and 8 to 11 (names in the air) to `page`. Plain list mode later gets a `page.Facts` value from `app`; thread E defines it.
 
 Send meshes and programs once. Send them again when `app` tells you the graphics were lost.
 

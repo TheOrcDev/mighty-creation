@@ -81,6 +81,7 @@ function listen() {
     if (id) tell(W.IN_KEY, id, 0, 0, (e.shiftKey ? 1 : 0) | (e.ctrlKey || e.metaKey ? 2 : 0) | (e.altKey ? 4 : 0));
   });
   addEventListener('click', (e) => {
+    wakeSound();
     const target = e.target.closest?.('[data-id]');
     if (target) tell(W.IN_CLICK, +target.dataset.id);
   });
@@ -98,7 +99,7 @@ function measure() {
   const w = innerWidth, h = innerHeight;
   view.width = Math.max(1, Math.round(w * sharpness));
   view.height = Math.max(1, Math.round(h * sharpness));
-  tell(W.IN_SIZE, 0, w, h, bits(devicePixelRatio || 1));
+  tell(W.IN_SIZE, 0, w, h, bits(devicePixelRatio || 1), bits(parseFloat(getComputedStyle(document.documentElement).fontSize) || 16));
 }
 
 // ---- Graphics: WebGL 2 --------------------------------------------------------------------
@@ -206,7 +207,8 @@ function wakeSound() {
     try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
     audio = new Context();
     master = audio.createGain();
-    master.connect(audio.destination);
+    // Two hard knocks at once would crackle on a phone's speaker; this rounds them off.
+    master.connect(audio.createDynamicsCompressor()).connect(audio.destination);
     audio.onstatechange = () => audio.state === 'running' && tell(W.IN_SOUND_READY);
   }
   if (audio.state !== 'running') audio.resume().catch(() => {});
