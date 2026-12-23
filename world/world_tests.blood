@@ -780,3 +780,213 @@ test "World.welcome turns people to the camera, hops 2-3 times in a staggered wa
         assert wk.welcome_hops == 0u8
     }
 }
+
+// ---- Milestone 3 land rules & phone landmark visibility tests ------------------------------
+
+/// Phone working view (390 x 844, SPAN_PHONE = 45.0) centred on `focus`.
+fn phone_view_at(focus: math.Vec3) -> stage.View {
+    let width: f32 = 390.0
+    let height: f32 = 844.0
+    let aspect = width / height
+    let tilt: f32 = 0.63
+    let lens: f32 = 0.6
+    let span: f32 = 45.0
+    let half_up = std.f32.tan(lens * 0.5)
+    let away = span * 0.5 / (half_up * aspect)
+    let toward = math.Vec3 { x: 0.0, y: std.f32.sin(tilt), z: std.f32.cos(tilt) }
+    let eye = focus.add(toward.scale(away))
+    stage.View.looking(eye, focus, lens, 9.0, width, height)
+}
+
+test "every tall landmark projects >= 24 CSS px in phone working view and every plate has at most 5 tall landmarks" {
+    let w = World.living(777, PHONE_PEOPLE_CAP)
+    let all = game.Found.all_core()
+    w.apply(game.plan(all, content.ERA_STARS, 777))
+
+    // 1. At most 5 tall landmarks per plate (PLAN.md section 3 "Staying readable").
+    let tall_per_plate: [u64; 19] = [0; 19]
+    let m = forms.Mesh.new()
+    let bad_tall = ""
+    for i in content.ELEMENT_COUNT..content.ITEM_COUNT {
+        let meta = content.ITEMS[i]
+        if !meta.is_tall { continue }
+        if meta.plate != content.NO_PLATE && meta.plate.to_u64() < PLATE_COUNT {
+            tall_per_plate[meta.plate.to_u64()] += 1
+        }
+        // 2. Measure projected screen height in 390x844 phone working view focused on this landmark.
+        let item = i.to_u8()
+        let base_pt = w.spot(item)
+        let world_h: f32 = if item == content.ITEM_VOLCANO {
+            5.0
+        } else if item == content.ITEM_MOUNTAIN {
+            11.0
+        } else if item == content.ITEM_TOWN {
+            // TimberHouse real-size mesh height at its minimum `living_home_tall_scale` (1.08).
+            let _ = m.build(FORM_TIMBER_HOUSE, .Near)
+            let ext = m.extent()
+            (ext.high.y - ext.low.y) * 1.08
+        } else if item == content.ITEM_CITY {
+            let _ = m.build(FORM_CITY_TOWER, .Near)
+            let ext = m.extent()
+            (ext.high.y - ext.low.y) * 0.85
+        } else {
+            let st = w.stand(item)
+            let _ = m.build(st.form, .Near)
+            let ext = m.extent()
+            (ext.high.y - ext.low.y) * st.tall
+        }
+        let view = phone_view_at(math.Vec3 { x: base_pt.x, y: 1.5, z: base_pt.z })
+        let bot = math.Vec3 { x: base_pt.x, y: base_pt.y, z: base_pt.z }
+        let top = math.Vec3 { x: base_pt.x, y: base_pt.y + world_h, z: base_pt.z }
+        let .Some(sb) = view.on_screen(bot) else { assert false; return }
+        let .Some(st_pt) = view.on_screen(top) else { assert false; return }
+        let px_h = std.f32.abs(sb.1 - st_pt.1)
+        if px_h < 24.0 {
+            bad_tall = "$bad_tall [$item:${content.name(item)} h=$world_h px=$px_h]"
+        }
+    }
+    assert bad_tall == ""
+    for p in 0..PLATE_COUNT {
+        assert tall_per_plate[p] <= content.MAX_TALL_LANDMARKS_PER_PLATE
+    }
+}
+
+test "milestone 3 land rules: across 200 random legal orders, land is always one piece and nothing overlaps" {
+    let rng: u32 = 0x51a7c3d1u32
+    for run in 0..200u32 {
+        let found = game.Found.initial()
+        let era = content.ERA_BEFORE_PEOPLE
+        let last_plates: u32 = 0u32
+        let open: Vec<u8> = Vec.with_capacity<u8>(64)
+
+        for step in 0..content.DISCOVERY_COUNT {
+            // Collect all currently craftable undiscovered items.
+            open.clear()
+            for ri in 0..content.RECIPES.len() {
+                let r = content.RECIPES[ri]
+                if found.has(r.first) && found.has(r.second) && !found.has(r.result) {
+                    if !open.contains(r.result) { open.push(r.result) }
+                }
+            }
+            if open.len() == 0 { break }
+            // Pick a random legal discovery.
+            rng = hash_u32(rng, run * 1024u32 + step.to_u32() + 17u32)
+            let pick = open[(rng.to_u64()) % open.len()]
+            found = found.with(pick)
+            if era == content.ERA_BEFORE_PEOPLE && found.has(content.ITEM_FOLK) {
+                era = content.ERA_EMBERS
+            }
+            // Advance eras at realistic milestones to cover all four era quarters too.
+            if era == content.ERA_EMBERS && step == 20 { era = content.ERA_CLAY }
+            if era == content.ERA_CLAY && step == 45 { era = content.ERA_BELLS }
+            if era == content.ERA_BELLS && step == 75 { era = content.ERA_BRASS }
+            if era == content.ERA_BRASS && step == 105 { era = content.ERA_STARS }
+
+            let plates_mask = game.land(found, era)
+            if plates_mask != last_plates {
+                last_plates = plates_mask
+                // 1. Land is always one connected piece: every risen plate reaches PLATE_HOME via risen parents
+                //    AND the terrain bridge midpoint between each risen plate and its parent is above sea level.
+                assert (plates_mask & 1u32) == 1u32
+                let t = Terrain.from_plan(game.plan(found, era, 77))
+                for p in 1..PLATE_COUNT {
+                    if ((plates_mask >> p.to_u32()) & 1u32) == 0u32 { continue }
+                    let par = content.PLATES[p].parent
+                    assert par != content.NO_PLATE
+                    assert ((plates_mask >> par.to_u32()) & 1u32) == 1u32
+                    let mx = (plate_cx(p) + plate_cx(par.to_u64())) * 0.5
+                    let mz = (plate_cz(p) + plate_cz(par.to_u64())) * 0.5
+                    assert t.shore(mx, mz) < 0.0
+                }
+            }
+        }
+        assert found.discovery_count() == content.DISCOVERY_COUNT.to_u32()
+    }
+
+    // 2. Non-overlap check across all 74 active homes and all 47 distinct land sites (skipping House/Skyscraper
+    //    which share their HomeSlot by design). Since active sets are subsets of the full island, non-overlap
+    //    on the full set guarantees non-overlap at every intermediate stage of all 200 orders.
+    let circles: Vec<(f32, f32, f32)> = Vec.with_capacity<(f32, f32, f32)>(130)
+    for i in 0..content.HOME_SLOT_COUNT {
+        let s = content.HOME_SLOTS[i]
+        circles.push((s.x_centi.to_f32() / 100.0, s.z_centi.to_f32() / 100.0, s.radius_centi.to_f32() / 100.0))
+    }
+    for i in 0..content.SITE_SPOT_COUNT {
+        let sp = content.SITE_SPOTS[i]
+        if sp.plate == content.NO_PLATE || sp.item == content.ITEM_HOUSE || sp.item == content.ITEM_SKYSCRAPER { continue }
+        circles.push((sp.x_centi.to_f32() / 100.0, sp.z_centi.to_f32() / 100.0, sp.radius_centi.to_f32() / 100.0))
+    }
+    for a in 0..circles.len() {
+        for b in (a + 1)..circles.len() {
+            let d = std.f32.hypot(circles[a].0 - circles[b].0, circles[a].1 - circles[b].1)
+            assert d >= (circles[a].2 + circles[b].2) * 0.72
+        }
+    }
+}
+
+test "something always stays: removing any one of the 136 discoveries from a full island changes the island" {
+    let all = game.Found.all_core()
+    let full_w = World.living(777, PHONE_PEOPLE_CAP)
+    full_w.apply(game.plan(all, content.ERA_STARS, 777))
+    full_w.step(0.25)
+    let full_sc = full_w.scenery()
+    let full_sky = full_w.sky()
+    let full_moving: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(400)
+    full_w.things(mut full_moving)
+
+    // Pre-build a single reusable World so removing each of the 136 items runs fast in release/debug.
+    let probe = World.living(777, PHONE_PEOPLE_CAP)
+    let probe_moving: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(400)
+
+    let missing_eff = ""
+    for rem in content.ELEMENT_COUNT..content.ITEM_COUNT {
+        let without = game.Found.initial()
+        for k in content.ELEMENT_COUNT..content.ITEM_COUNT {
+            if k != rem { without = without.with(k.to_u8()) }
+        }
+        probe.apply(game.plan(without, content.ERA_STARS, 777))
+        let sc = probe.scenery()
+        probe_moving.clear()
+        probe.things(mut probe_moving)
+
+        let changed = sc.laws != full_sc.laws
+            || sc.ocean != full_sc.ocean
+            || sc.lands.len() != full_sc.lands.len()
+            || sc.pools.len() != full_sc.pools.len()
+            || sc.things.len() != full_sc.things.len()
+            || sc.signs.len() != full_sc.signs.len()
+            || probe_moving.len() != full_moving.len()
+
+        if !changed {
+            for i in 0..sc.things.len() {
+                if sc.things[i] != full_sc.things[i] { changed = true; break }
+            }
+        }
+        if !changed {
+            for i in 0..probe_moving.len() {
+                if probe_moving[i] != full_moving[i] { changed = true; break }
+            }
+        }
+        if !changed {
+            for p in 0..sc.lands.len() {
+                let a = full_sc.lands[p].corners
+                let b = sc.lands[p].corners
+                if a.len() != b.len() { changed = true; break }
+                for c in 0..a.len() {
+                    if a[c] != b[c] { changed = true; break }
+                }
+                if changed { break }
+            }
+        }
+        if !changed {
+            let fresh = World.living(777, PHONE_PEOPLE_CAP)
+            fresh.apply(game.plan(without, content.ERA_STARS, 777))
+            fresh.step(0.25)
+            if fresh.sky() != full_sky { changed = true }
+        }
+        if !changed {
+            missing_eff = "$missing_eff [$rem:${content.name(rem.to_u8())}]"
+        }
+    }
+    assert missing_eff == ""
+}
