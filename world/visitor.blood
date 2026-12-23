@@ -45,23 +45,24 @@ pub struct Meeting {
 
 /// Free to do as they like: not at play, at table, on a stage, at work, in a queue or in a parade.
 fn Crowd.is_free(c: Crowd, i: u64) -> bool {
+    if i >= c.walkers.len() || i >= NOBODY { return false }
     let w = c.walkers[i]
-    !w.indoors && !w.there && w.seat == NO_SEAT && w.welcome_hops == 0u8 && !c.errands[i].busy && i < NOBODY && !c.party.dances[i] && !c.parade.walks[i] && !c.shore.runs[i]
+    !w.indoors && !w.there && w.seat == NO_SEAT && w.welcome_hops == 0u8 && !c.errands[i].busy && !c.party.dances[i] && !c.parade.walks[i] && !c.shore.runs[i]
 }
 
 /// Moves somebody a little, if there is room. A vehicle is never room.
-fn Crowd.nudge(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, i: u64, dx: f32, dz: f32) -> bool {
-    let x = c.walkers[i].x + dx
-    let z = c.walkers[i].z + dz
-    if !grid.walkable_ground(x, z) || (obs.hits(x, z, 0.0) && !obs.hits(c.walkers[i].x, c.walkers[i].z, 0.0)) || c.crossings.car_at(x, z).is_some() { return false }
-    c.walkers[i].x = x
-    c.walkers[i].z = z
+fn Crowd.nudge(c: Crowd, grid: HeightGrid, obs: ObstacleGrid, mut w: Walker, dx: f32, dz: f32) -> bool {
+    let x = w.x + dx
+    let z = w.z + dz
+    if !grid.walkable_ground(x, z) || (obs.hits(x, z, 0.0) && !obs.hits(w.x, w.z, 0.0)) || c.crossings.car_at(x, z).is_some() { return false }
+    w.x = x
+    w.z = z
     true
 }
 
-fn Crowd.turn_to(mut c: Crowd, i: u64, x: f32, z: f32, most: f32, seconds: f32) {
-    let off = std.f32.rem_euclid(std.f32.atan2(x - c.walkers[i].x, z - c.walkers[i].z) - c.walkers[i].facing + std.f32.PI, std.f32.TAU) - std.f32.PI
-    c.walkers[i].facing += std.f32.clamp(off, -most, most) * (if most < 3.0 { 1.0 } else { 1.0 - std.f32.exp(-8.0 * seconds) })
+fn Walker.turn_to(mut w: Walker, x: f32, z: f32, most: f32, share: f32) {
+    let off = std.f32.rem_euclid(std.f32.atan2(x - w.x, z - w.z) - w.facing + std.f32.PI, std.f32.TAU) - std.f32.PI
+    w.facing += std.f32.clamp(off, -most, most) * share
 }
 
 /// Once a frame, after everybody has moved.
@@ -78,7 +79,8 @@ fn Crowd.meet(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, visitor: Option
     m.z = at.1
     let eye_far = std.f32.max(0.01, std.f32.hypot(m.eye_x - m.x, m.eye_z - m.z))
     let sight = ((m.eye_x - m.x) / eye_far, (m.eye_z - m.z) / eye_far)
-    let near = LOOKS_FROM
+    let step = STEPS_ASIDE * seconds
+    let turns = 1.0 - std.f32.exp(-8.0 * seconds)
     let waver: u64 = NOBODY
     let tagger: u64 = NOBODY
     let waver_far = WAVES_WITHIN
@@ -93,15 +95,12 @@ fn Crowd.meet(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, visitor: Option
         if far > SIGHT_LONG || !c.is_free(i) { continue }
         let nx: f32 = if far > 0.01 { dx / far } else { m.uz }
         let nz: f32 = if far > 0.01 { dz / far } else { -m.ux }
-        let step = STEPS_ASIDE * seconds
         if far < ELBOW_ROOM {
             // Out, and round on the side they are already on, so nobody walks on the spot.
             let aside: f32 = if dx * m.uz - dz * m.ux >= 0.0 { 1.0 } else { -1.0 }
             let go = std.f32.min(step, ELBOW_ROOM - far)
             let round = go * 0.7 * aside
-            if !c.nudge(grid, obs, i, nx * go + m.uz * round, nz * go - m.ux * round) {
-                if !c.nudge(grid, obs, i, -m.uz * aside * go, m.ux * aside * go) { let _ = c.nudge(grid, obs, i, nx * go, nz * go) }
-            }
+            if !c.nudge(grid, obs, mut w, nx * go + m.uz * round, nz * go - m.ux * round) { let _ = c.nudge(grid, obs, mut w, nx * go, nz * go) }
         }
         // Nobody stops in the middle of the picture.
         let along = dx * sight.0 + dz * sight.1
@@ -109,12 +108,13 @@ fn Crowd.meet(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, visitor: Option
         let hides = along > 0.0 && along < std.f32.min(eye_far + 0.3, SIGHT_LONG) && std.f32.abs(across) < SIGHT_WIDE
         if hides {
             let side: f32 = if across >= 0.0 { step } else { -step }
-            if !c.nudge(grid, obs, i, sight.1 * side, -sight.0 * side) { let _ = c.nudge(grid, obs, i, -sight.1 * side, sight.0 * side) }
+            if !c.nudge(grid, obs, mut w, sight.1 * side, -sight.0 * side) { let _ = c.nudge(grid, obs, mut w, -sight.1 * side, sight.0 * side) }
         }
-        if far < near {
-            let still = c.walkers[i].wait > 0.0 || c.at_kerb[i]
-            c.turn_to(i, m.x, m.z, if still { 4.0 } else { GLANCES }, seconds)
+        if far < LOOKS_FROM {
+            let still = w.wait > 0.0 || c.at_kerb[i]
+            w.turn_to(m.x, m.z, if still { 4.0 } else { GLANCES }, if still { turns } else { 1.0 })
         }
+        c.walkers[i] = w
         if hides || !c.may_stop(i) || c.at_kerb[i] || i == m.greeter || i == m.child { continue }
         // Rather those in front of the player, who are seen.
         let worth = far - 0.8 * (nx * m.ux + nz * m.uz)
@@ -123,12 +123,13 @@ fn Crowd.meet(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, visitor: Option
     }
     if m.waves > 0.0 {
         m.waves -= seconds
-        let who = m.greeter
-        if who < c.walkers.len() && c.is_free(who) {
-            c.walkers[who].wait = 0.12
-            c.walkers[who].act = stage.pose(if who % 3 == 0 { stage.CHEER } else { stage.WAVE }, stage.STAND)
-            c.walkers[who].tool = false
-            c.turn_to(who, m.x, m.z, 4.0, seconds)
+        if c.is_free(m.greeter) {
+            let w = c.walkers[m.greeter]
+            w.wait = 0.12
+            w.act = stage.pose(stage.WAVE, stage.STAND)
+            w.tool = false
+            w.turn_to(m.x, m.z, 4.0, turns)
+            c.walkers[m.greeter] = w
         }
     } else if m.waves_in <= 0.0 && waver < NOBODY {
         m.greeter = waver
@@ -137,23 +138,24 @@ fn Crowd.meet(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, visitor: Option
     }
     if m.tags > 0.0 {
         m.tags -= seconds
-        let who = m.child
-        // Beside them, on the side the child is on, and a little farther out while it is still behind.
-        let beside = if who < c.walkers.len() { (c.walkers[who].x - m.x) * m.uz - (c.walkers[who].z - m.z) * m.ux } else { 0.0f32 }
-        let side: f32 = if beside >= 0.0 { TAGS_BESIDE } else { -TAGS_BESIDE }
-        let to = (m.x + m.uz * side + m.ux * 0.1, m.z - m.ux * side + m.uz * 0.1)
-        if who >= c.walkers.len() || !c.is_free(who) || std.f32.hypot(to.0 - c.walkers[who].x, to.1 - c.walkers[who].z) > 6.0 { m.tags = 0.0 } else {
-            let far = std.f32.hypot(to.0 - c.walkers[who].x, to.1 - c.walkers[who].z)
-            c.walkers[who].wait = 0.12
-            c.walkers[who].act = stage.pose(stage.HANG, if far > 0.25 { stage.RUN } else { stage.STAND })
+        if !c.is_free(m.child) { m.tags = 0.0 } else {
+            let w = c.walkers[m.child]
+            // Beside them, on the side the child is on.
+            let side: f32 = if (w.x - m.x) * m.uz - (w.z - m.z) * m.ux >= 0.0 { TAGS_BESIDE } else { -TAGS_BESIDE }
+            let to = (m.x + m.uz * side, m.z - m.ux * side)
+            let far = std.f32.hypot(to.0 - w.x, to.1 - w.z)
+            w.wait = 0.12
+            w.act = stage.pose(stage.HANG, if far > 0.25 { stage.RUN } else { stage.STAND })
             if far > 0.25 {
-                let aim = way_round(grid, obs, c.walkers[who].x, c.walkers[who].z, to.0, to.1)
-                let next = c.past_cars(obs, c.walkers[who].x, c.walkers[who].z, aim.0, aim.1, std.f32.min(far, TAGS_FAST * seconds))
-                c.walkers[who].facing = std.f32.atan2(next.0 - c.walkers[who].x, next.1 - c.walkers[who].z)
-                c.walkers[who].phase = std.f32.rem_euclid(c.walkers[who].phase + seconds * TAGS_FAST * STRIDE, std.f32.TAU)
-                c.walkers[who].x = next.0
-                c.walkers[who].z = next.1
-            } else { c.turn_to(who, m.x, m.z, 4.0, seconds) }
+                let aim = way_round(grid, obs, w.x, w.z, to.0, to.1)
+                let next = c.past_cars(obs, w.x, w.z, aim.0, aim.1, std.f32.min(far, TAGS_FAST * seconds))
+                w.turn_to(next.0, next.1, 4.0, 1.0)
+                w.phase = std.f32.rem_euclid(w.phase + seconds * TAGS_FAST * STRIDE, std.f32.TAU)
+                w.x = next.0
+                w.z = next.1
+            } else { w.turn_to(m.x, m.z, 4.0, turns) }
+            c.walkers[m.child] = w
+            if far > 6.0 { m.tags = 0.0 }
         }
         if m.tags <= 0.0 { m.child = NOBODY; m.tags_in = TAGS_REST }
     } else if m.tags_in <= 0.0 && tagger < NOBODY {
