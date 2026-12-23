@@ -1,8 +1,7 @@
 /// Island people acting out shortages, the >= 40 px floating sign, Keystone gathering,
 /// 3-second door-to-door celebrations, and Turning cheers (PLAN.md section 4).
 ///
-/// People are armless, legless wooden pegs, so every scene uses only hop, tilt, lie down,
-/// tremble, spin, crowd together, and head-carrying. All buffers are fixed-size `Copy` arrays
+/// What their arms and legs do comes from `stage/poses.blood`, who they are from `people.blood`. All buffers are fixed-size `Copy` arrays
 /// so stepping and emitting `stage.Thing`s take zero heap memory per frame.
 namespace world
 
@@ -34,12 +33,20 @@ const KEYSTONE_Z: f32 = 4.22
 /// Pick sphere radius around a group's pegs for finger taps, in world units.
 const GROUP_HIT_RADIUS: f32 = 2.9
 /// Actors and their things are this much bigger than passers-by, so a phone shows what they do.
-const SCENE_SCALE: f32 = 1.35
+const SCENE_SCALE: f32 = 1.25
 /// Passers-by keep this far from the middle of a scene, in world units.
 pub const SCENE_CLEARING: f32 = 3.3
 /// With Wonder missing the whole island stops and looks up: how often, and for how long, in seconds.
 const HUSH_EVERY_S: f32 = 9.0
 const HUSH_LASTS_S: f32 = 3.6
+/// Who acts, who gathers at the Keystone and who runs the round, as numbers of people.
+const ACTOR_IDS: u32 = 6000
+const GATHERED_IDS: u32 = 6100
+const RUNNER_IDS: u32 = 6200
+/// The top of a grown-up's bare head, in units.
+const HEAD_TOP: f32 = 1.12
+/// The brown cloth of `draw/person_shader.blood`.
+const MUD_CLOTH: u8 = 1
 
 /// Form ID for the shared 3D need sign (Charm, floating sign, boat flag) for `need` (0..8).
 /// Uses Ground's shared `forms.FORM_NEED_SIGN + need` (240..248) so Charm, floating sign, and boat
@@ -82,6 +89,8 @@ pub struct NeedGroup {
     pub z: f32 = 4.8
     pub phase_offset: f32 = 0.0
     pub outfit_seed: u8 = 0
+    /// Whose clothes they wear.
+    pub era: u8 = 1
     /// How many act here: never more than there are people.
     pub actors: u64 = 5
     /// Open grass was found for it; only then does it move when something is built there.
@@ -458,6 +467,7 @@ priv fn NeedShow.place_groups(mut s: NeedShow, t: Terrain, obs: ObstacleGrid, st
             z: spot.1
             phase_offset: i.to_f32() * 1.75
             outfit_seed: (i * 2).to_u8()
+            era: s.asking.era
             actors
             open: is_open
             bank
@@ -554,7 +564,7 @@ priv fn NeedShow.update_floating_sign(mut s: NeedShow, view: stage.View) {
     s.sign_scale = std.f32.clamp(need_scale, FLOATING_SIGN_MIN_SCALE, FLOATING_SIGN_MAX_SCALE)
 }
 
-// ---- The nine pantomime scenes (armless, legless pegs) -----------------------------------------
+// ---- The nine pantomime scenes ------------------------------------------------------------------
 
 priv fn push_need_scene(need: u8, g: NeedGroup, terr: Terrain, dark: bool, time: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
     let t = time + g.phase_offset
@@ -572,9 +582,13 @@ priv fn push_need_scene(need: u8, g: NeedGroup, terr: Terrain, dark: bool, time:
     }
 }
 
-priv fn actor_outfit(g: NeedGroup, i: u64) -> u16 {
-    FORM_PERSON_0 + ((g.outfit_seed.to_u64() + i) % PERSON_OUTFIT_COUNT.to_u64()).to_u16()
+/// Somebody who acts here: the same person as long as the scene goes on.
+priv fn actor(g: NeedGroup, i: u64, child: bool, place: math.Vec3, turn: math.Quat, act: u8, step: f32) -> stage.Thing {
+    person(ACTOR_IDS + g.outfit_seed.to_u32() * 16u32 + i.to_u32(), g.era, child, place, turn, act, step)
 }
+
+/// The same person without a hat, for a load on the head.
+priv fn bare_headed(t: stage.Thing) -> stage.Thing { stage.Thing { r: t.r & 191u8, ..t } }
 
 /// Extra hop when the Turning light ring passes (BEAT_WAVE..BEAT_CAMERA) or during the cheer (BEAT_CHEER..BEAT_CRUMBLE).
 priv fn turning_boost(gx: f32, gz: f32, turning: bool, turning_t: f32, phase: f32) -> (f32, f32) {
@@ -612,20 +626,28 @@ priv fn push_scene_food(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turning
     })
     for i in 0..g.actors {
         let ang = (i.to_f32() / g.actors.to_f32()) * std.f32.TAU + 0.35
-        let px = g.x + std.f32.cos(ang) * 1.55
-        let pz = g.z + std.f32.sin(ang) * 1.55
+        let px = g.x + std.f32.cos(ang) * 1.62
+        let pz = g.z + std.f32.sin(ang) * 1.62
         let py = need_ground_y(terr, dark, px, pz)
         let ph = i.to_f32() * 1.25
-        let s = std.f32.abs(std.f32.sin(t * 7.4 + ph))
         let boost = turning_boost(px, pz, turning, turning_t, ph)
-        let hop = s * 0.42 + boost.0
+        // One is too weak to hop. Everybody holds out a small bowl, and it is empty.
+        let weak = i == 1
+        let hop = (if weak { 0.0 } else { std.f32.abs(std.f32.sin(t * 5.6 + ph)) * 0.26 }) + boost.0
         let yaw = std.f32.atan2(g.x - px, g.z - pz) + boost.1
+        let child = i >= 3
+        let size: f32 = if child { 0.70 } else { 1.0 }
+        things.push(actor(g, i, child, math.Vec3 { x: px, y: py + hop, z: pz }, math.Quat.from_rotation_y(yaw), stage.pose(stage.HOLD, if weak { stage.KNEEL } else { stage.STAND }), 0.0))
         things.push(stage.Thing {
-            form: actor_outfit(g, i)
-            place: math.Vec3 { x: px, y: py + hop, z: pz }
-            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(0.24))
-            wide: 1.06 - s * 0.10
-            tall: 0.94 + s * 0.14
+            form: need_sign_form(content.NEED_FOOD)
+            place: math.Vec3 {
+                x: px + std.f32.sin(yaw) * 0.38 * size
+                y: py + hop + (if weak { 0.44 } else { 0.62 }) * size
+                z: pz + std.f32.cos(yaw) * 0.38 * size
+            }
+            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(0.3))
+            wide: 0.21
+            tall: 0.19
             shadow: false
         })
     }
@@ -640,20 +662,34 @@ priv fn push_scene_homes(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turnin
         let pz = g.z + (row - 0.5) * 1.15
         let py = need_ground_y(terr, dark, px, pz)
         let ph = i.to_f32() * 1.1
-        let breath = std.f32.sin(t * 2.1 + ph) * 0.05
-        let roll = std.f32.sin(t * 1.4 + ph) * 0.14
+        let breath = std.f32.sin(t * 2.1 + ph) * 0.03
+        let roll = std.f32.sin(t * 0.7 + ph) * 0.12
         let boost = turning_boost(px, pz, turning, turning_t, ph)
-        // Lying nearly horizontal on the grass (pitch ~ 85 deg) unless cheering in a Turning.
-        let pitch: f32 = if boost.0 > 0.1 { 0.0 } else { 1.48 }
         let yaw: f32 = (if i % 2 == 0 { 0.2 } else { -0.25 }) + boost.1
-        things.push(stage.Thing {
-            form: actor_outfit(g, i)
-            place: math.Vec3 { x: px, y: py + 0.26 + boost.0, z: pz }
-            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(pitch)).mul(math.Quat.from_rotation_z(roll))
-            wide: 1.0 + breath
-            tall: 1.0 - breath * 0.5
-            shadow: false
-        })
+        let child = i >= 3
+        if boost.0 > 0.1 {
+            things.push(actor(g, i, child, math.Vec3 { x: px, y: py + boost.0, z: pz }, math.Quat.from_rotation_y(yaw), stage.pose(stage.CHEER, stage.STAND), 0.0))
+            continue
+        }
+        // On their backs, feet to the front, and the hat over the face against the light.
+        let turn = math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(-1.52)).mul(math.Quat.from_rotation_y(roll))
+        let lies = bare_headed(actor(g, i, child, math.Vec3 { x: px, y: py + 0.17, z: pz + 0.55 }, turn, stage.pose(stage.HANG, stage.STAND), 0.0))
+        lies.wide *= 1.0 + breath
+        things.push(lies)
+        let face = lies.place.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: 0.84 * lies.tall, z: 0.26 * lies.tall }))
+        // A straw hat: the brim, and the crown on it.
+        for part in 0..2u32 {
+            let brim = part == 0u32
+            things.push(stage.Thing {
+                form: need_puff_form()
+                place: math.Vec3 { x: face.x, y: face.y + breath * 0.8 + (if brim { 0.0 } else { 0.04 }), z: face.z }
+                turn: math.Quat.from_rotation_y(yaw + ph).mul(math.Quat.from_rotation_x(0.10))
+                wide: (if brim { 0.72 } else { 0.40 }) * lies.tall
+                tall: (if brim { 0.09 } else { 0.24 }) * lies.tall
+                r: 250, g: if brim { 194 } else { 208 }, b: 78
+                shadow: false
+            })
+        }
     }
 }
 
@@ -664,25 +700,19 @@ priv fn push_scene_warmth(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turni
         let ph = i.to_f32() * 1.7
         let shiver_x = std.f32.sin(t * 34.0 + ph) * 0.045
         let shiver_z = std.f32.cos(t * 31.0 + ph * 1.3) * 0.045
-        let px = g.x + std.f32.cos(ang) * 0.52 + shiver_x
-        let pz = g.z + std.f32.sin(ang) * 0.52 + shiver_z
+        let px = g.x + std.f32.cos(ang) * 0.56 + shiver_x * 0.4
+        let pz = g.z + std.f32.sin(ang) * 0.56 + shiver_z * 0.4
         let py = need_ground_y(terr, dark, px, pz)
         let yaw = std.f32.atan2(g.x - px, g.z - pz)
-        let tremble = std.f32.sin(t * 38.0 + ph) * 0.15
+        let tremble = std.f32.sin(t * 38.0 + ph) * 0.04
         let boost = turning_boost(px, pz, turning, turning_t, ph)
-        things.push(stage.Thing {
-            form: actor_outfit(g, i)
-            place: math.Vec3 { x: px, y: py + boost.0, z: pz }
-            turn: math.Quat.from_rotation_y(yaw + boost.1).mul(math.Quat.from_rotation_x(0.24)).mul(math.Quat.from_rotation_z(tremble))
-            wide: 1.04
-            tall: 0.92
-            shadow: false
-        })
+        // Arms round themselves, backs bent, heads together.
+        things.push(actor(g, i, i >= 3, math.Vec3 { x: px, y: py + boost.0, z: pz }, math.Quat.from_rotation_y(yaw + boost.1).mul(math.Quat.from_rotation_x(0.14)).mul(math.Quat.from_rotation_z(tremble)), stage.pose(if boost.0 > 0.1 { stage.CHEER } else { stage.HUG }, stage.STAND), 0.0))
         // Delicate pale icy breath wisp rising and fading softly from mouth height.
         let cycle = std.f32.rem_euclid(t * 1.05 + i.to_f32() * 0.21, 1.0)
         if cycle < 0.72 {
             let u = cycle / 0.72
-            let puff_y = py + 0.64 + u * 0.56
+            let puff_y = py + 0.86 + u * 0.56
             let out_r = 0.26 + u * 0.42
             let alpha = std.f32.round((1.0 - u) * 185.0).to_u8()
             let sc = 0.075 + u * 0.065
@@ -717,23 +747,22 @@ priv fn push_scene_water(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turnin
         }
         // They come up out of the grass at one end and are gone at the other, never in one frame.
         let size = std.f32.clamp(std.f32.min(u, 1.0 - u) * 14.0, 0.05, 1.0)
-        let ph = t * 6.4 + i.to_f32() * 1.4
-        let waddle = std.f32.sin(ph) * 0.17
-        let hop = std.f32.abs(std.f32.cos(ph)) * 0.12
+        // Their feet keep to the ground they cover.
+        let long: f32 = if g.bank_half > 0.0 { g.bank_half * 2.0 * std.f32.hypot(px - LAKE_CENTER_X, pz - LAKE_CENTER_Z) / SCENE_SCALE } else { 4.2 }
+        let ph = u * long * STRIDE
+        let waddle = std.f32.sin(ph) * 0.07
+        let hop = std.f32.abs(std.f32.cos(ph)) * 0.04
         let py = need_ground_y(terr, dark, px, pz)
         let boost = turning_boost(px, pz, turning, turning_t, i.to_f32())
-        things.push(stage.Thing {
-            form: actor_outfit(g, i)
-            place: math.Vec3 { x: px, y: py + hop + boost.0, z: pz }
-            turn: math.Quat.from_rotation_y(yaw + boost.1).mul(math.Quat.from_rotation_z(waddle))
-            wide: size
-            tall: size
-            shadow: false
-        })
+        let carrier = bare_headed(actor(g, i, false, math.Vec3 { x: px, y: py + boost.0, z: pz }, math.Quat.from_rotation_y(yaw + boost.1).mul(math.Quat.from_rotation_z(waddle)), stage.pose(stage.OVERHEAD, stage.WALK), ph))
+        let head = carrier.tall
+        carrier.wide *= size
+        carrier.tall *= size
+        things.push(carrier)
         things.push(stage.Thing {
             form: need_sign_form(content.NEED_WATER)
-            place: math.Vec3 { x: px - waddle * 0.5, y: py + (1.22 + hop) * size + boost.0, z: pz }
-            turn: math.Quat.from_rotation_z(waddle * 2.4).mul(math.Quat.from_rotation_y(yaw))
+            place: math.Vec3 { x: px - waddle * 1.2, y: py + (head + 0.25 + hop) * size + boost.0, z: pz }
+            turn: math.Quat.from_rotation_z(waddle * 2.0).mul(math.Quat.from_rotation_y(yaw))
             wide: 0.46 * size
             tall: 0.46 * size
             shadow: false
@@ -744,7 +773,7 @@ priv fn push_scene_water(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turnin
             let side: f32 = if d == 0u32 { -1.0 } else { 1.0 }
             things.push(stage.Thing {
                 form: need_puff_form()
-                place: math.Vec3 { x: px + side * (0.30 + fall * 0.26), y: py + (1.45 + fall * 0.5 - fall * fall * 1.9) * size, z: pz + 0.12 }
+                place: math.Vec3 { x: px + side * (0.30 + fall * 0.26), y: py + (head + 0.50 + fall * 0.5 - fall * fall * 2.0) * size, z: pz + 0.12 }
                 wide: 0.10 * size
                 tall: 0.15 * size
                 r: 70, g: 180, b: 255
@@ -755,26 +784,39 @@ priv fn push_scene_water(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turnin
     }
 }
 
-/// 4. Cleanliness: 2 muddy pegs circled by buzzing flies; 3 clean pegs hop away from them.
+/// 4. Cleanliness: two people brown with mud, circled by flies; the clean ones keep away.
 priv fn push_scene_cleanliness(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
     // With few people one of them is enough, so there is somebody to hop away.
     let muddy: u64 = if g.actors >= 4 { 2 } else { 1 }
     for i in 0..g.actors {
         let ph = i.to_f32() * 1.3
         if i < muddy {
-            // Muddy splashed pegs drooping near center, circled by dark buzzing flies.
+            // The muddy ones in the middle, circled by dark flies.
             let mx = g.x + (if i == 0 { -0.42 } else { 0.45 })
             let mz = g.z + (if i == 0 { -0.18 } else { 0.24 })
             let my = need_ground_y(terr, dark, mx, mz)
             let sway = std.f32.sin(t * 2.4 + ph) * 0.12
             let boost = turning_boost(mx, mz, turning, turning_t, ph)
-            things.push(stage.Thing {
-                form: actor_outfit(g, i)
-                place: math.Vec3 { x: mx, y: my + boost.0, z: mz }
-                turn: math.Quat.from_rotation_y(ph + boost.1).mul(math.Quat.from_rotation_x(0.22)).mul(math.Quat.from_rotation_z(sway))
-                r: 148, g: 112, b: 82
-                shadow: false
-            })
+            // Everything they wear has gone brown, hat and all, and lumps of mud stick to it.
+            let yaw = ph * 0.5 - 0.3 + boost.1
+            let dirty = actor(g, i, false, math.Vec3 { x: mx, y: my + boost.0, z: mz }, math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_z(sway * 0.4)), stage.pose(if i == 0 { stage.HANG } else { stage.CHAT }, stage.STAND), 0.0)
+            dirty.r = dirty.r | 64u8
+            dirty.g = MUD_CLOTH | (MUD_CLOTH << 4u8)
+            dirty.b = (dirty.b & 0xF0u8) | MUD_CLOTH
+            things.push(dirty)
+            let lumps: [(f32, f32, f32, f32); 4] = [(0.09, 0.50, 0.17, 0.16), (-0.10, 0.36, 0.19, 0.13), (0.02, 0.24, 0.19, 0.11), (-0.12, 0.99, 0.13, 0.15)]
+            for lump in lumps {
+                let at = dirty.turn.mul_vec3(math.Vec3 { x: lump.0 * dirty.wide, y: lump.1 * dirty.tall, z: lump.2 * dirty.wide })
+                things.push(stage.Thing {
+                    form: need_puff_form()
+                    place: dirty.place.add(at)
+                    turn: dirty.turn
+                    wide: lump.3
+                    tall: lump.3
+                    r: 92, g: 62, b: 40
+                    shadow: false
+                })
+            }
             // The puddle they stand in.
             things.push(stage.Thing {
                 form: need_puff_form()
@@ -788,7 +830,7 @@ priv fn push_scene_cleanliness(g: NeedGroup, terr: Terrain, dark: bool, t: f32, 
             for fl in 0..3u64 {
                 let fa = t * (8.5 + fl.to_f32() * 1.7) + ph + fl.to_f32() * 2.1
                 let fr = 0.44 + std.f32.sin(t * 5.0 + fl.to_f32()) * 0.12
-                let fy = my + 0.92 + std.f32.sin(fa * 1.6) * 0.24
+                let fy = my + 1.18 + std.f32.sin(fa * 1.6) * 0.24
                 things.push(stage.Thing {
                     form: need_puff_form()
                     place: math.Vec3 { x: mx + std.f32.cos(fa) * fr, y: fy, z: mz + std.f32.sin(fa) * fr }
@@ -799,23 +841,22 @@ priv fn push_scene_cleanliness(g: NeedGroup, terr: Terrain, dark: bool, t: f32, 
                 })
             }
         } else {
-            // Clean pegs hopping radially away while looking back over their shoulders!
+            // The clean ones keep away: one waves them off, the others run, stop, and come back to look.
             let idx = (i - muddy).to_f32()
             let ang = (idx / 3.0) * std.f32.TAU + 0.4
-            let hop_c = std.f32.rem_euclid(t * 1.15 + idx * 0.33, 1.0)
-            let hop = 4.0 * hop_c * (1.0 - hop_c) * 0.42
-            let r = 1.65 + hop_c * 0.70
+            let round = std.f32.rem_euclid(t * 0.24 + idx * 0.4, 1.0)
+            let stays = i == muddy
+            let out: f32 = if stays { 0.35 } else if round < 0.25 { round / 0.25 } else if round < 0.5 { 1.0 } else { 1.0 - (round - 0.5) / 0.5 }
+            let away = !stays && round < 0.25
+            let still = stays || round >= 0.25 && round < 0.5
+            let r = 1.55 + out * 1.0
             let px = g.x + std.f32.cos(ang) * r
             let pz = g.z + std.f32.sin(ang) * r
             let py = need_ground_y(terr, dark, px, pz)
             let boost = turning_boost(px, pz, turning, turning_t, ph)
-            let yaw = std.f32.atan2(g.x - px, g.z - pz) + boost.1
-            things.push(stage.Thing {
-                form: actor_outfit(g, i)
-                place: math.Vec3 { x: px, y: py + hop + boost.0, z: pz }
-                turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(-0.24))
-                shadow: false
-            })
+            let yaw = std.f32.atan2(g.x - px, g.z - pz) + boost.1 + (if away { std.f32.PI } else { 0.0 })
+            let act = if away { stage.pose(stage.CHEER, stage.RUN) } else if still { stage.pose(stage.WAVE, stage.STAND) } else { stage.pose(stage.HANG, stage.WALK) }
+            things.push(actor(g, i, false, math.Vec3 { x: px, y: py + boost.0, z: pz }, math.Quat.from_rotation_y(yaw), act, out * STRIDE))
         }
     }
 }
@@ -842,29 +883,23 @@ priv fn push_scene_culture(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turn
         let pz = g.z + std.f32.sin(ang) * 1.95
         let py = need_ground_y(terr, dark, px, pz)
         let ph = i.to_f32() * 1.4
-        let sway: f32 = if stopped { 0.0 } else { std.f32.sin(t * rates[i] + ph) * 0.28 }
+        let sway: f32 = if stopped { 0.0 } else { std.f32.sin(t * rates[i] + ph) * 0.13 }
         let boost = turning_boost(px, pz, turning, turning_t, ph)
         let yaw = std.f32.atan2(g.x - px, g.z - pz) + boost.1
-        things.push(stage.Thing {
-            form: actor_outfit(g, i)
-            place: math.Vec3 { x: px, y: py + boost.0, z: pz }
-            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_z(sway))
-            wide: 1.12
-            tall: 0.76
-            shadow: false
-        })
+        // They sit and wait. When it stops they look at each other: was that all?
+        let act = if boost.0 > 0.1 { stage.pose(stage.CHEER, stage.STAND) } else { stage.pose(if stopped && i % 2 == 0 { stage.CHAT } else { stage.HANG }, stage.SIT) }
+        things.push(actor(g, i, i >= 3, math.Vec3 { x: px, y: py + boost.0, z: pz }, math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_z(sway)), act, 0.0))
     }
 }
 
-/// 6. Carrying: one peg wobbles under a giant crate three times its size and tips over!
+/// 6. Carrying: somebody wobbles under a giant crate on their head and tips over!
 priv fn push_scene_carrying(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
     let gy = need_ground_y(terr, dark, g.x, g.z)
     let cycle = std.f32.rem_euclid(t, 3.6)
     let carrier_roll: f32 = 0.0
-    let carrier_squash: f32 = 0.85
     let carrier_y = gy
     let crate_x = g.x
-    let crate_y = gy + 0.98
+    let crate_y = gy + HEAD_TOP + 0.02
     let crate_roll: f32 = 0.0
     let alarm_hop: f32 = 0.0
 
@@ -875,7 +910,6 @@ priv fn push_scene_carrying(g: NeedGroup, terr: Terrain, dark: bool, t: f32, tur
         carrier_roll = wob * 0.65
         crate_roll = wob
         crate_x = g.x + wob * 0.45
-        carrier_squash = 0.86 - u * 0.08
     } else if cycle < 2.7 {
         // TIMBER! Carrier tips onto its side and the giant crate tumbles off onto the grass!
         let u = (cycle - 1.8) / 0.9
@@ -885,7 +919,7 @@ priv fn push_scene_carrying(g: NeedGroup, terr: Terrain, dark: bool, t: f32, tur
         crate_x = g.x + 1.25 * ease
         let dst_y = need_ground_y(terr, dark, crate_x, g.z)
         let bounce = std.f32.abs(std.f32.sin(u * std.f32.PI * 2.0)) * (1.0 - u) * 0.35
-        crate_y = std.f32.lerp(gy + 0.98, dst_y + 0.04, ease) + bounce
+        crate_y = std.f32.lerp(gy + HEAD_TOP + 0.02, dst_y + 0.04, ease) + bounce
         crate_roll = 1.57 * ease + 0.4
         alarm_hop = std.f32.abs(std.f32.sin(u * std.f32.TAU)) * 0.36
     } else {
@@ -896,21 +930,15 @@ priv fn push_scene_carrying(g: NeedGroup, terr: Terrain, dark: bool, t: f32, tur
         carrier_y = gy + 0.24 * inv + 4.0 * u * inv * 0.25
         crate_x = g.x + 1.25 * inv
         let dst_y = need_ground_y(terr, dark, crate_x, g.z)
-        crate_y = std.f32.lerp(dst_y + 0.04, gy + 0.98, u) + 4.0 * u * inv * 0.4
+        crate_y = std.f32.lerp(dst_y + 0.04, gy + HEAD_TOP + 0.02, u) + 4.0 * u * inv * 0.4
         crate_roll = 1.57 * inv
     }
 
-    // Center struggling carrier peg.
+    // The carrier in the middle.
     let boost0 = turning_boost(g.x, g.z, turning, turning_t, 0.0)
-    things.push(stage.Thing {
-        form: actor_outfit(g, 0)
-        place: math.Vec3 { x: g.x, y: carrier_y + boost0.0, z: g.z }
-        turn: math.Quat.from_rotation_y(boost0.1).mul(math.Quat.from_rotation_z(carrier_roll))
-        wide: 1.14
-        tall: carrier_squash
-        shadow: false
-    })
-    // Giant wooden crate (3x the peg's width!).
+    let loaded = cycle < 1.8
+    things.push(bare_headed(actor(g, 0, false, math.Vec3 { x: g.x, y: carrier_y + boost0.0, z: g.z }, math.Quat.from_rotation_y(boost0.1).mul(math.Quat.from_rotation_z(carrier_roll)), stage.pose(if loaded { stage.OVERHEAD } else { stage.CHEER }, if loaded { stage.WALK } else { stage.STAND }), cycle * 6.0)))
+    // The giant crate.
     things.push(stage.Thing {
         form: need_crate_form()
         place: math.Vec3 { x: crate_x, y: crate_y, z: g.z }
@@ -928,12 +956,20 @@ priv fn push_scene_carrying(g: NeedGroup, terr: Terrain, dark: bool, t: f32, tur
         let ph = i.to_f32() * 1.1
         let boost = turning_boost(px, pz, turning, turning_t, ph)
         let yaw = std.f32.atan2(g.x - px, g.z - pz) + boost.1
-        things.push(stage.Thing {
-            form: actor_outfit(g, i)
-            place: math.Vec3 { x: px, y: py + alarm_hop + boost.0, z: pz }
-            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(-alarm_hop * 0.6))
-            shadow: false
-        })
+        // Two have a crate of their own to hold, and cannot help. The others throw up their arms.
+        let holds = i % 2 == 1
+        let act = if holds { stage.HOLD } else if loaded { stage.POINT } else { stage.CHEER }
+        things.push(actor(g, i, false, math.Vec3 { x: px, y: py + alarm_hop + boost.0, z: pz }, math.Quat.from_rotation_y(yaw), stage.pose(act, stage.STAND), 0.0))
+        if holds {
+            things.push(stage.Thing {
+                form: need_crate_form()
+                place: math.Vec3 { x: px + std.f32.sin(yaw) * 0.46, y: py + alarm_hop + boost.0 + 0.40, z: pz + std.f32.cos(yaw) * 0.46 }
+                turn: math.Quat.from_rotation_y(yaw)
+                wide: 0.40
+                tall: 0.36
+                shadow: false
+            })
+        }
     }
 }
 
@@ -995,7 +1031,6 @@ priv fn push_scene_learning(g: NeedGroup, terr: Terrain, dark: bool, t: f32, tur
             shadow: false
         })
     }
-    // Five pegs gathered round, hopping excitedly while building and leaning back when it falls.
     let seats: [f32; 5] = [0.30, 2.84, 5.65, 3.78, 4.71]
     let fell = cycle >= 2.65 && cycle < 3.45
     for i in 0..g.actors {
@@ -1005,16 +1040,12 @@ priv fn push_scene_learning(g: NeedGroup, terr: Terrain, dark: bool, t: f32, tur
         let pz = g.z + std.f32.sin(ang) * 1.65
         let py = need_ground_y(terr, dark, px, pz)
         let ph = i.to_f32() * 1.2
-        let hop: f32 = if fell { 0.0 } else { std.f32.abs(std.f32.sin(t * 6.0 + ph)) * 0.24 }
-        let pitch: f32 = if fell { -0.28 } else { 0.18 }
         let boost = turning_boost(px, pz, turning, turning_t, ph)
         let yaw = std.f32.atan2(g.x - px, g.z - pz) + boost.1
-        things.push(stage.Thing {
-            form: actor_outfit(g, i)
-            place: math.Vec3 { x: px, y: py + hop + boost.0, z: pz }
-            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(pitch))
-            shadow: false
-        })
+        // Two children build on their knees, somebody points how, and all throw up their arms when it falls.
+        let builds = i < 2
+        let act = if fell { stage.pose(stage.CHEER, stage.STAND) } else if builds { stage.pose(stage.WORK, stage.KNEEL) } else { stage.pose(if i == 2 { stage.POINT } else { stage.CHAT }, stage.STAND) }
+        things.push(actor(g, i, builds, math.Vec3 { x: px, y: py + boost.0, z: pz }, math.Quat.from_rotation_y(yaw), act, 0.0))
     }
 }
 
@@ -1028,16 +1059,12 @@ priv fn push_scene_wonder(g: NeedGroup, terr: Terrain, dark: bool, t: f32, turni
         let py = need_ground_y(terr, dark, px, pz)
         let ph = i.to_f32() * 1.3
         let boost = turning_boost(px, pz, turning, turning_t, ph)
-        // Dead still, tilted sharply backward (~32 deg) gazing upward at the sky.
+        // Dead still, leaning back gazing upward at the sky.
         let yaw = std.f32.sin(ang) * 0.35 + boost.1
-        let gaze_pitch: f32 = if boost.0 > 0.1 { 0.0 } else { -0.56 }
+        let gaze_pitch: f32 = if boost.0 > 0.1 { 0.0 } else { -0.36 }
         let hush = std.f32.sin(t * 0.9 + ph) * 0.02
-        things.push(stage.Thing {
-            form: actor_outfit(g, i)
-            place: math.Vec3 { x: px, y: py + boost.0, z: pz }
-            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(gaze_pitch + hush))
-            shadow: false
-        })
+        let act = if boost.0 > 0.1 { stage.CHEER } else if i % 2 == 0 { stage.POINT } else { stage.HANG }
+        things.push(actor(g, i, i == 3, math.Vec3 { x: px, y: py + boost.0, z: pz }, math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(gaze_pitch + hush)), stage.pose(act, stage.STAND), 0.0))
     }
 }
 
@@ -1091,15 +1118,16 @@ priv fn push_keystone_crowd(
         let base_z = KEYSTONE_Z + std.f32.sin(ang) * base_r
         let ph = i.to_f32() * 1.15
 
-        // Hats/outfits shift to the new era as the light ring passes (BEAT_WAVE..BEAT_CAMERA).
+        // Everybody changes into the clothes of the new era as the ring of light passes.
         let wave_passed = turning && turning_t >= stage.BEAT_WAVE + 0.22
-        let era_shift: u64 = if wave_passed { turning_era.to_u64() } else { era.to_u64() }
-        let outfit = ((i + era_shift) % PERSON_OUTFIT_COUNT.to_u64()).to_u16()
+        let wears = if wave_passed { turning_era } else { era }
+        let act = stage.pose(if i % 3 == 0 { stage.POINT } else { stage.HANG }, stage.STAND)
+        let step = turning_t * 13.0 + ph
 
         let px = base_x
         let pz = base_z
         let hop: f32 = 0.0
-        let pitch: f32 = -0.14
+        let pitch: f32 = -0.08
         let yaw = std.f32.atan2(KEYSTONE_X - base_x, KEYSTONE_Z - base_z)
 
         if turning {
@@ -1111,12 +1139,13 @@ priv fn push_keystone_crowd(
                 pz = base_z + std.f32.sin(ang) * push
                 hop = 4.0 * u * (1.0 - u) * 1.35
                 pitch = -u * std.f32.TAU
+                act = stage.pose(stage.CHEER, stage.STAND)
             } else if turning_t < stage.BEAT_LAND {
                 // Phase 2 (0.9..2.5 s): standing slightly further out, hopping as the ring of light passes!
                 px = base_x + std.f32.cos(ang) * 1.15
                 pz = base_z + std.f32.sin(ang) * 1.15
                 hop = turning_boost(px, pz, turning, turning_t, ph).0
-                pitch = -0.18
+                act = stage.pose(if hop > 0.05 { stage.CHEER } else { stage.HANG }, stage.STAND)
             } else if turning_t < stage.BEAT_CHEER {
                 // Phase 3a (2.5 s -> LandStands / 4.3 s): run only to the OLD dry shoreline and hop while
                 // watching the new quarter heave up; Phase 3b (after LandStands -> 5.6 s): run onto the new land!
@@ -1132,7 +1161,7 @@ priv fn push_keystone_crowd(
                     pz = std.f32.lerp(start_z, wait_z, run_u)
                     let running = run_u < 0.98
                     hop = if running {
-                        std.f32.abs(std.f32.sin(turning_t * 11.0 + ph)) * 0.34
+                        0.0
                     } else {
                         std.f32.abs(std.f32.sin(turning_t * 8.5 + ph)) * 0.28
                     }
@@ -1141,51 +1170,54 @@ priv fn push_keystone_crowd(
                     } else {
                         std.f32.atan2(dst_x - wait_x, dst_z - wait_z)
                     }
-                    pitch = if running { 0.16 } else { -0.14 }
+                    act = if running { stage.pose(stage.HANG, stage.RUN) } else { stage.pose(if i % 2 == 0 { stage.POINT } else { stage.CHEER }, stage.STAND) }
+                    pitch = 0.0
                 } else {
                     let onto_u = std.f32.clamp((turning_t - (stage.BEAT_HOMES + 0.3)) / 1.25, 0.0, 1.0)
                     px = std.f32.lerp(wait_x, dst_x, onto_u)
                     pz = std.f32.lerp(wait_z, dst_z, onto_u)
                     let running = onto_u < 0.98
                     hop = if running {
-                        std.f32.abs(std.f32.sin(turning_t * 11.5 + ph)) * 0.36
+                        0.0
                     } else {
                         std.f32.abs(std.f32.sin(turning_t * 8.0 + ph)) * 0.26
                     }
                     yaw = std.f32.atan2(dst_x - wait_x, dst_z - wait_z)
-                    pitch = if running { 0.16 } else { -0.12 }
+                    act = if running { stage.pose(stage.CHEER, stage.RUN) } else { stage.pose(stage.WAVE, stage.STAND) }
+                    pitch = 0.0
                 }
             } else if turning_t <= stage.BEAT_CRUMBLE {
                 // Phase 4 (6.5..8.3 s, EraNamed): high jubilant cheer hops and celebratory spins!
                 px = shore.0 + (i.to_f32() - 3.0) * 0.95
                 pz = shore.1 + (if i % 2 == 0 { -0.55 } else { 0.45 })
                 hop = std.f32.abs(std.f32.sin((turning_t - stage.BEAT_CHEER) * 11.5 + ph)) * 0.72
-                yaw = (turning_t - stage.BEAT_CHEER) * 5.4 + ph
-                pitch = -0.10
+                yaw = (turning_t - stage.BEAT_CHEER) * 3.4 + ph
+                pitch = 0.0
+                act = stage.pose(stage.CHEER, stage.STAND)
             } else {
                 // Settling warmly on the new shore until BEAT_OVER (9.8 s).
                 px = shore.0 + (i.to_f32() - 3.0) * 0.95
                 pz = shore.1 + (if i % 2 == 0 { -0.55 } else { 0.45 })
-                hop = std.f32.abs(std.f32.sin(time * 4.0 + ph)) * 0.10
                 yaw = 0.0
+                pitch = 0.0
+                act = stage.pose(stage.WAVE, if i % 2 == 0 { stage.DANCE } else { stage.STAND })
             }
         } else if lifted {
             // Player lifted the Keystone! Crowd gazes straight up and hops excitedly!
             hop = std.f32.abs(std.f32.sin(time * 8.5 + ph)) * 0.30
-            pitch = -0.45
+            pitch = -0.28
+            act = stage.pose(if i % 2 == 0 { stage.POINT } else { stage.CHEER }, stage.STAND)
         } else {
             // Ready & waiting: occasional small anticipatory hop around the humming Keystone.
             let pulse = std.f32.rem_euclid(time * 0.65 + ph * 0.25, 1.0)
-            if pulse < 0.28 { hop = 4.0 * (pulse / 0.28) * (1.0 - pulse / 0.28) * 0.26 }
+            if pulse < 0.28 {
+                hop = 4.0 * (pulse / 0.28) * (1.0 - pulse / 0.28) * 0.22
+                act = stage.pose(stage.CHEER, stage.STAND)
+            }
         }
 
         let py = need_ground_y(terr, dark, px, pz)
-        things.push(stage.Thing {
-            form: FORM_PERSON_0 + outfit
-            place: math.Vec3 { x: px, y: py + hop, z: pz }
-            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(pitch))
-            shadow: false
-        })
+        things.push(person(GATHERED_IDS + i.to_u32(), wears, i == 5, math.Vec3 { x: px, y: py + hop, z: pz }, math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(pitch)), act, step))
     }
 }
 
@@ -1281,20 +1313,18 @@ priv fn NeedShow.push_celebration(s: NeedShow, terr: Terrain, mut things: Vec<st
     for i in 0..s.runners() {
         let at = s.on_the_round(i.to_f32() * 0.16)
         let y = need_ground_y(terr, s.on_dark, at.0, at.1)
-        let hop = std.f32.abs(std.f32.sin(s.celebrate_t * 12.0 - i.to_f32() * 1.1)) * 0.5
-        things.push(stage.Thing {
-            form: FORM_PERSON_0 + ((i + 2) % PERSON_OUTFIT_COUNT.to_u64()).to_u16()
-            place: math.Vec3 { x: at.0, y: y + hop, z: at.1 }
-            turn: math.Quat.from_rotation_y(at.2)
-            wide: SCENE_SCALE
-            tall: SCENE_SCALE * (0.94 + hop * 0.2)
-            shadow: false
-        })
+        let step = s.celebrate_t * 14.0 - i.to_f32() * 1.1
+        let hop = std.f32.abs(std.f32.sin(step)) * 0.16
+        let runner = person(RUNNER_IDS + i.to_u32(), s.asking.era, false, math.Vec3 { x: at.0, y: y + hop, z: at.1 }, math.Quat.from_rotation_y(at.2), stage.pose(if i == 0 { stage.OVERHEAD } else { stage.CHEER }, stage.RUN), step)
+        if i == 0 { runner = bare_headed(runner) }
+        runner.wide *= SCENE_SCALE
+        runner.tall *= SCENE_SCALE
+        things.push(runner)
         if i == 0 {
             // The new thing, held high for everyone to see.
             things.push(stage.Thing {
                 form: s.celebrate_form
-                place: math.Vec3 { x: at.0, y: y + hop + 1.85, z: at.1 }
+                place: math.Vec3 { x: at.0, y: y + hop + 2.05, z: at.1 }
                 turn: math.Quat.from_rotation_y(s.celebrate_t * 2.2)
                 wide: 1.4
                 tall: 1.4
@@ -1311,15 +1341,12 @@ priv fn NeedShow.push_celebration(s: NeedShow, terr: Terrain, mut things: Vec<st
             let a = (i.to_f32() / g.actors.to_f32()) * std.f32.TAU + 0.35
             let px = g.x + std.f32.cos(a) * 1.7
             let pz = g.z + std.f32.sin(a) * 1.7
-            let hop = std.f32.abs(std.f32.sin(s.celebrate_t * 8.5 + i.to_f32() * 1.3)) * 0.8 * glad
-            things.push(stage.Thing {
-                form: actor_outfit(g, i)
-                place: math.Vec3 { x: px, y: need_ground_y(terr, s.on_dark, px, pz) + hop, z: pz }
-                turn: math.Quat.from_rotation_y(s.celebrate_t * 5.0 + a)
-                wide: std.f32.lerp(1.0, SCENE_SCALE, glad)
-                tall: std.f32.lerp(1.0, SCENE_SCALE, glad)
-                shadow: false
-            })
+            let hop = std.f32.abs(std.f32.sin(s.celebrate_t * 8.5 + i.to_f32() * 1.3)) * 0.55 * glad
+            // Some jump, some dance.
+            let jumper = actor(g, i, i >= 3, math.Vec3 { x: px, y: need_ground_y(terr, s.on_dark, px, pz) + (if i % 2 == 0 { hop } else { 0.0 }), z: pz }, math.Quat.from_rotation_y(s.celebrate_t * 2.6 + a), stage.pose(stage.CHEER, if i % 2 == 0 { stage.STAND } else { stage.DANCE }), 0.0)
+            jumper.wide *= std.f32.lerp(1.0, SCENE_SCALE, glad)
+            jumper.tall *= std.f32.lerp(1.0, SCENE_SCALE, glad)
+            things.push(jumper)
         }
     }
     // Every house they reach lights up, swells a little and throws confetti from its roof.
