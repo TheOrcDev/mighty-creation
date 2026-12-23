@@ -1,4 +1,244 @@
-/// Placeholder so the workspace loads. The owner of this folder replaces it.
+/// Turns what happened into sounds. Every sound is made here, in the first second after start.
 namespace sound
 
-pub const READY: bool = false
+/// A contact slower than this makes no sound, in units a second. Things that rest or roll stay quiet.
+const FAINTEST: f32 = 0.35
+/// A contact this fast is as loud as it gets. A real throw is about 10.
+const HARDEST: f32 = 13.0
+/// The most the pitch may move either way, so one strike never sounds like the last.
+const PITCH_SHIFT: f32 = 0.08
+/// Seconds before the next knock may be heard, unless it is much harder.
+const REST: f32 = 0.05
+const MUCH_HARDER: f32 = 1.6
+
+/// How loud each layer of the hardest hit is. A test mixes them and checks that nothing distorts.
+const STRIKE_LOUDNESS: f32 = 0.5
+const EDGE_LOUDNESS: f32 = 0.18
+const THUMP_LOUDNESS: f32 = 0.5
+
+/// A clash freezes for this long, in seconds, and is heard when it breaks. A clash is never timid.
+const CLASH_FREEZE: f32 = 0.06
+const GENTLEST_CLASH: f32 = 0.45
+/// The pieces are sucked together from this long after the clash.
+const GATHER_AFTER: f32 = 0.25
+const VOICE_GATHER: u32 = 1
+/// How hard a new thing lands on the island, from 0 to 1.
+const LANDING_FORCE: f32 = 0.7
+/// How far left or right a sound may go. All the way sounds broken on headphones.
+const WIDEST: f32 = 0.6
+
+/// A discovery's three notes: how loud, and how far apart in seconds.
+const NOTE_LOUDNESS: f32 = 0.34
+const NOTE_GAP: f32 = 0.095
+
+pub struct Sound {
+    /// How many samples have been made and sent.
+    made: u64 = 0
+    /// The browser allows sound, and the player wants it.
+    allowed: bool = false
+    muted: bool = false
+    dice: Dice
+    /// The strike each material played last.
+    last_strike: [u8; 9] = [255; 9]
+    last_thump: u32 = 0
+    /// Seconds until the next ordinary knock may be heard, and how fast the last one was.
+    rest: f32 = 0.0
+    last_speed: f32 = 0.0
+    /// A clash still frozen. It waits because a dud, told a moment later, sounds different.
+    frozen: Option<Frozen> = .None
+    /// Where one sample is made. As long as the longest.
+    bench: Vec<f32>
+}
+
+@derive(Copy, Eq)
+priv struct Frozen {
+    a: u8
+    b: u8
+    force: f32
+    side: f32
+    wait: f32 = CLASH_FREEZE
+    dud: bool = false
+}
+
+/// `seed` only decides small differences between strikes.
+pub fn Sound.new(seed: u32) -> Sound {
+    let longest: u64 = 0
+    for id in 0..SAMPLES { longest = std.num.max(longest, samples_in(seconds_of(id))) }
+    Sound { dice: Dice.new(seed), bench: Vec.filled(longest, 0.0f32) }
+}
+
+/// Every sample has been made and sent.
+pub fn Sound.is_complete(s: Sound) -> bool { s.made == ORDER.len() }
+
+/// The browser allows sound from now on.
+pub fn Sound.ready(mut s: Sound) { s.allowed = true }
+
+/// The player's mute button.
+pub fn Sound.mute(mut s: Sound, on: bool) { s.muted = on }
+
+/// Call once a frame. Makes at most one sample a frame until all are sent, and plays what
+/// happened. `view` says where on the screen it was, so it is heard from there.
+pub fn Sound.step(mut s: Sound, mut out: wire.Out, told: [stage.Happening], view: stage.View, seconds: f32) {
+    s.rest = std.f32.max(0.0, s.rest - seconds)
+    if !s.is_complete() { s.make_next(mut out) }
+    for h in told {
+        match h {
+            .Knock { a, b, speed, place } => s.knock(a, b, speed, side_of(view, place), mut out)
+            .Clash { a, b, speed, place } => {
+                s.thaw(0.0, mut out)
+                s.frozen = .Some(Frozen { a, b, force: std.f32.max(GENTLEST_CLASH, force_of(speed)), side: side_of(view, place) })
+            }
+            .Dud { .. } => s.nothing_made()
+            .Made { item, first, place } => s.made_something(item, first, side_of(view, place), mut out)
+            .Landed { item, place } => s.hit(material_of(item), .Soft, LANDING_FORCE, side_of(view, place), 0.0, mut out)
+            .Taken { item, place } => s.strike(material_of(item), 0.16, 0.3, side_of(view, place), 0.0, mut out)
+            .PutBack { item } => s.hit(material_of(item), .Stone, 0.12, 0.0, 0.0, mut out)
+            .RingStep { .. } => s.tick(0.05, mut out)
+            .Family { .. } => s.tick(0.12, mut out)
+            .LetGo { .. } => {}
+        }
+    }
+    if s.frozen is .Some(clash) {
+        let left = clash.wait - seconds
+        // Within a frame of the end: play it now, and let the browser place it exactly.
+        if left <= 0.017 { s.thaw(std.f32.max(0.0, left), mut out) } else { s.frozen = .Some(Frozen { wait: left, ..clash }) }
+    }
+}
+
+priv fn Sound.make_next(mut s: Sound, mut out: wire.Out) {
+    let id = ORDER[s.made]
+    let length = samples_in(seconds_of(id))
+    let to = s.bench.items.slice_mut(0, length)
+    for i in 0..length { to[i] = 0.0 }
+    render(id, mut to)
+    out.begin(wire.OUT_SAMPLE)
+    out.word(id)
+    out.word(RATE)
+    for i in 0..length { out.float(to[i]) }
+    out.end()
+    s.made += 1
+}
+
+/// Two things knocked together, or one hit the ground. The faint ones, and those crowding the
+/// last one, are left out here.
+priv fn Sound.knock(mut s: Sound, a: u8, b: u8, speed: f32, side: f32, mut out: wire.Out) {
+    if !std.f32.is_finite(speed) || speed < FAINTEST { return }
+    if s.rest > 0.0 && speed < s.last_speed * MUCH_HARDER { return }
+    s.rest = REST
+    s.last_speed = speed
+    s.hit(material_of(a), material_of(b), force_of(speed), side, 0.0, mut out)
+}
+
+/// The freeze is over: the clash is heard, `delay` seconds from now.
+priv fn Sound.thaw(mut s: Sound, delay: f32, mut out: wire.Out) {
+    let .Some(clash) = s.frozen else { return }
+    s.frozen = .None
+    s.rest = REST
+    s.last_speed = HARDEST
+    let first = material_of(clash.a)
+    let second = material_of(clash.b)
+    if clash.dud {
+        // Dull: no bright edges, more weight, everything a little lower.
+        s.play(strike_id(first, s.other_strike(first)), 0.86, STRIKE_LOUDNESS * 0.7, clash.side, delay, mut out)
+        s.play(strike_id(second, s.other_strike(second)), 0.82, STRIKE_LOUDNESS * 0.7, clash.side, delay + 0.006, mut out)
+        s.play(SAMPLE_DUD, 1.0, 0.7, clash.side, delay, mut out)
+        return
+    }
+    s.hit(first, second, clash.force, clash.side, delay, mut out)
+    if s.is_heard() {
+        out.hold(SAMPLE_GATHER, VOICE_GATHER, 1.0, 0.45, clash.side, delay + GATHER_AFTER - CLASH_FREEZE, false)
+    }
+}
+
+priv fn Sound.nothing_made(mut s: Sound) {
+    if s.frozen is .Some(clash) { s.frozen = .Some(Frozen { dud: true, ..clash }) }
+}
+
+/// The new thing pops out. A first discovery sings its three notes; a known one only pops.
+priv fn Sound.made_something(mut s: Sound, item: u8, first: bool, side: f32, mut out: wire.Out) {
+    s.thaw(0.0, mut out)
+    if s.is_heard() { out.record(wire.OUT_STOP, [VOICE_GATHER, (0.04f32).to_bits()]) }
+    let notes = notes_of(item)
+    if !first {
+        s.play(SAMPLE_POP, 1.25, 0.35, side, 0.0, mut out)
+        s.play(SAMPLE_NOTE, note_pitch(notes[2]), NOTE_LOUDNESS * 0.6, side, 0.03, mut out)
+        return
+    }
+    s.play(SAMPLE_POP, 1.0, 0.6, side, 0.0, mut out)
+    for i in 0..3u64 {
+        s.play(SAMPLE_NOTE, note_pitch(notes[i]), NOTE_LOUDNESS, side, 0.05 + i.to_f32() * NOTE_GAP, mut out)
+    }
+}
+
+/// The layers of one hit: both materials, their bright edges when it is hard, and the weight.
+priv fn Sound.hit(mut s: Sound, first: Material, second: Material, force: f32, side: f32, delay: f32, mut out: wire.Out) {
+    let loud = std.f32.pow(force, 0.75)
+    // The second answers a moment later: two things are never struck in the same instant.
+    let answer = delay + s.dice.between(0.002, 0.009)
+    s.strike(first, force, loud, side, delay, mut out)
+    s.strike(second, force, loud, side, answer, mut out)
+    // Soft touches have no edge and little weight; both grow faster than the hit does.
+    let bright = EDGE_LOUDNESS * force * force
+    if bright > 0.004 {
+        let near = s.pitch(force)
+        s.play(edge_id(first), near, bright, side, delay, mut out)
+        let far = s.pitch(force)
+        s.play(edge_id(second), far, bright, side, answer, mut out)
+    }
+    let weight = THUMP_LOUDNESS * force * loud
+    if weight > 0.004 {
+        s.last_thump = another(s.last_thump, mut s.dice)
+        let pitch = s.pitch(force)
+        s.play(thump_id(s.last_thump), pitch, weight, side, delay, mut out)
+    }
+}
+
+/// One material's strike.
+priv fn Sound.strike(mut s: Sound, m: Material, force: f32, loud: f32, side: f32, delay: f32, mut out: wire.Out) {
+    let variant = s.other_strike(m)
+    let pitch = s.pitch(force)
+    s.play(strike_id(m, variant), pitch, STRIKE_LOUDNESS * loud, side, delay, mut out)
+}
+
+/// A strike of this material, never the one it played last.
+priv fn Sound.other_strike(mut s: Sound, m: Material) -> u32 {
+    let at = m.index().to_u64()
+    let variant = another(s.last_strike[at].to_u32(), mut s.dice)
+    s.last_strike[at] = variant.to_u8()
+    variant
+}
+
+/// The Ring's stone clicks past a place.
+priv fn Sound.tick(mut s: Sound, loud: f32, mut out: wire.Out) {
+    let pitch = s.pitch(0.5)
+    s.play(edge_id(.Stone), pitch, loud, 0.0, 0.0, mut out)
+}
+
+/// A little chance, and a little higher when it is hit harder.
+priv fn Sound.pitch(mut s: Sound, force: f32) -> f32 {
+    1.0 + PITCH_SHIFT * (s.dice.between(-0.7, 0.7) + (force - 0.5) * 0.6)
+}
+
+priv fn Sound.is_heard(s: Sound) -> bool { s.allowed && !s.muted }
+
+priv fn Sound.play(s: Sound, sample: u32, pitch: f32, loudness: f32, side: f32, delay: f32, mut out: wire.Out) {
+    if s.is_heard() { out.play(sample, pitch, loudness, side, delay) }
+}
+
+/// Any variant but the last one.
+priv fn another(last: u32, mut dice: Dice) -> u32 {
+    if last >= VARIANTS { dice.next() % VARIANTS } else { (last + 1 + dice.next() % (VARIANTS - 1)) % VARIANTS }
+}
+
+/// Where a place is heard from: -1 left, 1 right.
+priv fn side_of(view: stage.View, place: math.Vec3) -> f32 {
+    let .Some(spot) = view.on_screen(place) else { return 0.0 }
+    let side = (spot.0 / view.width * 2.0 - 1.0) * WIDEST
+    if std.f32.is_finite(side) { std.f32.clamp(side, -WIDEST, WIDEST) } else { 0.0 }
+}
+
+/// How hard a hit is, from 0 to 1.
+pub fn force_of(speed: f32) -> f32 {
+    if !std.f32.is_finite(speed) { return 0.0 }
+    std.f32.clamp(speed / HARDEST, 0.0, 1.0)
+}
