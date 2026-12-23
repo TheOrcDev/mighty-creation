@@ -12,6 +12,9 @@ const SPEAKING_GAP: f32 = 0.9
 /// Letters that may wait to be read aloud. What comes after that is old news by then.
 const MOST_WAITING: u64 = 420
 
+/// A clash is answered in less than this, in seconds. After it the list goes on in any case.
+const CLASH_HOLDS: f32 = 1.2
+
 pub struct Page {
     names: Names
     list: List
@@ -20,6 +23,12 @@ pub struct Page {
     /// Which parts must be written again.
     list_stale: bool = true
     corner_stale: bool = true
+    /// Seconds the list still waits for what comes of a clash, so that it gives nothing away.
+    holding: f32 = 0.0
+    /// A button was pressed in this frame that shows the answer itself.
+    is_on_button: bool = false
+    /// The sentence at the top was not read aloud yet.
+    line_unread: bool = false
     messages_stale: bool = false
     canvas_stale: bool = true
     /// The list is on the page now, so it has to be kept up or taken away.
@@ -76,7 +85,7 @@ pub fn Page.know(mut p: Page, state: game.SaveData) {
         p.corner.quiet = state.settings.quiet_people
         p.corner_stale = true
     }
-    if p.corner.list { p.speak_news() } else { p.list.unread = 0 }
+    if !p.corner.list { p.list.unread = 0 }
     let list = state.settings.list_mode || p.corner.list_only
     if p.corner.list != list { p.switch_list(list) }
 }
@@ -87,7 +96,15 @@ pub fn Page.asking(mut p: Page, now: stage.Asking) {
     p.list.ask(now)
     p.list_stale = true
     // With a picture, the happenings are read aloud when they are seen.
-    if p.corner.list { p.speak_news() } else { p.list.unread = 0 }
+    if !p.corner.list { p.list.unread = 0 }
+}
+
+/// Whether the Charm stands so high that the counter has to step to its right.
+pub fn Page.beside_charm(mut p: Page, yes: bool) {
+    if p.corner.is_beside == yes { return }
+    p.corner.is_beside = yes
+    p.names.is_beside = yes
+    p.corner_stale = true
 }
 
 /// What the land wishes for now. Call it when that changes.
@@ -104,8 +121,9 @@ pub fn Page.line(mut p: Page, words: str) {
     p.line = words.clone()
     p.line_left = std.f32.max(LINE_STAYS, words.len().to_f32() * LINE_PER_LETTER)
     p.line_stale = true
-    p.speak(words)
-    p.gap = 0.0
+    // The hint is on the button that was pressed, and that has just been read.
+    if p.is_on_button && p.corner.list { return }
+    p.line_unread = true
 }
 
 /// Adds to what a screen reader says next.
@@ -236,6 +254,7 @@ priv fn Page.pressed(mut p: Page, id: u32, mut asked: Vec<stage.Command>) {
         let at = (id - BUTTON_WISH).to_u64()
         let taps = p.list.wishing.wishes[at].taps
         // The sentence is on the page already, so the first press goes straight to an ingredient.
+        p.is_on_button = true
         for _ in std.num.min(taps, 2)..2 { asked.push(.AskWish { place: at.to_u8() }) }
         if !p.list.is_wishing_told {
             p.list.wishing.wishes[at].taps = 2
@@ -248,10 +267,14 @@ priv fn Page.pressed(mut p: Page, id: u32, mut asked: Vec<stage.Command>) {
     } else if id == BUTTON_GEAR {
         let open = !p.corner.open
         p.open_settings(open)
-    } else if id == BUTTON_LIST && !p.corner.list_only {
+    } else if (id == BUTTON_LIST || id == BUTTON_SKIP) && !p.corner.list_only {
         let on = !p.corner.list
         p.open_settings(false)
         p.switch_list(on)
+        // The keyboard goes where the game is now.
+        if on { p.focus = BUTTON_FAMILY + p.list.family.to_u32() } else if id == BUTTON_SKIP { p.focus = BUTTON_GEAR }
+        p.speak(if on { "This is the game as a plain list. Take two things and they clash." } else { "Back on the island." })
+        p.gap = 0.0
         asked.push(.PlainList { on })
     } else if id == BUTTON_COPY || id == BUTTON_COPY + 10 {
         asked.push(.CopyIsland)
@@ -283,7 +306,10 @@ pub fn Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels
     p.gap = std.f32.max(0.0, p.gap - seconds)
     let put_backs: u64 = 0
     for h in told { if h is .PutBack { .. } { put_backs += 1 } }
+    p.holding = std.f32.max(0.0, p.holding - seconds)
     for h in told {
+        if h is .Clash { .. } { p.holding = CLASH_HOLDS }
+        if h is .Made { .. } | .Dud { .. } | .Odd { .. } { p.holding = 0.0 }
         if p.list.hear(h) { p.list_stale = true }
         if h is .Made { first: true, .. } { if p.corner.reveal() { p.corner_stale = true } }
         if put_backs > 1 && h is .PutBack { .. } { continue }
@@ -292,12 +318,21 @@ pub fn Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels
         let words = p.list.spoken(h, p.corner.list)
         p.speak(words)
         // What the player just did is said at once; the island's news waits its turn.
-        if words != "" && h is .Taken { .. } | .PutBack { .. } | .Made { .. } | .Dud { .. } { p.gap = 0.0 }
+        if words != "" && h is .Taken { .. } | .PutBack { .. } | .Made { .. } | .Dud { .. } | .Odd { .. } { p.gap = 0.0 }
     }
     if put_backs > 1 {
         p.speak("${put_backs} items put back.")
         p.gap = 0.0
     }
+    // First what the player made, then what the island makes of it.
+    if p.line_unread {
+        p.line_unread = false
+        let words = p.line.clone()
+        p.speak(words)
+        p.gap = 0.0
+    }
+    if p.corner.list && p.holding == 0.0 { p.speak_news() }
+    p.is_on_button = false
     if p.line_left > 0.0 {
         p.line_left -= seconds
         if p.line_left <= 0.0 {
@@ -361,7 +396,7 @@ priv fn Page.write(mut p: Page, mut out: wire.Out) {
         p.corner.hush_is_new = false
         p.names.has_count = p.corner.counts()
     }
-    if p.list_stale && (p.corner.list || p.list_there) {
+    if p.list_stale && p.holding == 0.0 && (p.corner.list || p.list_there) {
         p.html = ""
         if p.corner.list { p.list.write(mut p.html) }
         out.text(wire.OUT_REGION, [wire.REGION_LIST], p.html)
