@@ -194,6 +194,21 @@ If something looks impossible, suspect the compiler: cut it down to the smallest
 - `v[i]` stops the game when `i` is too big. Use `v.get_view(i)` when it may be.
 - `Vec.get` and `Map.get` copy. Borrow with `v[i]` or `get_view`.
 
+## What makes a model good here
+
+Look at the home (`HOMESTEAD`), the lighthouse and the trees in `forms/scenery.blood` first; build with the pieces in `forms/building.blood`.
+
+- **Players see it from above, about 26 screen dots to a unit on a phone.** Spend triangles on what shows there: the roof, the edge of the roof, the outline, the front. A thing smaller than 0.08 units is not seen: mark it `fine` or leave it out.
+- **A building starts at the ground and is put together:** stones at the foot (`.Masonry`), a wall (`.Wall`: two or three shades, darker under the roof), a gable, a roof of `.Tiles` or `.Thatch` that reaches over the wall, then a chimney. Windows are `.Window` (`tip` is the colour of the shutters; the panes light up at night by themselves), doors are `.Door`, 0.75 to 0.85 tall, with their step.
+- **Nothing is quite straight or quite the same:** a chimney off the middle, one window without shutters, a lean of one or two degrees. Two neighbours never look alike: other roof colour (`coat`), other height, or another form.
+- **One colour leads, one answers, one small thing shines.** The roof leads. Same colour, same meaning (section 6 of the plan).
+- **The far version keeps the outline and the colours** and has about a third of the triangles. It also throws the shadow.
+- **Limits:** 900 triangles near, 700 far, a landmark 1,500. All that stands still is baked together, so more kinds cost no draw calls; anything that moves costs one for each kind.
+- **Compare with the old one in the game, at playing distance.** If you cannot see the difference there, spend the triangles elsewhere.
+- The big one on the island and the one on the Ring must be the same thing at a glance.
+
+Numbers for new models: `forms/buildings.blood` 320 to 359 (homes, city), `forms/shops.blood` 360 to 399, `forms/details.blood` 400 to 419, `forms/plants.blood` 420 to 439, `forms/traffic.blood` 440 to 479.
+
 ## Writing it well
 
 - **Small `Copy` structs in a flat `Vec`** for anything touched every frame. Size it once at the start. A test in `app` fails if playing takes any memory; write one like it for your package.
