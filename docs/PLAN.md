@@ -128,25 +128,28 @@ Rejected: rules only (100+ objects without composition become a junk pile); play
 
 ### An island that keeps getting bigger
 
-The island is made of plates that rise out of the sea and join up. Two things raise land, and nothing else does:
+The island is made of plates that rise out of the sea and join up. Three things raise land, and nothing else does:
 
 - **A discovery that needs room.** Volcano raises Crag, Farm raises Meadow. If the new land would stand apart from the rest, the land between rises with it, so the island is always one piece.
 - **A new era.** Four plates are home quarters. No discovery needs them; only a new era raises them, so every Turning is certain to bring land.
+- **Open country, with an era.** Nine plates have no homes and no finds: beaches, a lake, woods and fields, where people spend their time. Each rises with its era as soon as the plate it joins stands, and never raises another. They bring no beds, so eras, people and supplies are what they were without them (`country_era` in `content/plates.blood`; the 1,000 worked-out islands prove it).
 
 This is how big it gets for a player who follows the shortages about half the time (middle of 300 simulated games):
 
-| Moment | Discoveries | Across x deep, in units | Land compared with the start | People |
+| Moment | Discoveries | Land compared with the start | Of it open country | People |
 | --- | --- | --- | --- | --- |
-| Start | 0 | 19 x 19 | 1 x | 0 |
-| First people | 7 | 19 x 19 | 1.1 x | 3 |
-| Second era, Clay | 15 | 35 x 39 | 3.6 x | 25 |
-| Third era, Bells | 28 | 52 x 69 | 7 x | 70 |
-| Fourth era, Brass | 59 | 80 x 69 | 11 x | 131 |
-| Fifth era, Stars | 84 | 86 x 72 | 14 x | 210 |
-| Everything found | 136 | 97 x 77 | 17 x | 300 |
-| With all six future plates | later updates | 112 x 87 | 23 x | set by the update |
+| Start | 0 | 1 x | - | 0 |
+| First people | 7 | 1.1 x | - | 3 |
+| Second era, Clay | 15 | 4.5 x | 1 x | 25 |
+| Third era, Bells | 28 | 11 x | 4 x | 70 |
+| Fourth era, Brass | 59 | 17 x | 6 x | 131 |
+| Fifth era, Stars | 84 | 21 x | 7 x | 210 |
+| Everything found | 136 | 23 x | 7 x | 300 |
+| With the four plates of `docs/MORE.md` | later updates | 27 x | 7 x | set by the update |
 
-Sizes are measured along the shoreline, including the rounded joins between plates; the bare plate circles alone add up to 14 times the start. One unit is about one stride of a peg-person; a house is 1.7 units wide. +z faces the camera. Positions are starting values, to be tuned in milestone 3. A script has checked them: no two plates overlap by more than 2 units, each touches the one it is joined to, and every building and home fits with clear space around it.
+The start is 19 x 19 units; with everything found the island is 117 across and 106 deep. The rows between are rounded: the first four plates of open country depend on which others stand.
+
+Sizes are measured along the shoreline, including the rounded joins between plates; the bare plate circles alone add up to 21 times the start. One unit is about one stride of a peg-person; a house is 1.7 units wide. +z faces the camera. Positions are starting values, to be tuned in milestone 3. A script has checked them: no two plates overlap by more than 2 units, each touches the one it is joined to, and every building and home fits with clear space around it.
 
 | Plate | Centre x, z | Radius | Joined to | Raised by | Holds |
 | --- | --- | --- | --- | --- | --- |
@@ -169,12 +172,29 @@ Sizes are measured along the shoreline, including the rounded joins between plat
 | City shelf | 28, -30 | 11 | Works slope | Its first discovery | City, Skyscraper, Park |
 | Far field | 46.5, -3.5 | 7.5 | Dunes | Its first discovery | Greenhouse, Sunfield |
 | Far point | 44.5, -26 | 7 | City shelf | Its first discovery | Rocket |
+| Sandy bay | -8, 27.5 | 8.5 | Low cottages | The Clay era | The beach: bathing, towels, sand castles |
+| Fisher shore | -13.5, 43 | 8.5 | Sandy bay | The Bells era | A green headland: fishing, small boats |
+| Quiet lake | -48, -6 | 10 | Deepwood | The Clay era | A lake with reeds, paths, ducks |
+| Old forest | -51, -24 | 8.5 | Quiet lake | The Brass era | Tall trees, a camp, deer |
+| High meadow | -15, -36.5 | 9 | High crag | The Bells era | Grazing and a view, behind the mountain |
+| East fields | 49, 10 | 8 | Uptown | The Brass era | Fields, hay, a pond |
+| Green shore | 21.3, 40.5 | 7.5 | Bell quarter | The Bells era | A lawn by the sea for picnics |
+| South sands | 38.5, 42.2 | 8.3 | Brass terraces | The Brass era | A second beach, dunes, tents |
+| Cape | 28.4, 53.1 | 7.5 | Green shore | The Stars era | The tip that boats go round |
+| Station side | 47, 27.5 | 9 | Brass terraces | Only finds of `docs/MORE.md` | Station, Mall, Museum, Hotel ... |
+| Power hill | 4.5, -40 | 9 | Works slope | Only finds of `docs/MORE.md` | Power plant, Quarry, Water tower ... |
+| Airfield | -40.5, 17 | 9 | Harbour point | Only finds of `docs/MORE.md` | Airport, Stadium |
+| Promenade | 2, 40 | 9 | Bell quarter | Only finds of `docs/MORE.md` | Pier, Pool, Funfair, Cinema ... |
+
+Cart tracks lead onto every beach, round the lake and over the fields, so people and carts get there; the last four plates have their first streets ready.
+
+Nothing tall stands on Sandy bay, Fisher shore, Green shore, South sands and Cape: the towns are behind them. The water in front of the quay, between Harbour point and Fisher shore, stays open for ships.
 
 Low things go in front and tall things at the back, so nothing hides behind anything important.
 
 **A rising, as a moment (about 4 s).** The new thing falls into the sea off the shore. The water there darkens and bulges, and there is a low rumble. The camera eases back until the whole island and the new spot are in view. Land heaves up with water pouring off it and the beach stretches across to meet it. People run to the new shore. Then the new thing pops up in its place and grass runs over the fresh ground. You can keep crafting throughout, and touching the view takes the camera back. When several plates rise together they come up in one movement.
 
-**Room for later updates.** Six more plates, each 18 units across, are already reserved in open water and included in the layout check. Every plate raised by a discovery also has space for at least one more building. An update of 15 to 25 discoveries would use one or two new plates. When the six are used, bigger updates become a second island, reached by the rocket.
+**Room for later updates.** The last four plates of the table wait under water for the finds of `docs/MORE.md`. That makes 32, and which plates stand is one 32-bit number, so there are no more: later finds go onto open country and free lots, and bigger updates become a second island, reached by the rocket.
 
 **What a bigger island must not break:**
 
@@ -183,7 +203,7 @@ Low things go in front and tall things at the back, so nothing hides behind anyt
 | Places already there | A plate or spot never moves or shrinks. The one exception was 2026-12-23, when homes and buildings moved to real streets. New content gets new plates or free lots |
 | Old saves | A save stores what was found and the era, not where things are. A test opens every saved example from every earlier version and fails if anything moved, disappeared, or if fewer people live there |
 | The hand | Crafting floats in front of the camera, not over a fixed spot, so its size and feel never change |
-| The camera | Two views. The **working view** follows what you last changed: 45 units across on a phone, 70 on a laptop. While the whole island is smaller than that, it shows the whole island instead; after that it stays the same size all game. Pinch out, or double-tap the sea, for the **whole-island view**, which fits the island at any size |
+| The camera | Two views. The **working view** follows what you last changed: 45 units across on a phone, 70 on a laptop. While the whole island is smaller than that, it shows the whole island instead; after that it stays the same size all game, with the mountains and towers in the picture and the front shore behind the Ring. Pinch out, or double-tap the sea, for the **whole-island view**, which fits the island at any size |
 | A phone screen | Working view first. In the whole-island view, people become dots and districts read by shape and colour: tents, thatch, blue roofs, brick, white towers |
 | Things landing far away | The camera glides there in 0.6 s, and only when the spot is off screen |
 | Speed | Cost follows what is in view. Plates out of view are skipped, and distant ones use a simpler version (section 10) |
@@ -925,7 +945,7 @@ Exit:
 - [ ] Nothing overlaps and the land is always one piece: script check at every stage, over 200 random orders.
 - [ ] Shown the full island on a phone, five people each name at least 12 of 15 landmarks from outline.
 - [ ] Shown the 9 scenes on a phone, five people each name at least eight needs.
-- [ ] A dummy update placed on a spare plate opens 50 old saves: nothing moves, nobody leaves.
+- [ ] A dummy update placed on a waiting plate opens 50 old saves: nothing moves, nobody leaves.
 - [ ] The "something always stays" test passes for all 136.
 
 ### Milestone 4: The complete hand-made game
