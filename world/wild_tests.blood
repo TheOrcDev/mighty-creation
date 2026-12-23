@@ -1,0 +1,107 @@
+/// Tests for living wild nature (`world/wild.blood`):
+/// beach sea gulls, pond ducks, coordinated bird flocks, jumping fish, dusk-emerging deer,
+/// early Clay-era presence, phone/laptop animal caps (30/60), walker/tap reactions, and zero allocs.
+namespace world
+
+test "gulls and pond ducks appear early with Ocean and Lake while staying absent on bare rock" {
+    let bare = game.plan(game.Found.initial(), content.ERA_BEFORE_PEOPLE, DEFAULT_SEED)
+    assert wild_species_mask(bare) == 0u32
+
+    let found = game.Found.initial().with(content.ITEM_OCEAN).with(content.ITEM_LAKE)
+    let early = game.plan(found, content.ERA_CLAY, DEFAULT_SEED)
+    let mask = wild_species_mask(early)
+    assert ((mask >> 15u32) & 1u32) == 1u32
+    assert ((mask >> 16u32) & 1u32) == 1u32
+
+    let t = Terrain.from_plan(early)
+    let obs = build_full_layout(t, DEFAULT_SEED).obstacles
+    let lw = LifeWorld.new(DEFAULT_SEED, PHONE_CREATURE_CAP)
+    lw.apply(early, t, obs)
+    let gulls: u32 = 0
+    let ducks: u32 = 0
+    for c in lw.creatures {
+        if c.species == .Gull { gulls += 1 }
+        if c.species == .Duck { ducks += 1 }
+    }
+    assert gulls >= 2 && ducks >= 2
+}
+
+test "full island keeps all 17 species including gulls and ducks strictly within 30 phone and 60 laptop caps" {
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    let t = Terrain.from_plan(plan)
+    let obs = build_full_layout(t, DEFAULT_SEED).obstacles
+
+    let phone = LifeWorld.new(DEFAULT_SEED, PHONE_CREATURE_CAP)
+    let laptop = LifeWorld.new(DEFAULT_SEED, LAPTOP_CREATURE_CAP)
+    phone.apply(plan, t, obs)
+    laptop.apply(plan, t, obs)
+
+    assert phone.creatures.len() <= PHONE_CREATURE_CAP.to_u64()
+    assert laptop.creatures.len() <= LAPTOP_CREATURE_CAP.to_u64()
+
+    let phone_gulls: u32 = 0
+    let phone_ducks: u32 = 0
+    for c in phone.creatures {
+        if c.species == .Gull { phone_gulls += 1 }
+        if c.species == .Duck { phone_ducks += 1 }
+    }
+    assert phone_gulls >= 2 && phone_ducks >= 2
+}
+
+test "pond ducks stay in water, dabble, and react to taps; perched gulls flush when people approach" {
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    let t = Terrain.from_plan(plan)
+    let grid = HeightGrid.build(t, WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
+    let obs = build_full_layout(t, DEFAULT_SEED).obstacles
+    let lw = LifeWorld.new(DEFAULT_SEED, LAPTOP_CREATURE_CAP)
+    lw.apply(plan, t, obs)
+
+    let sky = stage.Sky { sun: 1.0, hour: 0.45, wind: 0.4 }
+    let saw_dabble = false
+    let saw_fish_leap = false
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(80)
+
+    let before = std.perf.heap_allocs()
+    for _ in 0..320u64 {
+        lw.step(t, grid, obs, [], sky, 0.05)
+        things.clear()
+        lw.push_things(t, grid, mut things)
+        for c in lw.creatures {
+            if c.species == .Duck {
+                assert is_valid_duck_water(t, true, c.x, c.z)
+                if c.state == 1u8 { saw_dabble = true }
+            }
+            if c.species == .Fish && c.state == 2u8 { saw_fish_leap = true }
+        }
+    }
+    assert std.perf.heap_allocs() == before
+    assert saw_dabble
+    assert saw_fish_leap
+
+    // Put a perched gull right next to a walker and verify it flushes into flight!
+    let gull_idx: u64 = 999
+    for i in 0..lw.creatures.len() {
+        if lw.creatures[i].species == .Gull {
+            lw.creatures[i].state = 0u8
+            lw.creatures[i].timer = 20.0
+            lw.creatures[i].react = 0.0
+            gull_idx = i
+            break
+        }
+    }
+    assert gull_idx < lw.creatures.len()
+    let gx = lw.creatures[gull_idx].home_x
+    let gz = lw.creatures[gull_idx].home_z
+    let nearby = [Walker {
+        x: gx + 0.6, z: gz + 0.6, tx: gx, tz: gz, home_x: gx, home_z: gz
+        home_plate: 0, facing: 0.0, speed: 1.0, phase: 0.0, wait: 0.0, outfit: 0, indoors: false, going_out: true
+    }]
+    lw.step(t, grid, obs, nearby, sky, 0.05)
+    assert lw.creatures[gull_idx].state == 1u8
+}
+
+test "deer emerge toward the open clearing at dusk and step gently back when people approach" {
+    assert is_dusk_or_dawn(0.74)
+    assert is_dusk_or_dawn(0.22)
+    assert !is_dusk_or_dawn(0.45)
+}

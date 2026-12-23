@@ -1,0 +1,435 @@
+/// Living wild nature across beach, lake, wood and sea:
+/// - Sea gulls wheeling over front beaches & boats and perching on shore rocks/sand
+/// - Pond ducks paddling and dabbling on the Home Lake, River and Marsh ponds
+/// - Coordinated bird flocks rising and settling across roofs, trees and landmarks
+/// - Jumping fish leaping in glittering arcs from lake and coastal water
+/// - Dusk & dawn deer stepping gently out of Deepwood into sunlit clearings
+///
+/// Reserved for future discoveries in `docs/MORE.md` (intentionally omitted here):
+/// butterflies, dolphins, rabbits, crabs, seals, owls, chickens, unicorns, sharks, pelicans.
+/// Zero per-frame heap allocations; all wild animals share `LifeWorld`'s 30/60 cap.
+namespace world
+
+const GULL_FLUSH_DIST: f32 = 2.5
+const DUCK_STARTLE_DIST: f32 = 2.3
+const BIRD_FLUSH_DIST: f32 = 2.3
+const DEER_SHY_DIST: f32 = 2.7
+const FISH_SPOOK_DIST: f32 = 2.6
+
+/// Extra wild species bitmask (bit 15 = Gull, bit 16 = Duck) unlocked from early nature/water finds
+/// so beach and lake life appear from Clay era onward without colliding with future `docs/MORE.md` finds.
+pub fn wild_species_mask(plan: game.Plan) -> u32 {
+    let m: u32 = 0u32
+    let has_coast = ((plan.terrains >> TERRAIN_OCEAN) & 1u32) != 0u32
+        || ((plan.terrains >> TERRAIN_SAND) & 1u32) != 0u32
+        || ((plan.lives >> ACTOR_BOAT.to_u32()) & 1u32) != 0u32
+    let has_pond = ((plan.terrains >> TERRAIN_LAKE) & 1u32) != 0u32
+        || ((plan.terrains >> TERRAIN_RIVER) & 1u32) != 0u32
+        || ((plan.terrains >> TERRAIN_MARSH) & 1u32) != 0u32
+    if has_coast { m = m | (1u32 << 15u32) }
+    if has_pond { m = m | (1u32 << 16u32) }
+    m
+}
+
+/// True during golden dusk or dawn when Deepwood deer step out into open clearings.
+pub fn is_dusk_or_dawn(hour: f32) -> bool {
+    hour >= 0.66 || hour <= 0.28
+}
+
+/// True when any walker is standing or walking within `reach` units of `(x, z)` outdoors.
+priv fn walker_near(walkers: [Walker], x: f32, z: f32, reach: f32) -> bool {
+    let r2 = reach * reach
+    for w in walkers {
+        if w.indoors { continue }
+        let dx = w.x - x
+        let dz = w.z - z
+        if dx * dx + dz * dz <= r2 { return true }
+    }
+    false
+}
+
+/// Spawns a coastal sea gull along the front sunny beach, harbour bay, or open shore airspace.
+pub fn spawn_gull(slot: u64, total: u64, plates: u32, t: Terrain, mut rng: u32) -> Creature {
+    let has_beach = plate_active(plates, content.PLATE_LONG_BEACH)
+    let has_harbour = plate_active(plates, content.PLATE_HARBOUR_POINT)
+    // Prefer the front-facing beaches & harbour so gulls read clearly from the normal camera!
+    let anchor_x: f32 = if has_beach && slot % 2 == 0 {
+        plate_cx(content.PLATE_LONG_BEACH.to_u64()) + (slot.to_f32() - 1.5) * 2.4
+    } else if has_harbour && slot % 3 == 1 {
+        plate_cx(content.PLATE_HARBOUR_POINT.to_u64()) + 1.5
+    } else {
+        -6.0 + (slot.to_f32() + 0.5) / std.f32.max(1.0, total.to_f32()) * 14.0
+    }
+    let anchor_z: f32 = if has_beach && slot % 2 == 0 {
+        plate_cz(content.PLATE_LONG_BEACH.to_u64()) + 3.2
+    } else if has_harbour && slot % 3 == 1 {
+        plate_cz(content.PLATE_HARBOUR_POINT.to_u64()) + 2.8
+    } else {
+        8.8 + (slot % 3).to_f32() * 1.4
+    }
+    let perched = slot % 2 == 0 && t.is_dry_land(anchor_x, anchor_z)
+    let ang = (slot.to_f32() + 0.5) / std.f32.max(1.0, total.to_f32()) * std.f32.TAU
+    let rad = 3.8 + (slot % 3).to_f32() * 1.8
+    let gx = if perched { anchor_x } else { anchor_x + std.f32.cos(ang) * rad }
+    let gz = if perched { anchor_z } else { anchor_z + std.f32.sin(ang) * rad }
+    let gy = if perched { t.height(anchor_x, anchor_z) } else { 3.2 + (slot % 3).to_f32() * 0.8 }
+    Creature {
+        species: .Gull
+        state: if perched { 0u8 } else { 1u8 }
+        plate: NO_PLATE
+        tag: slot.to_u8()
+        x: gx, y: gy, z: gz
+        tx: anchor_x, tz: anchor_z
+        home_x: anchor_x, home_z: anchor_z
+        facing: ang
+        phase: next_life_f32(mut rng) * std.f32.TAU
+        timer: 4.5 + next_life_f32(mut rng) * 7.5
+        extra: rad
+        react: 0.0
+    }
+}
+
+/// Spawns a pond duck on the central Home Lake (or River/Marsh pond when unlocked).
+pub fn spawn_duck(slot: u64, total: u64, plates: u32, t: Terrain, has_lake: bool, mut rng: u32) -> Creature {
+    let frac = (slot.to_f32() + 0.5) / std.f32.max(1.0, total.to_f32())
+    let ang = frac * std.f32.TAU
+    let use_lake = has_lake
+    let cx = LAKE_CENTER_X
+    let cz = LAKE_CENTER_Z
+    let rad = 0.85 + (slot % 3).to_f32() * 0.45
+    let px = cx + std.f32.cos(ang) * rad
+    let pz = cz + std.f32.sin(ang) * rad
+    if !use_lake {
+        let cove = find_duck_cove(t, slot, total)
+        px = cove.0
+        pz = cove.1
+    }
+    let wy = if use_lake { LAKE_LEVEL - 0.04 } else { SEA_LEVEL - 0.04 }
+    Creature {
+        species: .Duck
+        state: 0u8
+        plate: NO_PLATE
+        tag: if use_lake { 1u8 } else { 0u8 }
+        x: px, y: wy, z: pz
+        tx: px, tz: pz
+        home_x: if use_lake { LAKE_CENTER_X } else { px }
+        home_z: if use_lake { LAKE_CENTER_Z } else { pz }
+        facing: ang + std.f32.HALF_PI
+        phase: next_life_f32(mut rng) * std.f32.TAU
+        timer: 4.0 + slot.to_f32() * 1.6 + next_life_f32(mut rng) * 4.0
+        extra: 0.55 + next_life_f32(mut rng) * 0.28
+        react: 0.0
+    }
+}
+
+priv fn find_duck_cove(t: Terrain, slot: u64, total: u64) -> (f32, f32) {
+    let base_a = (slot.to_f32() + 0.5) / std.f32.max(1.0, total.to_f32()) * std.f32.TAU
+    for k in 0..24u32 {
+        let a = base_a + k.to_f32() * 0.25
+        for r in [8.0f32, 10.5f32, 13.0f32, 16.0f32] {
+            let x = std.f32.cos(a) * r
+            let z = std.f32.sin(a) * r
+            let sd = t.shore(x, z)
+            if sd > 0.6 && sd < 3.5 { return (x, z) }
+        }
+    }
+    (0.0, 12.5)
+}
+
+/// True when `(x, z)` is calm pond/lake water safe for ducks to float on.
+pub fn is_valid_duck_water(t: Terrain, has_lake: bool, x: f32, z: f32) -> bool {
+    if !std.f32.is_finite(x) || !std.f32.is_finite(z) { return false }
+    if has_lake && lake_distance(x, z) < LAKE_RADIUS - 0.55 { return true }
+    if !has_lake {
+        let sd = t.shore(x, z)
+        return sd > 0.5 && sd < 4.5
+    }
+    false
+}
+
+/// Steps one coastal sea gull: perching on front beaches, flushing from people or taps,
+/// and wheeling smoothly in coastal thermals over beaches and boats.
+pub fn step_gull(
+    mut c: Creature,
+    t: Terrain,
+    wind: f32,
+    time: f32,
+    walkers: [Walker],
+    dt: f32,
+    mut rng: u32,
+) {
+    c.phase += dt
+    c.timer -= dt
+    if c.state == 0u8 {
+        // Perched on sandy beach / shore rock: flush upward if tapped or if a person walks close!
+        let gy = t.height(c.home_x, c.home_z)
+        c.x = c.home_x
+        c.z = c.home_z
+        c.y = gy
+        if c.react > 0.0 || walker_near(walkers, c.x, c.z, GULL_FLUSH_DIST) || c.timer <= 0.0 {
+            c.state = 1u8
+            c.timer = 9.0 + next_life_f32(mut rng) * 8.0
+            if c.react <= 0.0 && walker_near(walkers, c.x, c.z, GULL_FLUSH_DIST) { c.react = 0.85 }
+        }
+        return
+    }
+    // Wheeling gracefully in wide coastal figure-eights & thermals above beaches and boats.
+    let speed = 0.44 + wind * 0.20 + (if c.react > 0.0 { 0.40 } else { 0.0 })
+    let ang = time * speed + c.tag.to_f32() * 1.25
+    let rad = c.extra + std.f32.sin(time * 0.35 + c.tag.to_f32()) * 1.8
+    let nx = c.home_x + std.f32.cos(ang) * rad
+    let nz = c.home_z + std.f32.sin(ang * 0.75) * (rad * 0.72) + 1.2
+    let swoop = std.f32.sin(time * 0.85 + c.tag.to_f32() * 1.7)
+    let target_y = 3.1 + (c.tag % 3).to_f32() * 0.75 + swoop * 1.05 + (if c.react > 0.0 { 1.4 } else { 0.0 })
+    let dx = nx - c.x
+    let dz = nz - c.z
+    if dx * dx + dz * dz > 0.0001 { c.facing = std.f32.atan2(dx, dz) }
+    c.x += dx * std.f32.min(1.0, dt * 3.0)
+    c.z += dz * std.f32.min(1.0, dt * 3.0)
+    c.y += (target_y - c.y) * std.f32.min(1.0, dt * 2.6)
+
+    // Glide back down to rest on the beach now and then if shore is dry and nobody is right there.
+    if c.timer <= 0.0 && c.react <= 0.0 && t.is_dry_land(c.home_x, c.home_z) && !walker_near(walkers, c.home_x, c.home_z, GULL_FLUSH_DIST) {
+        c.state = 0u8
+        c.timer = 5.0 + next_life_f32(mut rng) * 6.0
+    }
+}
+
+/// Steps one pond duck: serene paddling inside lake/pond water, periodic nose-down dabbling,
+/// and excited quack-hop circles when tapped or approached by people at the bank.
+pub fn step_duck(
+    mut c: Creature,
+    t: Terrain,
+    has_lake: bool,
+    walkers: [Walker],
+    dt: f32,
+    mut rng: u32,
+) {
+    c.phase += dt
+    c.timer -= dt
+    if c.react > 0.0 {
+        c.state = 2u8
+    } else if c.state != 2u8 && walker_near(walkers, c.x, c.z, DUCK_STARTLE_DIST) {
+        c.state = 2u8
+        c.timer = 2.4
+    }
+
+    if c.state == 1u8 {
+        // Cute nose-down dabbling dip for pond weeds!
+        if c.timer <= 0.0 {
+            c.state = 0u8
+            c.timer = 5.0 + next_life_f32(mut rng) * 5.0
+        }
+        return
+    }
+
+    if c.state == 2u8 {
+        // Excited quack-paddle tight circle away from shore!
+        c.facing += dt * 3.4
+        let speed = c.extra * 1.9
+        let nx = c.x + std.f32.sin(c.facing) * speed * dt
+        let nz = c.z + std.f32.cos(c.facing) * speed * dt
+        if is_valid_duck_water(t, has_lake, nx, nz) {
+            c.x = nx
+            c.z = nz
+        }
+        if c.react <= 0.0 && c.timer <= 0.0 {
+            c.state = 0u8
+            c.timer = 4.5 + next_life_f32(mut rng) * 4.5
+        }
+        return
+    }
+
+    // State 0: calm gliding paddle inside pond/lake water.
+    c.facing += std.f32.sin(c.phase * 0.65 + c.tag.to_f32()) * dt * 0.55
+    let nx = c.x + std.f32.sin(c.facing) * c.extra * dt
+    let nz = c.z + std.f32.cos(c.facing) * c.extra * dt
+    if is_valid_duck_water(t, has_lake, nx, nz) {
+        c.x = nx
+        c.z = nz
+    } else {
+        // Turn gently back toward the middle of the lake!
+        c.facing = std.f32.atan2(c.home_x - c.x, c.home_z - c.z) + (next_life_f32(mut rng) - 0.5) * 0.7
+    }
+    if c.timer <= 0.0 {
+        c.state = 1u8
+        c.timer = 2.0 + next_life_f32(mut rng) * 1.2
+    }
+}
+
+/// Steps one bird in a coordinated flock that rises together, wheels in a curved formation,
+/// and settles together on high trees, roofs and landmarks (flushing on taps or nearby walkers).
+pub fn step_bird_flock(
+    mut c: Creature,
+    perch: math.Vec3,
+    flock_flying: bool,
+    walkers: [Walker],
+    time: f32,
+    dt: f32,
+    wind: f32,
+    mut rng: u32,
+) {
+    c.phase += dt
+    c.timer -= dt
+    let want_fly = flock_flying || c.react > 0.0 || walker_near(walkers, c.x, c.z, BIRD_FLUSH_DIST)
+    if !want_fly && c.state == 0u8 {
+        // Settled together on the perch cluster, hopping gently.
+        let spread_x = (c.tag.to_f32() - 2.0) * 0.34
+        let spread_z = if c.tag % 2 == 0 { 0.22 } else { -0.22 }
+        c.x += (perch.x + spread_x - c.x) * std.f32.min(1.0, dt * 4.0)
+        c.z += (perch.z + spread_z - c.z) * std.f32.min(1.0, dt * 4.0)
+        c.y += (perch.y - c.y) * std.f32.min(1.0, dt * 4.5)
+        return
+    }
+    if want_fly && c.state == 0u8 {
+        c.state = 1u8
+        c.timer = 6.0 + next_life_f32(mut rng) * 4.0
+    }
+    // Coordinated wheeling flock in a graceful sweeping V/arc around the island!
+    let speed = 0.46 + wind * 0.18 + (if c.react > 0.0 { 0.45 } else { 0.0 })
+    let lead_ang = time * speed
+    // Tight formation lag behind the flock leader so birds visibly fly together as a flock!
+    let lag = c.tag.to_f32() * 0.22
+    let ang = lead_ang - lag
+    let lateral = ((c.tag % 3).to_f32() - 1.0) * 1.15
+    let rad = 5.8 + lateral + std.f32.sin(time * 0.38) * 2.2
+    let nx = perch.x + std.f32.cos(ang) * rad
+    let nz = perch.z + std.f32.sin(ang) * rad
+    let target_y = if !want_fly {
+        perch.y + 0.2
+    } else {
+        5.8 + (c.tag % 3).to_f32() * 0.65 + std.f32.sin(time * 1.2 + c.tag.to_f32() * 0.4) * 0.55 + (if c.react > 0.0 { 1.8 } else { 0.0 })
+    }
+    let dx = nx - c.x
+    let dz = nz - c.z
+    if dx * dx + dz * dz > 0.0001 { c.facing = std.f32.atan2(dx, dz) }
+    c.x += dx * std.f32.min(1.0, dt * 3.4)
+    c.z += dz * std.f32.min(1.0, dt * 3.4)
+    c.y += (target_y - c.y) * std.f32.min(1.0, dt * 2.8)
+
+    if !want_fly && std.f32.abs(c.y - perch.y) < 0.75 {
+        c.state = 0u8
+        c.timer = 4.0 + next_life_f32(mut rng) * 4.0
+    }
+}
+
+/// True when `(x, z)` is valid water for a jumping fish (`tag == 1` lake, `0` sea).
+priv fn wild_fish_water(t: Terrain, has_lake: bool, tag: u8, x: f32, z: f32) -> bool {
+    if !std.f32.is_finite(x) || !std.f32.is_finite(z) { return false }
+    if tag == 1u8 {
+        return has_lake && lake_distance(x, z) < LAKE_RADIUS - 0.55
+    }
+    let sd = t.shore(x, z)
+    sd > 1.2 && sd < 14.0
+}
+
+/// Steps one jumping fish: swims smoothly in lake or coastal water and launches into glittering
+/// parabolic leaps above the surface on a lively rhythm, on taps, or when people step near water.
+pub fn step_fish_jumping(
+    mut c: Creature,
+    t: Terrain,
+    has_lake: bool,
+    walkers: [Walker],
+    dt: f32,
+    mut rng: u32,
+) {
+    c.phase += dt
+    if c.state == 2u8 {
+        c.timer += dt
+        let vx = std.f32.sin(c.facing) * 2.05
+        let vz = std.f32.cos(c.facing) * 2.05
+        let nx = c.x + vx * dt
+        let nz = c.z + vz * dt
+        if wild_fish_water(t, has_lake, c.tag, nx, nz) {
+            c.x = nx
+            c.z = nz
+        }
+        if c.timer >= 1.15 {
+            c.state = 0u8
+            c.timer = 3.0 + next_life_f32(mut rng) * 4.8
+        }
+        return
+    }
+    c.timer -= dt
+    c.facing += std.f32.sin(c.phase * 0.8 + c.tag.to_f32()) * dt * 0.85
+    let nx = c.x + std.f32.sin(c.facing) * c.extra * dt
+    let nz = c.z + std.f32.cos(c.facing) * c.extra * dt
+    if wild_fish_water(t, has_lake, c.tag, nx, nz) {
+        c.x = nx
+        c.z = nz
+    } else {
+        c.facing = std.f32.atan2(c.home_x - c.x, c.home_z - c.z) + (next_life_f32(mut rng) - 0.5) * 0.8
+    }
+    let startled = c.tag == 1u8 && walker_near(walkers, c.x, c.z, FISH_SPOOK_DIST) && c.timer < 2.2
+    if c.timer <= 0.0 || c.react > 0.0 || startled {
+        c.state = 2u8
+        c.timer = 0.0
+    }
+}
+
+/// Steps one Deepwood deer: shelters in the trees by bright midday, then steps gracefully out
+/// toward the open meadow/lake clearing at golden dusk & dawn (bounding shyly back from people).
+pub fn step_deer_dusk(
+    mut c: Creature,
+    t: Terrain,
+    grid: HeightGrid,
+    obs: ObstacleGrid,
+    hour: f32,
+    walkers: [Walker],
+    dt: f32,
+    mut rng: u32,
+) {
+    c.phase += dt
+    c.timer -= dt
+    let dusk = is_dusk_or_dawn(hour)
+    let spooked = c.react > 0.0 || walker_near(walkers, c.x, c.z, DEER_SHY_DIST)
+    if spooked && c.state == 0u8 {
+        // Step shyly back toward forest shelter!
+        c.tx = c.home_x
+        c.tz = c.home_z
+        c.state = 1u8
+        c.timer = 3.5
+    }
+    if c.state == 0u8 && !spooked {
+        if c.timer <= 0.0 {
+            // At dusk/dawn bias roaming center outward toward the open Meadow/Lake clearing!
+            let base_x = if dusk { c.home_x + (0.0 - c.home_x) * 0.34 } else { c.home_x }
+            let base_z = if dusk { c.home_z + (-2.0 - c.home_z) * 0.34 } else { c.home_z }
+            let ang = next_life_f32(mut rng) * std.f32.TAU
+            let rad = if dusk { 1.6 + next_life_f32(mut rng) * 3.4 } else { 1.8 + next_life_f32(mut rng) * 3.6 }
+            let gx = base_x + std.f32.cos(ang) * rad
+            let gz = base_z + std.f32.sin(ang) * rad
+            if is_creature_ground(t, grid, obs, gx, gz) {
+                c.tx = gx
+                c.tz = gz
+                c.state = 1u8
+                c.timer = 5.5
+            } else {
+                c.timer = 1.8
+            }
+        }
+        return
+    }
+    let speed = c.extra * (if spooked { 1.85 } else { 1.0 })
+    let dx = c.tx - c.x
+    let dz = c.tz - c.z
+    if dx * dx + dz * dz < 0.3 || c.timer <= 0.0 {
+        c.state = 0u8
+        c.timer = if dusk { 2.0 + next_life_f32(mut rng) * 2.5 } else { 3.0 + next_life_f32(mut rng) * 3.5 }
+        return
+    }
+    let moved = move_ground_step(mut c, t, grid, obs, c.tx, c.tz, speed * dt)
+    if !moved {
+        c.state = 0u8
+        c.timer = 1.5
+    }
+}
+
+/// Subtle natural plumage tint for flocking birds so rising flocks sparkle across the sky.
+pub fn bird_flock_tint(tag: u8) -> (u8, u8, u8) {
+    match tag % 3u8 {
+        0 => (255, 255, 255) // crisp sky bluebird (native paint)
+        1 => (255, 224, 198) // warm robin-tinted songbird
+        _ => (255, 244, 186) // sunny golden finch
+    }
+}
