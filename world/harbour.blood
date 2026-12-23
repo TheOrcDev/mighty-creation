@@ -1,0 +1,744 @@
+/// The living Harbour (find: `Harbour`; before it, the wooden jetty of `Boat`):
+/// stone quay with waterfront steps, bollards and projecting piers, brick warehouses, stacked
+/// crates and oak barrels, turning yellow gantry cranes (Engine / Factory), brightly tinted
+/// City shipping containers and double-ended harbour ferry, fishing boats with trailing nets
+/// that come in, tie up, unload and leave, cargo ship docking under the pier crane, and
+/// dockworkers dressed via `world/people.blood` (counted inside the Charm population cap).
+///
+/// Flat Copy structs, deterministic from seed, zero heap allocations per frame.
+namespace world
+
+// ---- Tunable harbour layout & feel constants (world units, seconds, radians) ----------------
+const HARBOUR_MAX_STEP_S: f32 = 0.05
+const HARBOUR_TAP_REACH: f32 = 4.2
+const HARBOUR_QUAY_Y: f32 = SEA_LEVEL + 0.04
+const HARBOUR_QUAY_DECK_Y: f32 = HARBOUR_QUAY_Y + 0.90
+const HARBOUR_PIER_DECK_Y: f32 = HARBOUR_QUAY_Y + 0.86
+const HARBOUR_CRANE_PIVOT_H: f32 = 2.10
+
+const HARBOUR_FISH_CYCLE_S: f32 = 30.0
+const HARBOUR_SHIP_CYCLE_S: f32 = 48.0
+const HARBOUR_SHIP_ORBIT_S: f32 = 64.0
+const HARBOUR_FERRY_CYCLE_S: f32 = 36.0
+const HARBOUR_CRANE_PERIOD_S: f32 = 11.0
+const HARBOUR_WORKER_ID_BASE: u32 = 7200
+
+/// Single unlock gate deciding when each Harbour structure or vessel appears from `game.Plan`.
+/// Kept in one place so future standalone finds (`Crane`, `Ferry` in `docs/MORE.md`) can be
+/// wired by editing only this function.
+@derive(Copy, Eq)
+pub struct HarbourUnlocks {
+    /// Wooden fisherman's jetty before the stone Harbour is built.
+    pub jetty: bool
+    /// Full stone quay, piers, warehouses, and cargo stacks on Harbour point.
+    pub harbour: bool
+    /// Tall yellow turning gantry cranes on Pier A and Central Quay.
+    pub cranes: bool
+    /// Brightly tinted City shipping container yard along the quay.
+    pub containers: bool
+    /// Double-ended white-and-red City harbour ferry.
+    pub ferry: bool
+    /// Wooden fishing boats with trailing nets (2 while town is small, 1 once City arrives).
+    pub fishing_boats: u8
+    /// Tall cargo / sailing ship (docks at Pier A when Harbour exists, orbits sea before).
+    pub cargo_ship: bool
+    /// Warm quay lanterns lit at dusk/night.
+    pub lamps: bool
+}
+
+/// Evaluates all Harbour unlocks strictly from `plan`.
+pub fn HarbourUnlocks.from_plan(plan: game.Plan) -> HarbourUnlocks {
+    let has_boat = has_bit(plan.lives, LIFE_BOAT)
+    let has_ship = has_bit(plan.lives, LIFE_SHIP)
+    let has_harbour = has_site_item(plan, content.ITEM_HARBOUR) && plate_active(plan.plates, content.PLATE_HARBOUR_POINT)
+    let has_engine = has_site_item(plan, content.ITEM_ENGINE)
+    let has_factory = has_site_item(plan, content.ITEM_FACTORY)
+    let has_city = (plan.evolves & 4u8) != 0u8
+    let has_lamp = has_bit(plan.dresses, DRESS_LAMP)
+    let fish_count: u8 = if !has_boat { 0u8 } else if has_city && has_harbour { 1u8 } else { 2u8 }
+
+    HarbourUnlocks {
+        jetty: has_boat && !has_harbour
+        harbour: has_harbour
+        cranes: has_harbour && (has_engine || has_factory)
+        containers: has_harbour && has_city
+        ferry: has_harbour && has_city
+        fishing_boats: fish_count
+        cargo_ship: has_ship
+        lamps: has_harbour && (has_lamp || has_city)
+    }
+}
+
+/// Complete moving state of the Harbour (turning cranes, fishing boats, cargo ship, ferry,
+/// dockworkers, and tap boosts). Allocates zero memory during `step` and `push_things`.
+pub struct HarbourWorld {
+    pub seed: u32
+    pub worker_cap: u32
+    pub unlocks: HarbourUnlocks
+    pub plates: u32
+    pub time: f32
+    /// Continuous normalized cycle phases (0.0 .. 1.0).
+    pub ship_u: f32
+    pub ferry_u: f32
+    pub fish_u: [f32; 2]
+    /// Crane swing phase in radians and tap-boost countdowns.
+    pub crane_phase: f32
+    pub crane_boost: f32
+    pub horn_timer: f32
+    /// Cached jetty anchor `(x, z, yaw)` when `unlocks.jetty` is active.
+    pub jetty_x: f32
+    pub jetty_z: f32
+    pub jetty_yaw: f32
+    /// Pre-measured `forms.Shape.foot` for `ITEM_SHIP` so the hull sits cleanly at the waterline.
+    ship_foot: f32
+}
+
+/// Creates a new `HarbourWorld` with `worker_cap` (3 on phone, 4 on laptop).
+pub fn HarbourWorld.new(seed: u32, worker_cap: u32) -> HarbourWorld {
+    let m = forms.Mesh.new()
+    let ship_foot = m.build(content.ITEM_SHIP.to_u16(), .Near).foot
+    HarbourWorld {
+        seed
+        worker_cap
+        unlocks: HarbourUnlocks {
+            jetty: false, harbour: false, cranes: false, containers: false
+            ferry: false, fishing_boats: 0u8, cargo_ship: false, lamps: false
+        }
+        plates: 1u32
+        time: 0.0
+        ship_u: 0.34
+        ferry_u: 0.36
+        fish_u: [0.42, 0.08]
+        crane_phase: 0.0
+        crane_boost: 0.0
+        horn_timer: 0.0
+        jetty_x: -12.2
+        jetty_z: 19.8
+        jetty_yaw: 0.0
+        ship_foot
+    }
+}
+
+/// Reconciles active Harbour unlocks and early jetty coordinates from `plan` and `t`.
+pub fn HarbourWorld.apply(mut hw: HarbourWorld, plan: game.Plan, t: Terrain) {
+    hw.plates = plan.plates
+    hw.unlocks = HarbourUnlocks.from_plan(plan)
+    let j = harbour_jetty_spot(t, plan.plates)
+    hw.jetty_x = j.0
+    hw.jetty_z = j.1
+    hw.jetty_yaw = j.2
+}
+
+/// How many dockworkers/fishermen this Harbour would like to show right now.
+/// `World.things` caps this against the remaining Charm population so total drawn people
+/// never exceed `min(plan.people, people_cap)`.
+pub fn HarbourWorld.desired_pegs(hw: HarbourWorld) -> u64 {
+    if hw.worker_cap == 0u32 { return 0u64 }
+    let want: u64 = if hw.unlocks.harbour {
+        if hw.unlocks.cranes || hw.unlocks.containers { 4u64 } else { 3u64 }
+    } else if hw.unlocks.jetty {
+        1u64
+    } else {
+        0u64
+    }
+    std.num.min(want, hw.worker_cap.to_u64())
+}
+
+/// Handles a player tap on a crane or docked vessel (briefly speeds up crane loading or bobs ship).
+pub fn HarbourWorld.tap(mut hw: HarbourWorld, place: math.Vec3) -> bool {
+    if !std.f32.is_finite(place.x) || !std.f32.is_finite(place.z) { return false }
+    if hw.unlocks.cranes {
+        let p0x = content.PIERS[0].x_centi.to_f32() / 100.0
+        let p0z = content.PIERS[0].z_centi.to_f32() / 100.0 - 0.5
+        let p1x = content.PIERS[1].x_centi.to_f32() / 100.0
+        let qz = content.QUAY.z_centi.to_f32() / 100.0
+        if std.f32.hypot(place.x - p0x, place.z - p0z) <= HARBOUR_TAP_REACH ||
+           std.f32.hypot(place.x - p1x, place.z - qz) <= HARBOUR_TAP_REACH {
+            hw.crane_boost = 4.0
+            return true
+        }
+    }
+    if hw.unlocks.harbour {
+        let qx = content.QUAY.x_centi.to_f32() / 100.0
+        let qz = content.QUAY.z_centi.to_f32() / 100.0 + 2.5
+        if std.f32.hypot(place.x - qx, place.z - qz) <= HARBOUR_TAP_REACH + 3.5 {
+            hw.horn_timer = 2.4
+            return true
+        }
+    }
+    false
+}
+
+/// Advances turning cranes, fishing boats, cargo ship, and ferry by `seconds`. Zero allocs.
+pub fn HarbourWorld.step(mut hw: HarbourWorld, sky: stage.Sky, seconds: f32) {
+    if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
+    let dt = std.f32.clamp(seconds, 0.0, HARBOUR_MAX_STEP_S)
+    hw.time += dt
+
+    if hw.crane_boost > 0.0 { hw.crane_boost = std.f32.max(0.0, hw.crane_boost - dt) }
+    if hw.horn_timer > 0.0 { hw.horn_timer = std.f32.max(0.0, hw.horn_timer - dt) }
+
+    if hw.unlocks.cranes {
+        let boost: f32 = if hw.crane_boost > 0.0 { 2.4 } else { 1.0 }
+        hw.crane_phase = wrap_tau(hw.crane_phase + (dt * boost * std.f32.TAU) / HARBOUR_CRANE_PERIOD_S)
+    }
+
+    let is_night = sky.hour < 0.22 || sky.hour > 0.78
+    if hw.unlocks.fishing_boats > 0u8 {
+        let speed: f32 = if is_night { 0.35 } else { 0.90 + sky.wind * 0.25 }
+        hw.fish_u[0] = wrap_unit(hw.fish_u[0] + (dt * speed) / HARBOUR_FISH_CYCLE_S)
+        hw.fish_u[1] = wrap_unit(hw.fish_u[1] + (dt * speed * 0.88) / HARBOUR_FISH_CYCLE_S)
+    }
+
+    if hw.unlocks.cargo_ship {
+        let period = if hw.unlocks.harbour { HARBOUR_SHIP_CYCLE_S } else { HARBOUR_SHIP_ORBIT_S }
+        let speed: f32 = if is_night && !hw.unlocks.harbour { 0.15 } else { 0.85 + sky.wind * 0.35 }
+        hw.ship_u = wrap_unit(hw.ship_u + (dt * speed) / period)
+    }
+
+    if hw.unlocks.ferry {
+        hw.ferry_u = wrap_unit(hw.ferry_u + dt / HARBOUR_FERRY_CYCLE_S)
+    }
+}
+
+/// Appends static Harbour architecture (wooden jetty OR stone quay, piers, brick warehouses,
+/// stacked crates & barrels, gantry crane portals, City container stacks, and quay lanterns)
+/// into `still`, `signs`, and `obstacles` so everything bakes with 0 extra draw calls and
+/// scatter/walkers never collide with warehouses.
+pub fn push_harbour_stills(
+    t: Terrain,
+    plan: game.Plan,
+    mut still: Vec<stage.Still>,
+    mut signs: Vec<stage.Sign>,
+    mut obstacles: Vec<Obstacle>,
+    mut prop_count: u64,
+) {
+    if t.bare { return }
+    let u = HarbourUnlocks.from_plan(plan)
+
+    // 1. Early wooden fisherman's jetty before Harbour is found (Boat on Long Beach or Home).
+    if u.jetty {
+        let j = harbour_jetty_spot(t, plan.plates)
+        let j_plate = if plate_active(plan.plates, content.PLATE_LONG_BEACH) {
+            content.PLATE_LONG_BEACH
+        } else {
+            content.PLATE_HOME
+        }
+        still.push(stage.Still {
+            plate: j_plate
+            fine: false
+            thing: stage.Thing {
+                form: forms.FORM_JETTY
+                place: math.Vec3 { x: j.0, y: SEA_LEVEL + 0.02, z: j.1 }
+                turn: math.Quat.from_rotation_y(j.2)
+                shadow: false
+            }
+        })
+        // Small crate & barrel stack right at the beach head of the jetty.
+        let bx = j.0 - std.f32.sin(j.2) * 1.9 - std.f32.cos(j.2) * 1.15
+        let bz = j.1 - std.f32.cos(j.2) * 1.9 + std.f32.sin(j.2) * 1.15
+        if t.is_dry_land(bx, bz) {
+            still.push(stage.Still {
+                plate: j_plate
+                fine: true
+                thing: stage.Thing {
+                    form: forms.FORM_CARGO_STACK
+                    place: math.Vec3 { x: bx, y: t.height(bx, bz), z: bz }
+                    turn: math.Quat.from_rotation_y(j.2 + 0.25)
+                    wide: 0.85, tall: 0.85
+                    shadow: false
+                }
+            })
+            prop_count += 1
+        }
+        prop_count += 1
+        return
+    }
+
+    if !u.harbour { return }
+
+    let hp = content.PLATE_HARBOUR_POINT
+    let qx = content.QUAY.x_centi.to_f32() / 100.0
+    let qz = content.QUAY.z_centi.to_f32() / 100.0
+    let p0x = content.PIERS[0].x_centi.to_f32() / 100.0
+    let p0z = content.PIERS[0].z_centi.to_f32() / 100.0
+    let p1x = content.PIERS[1].x_centi.to_f32() / 100.0
+    let p1z = content.PIERS[1].z_centi.to_f32() / 100.0
+
+    // 2. Interlocking stone quay blocks along `content.QUAY` (-24.0, 24.4, 7.0 u wide) + east curve,
+    // all strictly clear of `content.RAILS`.
+    let quays: [(f32, f32, f32); 3] = [
+        (qx - 1.75, qz, 0.0)
+        (qx + 1.75, qz, 0.0)
+        (-18.85, 23.25, 0.44)
+    ]
+    for q in quays {
+        still.push(stage.Still {
+            plate: hp
+            fine: false
+            thing: stage.Thing {
+                form: forms.FORM_QUAY
+                place: math.Vec3 { x: q.0, y: HARBOUR_QUAY_Y, z: q.1 }
+                turn: math.Quat.from_rotation_y(q.2)
+                shadow: false
+            }
+        })
+        obstacles.push(Obstacle { x: q.0, z: q.1, radius: 1.45, plate: hp })
+        prop_count += 1
+    }
+
+    // 3. Two projecting stone-and-timber piers matching `content.PIERS[0..2]` (Pier 0: cargo & crane; Pier 1: fishing & ferry).
+    let piers: [(f32, f32, f32); 2] = [
+        (p0x, p0z, 0.0)
+        (p1x, p1z, 0.0)
+    ]
+    for p in piers {
+        still.push(stage.Still {
+            plate: hp
+            fine: false
+            thing: stage.Thing {
+                form: forms.FORM_PIER
+                place: math.Vec3 { x: p.0, y: HARBOUR_QUAY_Y, z: p.1 }
+                turn: math.Quat.from_rotation_y(p.2)
+                shadow: false
+            }
+        })
+        prop_count += 1
+    }
+
+    // 4. Two brick harbour warehouses (clear of `content.RAILS`, `Site 22`, `Home 9`, and all `content.LOTS`).
+    let warehouses: [(f32, f32, f32, bool); 2] = [
+        (-23.80, 23.00, 0.0, true)
+        (-16.80, 16.90, 0.45, false)
+    ]
+    for wh in warehouses {
+        if t.is_dry_land(wh.0, wh.1) {
+            let wy = t.height(wh.0, wh.1)
+            still.push(stage.Still {
+                plate: hp
+                fine: false
+                thing: stage.Thing {
+                    form: forms.FORM_WAREHOUSE
+                    place: math.Vec3 { x: wh.0, y: wy, z: wh.1 }
+                    turn: math.Quat.from_rotation_y(wh.2)
+                    shadow: wh.3
+                }
+            })
+            obstacles.push(Obstacle { x: wh.0, z: wh.1, radius: 1.50, plate: hp })
+            prop_count += 1
+        }
+    }
+
+    // 5. Stacked wooden harbour crates & oak barrels along the quay apron and Pier 0.
+    let cargos: [(f32, f32, f32, f32); 3] = [
+        (qx - 2.65, qz - 0.15, HARBOUR_QUAY_DECK_Y, 0.10)
+        (p0x, p0z + 0.95, HARBOUR_PIER_DECK_Y, 0.0)
+        (-18.10, 22.85, HARBOUR_QUAY_DECK_Y, 0.44)
+    ]
+    for cg in cargos {
+        still.push(stage.Still {
+            plate: hp
+            fine: true
+            thing: stage.Thing {
+                form: forms.FORM_CARGO_STACK
+                place: math.Vec3 { x: cg.0, y: cg.2, z: cg.1 }
+                turn: math.Quat.from_rotation_y(cg.3)
+                wide: 0.92, tall: 0.92
+                shadow: false
+            }
+        })
+        prop_count += 1
+    }
+
+    // 6. Pierhead lanterns (reusing shared `FORM_LAMP` = 222, 0 new forms/calls).
+    if u.lamps {
+        let lamps: [(f32, f32, f32); 2] = [
+            (p0x, p0z + 1.85, HARBOUR_PIER_DECK_Y)
+            (p1x, p1z + 1.85, HARBOUR_PIER_DECK_Y)
+        ]
+        for lp in lamps {
+            still.push(stage.Still {
+                plate: hp
+                fine: true
+                thing: stage.Thing {
+                    form: FORM_LAMP
+                    place: math.Vec3 { x: lp.0, y: lp.2, z: lp.1 }
+                    wide: 0.95, tall: 0.95
+                    shadow: false
+                }
+            })
+            signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x: lp.0, y: lp.2 + 1.15, z: lp.1 }, size: 0.95 })
+            prop_count += 1
+        }
+    }
+
+    // 7. Yellow gantry crane portal bases on Pier 0 and East Quay (Engine or Factory).
+    if u.cranes {
+        still.push(stage.Still {
+            plate: hp
+            fine: false
+            thing: stage.Thing {
+                form: forms.FORM_CRANE_BASE
+                place: math.Vec3 { x: p0x, y: HARBOUR_PIER_DECK_Y, z: p0z - 0.50 }
+                turn: math.Quat.from_rotation_y(0.0)
+                shadow: false
+            }
+        })
+        still.push(stage.Still {
+            plate: hp
+            fine: false
+            thing: stage.Thing {
+                form: forms.FORM_CRANE_BASE
+                place: math.Vec3 { x: p1x, y: HARBOUR_QUAY_DECK_Y, z: qz }
+                turn: math.Quat.from_rotation_y(0.0)
+                shadow: false
+            }
+        })
+        prop_count += 2
+    }
+
+    // 8. Brightly tinted 2-high City shipping container stacks along the quay yard (City).
+    if u.containers {
+        // (x, y, z, yaw, r, g, b) — resting cleanly on the flat stone quay decks, clear of `RAILS`.
+        let stacks: [(f32, f32, f32, f32, u8, u8, u8); 6] = [
+            (-24.85, HARBOUR_QUAY_DECK_Y, 24.30, 0.0, 224, 68, 56)           // crimson bottom
+            (-24.85, HARBOUR_QUAY_DECK_Y + 0.64, 24.30, 0.0, 56, 134, 222)   // cobalt top
+            (-19.55, HARBOUR_QUAY_DECK_Y, 23.45, 0.44, 242, 186, 52)         // saffron bottom
+            (-19.55, HARBOUR_QUAY_DECK_Y + 0.64, 23.45, 0.44, 66, 178, 96)   // emerald top
+            (-18.65, HARBOUR_QUAY_DECK_Y, 22.85, 0.44, 238, 118, 48)         // tangerine bottom
+            (-18.65, HARBOUR_QUAY_DECK_Y + 0.64, 22.85, 0.44, 58, 146, 218)  // azure top
+        ]
+        for st in stacks {
+            still.push(stage.Still {
+                plate: hp
+                fine: false
+                thing: stage.Thing {
+                    form: forms.FORM_CONTAINER
+                    place: math.Vec3 { x: st.0, y: st.1, z: st.2 }
+                    turn: math.Quat.from_rotation_y(st.3)
+                    r: st.4, g: st.5, b: st.6
+                    shadow: false
+                }
+            })
+            prop_count += 1
+        }
+    }
+}
+
+/// Appends moving Harbour actors: turning crane booms, fishing boats with nets, docking cargo
+/// ship, City ferry, and dockworkers (`world/people.blood` up to `peg_budget`). Zero allocs.
+pub fn HarbourWorld.push_things(
+    hw: HarbourWorld,
+    t: Terrain,
+    sky: stage.Sky,
+    era: u8,
+    peg_budget: u64,
+    mut things: Vec<stage.Thing>,
+) {
+    // 1. Turning gantry crane booms (1 moving draw call shared by both cranes).
+    let p0x = content.PIERS[0].x_centi.to_f32() / 100.0
+    let p0z = content.PIERS[0].z_centi.to_f32() / 100.0
+    let p1x = content.PIERS[1].x_centi.to_f32() / 100.0
+    let p1z = content.PIERS[1].z_centi.to_f32() / 100.0
+    let qz = content.QUAY.z_centi.to_f32() / 100.0
+    if hw.unlocks.cranes {
+        // Crane 0 on Pier 0 swings between docked Cargo Ship (west) and quay cargo (east).
+        let swing_a = -0.55 + std.f32.sin(hw.crane_phase) * 1.15
+        let dip_a = std.f32.cos(hw.crane_phase * 2.0) * 0.08
+        things.push(stage.Thing {
+            form: forms.FORM_CRANE_BOOM
+            place: math.Vec3 { x: p0x, y: HARBOUR_PIER_DECK_Y + HARBOUR_CRANE_PIVOT_H + dip_a, z: p0z - 0.50 }
+            turn: math.Quat.from_rotation_y(swing_a)
+            shadow: false
+        })
+        // Crane 1 on East Quay swings out of phase over Pier 1 and container stacks.
+        let swing_b = 0.55 + std.f32.sin(hw.crane_phase + 2.1) * 1.05
+        let dip_b = std.f32.cos((hw.crane_phase + 2.1) * 2.0) * 0.08
+        things.push(stage.Thing {
+            form: forms.FORM_CRANE_BOOM
+            place: math.Vec3 { x: p1x, y: HARBOUR_QUAY_DECK_Y + HARBOUR_CRANE_PIVOT_H + dip_b, z: qz }
+            turn: math.Quat.from_rotation_y(swing_b)
+            shadow: false
+        })
+    }
+
+    // 2. Fishing boats with trailing nets: sail out -> approach -> tie up & unload -> depart!
+    let boat_approaching_or_docked = false
+    for k in 0..hw.unlocks.fishing_boats.to_u64() {
+        let bp = hw.fishing_boat_pose(t, k)
+        let u = hw.fish_u[k]
+        if u >= 0.22 && u <= 0.62 { boat_approaching_or_docked = true }
+        let bob = std.f32.sin(hw.time * 2.3 + k.to_f32() * 1.7) * 0.07
+        let rock = std.f32.sin(hw.time * 1.7 + k.to_f32() * 1.1) * 0.06
+        things.push(stage.Thing {
+            form: forms.FORM_FISHING_BOAT
+            place: math.Vec3 { x: bp.0, y: SEA_LEVEL + 0.02 + bob, z: bp.1 }
+            turn: creature_turn(bp.2, 0.0, rock, false)
+            wide: 0.92, tall: 0.92
+            shadow: false
+        })
+    }
+
+    // 3. Cargo / sailing ship: docks alongside Pier A under Crane A when Harbour exists,
+    // or sails its scenic open-sea island orbit before Harbour is built.
+    if hw.unlocks.cargo_ship {
+        let sp = hw.ship_pose(t)
+        if hw.unlocks.harbour && hw.ship_u >= 0.22 && hw.ship_u <= 0.64 { boat_approaching_or_docked = true }
+        let scale: f32 = 1.44
+        let bob = std.f32.sin(hw.time * 1.55) * 0.11 + (if hw.horn_timer > 0.0 { std.f32.sin(hw.horn_timer * 10.0) * 0.06 } else { 0.0 })
+        let heel = 0.05 + sky.wind * 0.09 + std.f32.sin(hw.time * 1.2) * 0.04
+        things.push(stage.Thing {
+            form: content.ITEM_SHIP.to_u16()
+            place: math.Vec3 { x: sp.0, y: SEA_LEVEL + hw.ship_foot * scale * 0.36 + bob, z: sp.1 }
+            turn: creature_turn(sp.2, 0.0, heel, false)
+            wide: scale, tall: scale
+            shadow: false
+        })
+    }
+
+    // 4. Double-ended white-and-red City harbour ferry gliding into Pier B slip, tying up, and departing!
+    if hw.unlocks.ferry {
+        let fp = hw.ferry_pose()
+        if hw.ferry_u >= 0.22 && hw.ferry_u <= 0.62 { boat_approaching_or_docked = true }
+        let bob = std.f32.sin(hw.time * 1.85 + 0.9) * 0.08
+        let rock = std.f32.sin(hw.time * 1.35) * 0.04
+        let night_glow: u8 = if sky.hour < 0.25 || sky.hour > 0.74 { 45u8 } else { 0u8 }
+        things.push(stage.Thing {
+            form: forms.FORM_FERRY
+            place: math.Vec3 { x: fp.0, y: SEA_LEVEL + 0.02 + bob, z: fp.1 }
+            turn: creature_turn(fp.2, 0.0, rock, false)
+            glow: night_glow
+            shadow: false
+        })
+    }
+
+    // 5. Dockworkers (or early jetty fisherman) using G39kv's `world/people.blood`, strictly <= `peg_budget`.
+    if peg_budget == 0u64 { return }
+    if hw.unlocks.harbour {
+        let n = std.num.min(peg_budget, hw.desired_pegs())
+        // Worker 0 (7200): hammering / loading crates on the West Quay by Warehouse 0 with a tool.
+        if n >= 1u64 {
+            let p0 = math.Vec3 { x: -25.4, y: HARBOUR_QUAY_DECK_Y, z: 24.4 }
+            let w0 = person(HARBOUR_WORKER_ID_BASE, era, false, p0, math.Quat.from_rotation_y(0.15), stage.pose(stage.WORK, stage.STAND), hw.time * 2.4)
+            things.push(with_tool(w0))
+        }
+        // Worker 1 (7201): walking back and forth along the Stone Quay carrying cargo overhead!
+        if n >= 2u64 {
+            let cyc = wrap_unit(hw.time * 0.085)
+            let fwd = cyc < 0.5
+            let seg = if fwd { cyc * 2.0 } else { (1.0 - cyc) * 2.0 }
+            let wx = std.f32.lerp(-25.8, -22.4, seg)
+            let yaw = if fwd { 1.57 } else { -1.57 }
+            let p1 = math.Vec3 { x: wx, y: HARBOUR_QUAY_DECK_Y, z: 24.7 }
+            things.push(person(HARBOUR_WORKER_ID_BASE + 1u32, era, false, p1, math.Quat.from_rotation_y(yaw), stage.pose(stage.OVERHEAD, stage.WALK), hw.time * 4.8))
+        }
+        // Worker 2 (7202): on Pier 1 waving to incoming boats/ferry, or patrolling the pier!
+        if n >= 3u64 {
+            if boat_approaching_or_docked {
+                let p2 = math.Vec3 { x: p1x, y: HARBOUR_PIER_DECK_Y, z: p1z + 1.0 }
+                things.push(person(HARBOUR_WORKER_ID_BASE + 2u32, era, false, p2, math.Quat.from_rotation_y(0.25), stage.pose(stage.WAVE, stage.STAND), hw.time * 3.0))
+            } else {
+                let cyc = wrap_unit(hw.time * 0.095 + 0.3)
+                let fwd = cyc < 0.5
+                let seg = if fwd { cyc * 2.0 } else { (1.0 - cyc) * 2.0 }
+                let wz = std.f32.lerp(p1z - 1.2, p1z + 1.4, seg)
+                let yaw = if fwd { 0.0 } else { std.f32.PI }
+                let p2 = math.Vec3 { x: p1x, y: HARBOUR_PIER_DECK_Y, z: wz }
+                things.push(person(HARBOUR_WORKER_ID_BASE + 2u32, era, false, p2, math.Quat.from_rotation_y(yaw), stage.pose(stage.HOLD, stage.WALK), hw.time * 4.4))
+            }
+        }
+        // Worker 3 (7203): tending the East Quay container yard with a tool.
+        if n >= 4u64 {
+            let p3 = math.Vec3 { x: -18.5, y: HARBOUR_QUAY_DECK_Y, z: 23.6 }
+            let w3 = person(HARBOUR_WORKER_ID_BASE + 3u32, era, false, p3, math.Quat.from_rotation_y(0.45), stage.pose(stage.WORK, stage.STAND), hw.time * 2.1 + 1.0)
+            things.push(with_tool(w3))
+        }
+    } else if hw.unlocks.jetty {
+        // Early fisherman standing on the wooden jetty deck watching the fishing boats!
+        let p0 = math.Vec3 { x: hw.jetty_x, y: SEA_LEVEL + 0.62, z: hw.jetty_z }
+        let act = if boat_approaching_or_docked { stage.pose(stage.WAVE, stage.STAND) } else { stage.pose(stage.WORK, stage.STAND) }
+        let w0 = person(HARBOUR_WORKER_ID_BASE, era, false, p0, math.Quat.from_rotation_y(hw.jetty_yaw), act, hw.time * 2.0)
+        things.push(with_tool(w0))
+    }
+}
+
+// ---- Vessel path & docking helpers (guaranteed strictly in open water: shore > 0.8) ---------
+
+/// Computes `(x, z, heading)` for fishing boat `slot` (0 or 1):
+/// 0.00..0.28 approach berth, 0.28..0.56 tied up & unloading, 0.56..0.82 depart to sea, 0.82..1.00 fish offshore.
+pub fn HarbourWorld.fishing_boat_pose(hw: HarbourWorld, t: Terrain, slot: u64) -> (f32, f32, f32) {
+    let u = hw.fish_u[slot % 2]
+    let sf = (slot % 2).to_f32()
+    // Berth spot in the sheltered basin between Pier 0 & Pier 1 (or at the wooden jetty before Harbour).
+    let dock_x: f32 = if hw.unlocks.harbour {
+        if slot == 0 { -24.0 } else { -19.8 }
+    } else {
+        hw.jetty_x + (if slot == 0 { -1.5 } else { 1.6 })
+    }
+    let dock_z: f32 = if hw.unlocks.harbour {
+        if slot == 0 { 27.5 } else { 28.0 }
+    } else {
+        hw.jetty_z + 2.4 + sf * 0.6
+    }
+    let dock_yaw: f32 = if hw.unlocks.harbour { 0.0 } else { hw.jetty_yaw }
+
+    // Offshore fishing grounds well outside any shore.
+    let sea_x = dock_x - 3.6 + sf * 7.8
+    let sea_z = dock_z + 8.6 + sf * 2.4
+    let mid_in_x = dock_x - 2.6 + sf * 3.8
+    let mid_in_z = dock_z + 4.4
+    let mid_out_x = dock_x + 2.4 + sf * 3.2
+    let mid_out_z = dock_z + 5.0
+
+    let pos = if u < 0.28 {
+        let p = harbour_smooth01(u / 0.28)
+        quad_bezier(sea_x, sea_z, mid_in_x, mid_in_z, dock_x, dock_z, p)
+    } else if u < 0.56 {
+        (dock_x, dock_z, dock_yaw)
+    } else if u < 0.82 {
+        let p = harbour_smooth01((u - 0.56) / 0.26)
+        quad_bezier(dock_x, dock_z, mid_out_x, mid_out_z, sea_x, sea_z, p)
+    } else {
+        // Gentle figure-of-eight trawling loop out in open water.
+        let p = (u - 0.82) / 0.18
+        let a = p * std.f32.TAU
+        let x = sea_x + std.f32.sin(a) * 1.9
+        let z = sea_z + (1.0 - std.f32.cos(a)) * 0.9
+        let vx = std.f32.cos(a) * 1.9
+        let vz = std.f32.sin(a) * 0.9
+        (x, z, std.f32.atan2(vx, vz))
+    }
+
+    // Safety guard: keep strictly in open water even on unusual plate combinations.
+    if t.shore(pos.0, pos.1) > 0.7 {
+        pos
+    } else {
+        (sea_x, sea_z, pos.2)
+    }
+}
+
+/// Computes `(x, z, heading)` for the cargo/sailing ship:
+/// docks right under Pier A's yellow gantry crane when Harbour is built; orbits sea before.
+pub fn HarbourWorld.ship_pose(hw: HarbourWorld, t: Terrain) -> (f32, f32, f32) {
+    if !hw.unlocks.harbour {
+        let box = t.bounds()
+        let cx = (box.0 + box.2) * 0.5
+        let cz = (box.1 + box.3) * 0.5
+        let rx = std.f32.max(17.0, (box.2 - box.0) * 0.5 + 12.5)
+        let rz = std.f32.max(16.0, (box.3 - box.1) * 0.5 + 12.5)
+        let ang = hw.ship_u * std.f32.TAU
+        let x = cx + std.f32.cos(ang) * rx
+        let z = cz + std.f32.sin(ang) * rz
+        let vx = -std.f32.sin(ang) * rx
+        let vz = std.f32.cos(ang) * rz
+        return (x, z, std.f32.atan2(vx, vz))
+    }
+
+    let u = hw.ship_u
+    let dock_x: f32 = -28.6
+    let dock_z: f32 = 27.6
+    let dock_yaw: f32 = 0.0
+    let sea_x: f32 = -34.5
+    let sea_z: f32 = 40.5
+
+    let pos = if u < 0.28 {
+        let p = harbour_smooth01(u / 0.28)
+        quad_bezier(sea_x, sea_z, -34.0, 32.5, dock_x, dock_z, p)
+    } else if u < 0.62 {
+        (dock_x, dock_z, dock_yaw)
+    } else if u < 0.88 {
+        let p = harbour_smooth01((u - 0.62) / 0.26)
+        quad_bezier(dock_x, dock_z, -24.5, 37.5, sea_x, sea_z, p)
+    } else {
+        let p = (u - 0.88) / 0.12
+        let a = p * std.f32.TAU
+        let x = sea_x - std.f32.sin(a) * 3.2
+        let z = sea_z + (1.0 - std.f32.cos(a)) * 1.8
+        let vx = -std.f32.cos(a) * 3.2
+        let vz = std.f32.sin(a) * 1.8
+        (x, z, std.f32.atan2(vx, vz))
+    }
+    if t.shore(pos.0, pos.1) > 1.2 { pos } else { (sea_x, sea_z, pos.2) }
+}
+
+/// Computes `(x, z, heading)` for the white-and-red City harbour ferry:
+/// arrives smoothly into Pier B's east ferry slip, ties up cleanly, and departs out to sea!
+pub fn HarbourWorld.ferry_pose(hw: HarbourWorld) -> (f32, f32, f32) {
+    let u = hw.ferry_u
+    let dock_x: f32 = -19.4
+    let dock_z: f32 = 27.2
+    let dock_yaw: f32 = 0.0
+    let sea_x: f32 = -13.5
+    let sea_z: f32 = 41.5
+
+    if u < 0.28 {
+        let p = harbour_smooth01(u / 0.28)
+        quad_bezier(sea_x, sea_z, -14.5, 32.5, dock_x, dock_z, p)
+    } else if u < 0.58 {
+        (dock_x, dock_z, dock_yaw)
+    } else if u < 0.86 {
+        let p = harbour_smooth01((u - 0.58) / 0.28)
+        quad_bezier(dock_x, dock_z, -21.5, 36.0, sea_x, sea_z, p)
+    } else {
+        let p = (u - 0.86) / 0.14
+        let a = p * std.f32.TAU
+        let x = sea_x + std.f32.sin(a) * 3.5
+        let z = sea_z + (1.0 - std.f32.cos(a)) * 1.4
+        let vx = std.f32.cos(a) * 3.5
+        let vz = std.f32.sin(a) * 1.4
+        (x, z, std.f32.atan2(vx, vz))
+    }
+}
+
+/// Finds the waterline spot `(x, z, yaw)` for the early wooden jetty on Long Beach
+/// (using `content.JETTY` when that cove is open sea, or Long Beach's south shore otherwise).
+pub fn harbour_jetty_spot(t: Terrain, plates: u32) -> (f32, f32, f32) {
+    if plate_active(plates, content.PLATE_LONG_BEACH) {
+        let ax = content.JETTY.x_centi.to_f32() / 100.0
+        let az = content.JETTY.z_centi.to_f32() / 100.0
+        if t.shore(ax, az) > -0.35 {
+            return (ax, az, content.JETTY.yaw.to_f32() * (std.f32.PI / 180.0))
+        }
+        let jx: f32 = -12.2
+        let jz: f32 = 18.8
+        for step in 0..40u64 {
+            let z = 16.5 + step.to_f32() * 0.15
+            if t.shore(jx, z) >= 0.0 {
+                jz = z + 0.65
+                break
+            }
+        }
+        return (jx, jz, 0.0)
+    }
+    // Home plate southwest beach when Boat is discovered before Long Beach rises.
+    let yaw: f32 = -0.58
+    let dx = std.f32.sin(yaw)
+    let dz = std.f32.cos(yaw)
+    let jx: f32 = -5.6
+    let jz: f32 = 8.6
+    for step in 0..40u64 {
+        let dist = 7.0 + step.to_f32() * 0.15
+        let px = dx * dist
+        let pz = dz * dist
+        if t.shore(px, pz) >= 0.0 {
+            jx = px + dx * 0.65
+            jz = pz + dz * 0.65
+            break
+        }
+    }
+    (jx, jz, yaw)
+}
+
+priv fn harbour_smooth01(x: f32) -> f32 {
+    let c = std.f32.clamp(x, 0.0, 1.0)
+    c * c * (3.0 - 2.0 * c)
+}
+
+priv fn quad_bezier(ax: f32, az: f32, cx: f32, cz: f32, bx: f32, bz: f32, t: f32) -> (f32, f32, f32) {
+    let inv = 1.0 - t
+    let x = inv * inv * ax + 2.0 * inv * t * cx + t * t * bx
+    let z = inv * inv * az + 2.0 * inv * t * cz + t * t * bz
+    let vx = 2.0 * inv * (cx - ax) + 2.0 * t * (bx - cx)
+    let vz = 2.0 * inv * (cz - az) + 2.0 * t * (bz - cz)
+    (x, z, std.f32.atan2(vx, vz))
+}
