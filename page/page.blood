@@ -36,13 +36,20 @@ pub struct Page {
     /// Seconds left for sound to start; below zero when nobody is waiting.
     listening: f32 = -1.0
     has_sound: bool = false
+    /// True once `app` supplies the exact list of held or hovering items each frame.
+    synced: bool = false
+    /// Pre-allocated mirror of currently selected items from `Hand` (zero per-frame allocs).
+    selected_items: Vec<u8>
     /// Where page text is put together.
     html: str
 }
 
 /// `flags` are the loader's wire.FLAG_* bits.
 pub fn Page.new(flags: u32) -> Page {
-    let p = Page { names: Names.new(), list: List.new(), corner: Corner {}, say: "", line: "", html: "" }
+    let p = Page {
+        names: Names.new(), list: List.new(), corner: Corner {}
+        say: "", line: "", selected_items: Vec.with_capacity(8), html: ""
+    }
     if flags & wire.FLAG_NO_GRAPHICS != 0 {
         p.corner.list = true
         p.corner.list_only = true
@@ -118,6 +125,21 @@ pub fn Page.warn(mut p: Page, what: Warning) {
 /// The player is using plain list mode, so nothing needs to be drawn.
 pub fn Page.is_list(p: Page) -> bool { p.corner.list }
 
+/// Updates the items currently held or hovering out of the Ring. Called once a frame by `app`
+/// with no heap allocations once sized.
+pub fn Page.selected(mut p: Page, items: [u8]) {
+    p.synced = true
+    let any = !items.is_empty()
+    if p.corner.has_selection != any {
+        p.corner.has_selection = any
+        p.corner_stale = true
+    }
+    if !same_items(p.selected_items, items) {
+        p.selected_items.clear()
+        for item in items { p.selected_items.push(item) }
+    }
+}
+
 priv fn Page.tell(mut p: Page, note: u64) {
     p.corner.tell(note)
     p.messages_stale = true
@@ -162,6 +184,8 @@ priv fn Page.pressed(mut p: Page, id: u32, mut asked: Vec<stage.Command>) {
         p.list_stale = true
     } else if id == BUTTON_PUT_BACK {
         if !p.list.in_hand.is_empty() { asked.push(.PutBack) }
+    } else if id == BUTTON_RESET {
+        if p.corner.has_selection { asked.push(.PutBack) }
     } else if id == BUTTON_NEED_HINT {
         p.list.need_hints = std.num.min(p.list.need_hints + 1, 2)
         p.list_stale = true
@@ -218,18 +242,38 @@ priv fn Page.open_settings(mut p: Page, open: bool) {
 /// Call once a frame.
 pub fn Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels: [stage.Label], seconds: f32) {
     p.gap = std.f32.max(0.0, p.gap - seconds)
+    let put_backs: u64 = 0
+    for h in told { if h is .PutBack { .. } { put_backs += 1 } }
     for h in told {
         if p.list.hear(h) { p.list_stale = true }
+        if put_backs > 1 && h is .PutBack { .. } { continue }
         let words = p.list.spoken(h, p.corner.list)
         p.speak(words)
         // What the player just did is said at once; the island's news waits its turn.
         if words != "" && h is .Taken { .. } | .PutBack { .. } | .Made { .. } | .Dud { .. } { p.gap = 0.0 }
+    }
+    if put_backs > 1 {
+        p.speak("${put_backs} items put back.")
+        p.gap = 0.0
     }
     if p.line_left > 0.0 {
         p.line_left -= seconds
         if p.line_left <= 0.0 {
             p.line = ""
             p.line_stale = true
+        }
+    }
+    if p.synced {
+        if !same_items(p.list.in_hand, p.selected_items) {
+            p.list.in_hand.clear()
+            for item in p.selected_items { p.list.in_hand.push(item) }
+            p.list_stale = true
+        }
+    } else {
+        let any = !p.list.in_hand.is_empty()
+        if p.corner.has_selection != any {
+            p.corner.has_selection = any
+            p.corner_stale = true
         }
     }
     if p.corner.wait(seconds) { p.messages_stale = true }
@@ -294,4 +338,10 @@ priv fn Page.write(mut p: Page, mut out: wire.Out) {
         out.text(wire.OUT_FOCUS, [], "b${p.focus}")
         p.focus = 0
     }
+}
+
+priv fn same_items(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
 }

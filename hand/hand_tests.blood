@@ -402,6 +402,134 @@ test "an element flicked upward stays below the top sound and settings buttons" 
     assert min_screen_y >= TOP_CLEARANCE_PIXELS
 }
 
+test "put_back_all handles no items out, one item, several items and a double press" {
+    let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(43)
+    h.set_ring(0, [0, 1, 2, 3])
+    let told: Vec<stage.Happening> = Vec.with_capacity(32)
+    let sel: Vec<u8> = Vec.with_capacity(8)
+
+    // 0 items out: harmless no-op.
+    h.selected(mut sel)
+    assert sel.is_empty()
+    h.put_back_all(v)
+    told.clear()
+    h.step(1.0 / 60.0, v, g, mut told)
+    for ev in told { assert !(ev is .PutBack { .. }) }
+
+    // 1 item out: returns cleanly to the Ring.
+    h.rest(0, math.Vec3 { x: 0.0, y: 0.2, z: 0.0 })
+    sel.clear()
+    h.selected(mut sel)
+    assert sel.len() == 1 && sel[0] == 0
+    h.put_back_all(v)
+    told.clear()
+    h.step(1.0 / 60.0, v, g, mut told)
+    let count: u64 = 0
+    for ev in told { if ev is .PutBack { item: 0 } { count += 1 } }
+    assert count == 1
+    assert h.active_body_count() == 0
+
+    // Several items out (including one held by a finger) + immediate double press.
+    h.rest(0, math.Vec3 { x: -0.9, y: 0.3, z: 0.0 })
+    h.rest(1, math.Vec3 { x: 0.0, y: 0.3, z: 0.0 })
+    h.rest(2, math.Vec3 { x: 0.9, y: 0.3, z: 0.0 })
+    let s = v.on_screen(v.hand_to_world(math.Vec3 { x: 0.0, y: 0.3, z: 0.0 })) ?? (195.0, 400.0)
+    h.touched(finger(wire.IN_DOWN, 9, s.0, s.1 + TOUCH_LIFT_PIXELS, 0), v)
+    sel.clear()
+    h.selected(mut sel)
+    assert sel.len() == 3
+
+    h.put_back_all(v)
+    h.put_back_all(v) // immediate double press is harmless
+    told.clear()
+    h.step(1.0 / 60.0, v, g, mut told)
+    let back: u64 = 0
+    for ev in told { if ev is .PutBack { .. } { back += 1 } }
+    assert back == 3
+    assert h.active_body_count() == 0
+    sel.clear()
+    h.selected(mut sel)
+    assert sel.is_empty()
+}
+
+test "put_back_all during a clash leaves the clash and discovery landing intact" {
+    let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(44)
+    h.set_ring(0, [0, 1, 2, 3])
+    let told: Vec<stage.Happening> = Vec.with_capacity(32)
+    let sel: Vec<u8> = Vec.with_capacity(8)
+
+    // Two clashing bodies plus a third hovering bystander.
+    h.rest(0, math.Vec3 { x: -0.45, y: 0.25, z: 0.0 })
+    h.rest(1, math.Vec3 { x: 0.45, y: 0.25, z: 0.0 })
+    h.rest(2, math.Vec3 { x: -1.4, y: 1.1, z: 0.0 })
+    h.bodies[0].velocity = math.Vec3 { x: 5.0, y: 0.0, z: 0.0 }
+    h.bodies[1].velocity = math.Vec3 { x: -5.0, y: 0.0, z: 0.0 }
+
+    let saw_clash = false
+    let saw_made = false
+    let saw_landed = false
+    let bystander_back = false
+    let reset_during_clash = false
+    let reset_after_pop = false
+    let aim = math.Vec3 { x: 2.0, y: 0.0, z: -1.0 }
+
+    for _ in 0..240u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        for ev in told {
+            if ev is .Clash { .. } {
+                saw_clash = true
+                h.answer(.Some(4), true)
+                h.aim(aim)
+            }
+            if ev is .PutBack { item: 2 } { bystander_back = true }
+            if ev is .PutBack { item: 0 } { assert false }
+            if ev is .PutBack { item: 1 } { assert false }
+            if ev is .PutBack { item: 4 } { assert false }
+            if ev is .Made { item: 4, first: true, .. } { saw_made = true }
+            if ev is .Landed { item: 4, .. } { saw_landed = true }
+        }
+        if saw_clash && !reset_during_clash {
+            reset_during_clash = true
+            sel.clear()
+            h.selected(mut sel)
+            assert sel.len() == 1 && sel[0] == 2
+            h.put_back_all(v)
+        }
+        if saw_made && !reset_after_pop {
+            reset_after_pop = true
+            sel.clear()
+            h.selected(mut sel)
+            assert sel.is_empty()
+            h.put_back_all(v)
+        }
+    }
+    assert saw_clash
+    assert bystander_back
+    assert saw_made
+    assert saw_landed
+}
+
+test "hovering items stay clear of the right-edge Reset button zone" {
+    let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(47)
+    let right_spot = v.on_plane(360.0, 510.0)
+    h.rest(0, right_spot)
+    h.bodies[0].velocity = math.Vec3 { x: 6.0, y: 0.0, z: 0.0 }
+    let told: Vec<stage.Happening> = Vec.with_capacity(16)
+    for _ in 0..30u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+    }
+    let .Some(s) = v.on_screen(v.hand_to_world(h.bodies[0].place)) else { assert false; return }
+    assert s.0 <= v.width - RESET_KEEP_OUT_RIGHT_PHONE + 2.0
+}
+
 test "playing takes no heap memory per frame" {
     let v = phone_view()
     let g = stage.Ground { height: 0.0 }
