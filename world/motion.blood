@@ -18,6 +18,11 @@ pub const ACTOR_BIKE: u8 = 23
 pub const ACTOR_CAR: u8 = 24
 pub const ACTOR_TRAM: u8 = 25
 pub const ACTOR_FERRY: u8 = 26
+pub const ACTOR_RABBIT: u8 = 27
+pub const ACTOR_CRAB: u8 = 28
+pub const ACTOR_BUTTERFLY: u8 = 29
+pub const ACTOR_UNICORN: u8 = 30
+pub const ACTOR_DINOSAUR: u8 = 31
 
 // ---- Terrain / Dress bits referenced by moving water & kinetic details ---------------------
 const TERRAIN_BIT_RIVER: u8 = 9
@@ -138,6 +143,11 @@ pub struct MotionWorld {
     pub bell_ring_timer: f32
     /// Great Wheel tap wobble timer.
     pub wheel_wobble_timer: f32
+    /// How the rocket and the wheel stand on the island, once they do.
+    rocket_home: Option<stage.Thing>
+    wheel_home: Option<stage.Thing>
+    /// Where it rolls down from.
+    wheel_from: Option<Slope>
     /// Previous frame's sky hour to detect dawn crossing (0.25) for Bell!
     prev_hour: f32
     /// Lens zoom-into-folk state: >0 while zoomed onto walker `lens_walker_idx`.
@@ -202,6 +212,7 @@ pub fn MotionWorld.new(seed: u32) -> MotionWorld {
         rocket_timer: 0.0
         bell_ring_timer: 0.0
         wheel_wobble_timer: 0.0
+        rocket_home: .None, wheel_home: .None, wheel_from: .None
         prev_hour: DEFAULT_HOUR
         lens_timer: 0.0
         lens_walker_idx: 0
@@ -344,7 +355,7 @@ pub fn MotionWorld.tap(mut mw: MotionWorld, place: math.Vec3) -> bool {
         let wx = content.SITE_SPOTS[10].x_centi.to_f32() / 100.0
         let wz = content.SITE_SPOTS[10].z_centi.to_f32() / 100.0
         if std.f32.hypot(place.x - wx, place.z - wz) <= MOTION_TAP_REACH {
-            mw.wheel_wobble_timer = 2.6
+            if mw.wheel_wobble_timer <= WOBBLES_S { mw.wheel_wobble_timer = WOBBLES_S }
             return true
         }
     }
@@ -713,40 +724,8 @@ pub fn MotionWorld.push_things(mw: MotionWorld, t: Terrain, grid: HeightGrid, sk
         })
     }
 
-    // 15. Rocket liftoff animation when player taps the Far Point Rocket!
-    if mw.has_rocket && mw.rocket_state > 0u8 {
-        let rx = content.SITE_SPOTS[39].x_centi.to_f32() / 100.0
-        let rz = content.SITE_SPOTS[39].z_centi.to_f32() / 100.0
-        let gy = sample_motion_y(t, grid, rx, rz)
-        let foot = mw.item_feet[7]
-        let scale: f32 = 1.25
-        if mw.rocket_state == 1u8 {
-            // Rumbling countdown shimmer on the pad!
-            let jitter = std.f32.sin(mw.time * 48.0) * 0.08
-            things.push(stage.Thing {
-                form: content.ITEM_ROCKET.to_u16()
-                place: math.Vec3 { x: rx + jitter, y: gy + foot * scale, z: rz }
-                wide: scale, tall: scale
-                glow: 140
-                shadow: false
-            })
-        } else {
-            // Soaring up and parachuting gently back!
-            let u = std.f32.clamp(mw.rocket_timer / ROCKET_FLIGHT_S, 0.0, 1.0)
-            let arc = std.f32.sin(u * std.f32.PI)
-            let lift = arc * arc * 26.0
-            let drift_x = std.f32.sin(u * std.f32.TAU) * 2.2
-            let tilt = std.f32.cos(u * std.f32.PI) * 0.25
-            things.push(stage.Thing {
-                form: content.ITEM_ROCKET.to_u16()
-                place: math.Vec3 { x: rx + drift_x, y: gy + foot * scale + lift, z: rz }
-                turn: math.Quat.from_rotation_z(-tilt)
-                wide: scale, tall: scale
-                glow: 200
-                shadow: false
-            })
-        }
-    }
+    // 15. The rocket of Far point, while it is counted down and in the air.
+    mw.push_rocket(mut things)
 
     // 16. Uptown Bell ringing gleam at dawn and on every discovery!
     if mw.has_bell && mw.bell_ring_timer > 0.0 {
@@ -764,20 +743,8 @@ pub fn MotionWorld.push_things(mw: MotionWorld, t: Terrain, grid: HeightGrid, sk
         })
     }
 
-    // 17. Great Wheel playful wobble when tapped!
-    if mw.has_wheel && mw.wheel_wobble_timer > 0.0 {
-        let wx = content.SITE_SPOTS[10].x_centi.to_f32() / 100.0
-        let wz = content.SITE_SPOTS[10].z_centi.to_f32() / 100.0
-        let wy = sample_motion_y(t, grid, wx, wz) + 0.85
-        let wob = std.f32.sin(mw.wheel_wobble_timer * 10.0) * 0.28 * (mw.wheel_wobble_timer / 2.6)
-        things.push(stage.Thing {
-            form: content.ITEM_WHEEL.to_u16()
-            place: math.Vec3 { x: wx, y: wy, z: wz }
-            turn: math.Quat.from_rotation_z(wob).mul(math.Quat.from_rotation_y(mw.wheel_wobble_timer * 2.0))
-            wide: 0.95, tall: 0.95
-            shadow: false
-        })
-    }
+    // 17. The great wheel, while it rolls to its place or wobbles there.
+    mw.push_wheel(t, grid, mut things)
 
     // 18. Sunfield: three blue solar panels on Far Field turning smoothly to follow the sun! (+1 draw call)
     if mw.has_sunfield && plate_active(mw.plates, content.PLATE_FAR_FIELD) {
@@ -951,12 +918,6 @@ pub fn MotionWorld.push_signs(mw: MotionWorld, t: Terrain, mut signs: Vec<stage.
     }
     if mw.has_bath {
         signs.push(stage.Sign { kind: .Steam, place: site_world_pos(t, 44u8, 0.8), size: 1.1 })
-    }
-    // Rocket launch exhaust!
-    if mw.has_rocket && mw.rocket_state > 0u8 {
-        let p = site_world_pos(t, 39u8, 0.6)
-        signs.push(stage.Sign { kind: .Fire, place: p, size: 1.6 })
-        signs.push(stage.Sign { kind: .Smoke, place: p, size: 1.5 })
     }
 }
 

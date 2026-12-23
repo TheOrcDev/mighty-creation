@@ -30,6 +30,9 @@ pub const LAW_BIT_CIVILIZATION: u8 = 22
 
 // ---- Tunable feel constants (world units, seconds, radians) --------------------------------
 const LIFE_MAX_STEP_S: f32 = 0.05
+/// Where the back of the dog is, as a part of half its height, and how far from the cat it lies.
+const DOG_BACK: f32 = 0.42
+const DOG_BESIDE: f32 = 0.55
 /// Seconds a newly risen plate settles before ground creatures step onto it.
 const PLATE_SETTLE_S: f32 = 4.2
 const CREATURE_MIN_SLOPE: f32 = 0.64
@@ -221,18 +224,23 @@ pub struct LifeWorld {
     /// Countdown per plate while rising (0.0 = settled and safe for ground creatures).
     plate_wait: [f32; 32]
     /// Active plan flags mirrored on sync.
+    era: u8
     peace: bool
     civilization: bool
+    /// The cat rides on the dog, and at night both sleep at the hearth.
+    friends: bool
     has_lake: bool
     has_statue: bool
     has_cactus: bool
     has_house: bool
     has_hearth: bool
-    /// Warmest roof anchor for Cat by day (x, y, z).
+    /// Warmest central roof anchor for Cat by day (x, y, z).
     cat_roof: math.Vec3
     /// Cozy ground anchor beside the Hearth fire for Cat at night (x, y, z).
     cat_hearth: math.Vec3
-    /// Highest perch anchor for Birds (x, y, z) — Statue head or roof/hill.
+    /// Central perch anchor near the middle of the island for the very first Bird (x, y, z).
+    center_perch: math.Vec3
+    /// Highest perch anchor for the rest of the Bird flock (x, y, z) — Statue head or roof/hill.
     bird_perch: math.Vec3
     /// Dunes cactus nest perch for a second Bird once Cactus is found.
     cactus_perch: math.Vec3
@@ -298,8 +306,10 @@ pub fn LifeWorld.new(seed: u32, cap: u32) -> LifeWorld {
         active_country_plates: 0u32
         known_plates: 0u32
         plate_wait: [0.0; 32]
+        era: 0u8
         peace: false
         civilization: false
+        friends: false
         has_lake: false
         has_statue: false
         has_cactus: false
@@ -307,6 +317,7 @@ pub fn LifeWorld.new(seed: u32, cap: u32) -> LifeWorld {
         has_hearth: false
         cat_roof: math.Vec3 { x: 6.57, y: 2.75, z: 0.0 }
         cat_hearth: math.Vec3 { x: 4.52, y: 1.0, z: -2.64 }
+        center_perch: math.Vec3 { x: -2.0, y: 3.2, z: 1.5 }
         bird_perch: math.Vec3 { x: 0.0, y: 3.6, z: -2.0 }
         cactus_perch: math.Vec3 { x: 32.5, y: 2.2, z: -9.0 }
         dog_target: math.Vec3.ZERO
@@ -567,7 +578,7 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
 
         match c.species {
             .Bird => {
-                let perch = if c.tag == 1u8 && lw.has_cactus { lw.cactus_perch } else { lw.bird_perch }
+                let perch = if c.tag == 0u8 { lw.center_perch } else if c.tag == 1u8 && lw.has_cactus { lw.cactus_perch } else { lw.bird_perch }
                 step_bird_flock(mut c, perch, lw.flock_flying, walkers, lw.time, dt, sky.wind, mut lw.rng)
             }
             .Fish => step_fish_jumping(mut c, t, lw.has_lake, walkers, dt, mut lw.rng)
@@ -577,7 +588,18 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
             .Bee => step_bee(mut c, t, grid, sky.rain, lw.time, dt, mut lw.rng)
             .Dragon => step_dragon(mut c, t, lw.peace, lw.civilization, sky.hour, lw.time, dt)
             .Whale => step_whale(mut c, t, lw.time, dt)
-            .Wolf => step_wolf(mut c, t, grid, obs, lw.peace, is_moonrise, sheep_cx, sheep_cz, sheep_n > 0.0, dt, mut lw.rng)
+            .Wolf => {
+                // To the nearest sheep itself: the middle of a flock on two meadows may be inside a house.
+                let sheep_x = sheep_cx
+                let sheep_z = sheep_cz
+                let nearest: f32 = 1.0e9
+                for other in lw.creatures {
+                    if other.species != .Sheep { continue }
+                    let far = std.f32.hypot(other.x - c.x, other.z - c.z)
+                    if far < nearest { nearest = far; sheep_x = other.x; sheep_z = other.z }
+                }
+                step_wolf(mut c, t, grid, obs, lw.peace, is_moonrise, sheep_x, sheep_z, sheep_n > 0.0, dt, mut lw.rng)
+            }
             .Sheep => {
                 // Cross-species surprise: a galloping Horse racing past makes nearby Sheep do a cute woolly hop!
                 if has_galloping_horse && c.react <= 0.0 && std.f32.hypot(c.x - horse_x, c.z - horse_z) < 2.6 {
@@ -586,12 +608,17 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
                 step_sheep(mut c, t, grid, obs, sheep_cx, sheep_cz, dt, mut lw.rng)
             }
             .Horse => step_horse(mut c, t, grid, obs, sky.wind, dt, mut lw.rng)
-            .Dog => step_dog(mut c, t, grid, obs, walkers, lw.dog_target, lw.dog_chase_timer > 0.0, dt, mut lw.rng)
+            .Dog => {
+                // Friends sleep side by side.
+                let to_bed = lw.friends && lw.has_hearth && is_night_or_dusk && lw.dog_chase_timer <= 0.0
+                let target = if to_bed { math.Vec3 { x: lw.cat_hearth.x - DOG_BESIDE, y: lw.cat_hearth.y, z: lw.cat_hearth.z + 0.1 } } else { lw.dog_target }
+                step_dog(mut c, t, grid, obs, walkers, target, to_bed || lw.dog_chase_timer > 0.0, dt, mut lw.rng)
+            }
             .Cat => step_cat(mut c, lw.cat_roof, lw.cat_hearth, lw.has_hearth && is_night_or_dusk, dt)
             .Robot => step_robot(mut c, t, grid, obs, dt, mut lw.rng)
             .Dove => step_dove(mut c, lw.time, dt)
             .Gull => step_gull(mut c, t, sky.wind, lw.time, walkers, dt, mut lw.rng)
-            .Duck => step_duck(mut c, t, lw.has_lake, walkers, dt, mut lw.rng)
+            .Duck => step_duck(mut c, t, lw.era <= content.ERA_CLAY, walkers, dt, mut lw.rng)
         }
         lw.creatures[i] = c
     }
@@ -600,6 +627,9 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
 /// Appends every active creature as a `stage.Thing` (`shadow: false`; draw places a soft blob
 /// under ground creatures). Allocates zero heap memory.
 pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut things: Vec<stage.Thing>) {
+    // The dog comes before the cat in the list, so its back is known by then.
+    let back: Option<math.Vec3> = .None
+    let dog_faces: f32 = 0.0
     for i in 0..lw.creatures.len() {
         let c = lw.creatures[i]
         if c.species.is_ground() && c.plate < PLATE_COUNT.to_u8() && lw.plate_wait[c.plate.to_u64()] > 0.0 {
@@ -904,6 +934,10 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
                 }
             }
             .Duck => {
+                // On young islands (until Clay), draw Home Lake ducks a quarter larger so they read clearly.
+                let young_mul: f32 = if lw.era <= content.ERA_CLAY { 1.25 } else { 1.0 }
+                wide = base_scale * young_mul
+                tall = base_scale * young_mul
                 let water_y = c.y
                 let bob = std.f32.sin(c.phase * 3.0) * 0.035
                 if c.state == 1u8 {
@@ -922,7 +956,22 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
             }
         }
 
-        let turn = creature_turn(c.facing, pitch, roll, faces_z)
+        let px = c.x
+        let pz = c.z
+        let faces = c.facing
+        if lw.friends && c.species == .Dog {
+            dog_faces = c.facing
+            back = .Some(math.Vec3 { x: c.x - std.f32.sin(c.facing) * 0.06, y: y + foot * tall * DOG_BACK, z: c.z - std.f32.cos(c.facing) * 0.06 })
+        }
+        // It holds on with all its claws and sways a little.
+        if c.species == .Cat && c.state != 2u8 && back is .Some(b) {
+            px = b.x
+            pz = b.z
+            y = b.y + foot * tall
+            faces = dog_faces
+            roll = std.f32.sin(c.phase * 5.0) * 0.08
+        }
+        let turn = creature_turn(faces, pitch, roll, faces_z)
         let tint = if c.species == .Bird {
             bird_flock_tint(c.tag)
         } else if c.species == .Horse {
@@ -933,7 +982,7 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
         let final_glow = if c.species == .Horse && glow == 0 { 16u8 } else { glow }
         things.push(stage.Thing {
             form
-            place: math.Vec3 { x: c.x, y, z: c.z }
+            place: math.Vec3 { x: px, y, z: pz }
             turn
             wide
             tall
@@ -994,6 +1043,7 @@ pub fn LifeWorld.push_signs(_lw: LifeWorld, mut _signs: Vec<stage.Sign>) {}
 
 priv fn LifeWorld.rebuild_from_plan(mut lw: LifeWorld, plan: game.Plan, t: Terrain, obs: ObstacleGrid) {
     lw.peace = ((plan.laws >> LAW_BIT_PEACE.to_u32()) & 1u32) != 0u32
+    lw.friends = has_bit(plan.laws, LAW_FRIENDS)
     lw.civilization = ((plan.laws >> LAW_BIT_CIVILIZATION.to_u32()) & 1u32) != 0u32
     lw.has_lake = ((plan.terrains >> 4u32) & 1u32) != 0u32
     lw.has_cactus = ((plan.scatters >> 5u32) & 1u32) != 0u32
@@ -1007,9 +1057,12 @@ priv fn LifeWorld.rebuild_from_plan(mut lw: LifeWorld, plan: game.Plan, t: Terra
     lw.update_landmarks(plan, t)
 
     // Determine desired species bitmask from plan.lives + Peace doves + open-country wild life.
+    let next_era = era_of_land(plan.plates)
+    let era_tier_changed = (lw.era <= content.ERA_CLAY) != (next_era <= content.ERA_CLAY)
+    lw.era = next_era
     let want_mask = species_mask_for_plan(plan)
     let country_bits = plan.plates & 0x0FF8_0000u32
-    if want_mask == lw.active_species && country_bits == lw.active_country_plates && lw.creatures.len() > 0 { return }
+    if !era_tier_changed && want_mask == lw.active_species && country_bits == lw.active_country_plates && lw.creatures.len() > 0 { return }
     lw.active_species = want_mask
     lw.active_country_plates = country_bits
 
@@ -1029,9 +1082,12 @@ priv fn LifeWorld.rebuild_from_plan(mut lw: LifeWorld, plan: game.Plan, t: Terra
         }
     }
     // Second pass: fill out each species to its phone or laptop flock size within cap.
+    // On a young island with only Home Lake, keep 2-3 larger ducks rather than crowding the pond with 6.
+    let only_home_pond = next_era <= content.ERA_CLAY && t.ponds().len() <= 1
     for si in 0..SPECIES_COUNT {
         if counts[si] == 0u8 { continue }
         let target = if use_phone { PHONE_COUNTS[si] } else { LAPTOP_COUNTS[si] }
+        if si == 16 && only_home_pond && target > 3u8 { target = 3u8 }
         while counts[si] < target && total < lw.cap {
             counts[si] = counts[si] + 1u8
             total += 1u32
@@ -1043,32 +1099,40 @@ priv fn LifeWorld.rebuild_from_plan(mut lw: LifeWorld, plan: game.Plan, t: Terra
         if n == 0 { continue }
         let sp = species_from_index(si)
         for k in 0..n {
-            lw.creatures.push(spawn_creature(sp, k, n, plan.plates, lw.peace, t, obs, lw.has_lake, lw.cat_roof, lw.bird_perch, mut rng))
+            lw.creatures.push(spawn_creature(sp, k, n, plan.plates, lw.peace, t, obs, lw.has_lake, lw.cat_roof, lw.center_perch, lw.bird_perch, mut rng))
         }
     }
     lw.rng = rng
 }
 
 priv fn LifeWorld.update_landmarks(mut lw: LifeWorld, plan: game.Plan, t: Terrain) {
-    // Warmest roof for Cat: FirstHouse (home 0) if built, else first active home, else Home ridge.
-    if plan.homes.len() > 0 {
-        let hid = plan.homes[0].to_u64()
+    // Warmest central roof for Cat: active home closest to the middle of the island (0, 0).
+    let found_cat_home = false
+    let best_cat_d2: f32 = 1.0e9
+    for hid_u8 in plan.homes {
+        let hid = hid_u8.to_u64()
         if hid < content.HOME_SLOT_COUNT {
             let slot = content.HOME_SLOTS[hid]
             let hx = slot.x_centi.to_f32() / 100.0
             let hz = slot.z_centi.to_f32() / 100.0
-            let roof_h: f32 = match slot.kind {
-                .FirstHouse => 1.66
-                .TimberHouse | .TownHome => 2.55
-                .ClayHut => 1.65
-                .BrickHome => 2.45
-                _ => 1.55
+            let d2 = hx * hx + hz * hz
+            if d2 < best_cat_d2 {
+                best_cat_d2 = d2
+                let roof_h: f32 = match slot.kind {
+                    .FirstHouse => 1.66
+                    .TimberHouse | .TownHome => 2.55
+                    .ClayHut => 1.65
+                    .BrickHome => 2.45
+                    _ => 1.55
+                }
+                lw.cat_roof = math.Vec3 { x: hx, y: t.height(hx, hz) + roof_h, z: hz }
+                found_cat_home = true
             }
-            lw.cat_roof = math.Vec3 { x: hx, y: t.height(hx, hz) + roof_h, z: hz }
         }
-    } else {
-        let hx: f32 = 3.2
-        let hz: f32 = -2.2
+    }
+    if !found_cat_home {
+        let hx: f32 = 2.6
+        let hz: f32 = -1.2
         lw.cat_roof = math.Vec3 { x: hx, y: t.height(hx, hz) + 0.08, z: hz }
     }
 
@@ -1077,8 +1141,9 @@ priv fn LifeWorld.update_landmarks(mut lw: LifeWorld, plan: game.Plan, t: Terrai
     let hearth_z = content.SITE_SPOTS[7].z_centi.to_f32() / 100.0 + 0.65
     lw.cat_hearth = math.Vec3 { x: hearth_x, y: t.height(hearth_x, hearth_z) + 0.04, z: hearth_z }
 
-    // Highest bird perch: pick the tallest active landmark or home roof on the island.
+    // Highest bird perch overall + central perch near the middle of the island for Bird #0.
     let best = math.Vec3 { x: -3.8, y: t.height(-3.8, -4.2) + 0.35, z: -4.2 }
+    let mid = math.Vec3 { x: lw.cat_roof.x, y: lw.cat_roof.y + 0.25, z: lw.cat_roof.z }
     for hid_u8 in plan.homes {
         let hid = hid_u8.to_u64()
         if hid < content.HOME_SLOT_COUNT && lowered(hid_u8) == 1.0 {
@@ -1093,6 +1158,7 @@ priv fn LifeWorld.update_landmarks(mut lw: LifeWorld, plan: game.Plan, t: Terrai
             }
             let top_y = t.height(hx, hz) + roof_h + 0.22
             if top_y > best.y { best = math.Vec3 { x: hx, y: top_y, z: hz } }
+            if hx * hx + hz * hz <= 156.0 && top_y > mid.y { mid = math.Vec3 { x: hx, y: top_y, z: hz } }
         }
     }
     for sid in plan.sites {
@@ -1111,10 +1177,12 @@ priv fn LifeWorld.update_landmarks(mut lw: LifeWorld, plan: game.Plan, t: Terrai
             if extra_h > 0.0 {
                 let top_y = t.height(sx, sz) + extra_h
                 if top_y > best.y { best = math.Vec3 { x: sx, y: top_y, z: sz } }
+                if sx * sx + sz * sz <= 156.0 && top_y > mid.y { mid = math.Vec3 { x: sx, y: top_y, z: sz } }
             }
         }
     }
     lw.bird_perch = best
+    lw.center_perch = mid
 
     // Dunes cactus nest perch (PLAN.md section 15: "one wears a bird's nest once birds exist").
     let cx = plate_cx(content.PLATE_DUNES.to_u64()) + 1.6
@@ -1176,9 +1244,9 @@ priv fn habitat_plate(sp: Species, slot: u64, plates: u32, peace: bool) -> u8 {
         .Bee => if plate_active(plates, content.PLATE_VILLAGE_GREEN) { content.PLATE_VILLAGE_GREEN } else { content.PLATE_HOME }
         .Dragon => if plate_active(plates, content.PLATE_CRAG) { content.PLATE_CRAG } else { content.PLATE_HOME }
         .Wolf => if peace && plate_active(plates, content.PLATE_MEADOW) { content.PLATE_MEADOW } else if plate_active(plates, content.PLATE_DEEPWOOD) { content.PLATE_DEEPWOOD } else if plate_active(plates, content.PLATE_GROVE) { content.PLATE_GROVE } else { content.PLATE_HOME }
-        .Sheep => if slot % 2 == 1 && plate_active(plates, content.PLATE_HIGH_MEADOW) { content.PLATE_HIGH_MEADOW } else if plate_active(plates, content.PLATE_MEADOW) { content.PLATE_MEADOW } else { content.PLATE_HOME }
-        .Horse => if slot >= 1 && plate_active(plates, content.PLATE_HIGH_MEADOW) { content.PLATE_HIGH_MEADOW } else if plate_active(plates, content.PLATE_MEADOW) { content.PLATE_MEADOW } else { content.PLATE_HOME }
-        .Dog | .Cat => if plate_active(plates, content.PLATE_VILLAGE_GREEN) { content.PLATE_VILLAGE_GREEN } else { content.PLATE_HOME }
+        .Sheep => if slot == 0 { content.PLATE_HOME } else if slot % 2 == 1 && plate_active(plates, content.PLATE_HIGH_MEADOW) { content.PLATE_HIGH_MEADOW } else if plate_active(plates, content.PLATE_MEADOW) { content.PLATE_MEADOW } else { content.PLATE_HOME }
+        .Horse => if slot == 0 { content.PLATE_HOME } else if slot >= 1 && plate_active(plates, content.PLATE_HIGH_MEADOW) { content.PLATE_HIGH_MEADOW } else if plate_active(plates, content.PLATE_MEADOW) { content.PLATE_MEADOW } else { content.PLATE_HOME }
+        .Dog | .Cat => if slot == 0 { content.PLATE_HOME } else if plate_active(plates, content.PLATE_VILLAGE_GREEN) { content.PLATE_VILLAGE_GREEN } else { content.PLATE_HOME }
         .Robot => if plate_active(plates, content.PLATE_WORKS_SLOPE) { content.PLATE_WORKS_SLOPE } else { content.PLATE_HOME }
         _ => NO_PLATE
     }
@@ -1195,33 +1263,36 @@ priv fn spawn_creature(
     obs: ObstacleGrid,
     has_lake: bool,
     cat_roof: math.Vec3,
+    center_perch: math.Vec3,
     bird_perch: math.Vec3,
     mut rng: u32,
 ) -> Creature {
     let plate = habitat_plate(sp, slot, plates, peace)
     let phase = next_life_f32(mut rng) * std.f32.TAU
     let frac = (slot.to_f32() + 0.5) / std.f32.max(1.0, total.to_f32())
+    let small_island = era_of_land(plates) <= content.ERA_CLAY
 
     match sp {
         .Bird => {
+            let p_ref = if slot == 0 { center_perch } else { bird_perch }
             let ang = frac * std.f32.TAU
-            let rad = 5.5 + (slot % 3).to_f32() * 2.2
+            let rad = if slot == 0 { 4.2 } else { 5.5 + (slot % 3).to_f32() * 2.2 }
             let alt = 6.2 + (slot % 3).to_f32() * 1.1
             Creature {
                 species: .Bird, state: if slot == 0 { 0u8 } else { 1u8 }, plate: NO_PLATE, tag: slot.to_u8()
-                x: if slot == 0 { bird_perch.x } else { bird_perch.x + std.f32.cos(ang) * rad }
-                y: if slot == 0 { bird_perch.y } else { alt }
-                z: if slot == 0 { bird_perch.z } else { bird_perch.z + std.f32.sin(ang) * rad }
-                tx: bird_perch.x, tz: bird_perch.z
-                home_x: bird_perch.x, home_z: bird_perch.z
+                x: if slot == 0 { p_ref.x } else { p_ref.x + std.f32.cos(ang) * rad }
+                y: if slot == 0 { p_ref.y } else { alt }
+                z: if slot == 0 { p_ref.z } else { p_ref.z + std.f32.sin(ang) * rad }
+                tx: p_ref.x, tz: p_ref.z
+                home_x: p_ref.x, home_z: p_ref.z
                 facing: ang, phase
                 timer: 4.0 + next_life_f32(mut rng) * 7.0
                 extra: rad, react: 0.0
             }
         }
         .Fish => {
-            // Distribute pond fish across active terrain ponds (Home Lake, Quiet Lake, High Meadow
-            // tarn) and keep the remaining fish cruising and leaping in coastal sea shallows.
+            // Distribute pond fish across active terrain ponds (front half of Home Lake first)
+            // and keep coastal jumping fish close to the front shore on young islands!
             let ponds = t.ponds()
             let half_fish: u64 = if total / 2 > 1 { total / 2 } else { 1 }
             let want_pond: u64 = ponds.len() + 1
@@ -1230,8 +1301,12 @@ priv fn spawn_creature(
             let ang = next_life_f32(mut rng) * std.f32.TAU
             if in_pond {
                 let p = ponds[slot % ponds.len()]
-                let a = frac * std.f32.TAU
-                let rad = std.f32.min(std.f32.max(0.35, p.radius - 0.9), 1.1)
+                let a = if p.plate == content.PLATE_HOME {
+                    std.f32.PI * (0.26 + (slot % 3).to_f32() * 0.24)
+                } else {
+                    frac * std.f32.TAU
+                }
+                let rad = std.f32.min(std.f32.max(0.35, p.radius - 0.85), 1.05)
                 let fx = p.x + std.f32.cos(a) * rad
                 let fz = p.z + std.f32.sin(a) * rad
                 return Creature {
@@ -1240,19 +1315,23 @@ priv fn spawn_creature(
                     tx: fx, tz: fz
                     home_x: p.x, home_z: p.z
                     facing: ang, phase
-                    timer: 2.5 + slot.to_f32() * 1.4 + next_life_f32(mut rng) * 3.0
+                    timer: 0.7 + slot.to_f32() * 1.1 + next_life_f32(mut rng) * 1.8
                     extra: 1.15
                     react: 0.0
                 }
             }
-            let pos = find_water_spot(t, 2.2, 6.2, slot, total, mut rng)
+            let pos = if small_island || slot == pond_slots {
+                find_front_water_spot(t, plates, 1.6, 4.6, slot, total, mut rng)
+            } else {
+                find_water_spot(t, 2.2, 6.2, slot, total, mut rng)
+            }
             Creature {
                 species: .Fish, state: 0u8, plate: NO_PLATE, tag: 0u8
                 x: pos.0, y: SEA_LEVEL, z: pos.1
                 tx: pos.0, tz: pos.1
                 home_x: pos.0, home_z: pos.1
                 facing: ang, phase
-                timer: 2.5 + slot.to_f32() * 1.4 + next_life_f32(mut rng) * 3.0
+                timer: 1.0 + slot.to_f32() * 1.0 + next_life_f32(mut rng) * 2.0
                 extra: 1.6 + next_life_f32(mut rng) * 0.9
                 react: 0.0
             }
@@ -1341,13 +1420,17 @@ priv fn spawn_creature(
             let aim_x = match sp {
                 .Turtle => cx - 2.0 + slot.to_f32() * 4.0
                 .Wolf => cx - pr * 0.45
-                .Horse | .Sheep => if plate == content.PLATE_HIGH_MEADOW { cx + 4.8 } else { cx }
+                .Horse => if plate == content.PLATE_HIGH_MEADOW { cx + 4.8 } else if slot == 0 && plate == content.PLATE_HOME { -2.8 } else { cx }
+                .Sheep => if plate == content.PLATE_HIGH_MEADOW { cx + 4.8 } else if slot == 0 && plate == content.PLATE_HOME { 2.8 } else { cx }
+                .Dog => if slot == 0 && plate == content.PLATE_HOME { 0.8 } else { cx }
                 .Deer => if plate == content.PLATE_OLD_FOREST { cx + 3.4 } else { cx }
                 _ => cx
             }
             let aim_z = match sp {
                 .Turtle => cz + pr * 0.55
-                .Horse | .Sheep => if plate == content.PLATE_HIGH_MEADOW { cz + 0.5 } else { cz }
+                .Horse => if plate == content.PLATE_HIGH_MEADOW { cz + 0.5 } else if slot == 0 && plate == content.PLATE_HOME { 2.4 } else { cz }
+                .Sheep => if plate == content.PLATE_HIGH_MEADOW { cz + 0.5 } else if slot == 0 && plate == content.PLATE_HOME { 2.0 } else { cz }
+                .Dog => if slot == 0 && plate == content.PLATE_HOME { 2.8 } else { cz }
                 .Deer => if plate == content.PLATE_OLD_FOREST { cz + 6.5 } else { cz }
                 _ => cz
             }
@@ -1355,6 +1438,8 @@ priv fn spawn_creature(
                 2.6
             } else if sp == .Deer && plate == content.PLATE_OLD_FOREST {
                 2.6
+            } else if slot == 0 && plate == content.PLATE_HOME && (sp == .Sheep || sp == .Horse || sp == .Dog) {
+                3.8
             } else {
                 pr * 0.8
             }
@@ -1970,6 +2055,26 @@ priv fn find_ground_creature_spot(t: Terrain, obs: ObstacleGrid, cx: f32, cz: f3
         if is_creature_ground(t, empty_grid, obs, x, z) { return (x, z) }
     }
     (4.0, 3.8)
+}
+
+priv fn find_front_water_spot(t: Terrain, plates: u32, min_shore: f32, max_shore: f32, slot: u64, total: u64, mut rng: u32) -> (f32, f32) {
+    let has_sandy = plate_active(plates, content.PLATE_SANDY_BAY)
+    let frac = (slot.to_f32() + 0.5) / std.f32.max(1.0, total.to_f32())
+    // Search front semicircle (+z, 0.16*PI .. 0.84*PI), keeping clear of Sandy Bay bathers' cove.
+    let base_ang = std.f32.PI * (0.18 + frac * 0.64)
+    for attempt in 0..24u32 {
+        let off = (attempt.to_f32() - 12.0) * 0.08
+        let ang = std.f32.clamp(base_ang + off, 0.35, std.f32.PI - 0.35)
+        for rad_step in 0..18u32 {
+            let rad = 9.0 + rad_step.to_f32() * 2.4
+            let x = std.f32.cos(ang) * rad
+            let z = std.f32.sin(ang) * rad
+            if has_sandy && x >= -4.8 && x <= 6.8 && z >= 30.0 && z <= 41.0 { continue }
+            let sd = t.shore(x, z)
+            if sd >= min_shore && sd <= max_shore { return (x, z) }
+        }
+    }
+    find_water_spot(t, min_shore, max_shore, slot, total, mut rng)
 }
 
 priv fn find_water_spot(t: Terrain, min_shore: f32, max_shore: f32, slot: u64, total: u64, mut rng: u32) -> (f32, f32) {
