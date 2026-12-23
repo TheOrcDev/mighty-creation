@@ -45,7 +45,7 @@ const LOUD_CLASH_SPEED: f32 = 8.5
 const ROBOT_WAVE_DELAY_S: f32 = 0.45
 const ROBOT_WAVE_DURATION_S: f32 = 1.6
 
-/// Creature species index (0..14), matching `SPECIES_FORMS`.
+/// Creature species index (0..16), matching `SPECIES_FORMS`.
 @derive(Copy, Eq)
 pub enum Species {
     Bird
@@ -63,12 +63,14 @@ pub enum Species {
     Cat
     Robot
     Dove
+    Gull
+    Duck
 }
 
-const SPECIES_COUNT: u64 = 15
+const SPECIES_COUNT: u64 = 17
 
-/// Item mesh form id for each species (reusing fitted item forms from `forms/items_*.blood`).
-const SPECIES_FORMS: [u16; 15] = [
+/// Mesh form id for each species (fitted item forms 0..139 plus real-size wild forms 312..313).
+const SPECIES_FORMS: [u16; 17] = [
     50  // Bird
     51  // Fish
     52  // Turtle
@@ -84,10 +86,12 @@ const SPECIES_FORMS: [u16; 15] = [
     64  // Cat
     120 // Robot
     128 // Peace Dove
+    forms.FORM_GULL // 312: Coastal sea gull
+    forms.FORM_DUCK // 313: Pond duck
 ]
 
 /// World scale per species (tuned for readability at 390x844 phone view beside 1.0u peg-folk).
-const SPECIES_SCALE: [f32; 15] = [
+const SPECIES_SCALE: [f32; 17] = [
     0.38 // Bird
     0.42 // Fish
     0.48 // Turtle
@@ -103,10 +107,12 @@ const SPECIES_SCALE: [f32; 15] = [
     0.42 // Cat
     0.58 // Robot
     0.44 // Peace Dove
+    0.88 // Sea Gull (real-size form 312)
+    0.96 // Pond Duck (real-size form 313)
 ]
 
-/// True when the mesh in `forms/` faces +Z (Frog, Cat, Robot); false when it faces +X.
-const SPECIES_FACES_Z: [bool; 15] = [
+/// True when the mesh in `forms/` faces +Z (Frog, Cat, Robot, Gull, Duck); false when it faces +X.
+const SPECIES_FACES_Z: [bool; 17] = [
     false // Bird (+X)
     false // Fish (+X)
     false // Turtle (+X)
@@ -122,35 +128,39 @@ const SPECIES_FACES_Z: [bool; 15] = [
     true  // Cat (+Z)
     true  // Robot (+Z)
     false // Peace Dove (+X)
+    true  // Sea Gull (+Z)
+    true  // Pond Duck (+Z)
 ]
 
-/// Laptop-tier flock sizes (sum = 60 for the 14 animal/helper species, matching PLAN.md).
-const LAPTOP_COUNTS: [u8; 15] = [
-    8  // Bird
-    10 // Fish
-    2  // Turtle
-    6  // Frog
-    4  // Deer
-    8  // Bee
-    1  // Dragon
-    1  // Whale
-    2  // Wolf
-    8  // Sheep
-    3  // Horse
-    1  // Dog
-    1  // Cat
-    1  // Robot
-    3  // Peace Doves (added on Peace law)
-]
-
-/// Phone-tier flock sizes (sum <= 30 while keeping every discovered species visible).
-const PHONE_COUNTS: [u8; 15] = [
-    4 // Bird
-    4 // Fish
+/// Laptop-tier flock sizes (sum = 60 across all 17 species so none is dropped on a full island).
+const LAPTOP_COUNTS: [u8; 17] = [
+    7 // Bird (flock)
+    7 // Fish (jumping)
     2 // Turtle
-    3 // Frog
-    2 // Deer
-    3 // Bee
+    4 // Frog
+    4 // Deer (dusk clearing)
+    6 // Bee
+    1 // Dragon
+    1 // Whale
+    2 // Wolf
+    6 // Sheep
+    3 // Horse
+    1 // Dog
+    1 // Cat
+    1 // Robot
+    2 // Peace Doves
+    6 // Sea Gulls (beach & boats)
+    6 // Pond Ducks (lake & ponds)
+]
+
+/// Phone-tier flock sizes (sum = 30 across all 17 species so every habitat stays alive on phone).
+const PHONE_COUNTS: [u8; 17] = [
+    3 // Bird (flock)
+    3 // Fish (jumping)
+    1 // Turtle
+    2 // Frog
+    2 // Deer (dusk clearing)
+    2 // Bee
     1 // Dragon
     1 // Whale
     2 // Wolf
@@ -159,7 +169,9 @@ const PHONE_COUNTS: [u8; 15] = [
     1 // Dog
     1 // Cat
     1 // Robot
-    2 // Peace Doves
+    1 // Peace Dove
+    2 // Sea Gulls (beach & boats)
+    2 // Pond Ducks (lake & ponds)
 ]
 
 /// One living creature on the island (52 bytes, Copy, flat in a pre-sized Vec).
@@ -199,8 +211,8 @@ pub struct LifeWorld {
     pub cap: u32
     pub seed: u32
     /// Pre-measured `forms.Shape.foot` per species so feet touch ground accurately.
-    feet: [f32; 15]
-    /// Bitmask of currently spawned creature species (bits 0..14).
+    feet: [f32; 17]
+    /// Bitmask of currently spawned creature species (bits 0..16).
     active_species: u32
     /// Bitmask of risen plates seen so far.
     known_plates: u32
@@ -225,6 +237,9 @@ pub struct LifeWorld {
     /// Optional chase target for Dog (when player taps or a discovery lands).
     dog_target: math.Vec3
     dog_chase_timer: f32
+    /// Coordinated Bird flock cycle (alternates settling together and rising in formation).
+    flock_timer: f32
+    flock_flying: bool
     /// Elapsed clock in seconds.
     pub time: f32
     rng: u32
@@ -247,6 +262,8 @@ pub fn Species.index(s: Species) -> u64 {
         .Cat => 12
         .Robot => 13
         .Dove => 14
+        .Gull => 15
+        .Duck => 16
     }
 }
 
@@ -261,7 +278,7 @@ pub fn Species.is_ground(s: Species) -> bool {
 
 pub fn Species.is_water(s: Species) -> bool {
     match s {
-        .Fish | .Whale => true
+        .Fish | .Whale | .Duck => true
         _ => false
     }
 }
@@ -291,6 +308,8 @@ pub fn LifeWorld.new(seed: u32, cap: u32) -> LifeWorld {
         cactus_perch: math.Vec3 { x: 32.5, y: 2.2, z: -9.0 }
         dog_target: math.Vec3.ZERO
         dog_chase_timer: 0.0
+        flock_timer: 8.5
+        flock_flying: true
         time: 0.0
         rng: init_rng
     }
@@ -406,18 +425,39 @@ pub fn LifeWorld.tap(mut lw: LifeWorld, place: math.Vec3) -> bool {
         let reach: f32 = match c.species {
             .Whale => 6.0
             .Dragon => 5.0
-            .Bird | .Dove => 5.5
+            .Bird | .Dove | .Gull => 5.5
             _ => CREATURE_TAP_REACH
         }
         if dx * dx + dz * dz <= reach * reach {
             hit = true
             match c.species {
                 .Bird => {
-                    // Birds scatter upward at once!
+                    // Birds scatter upward together at once!
                     c.state = 1u8
                     c.timer = 8.0 + next_life_f32(mut lw.rng) * 5.0
                     c.react = 1.6
                     c.y = std.f32.max(c.y, 2.2)
+                    lw.flock_flying = true
+                    lw.flock_timer = 11.0
+                }
+                .Gull => {
+                    // Coastal gull bursts up into a wide wheeling thermal!
+                    c.state = 1u8
+                    c.timer = 9.0 + next_life_f32(mut lw.rng) * 6.0
+                    c.react = 1.4
+                    c.y = std.f32.max(c.y, 1.8)
+                }
+                .Duck => {
+                    // Pond duck quacks and paddles in a playful circle!
+                    c.state = 2u8
+                    c.timer = 2.6
+                    c.react = 1.4
+                }
+                .Fish => {
+                    // Immediate silver leap out of the water!
+                    c.state = 2u8
+                    c.timer = 0.0
+                    c.react = 1.0
                 }
                 .Cat => {
                     // Cat ignores being tapped: only a tiny lazy 0.18s ear/squash twitch.
@@ -478,6 +518,11 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
     if lw.dog_chase_timer > 0.0 {
         lw.dog_chase_timer = std.f32.max(0.0, lw.dog_chase_timer - dt)
     }
+    lw.flock_timer -= dt
+    if lw.flock_timer <= 0.0 {
+        lw.flock_flying = !lw.flock_flying
+        lw.flock_timer = if lw.flock_flying { 11.0 + next_life_f32(mut lw.rng) * 6.0 } else { 8.0 + next_life_f32(mut lw.rng) * 5.0 }
+    }
 
     // Compute Sheep flock centre and Horse position once for cross-species interactions (zero alloc).
     let sheep_cx: f32 = 0.0
@@ -520,12 +565,12 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
         match c.species {
             .Bird => {
                 let perch = if c.tag == 1u8 && lw.has_cactus { lw.cactus_perch } else { lw.bird_perch }
-                step_bird(mut c, perch, lw.time, dt, sky.wind, mut lw.rng)
+                step_bird_flock(mut c, perch, lw.flock_flying, walkers, lw.time, dt, sky.wind, mut lw.rng)
             }
-            .Fish => step_fish(mut c, t, lw.has_lake, dt, mut lw.rng)
+            .Fish => step_fish_jumping(mut c, t, lw.has_lake, walkers, dt, mut lw.rng)
             .Turtle => step_turtle(mut c, t, grid, obs, dt, mut lw.rng)
             .Frog => step_frog(mut c, t, grid, obs, sky.music, lw.time, dt, mut lw.rng)
-            .Deer => step_deer(mut c, t, grid, obs, dt, mut lw.rng)
+            .Deer => step_deer_dusk(mut c, t, grid, obs, sky.hour, walkers, dt, mut lw.rng)
             .Bee => step_bee(mut c, t, grid, sky.rain, lw.time, dt, mut lw.rng)
             .Dragon => step_dragon(mut c, t, lw.peace, lw.civilization, sky.hour, lw.time, dt)
             .Whale => step_whale(mut c, t, lw.time, dt)
@@ -542,6 +587,8 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
             .Cat => step_cat(mut c, lw.cat_roof, lw.cat_hearth, lw.has_hearth && is_night_or_dusk, dt)
             .Robot => step_robot(mut c, t, grid, obs, dt, mut lw.rng)
             .Dove => step_dove(mut c, lw.time, dt)
+            .Gull => step_gull(mut c, t, sky.wind, lw.time, walkers, dt, mut lw.rng)
+            .Duck => step_duck(mut c, t, lw.has_lake, walkers, dt, mut lw.rng)
         }
         lw.creatures[i] = c
     }
@@ -586,17 +633,18 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
             }
             .Fish => {
                 if c.state == 2u8 {
-                    // Leaping arc: nose pitches up on climb, down on plunge!
+                    // Glittering parabolic silver leap out of the water!
                     let u = std.f32.clamp(c.timer / 1.15, 0.0, 1.0)
                     let arc = 4.0 * u * (1.0 - u)
                     let water_y = if c.tag == 1u8 { LAKE_LEVEL } else { SEA_LEVEL }
-                    y = water_y - 0.15 + arc * 1.75
-                    pitch = (1.0 - 2.0 * u) * 0.85
-                    tall = base_scale * (1.0 + arc * 0.12)
+                    y = water_y - 0.14 + arc * 1.85
+                    pitch = (1.0 - 2.0 * u) * 0.88
+                    tall = base_scale * (1.0 + arc * 0.14)
+                    glow = (arc * 80.0).to_u8()
                 } else {
                     // Swimming just under/at surface with tail wiggle roll.
                     let water_y = if c.tag == 1u8 { LAKE_LEVEL } else { SEA_LEVEL }
-                    y = water_y - 0.16 + std.f32.sin(c.phase * 2.5) * 0.05
+                    y = water_y - 0.14 + std.f32.sin(c.phase * 2.5) * 0.05
                     roll = std.f32.sin(c.phase * 7.5) * 0.18
                 }
             }
@@ -837,15 +885,50 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
                 roll = 0.20
                 glow = 30
             }
+            .Gull => {
+                if c.state == 0u8 {
+                    // Perched on sandy beach / harbour rock: gentle look-around bob.
+                    let bob = std.f32.sin(c.phase * 2.4) * 0.04
+                    tall = base_scale * (1.0 + bob)
+                    wide = base_scale * (1.0 - bob * 0.4)
+                } else {
+                    // Wheeling coastal glide alternating with crisp wingbeats!
+                    let flap = std.f32.sin(c.phase * 9.5)
+                    let gliding = std.f32.sin(c.phase * 0.8 + c.tag.to_f32()) > 0.1
+                    tall = base_scale * (1.0 + (if gliding { 0.02 } else { flap * 0.16 }))
+                    wide = base_scale * (1.06 - (if gliding { 0.0 } else { flap * 0.06 }))
+                    roll = 0.28 + (if gliding { 0.08 } else { 0.0 })
+                    pitch = if c.react > 0.5 { 0.28 } else { flap * 0.06 }
+                }
+            }
+            .Duck => {
+                let water_y = if c.tag == 1u8 { LAKE_LEVEL } else { SEA_LEVEL }
+                let bob = std.f32.sin(c.phase * 3.0) * 0.035
+                if c.state == 1u8 {
+                    // Cute nose-down dabbling dip (tail tipped up in the pond!).
+                    pitch = -0.68 + std.f32.sin(c.phase * 5.0) * 0.08
+                    y = water_y - 0.08 + bob * 0.5
+                } else if c.state == 2u8 {
+                    // Startled quack-paddle circle with playful splash hops!
+                    let hop = std.f32.abs(std.f32.sin(c.phase * 10.0)) * 0.12
+                    roll = std.f32.sin(c.phase * 10.0) * 0.14
+                    y = water_y - 0.04 + hop
+                } else {
+                    roll = std.f32.sin(c.phase * 3.0) * 0.07
+                    y = water_y - 0.04 + bob
+                }
+            }
         }
 
         let turn = creature_turn(c.facing, pitch, roll, faces_z)
+        let tint = if c.species == .Bird { bird_flock_tint(c.tag) } else { (255u8, 255u8, 255u8) }
         things.push(stage.Thing {
             form
             place: math.Vec3 { x: c.x, y, z: c.z }
             turn
             wide
             tall
+            r: tint.0, g: tint.1, b: tint.2
             glow
             shadow: false
         })
@@ -925,7 +1008,7 @@ priv fn LifeWorld.rebuild_from_plan(mut lw: LifeWorld, plan: game.Plan, t: Terra
     let use_phone = lw.cap <= PHONE_CREATURE_CAP
 
     // First pass: guarantee at least 1 representative of every discovered species (up to cap).
-    let counts: [u8; 15] = [0; 15]
+    let counts: [u8; 17] = [0; 17]
     let total: u32 = 0
     for si in 0..SPECIES_COUNT {
         if ((want_mask >> si.to_u32()) & 1u32) == 0u32 { continue }
@@ -1045,7 +1128,7 @@ priv fn species_mask_for_plan(plan: game.Plan) -> u32 {
     if ((plan.lives >> ACTOR_CAT.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 12u32) }
     if ((plan.lives >> ACTOR_ROBOT.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 13u32) }
     if ((plan.laws >> LAW_BIT_PEACE.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 14u32) }
-    m
+    m | wild_species_mask(plan)
 }
 
 priv fn species_from_index(i: u64) -> Species {
@@ -1064,11 +1147,13 @@ priv fn species_from_index(i: u64) -> Species {
         11 => .Dog
         12 => .Cat
         13 => .Robot
-        _ => .Dove
+        14 => .Dove
+        15 => .Gull
+        _ => .Duck
     }
 }
 
-priv fn plate_active(plates: u32, plate: u8) -> bool {
+fn plate_active(plates: u32, plate: u8) -> bool {
     plate < PLATE_COUNT.to_u8() && ((plates >> plate.to_u32()) & 1u32) != 0u32
 }
 
@@ -1210,6 +1295,8 @@ priv fn spawn_creature(
                 timer: 0.0, extra: rad, react: 0.0
             }
         }
+        .Gull => spawn_gull(slot, total, plates, t, mut rng)
+        .Duck => spawn_duck(slot, total, plates, t, has_lake, mut rng)
         _ => {
             // Ground creatures: Turtle, Frog, Deer, Wolf, Sheep, Horse, Dog, Robot.
             let cx = plate_cx(plate.to_u64())
@@ -1252,82 +1339,6 @@ priv fn spawn_creature(
 }
 
 // ---- Per-species movement & behaviour step functions ---------------------------------------
-
-priv fn step_bird(mut c: Creature, perch: math.Vec3, time: f32, dt: f32, wind: f32, mut rng: u32) {
-    c.phase += dt
-    c.timer -= dt
-    if c.state == 0u8 {
-        // Perched on high landmark; take off when timer expires.
-        c.x = perch.x + (c.tag.to_f32() - 1.5) * 0.25
-        c.y = perch.y
-        c.z = perch.z + (if c.tag % 2 == 0 { 0.15 } else { -0.15 })
-        if c.timer <= 0.0 {
-            c.state = 1u8
-            c.timer = 9.0 + next_life_f32(mut rng) * 7.0
-        }
-        return
-    }
-    // Circling smoothly in a flock around the perch/ridge.
-    let speed = 0.42 + wind * 0.18 + (if c.react > 0.0 { 0.55 } else { 0.0 })
-    let ang = time * speed + c.tag.to_f32() * 0.95
-    let rad = c.extra + std.f32.sin(time * 0.4 + c.tag.to_f32()) * 1.4
-    let nx = perch.x + std.f32.cos(ang) * rad
-    let nz = perch.z + std.f32.sin(ang) * rad
-    let target_y = 6.0 + (c.tag % 3).to_f32() * 1.1 + std.f32.sin(time * 1.3 + c.tag.to_f32()) * 0.65 + (if c.react > 0.0 { 2.0 } else { 0.0 })
-    let dx = nx - c.x
-    let dz = nz - c.z
-    if dx * dx + dz * dz > 0.0001 { c.facing = std.f32.atan2(dx, dz) }
-    c.x += dx * std.f32.min(1.0, dt * 3.5)
-    c.z += dz * std.f32.min(1.0, dt * 3.5)
-    c.y += (target_y - c.y) * std.f32.min(1.0, dt * 3.0)
-
-    // Periodically one bird swoops down to perch on the highest spot.
-    if c.timer <= 0.0 && c.tag < 2u8 && c.react <= 0.0 {
-        c.state = 0u8
-        c.timer = 4.5 + next_life_f32(mut rng) * 4.5
-    }
-}
-
-priv fn step_fish(mut c: Creature, t: Terrain, has_lake: bool, dt: f32, mut rng: u32) {
-    c.phase += dt
-    if c.state == 2u8 {
-        // Leaping out of the water in a 1.15s parabolic arc!
-        c.timer += dt
-        let vx = std.f32.sin(c.facing) * 1.8
-        let vz = std.f32.cos(c.facing) * 1.8
-        let nx = c.x + vx * dt
-        let nz = c.z + vz * dt
-        if is_valid_fish_water(t, has_lake, c.tag == 1u8, nx, nz) {
-            c.x = nx
-            c.z = nz
-        }
-        if c.timer >= 1.15 {
-            c.state = 0u8
-            c.timer = 4.0 + next_life_f32(mut rng) * 6.5
-        }
-        return
-    }
-
-    // Swimming in smooth lazy curves strictly inside water.
-    c.timer -= dt
-    c.facing += std.f32.sin(c.phase * 0.8 + c.tag.to_f32()) * dt * 0.85
-    let speed = c.extra
-    let nx = c.x + std.f32.sin(c.facing) * speed * dt
-    let nz = c.z + std.f32.cos(c.facing) * speed * dt
-    if is_valid_fish_water(t, has_lake, c.tag == 1u8, nx, nz) {
-        c.x = nx
-        c.z = nz
-    } else {
-        // Turn gently back toward home water.
-        c.facing = std.f32.atan2(c.home_x - c.x, c.home_z - c.z) + (next_life_f32(mut rng) - 0.5) * 0.8
-    }
-
-    // Trigger a breach/leap every few seconds!
-    if c.timer <= 0.0 {
-        c.state = 2u8
-        c.timer = 0.0
-    }
-}
 
 priv fn step_turtle(mut c: Creature, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, dt: f32, mut rng: u32) {
     c.phase += dt
@@ -1389,43 +1400,6 @@ priv fn step_frog(mut c: Creature, t: Terrain, grid: HeightGrid, obs: ObstacleGr
             c.state = 1u8
             c.timer = 0.0
         }
-    }
-}
-
-priv fn step_deer(mut c: Creature, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, dt: f32, mut rng: u32) {
-    c.phase += dt
-    c.timer -= dt
-    if c.state == 0u8 && c.react <= 0.0 {
-        // Grazing peacefully.
-        if c.timer <= 0.0 {
-            let ang = next_life_f32(mut rng) * std.f32.TAU
-            let rad = 2.0 + next_life_f32(mut rng) * 4.2
-            let gx = c.home_x + std.f32.cos(ang) * rad
-            let gz = c.home_z + std.f32.sin(ang) * rad
-            if is_creature_ground(t, grid, obs, gx, gz) {
-                c.tx = gx
-                c.tz = gz
-                c.state = 1u8
-                c.timer = 5.0
-            } else {
-                c.timer = 2.0
-            }
-        }
-        return
-    }
-    // Trotting or bounding shyly when tapped.
-    let speed = c.extra * (if c.react > 0.0 { 1.85 } else { 1.0 })
-    let dx = c.tx - c.x
-    let dz = c.tz - c.z
-    if dx * dx + dz * dz < 0.25 || c.timer <= 0.0 {
-        c.state = 0u8
-        c.timer = 2.5 + next_life_f32(mut rng) * 3.5
-        return
-    }
-    let moved = move_ground_step(mut c, t, grid, obs, c.tx, c.tz, speed * dt)
-    if !moved {
-        c.state = 0u8
-        c.timer = 1.5
     }
 }
 
@@ -1891,7 +1865,7 @@ priv fn sample_ground_y(t: Terrain, grid: HeightGrid, x: f32, z: f32) -> f32 {
     if grid.heights.len() > 0 { grid.height(x, z) } else { t.height(x, z) }
 }
 
-priv fn move_ground_step(mut c: Creature, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, tx: f32, tz: f32, step_dist: f32) -> bool {
+fn move_ground_step(mut c: Creature, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, tx: f32, tz: f32, step_dist: f32) -> bool {
     let dx = tx - c.x
     let dz = tz - c.z
     let d2 = dx * dx + dz * dz
@@ -1929,15 +1903,6 @@ priv fn move_ground_step(mut c: Creature, t: Terrain, grid: HeightGrid, obs: Obs
         return true
     }
     false
-}
-
-priv fn is_valid_fish_water(t: Terrain, has_lake: bool, in_lake: bool, x: f32, z: f32) -> bool {
-    if !std.f32.is_finite(x) || !std.f32.is_finite(z) { return false }
-    if in_lake {
-        return has_lake && lake_distance(x, z) < LAKE_RADIUS - 0.55
-    }
-    let sd = t.shore(x, z)
-    sd > 1.2 && sd < 14.0
 }
 
 priv fn find_ground_creature_spot(t: Terrain, obs: ObstacleGrid, cx: f32, cz: f32, max_r: f32, mut rng: u32) -> (f32, f32) {
@@ -2000,8 +1965,8 @@ priv fn creature_turn(facing: f32, pitch: f32, roll: f32, faces_z: bool) -> math
     }
 }
 
-priv fn measure_species_feet() -> [f32; 15] {
-    let feet: [f32; 15] = [0.5; 15]
+priv fn measure_species_feet() -> [f32; 17] {
+    let feet: [f32; 17] = [0.5; 17]
     let m = forms.Mesh.new()
     for i in 0..SPECIES_COUNT {
         let shape = m.build(SPECIES_FORMS[i], .Near)
@@ -2011,7 +1976,7 @@ priv fn measure_species_feet() -> [f32; 15] {
 }
 
 @overflow(wrap)
-priv fn next_life_u32(mut state: u32) -> u32 {
+fn next_life_u32(mut state: u32) -> u32 {
     let x = state
     x = x ^ (x << 13u32)
     x = x ^ (x >> 17u32)
@@ -2020,6 +1985,6 @@ priv fn next_life_u32(mut state: u32) -> u32 {
     state
 }
 
-priv fn next_life_f32(mut state: u32) -> f32 {
+fn next_life_f32(mut state: u32) -> f32 {
     (next_life_u32(mut state) & 0xFFFFFFu32).to_f32() / 16777216.0
 }
