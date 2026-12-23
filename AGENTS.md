@@ -4,7 +4,7 @@ The whole game is written in **Blood**. The plan is `docs/PLAN.md`: read section
 
 ```sh
 ./mc test          # tests, in under a second
-./mc check         # everything a pull request must pass
+./mc check         # everything must pass before a push to main
 ./mc serve         # build and open http://localhost:8080 (add --lan to try it on a phone)
 ./mc blood …       # the pinned compiler, for example ./mc blood map --sig 'math.*'
 ```
@@ -143,10 +143,12 @@ Geometry comes from the package `math` (right-handed, column-major). Use `perspe
 
 1. Write the test first where you can. Say what should happen in its name.
 2. Edit, then `./mc test`. It reruns only what your change can reach.
-3. Before a pull request: `./mc check`. It runs check, lint, tests in both builds, the web build and the size limits.
-4. Look at it: `./mc serve`. If it can be seen or felt, a passing test is not enough.
-5. Open a pull request into `main` that says what you built, what you checked, and what you did not.
-6. When `./mc check` and GitHub's check both pass, merge it yourself with a merge commit (never squash, never force-push). Then bring `main` into your branch and start the next slice.
+3. Look at it: `./mc serve`, in Chrome at 390 x 844 and at laptop size, beside the approved toy-diorama picture (look A in `docs/`). If it looks plain, flat, empty or stiff, it is not done. Movement, light and small surprises count as much as correctness.
+4. Commit, bring the newest `main` into it (`git fetch && git merge origin/main`), and run `./mc check`.
+5. When it passes, push straight to `main`: `git push origin HEAD:main`. No pull request. If the push is refused, `main` has moved: go back to step 4. Never force-push.
+6. GitHub checks every push to `main` and publishes it. If that fails, whoever pushed fixes or reverts it before anything else. See it with `gh run list --workflow publish.yml`.
+
+Whoever needs a new word in `stage/` or `wire/` adds it in its own small push and tells the others.
 
 A slice works on its own, leaves the game running, and is worth having even if the next one never comes. If it is bigger than a day's reading for someone else, split it. If `main` breaks, whoever broke it fixes or reverts it before anything else.
 
