@@ -2,7 +2,8 @@
 ///
 /// Forms that stand in many places are one batch each. A form that stands in only a few would cost
 /// a whole draw call too, so those are baked: their corners go into one shared mesh for each part
-/// of the island. That is how 136 finds fit into 120 draw calls.
+/// of the island. Lands at rest are joined in the same way, and part again when something changes
+/// them. That is how 136 finds fit into 120 draw calls.
 namespace draw
 
 /// A form is baked when it has fewer copies than this, or when all of them together are fewer
@@ -13,8 +14,10 @@ const BAKED_TRIANGLES: u32 = 6000
 pub const PARTS: u64 = 5
 const MESH_BAKED: u32 = 500
 const MESH_BAKED_FAR: u32 = 505
+const MESH_JOINED: u32 = 450
 const BATCH_BAKED: u32 = 3100
 const BATCH_BAKED_FAR: u32 = 3105
+const BATCH_JOINED: u32 = 3110
 
 /// Which part each plate of `content` belongs to: middle, left, back, right, far right.
 const PART_OF: [u8; 19] = [0, 2, 1, 1, 3, 3, 0, 2, 1, 2, 1, 3, 4, 0, 4, 2, 2, 4, 4]
@@ -36,6 +39,8 @@ pub struct Stills {
     /// What was baked into each part, as one number, so it is baked again only when it differs.
     baked: [u32; 5] = [0, 0, 0, 0, 0]
     baked_triangles: [u32; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    /// Triangles of all the lands of a part in one mesh, or 0 while they are drawn one by one.
+    joined: [u32; 5] = [0, 0, 0, 0, 0]
     /// How many corners of each plate's land are on the chip. The last one is the pools.
     corners: [u64; 33] = [0; 33]
 }
@@ -67,6 +72,7 @@ pub fn Scene.scenery(mut s: Scene, scenery: stage.Scenery) {
         for i in 0..s.kept.lands.len() {
             let on_chip = s.stills.corners[land_slot(s.kept.lands[i].plate)]
             if on_chip != s.kept.lands[i].corners.len() { s.due = s.due | (1u64 << i.to_u32()) }
+            if on_chip != s.kept.lands[i].corners.len() || s.growth.changing(i) { s.stills.joined[part_of_plate(s.kept.lands[i].plate)] = 0 }
         }
         s.sea_due = s.growth.changes_land()
     } else {
@@ -153,7 +159,9 @@ priv fn land_batch(plate: u8) -> u32 { BATCH_LAND + land_slot(plate).to_u32() }
 fn Scene.send_island(mut s: Scene, mut out: wire.Out, seconds: f32) {
     let grew = s.growth.busy()
     let grows = s.growth.step(seconds, s.kept.things)
+    if s.still_sent && !grew && s.due == 0 { s.join_lands(mut out) }
     if !s.still_sent {
+        for n in mut s.stills.joined { n = 0 }
         for i in 0..s.kept.lands.len() { s.send_land(mut out, i) }
         s.send_sea(mut out)
         s.need_everything(mut out)
@@ -193,6 +201,49 @@ fn Scene.send_land(mut s: Scene, mut out: wire.Out, i: u64) {
     out.end()
     s.stills.corners[land_slot(plate)] = s.kept.lands[i].corners.len()
     once(mut out, land_batch(plate), land_mesh(plate), 1.0)
+}
+
+/// Joins the lands of one part that still lie apart, one part a frame, so no frame pays for all.
+fn Scene.join_lands(mut s: Scene, mut out: wire.Out) {
+    for part in 0..PARTS {
+        if s.stills.joined[part] > 0 { continue }
+        let lands: u32 = 0
+        for land in s.kept.lands { if part_of_plate(land.plate) == part { lands += 1 } }
+        if lands < 2 { continue }
+        let mesh = MESH_JOINED + part.to_u32()
+        let corners: u64 = 0
+        out.begin_mesh(mesh)
+        for land in s.kept.lands {
+            if part_of_plate(land.plate) != part { continue }
+            for c in land.corners { out.vertex(c) }
+            corners += land.corners.len()
+        }
+        out.end()
+        once(mut out, BATCH_JOINED + part.to_u32(), mesh, 1.0)
+        s.stills.joined[part] = (corners / 3).to_u32()
+        return
+    }
+}
+
+/// Draws the lands in view: joined ones a part at a time, the others one by one.
+fn Scene.draw_ground(mut s: Scene, mut out: wire.Out, seen: u32) {
+    let visible = s.parts_in(seen)
+    for part in 0..PARTS {
+        let n = s.stills.joined[part]
+        if n > 0 && visible[part] { s.one(mut out, PROGRAM_SOLID, BATCH_JOINED + part.to_u32(), n) }
+    }
+    let apart: u32 = 0
+    for i in 0..s.kept.lands.len() {
+        if s.stills.joined[part_of_plate(s.kept.lands[i].plate)] == 0 { apart = apart | (1u32 << i.to_u32()) }
+    }
+    s.draw_lands(mut out, PROGRAM_SOLID, seen & apart)
+}
+
+/// Which parts have a land in view.
+priv fn Scene.parts_in(s: Scene, seen: u32) -> [bool; 5] {
+    let visible: [bool; 5] = [false; 5]
+    for i in 0..s.kept.lands.len() { if (seen >> i.to_u32()) & 1 == 1 { visible[part_of_plate(s.kept.lands[i].plate)] = true } }
+    visible
 }
 
 priv fn write_surface(mut out: wire.Out, g: Growth, corners: Vec<wire.Vertex>, surface: u64) {
@@ -356,8 +407,7 @@ priv fn bake_thing(mut out: wire.Out, m: forms.Mesh, t: stage.Thing) {
 
 /// Draws the baked parts: into the shadow map all of them, on the screen those in view.
 fn Scene.draw_baked(mut s: Scene, mut out: wire.Out, program: u32, seen: u32, far: bool) {
-    let visible: [bool; 5] = [false; 5]
-    for i in 0..s.kept.lands.len() { if (seen >> i.to_u32()) & 1 == 1 { visible[part_of_plate(s.kept.lands[i].plate)] = true } }
+    let visible = s.parts_in(seen)
     for part in 0..PARTS {
         let n = s.stills.baked_triangles[part + (if far { PARTS } else { 0 })]
         if n > 0 && visible[part] { s.one(mut out, program, (if far { BATCH_BAKED_FAR } else { BATCH_BAKED }) + part.to_u32(), n) }

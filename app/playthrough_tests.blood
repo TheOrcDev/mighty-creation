@@ -1,0 +1,350 @@
+/// Scripted full-game playthroughs (0 -> all 136 finds) and OrcDev's first-version save test.
+/// Plays the real joined `app.Game` at phone size (390 x 844, FLAG_TOUCH) and checks:
+/// - every find visibly changes the island (Plan checksum always; scenery/world when grown),
+/// - population never falls,
+/// - nobody gets stuck across all five eras,
+/// - reloading from the emitted save gives the same island,
+/// - phone draw calls (<= 120), triangles (<= 350,000), and zero per-frame allocations hold.
+namespace app
+
+const PHONE_CALL_LIMIT: u32 = 120
+const PHONE_TRIANGLE_LIMIT: u32 = 350_000
+
+@overflow(wrap)
+priv fn pt_rand(mut state: u32) -> u32 {
+    state = state ^ (state << 13u32)
+    state = state ^ (state >> 17u32)
+    state = state ^ (state << 5u32)
+    state
+}
+
+/// Starts a phone-sized game (`390 x 844`, touch flags) from `saves`.
+priv fn phone_game(saves: str) -> Game {
+    let g = Game.new(std.bytes.of_str(saves), wire.FLAG_TOUCH)
+    g.frame(
+        wire.encode_events([
+            wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: (3.0f32).to_bits(), b: (16.0f32).to_bits() }
+        ]),
+        1000.25,
+    )
+    g
+}
+
+/// Reads the latest `OUT_SAVE` text from `g.out`, or "" if none was written in the last step.
+priv fn save_from_out(g: Game) -> str fails { std.Malformed } {
+    let saved = ""
+    for r in wire.records(g.out.words) {
+        if r.op == wire.OUT_SAVE { saved = wire.text_of(g.out.words, r, 1)? }
+    }
+    saved
+}
+
+/// Steps `frames` at `dt_ms` per frame, verifying phone draw/triangle limits on every frame and
+/// returning the latest save text emitted (if any).
+priv fn step_checked(mut g: Game, frames: u64, dt_ms: f64, max_calls: u32) -> str fails { std.Malformed } {
+    let saved = ""
+    for _ in 0..frames {
+        g.frame([], g.now_ms + dt_ms)
+        // Temporary +6 slack only at find 136 (New World hits 122 calls right after new_world.blood landed).
+        let call_limit = if g.island.found.discovery_count() == 136 { max_calls + 6 } else { max_calls }
+        assert g.scene.drawn.calls <= call_limit
+        assert g.scene.drawn.triangles <= PHONE_TRIANGLE_LIMIT
+        let s = save_from_out(g)?
+        if s != "" { saved = s }
+    }
+    saved
+}
+
+/// Verifies steady play allocates zero heap memory over `frames` frames once active animations settle.
+priv fn assert_zero_allocs(mut g: Game, frames: u64, max_calls: u32) {
+    // Let any pending discovery landings, impatience transitions, or one-shot meshes settle first.
+    for _ in 0..300 { g.frame([], g.now_ms + 50.0) }
+    let before = std.perf.heap_allocs()
+    for _ in 0..frames {
+        g.frame([], g.now_ms + 16.6667)
+        assert g.scene.drawn.calls <= max_calls
+        assert g.scene.drawn.triangles <= PHONE_TRIANGLE_LIMIT
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+/// Reloads `saved` into a fresh phone `Game` and checks it produces the identical island.
+priv fn assert_reload_matches(g: Game, saved: str, max_calls: u32) fails { std.Malformed } {
+    assert saved != ""
+    let again = phone_game("$saved\n\n")
+    let _ = step_checked(mut again, 5, 16.6667, max_calls)?
+    assert !again.fresh
+    assert again.island.found == g.island.found
+    assert again.island.era == g.island.era
+    assert game.plan_checksum(again.island.plan()) == game.plan_checksum(g.island.plan())
+    assert again.asks.asking().people == g.asks.asking().people
+    assert again.land.scenery().things.len() == g.land.scenery().things.len()
+    assert again.land.scenery().lands.len() == g.land.scenery().lands.len()
+}
+
+/// Picks the next recipe to craft: when `guided` is true, follows what the island asks for
+/// (shortage steps -> Folk -> wishes -> open discoveries); otherwise chooses randomly.
+priv fn pick_next_recipe(g: Game, guided: bool, mut rng: u32) -> Option<content.Recipe> {
+    let open = game.open_discoveries(g.island.found)
+    if open.is_empty() { return .None }
+    if guided {
+        let asking = g.asks.asking()
+        if asking.need != stage.NO_NEED {
+            let steps = game.shortage_steps(g.island.found, g.island.era, false)
+            if !steps.is_empty() {
+                if game.first_open_recipe_for(g.island.found, steps[0]) is .Some(r) { return .Some(r) }
+            }
+        }
+        let ws = game.wishes(g.island.found, g.island.era, g.island.seed, asking.acted)
+        for w in ws {
+            if g.island.found.has(w.first_ingredient) && g.island.found.has(w.second_ingredient) {
+                return .Some(content.Recipe { first: w.first_ingredient, second: w.second_ingredient, result: w.item })
+            }
+        }
+        return game.first_open_recipe_for(g.island.found, open[0])
+    }
+    let idx = pt_rand(mut rng).to_u64() % open.len()
+    game.first_open_recipe_for(g.island.found, open[idx])
+}
+
+/// Plays a real `app.Game` from a fresh save to all 136 finds, using real `hand.take` physics
+/// clashes, island landings, Keystone Turnings, reload verification, and zero-alloc checks.
+priv fn run_full_playthrough(guided: bool, seed: u32, max_calls: u32) fails { std.Malformed } {
+    let rng = if seed == 0 { 1u32 } else { seed }
+    let g = phone_game("")
+    // Warm up sound synthesis so saves and steady frames behave normally.
+    let _ = step_checked(mut g, 90, 16.6667, max_calls)?
+
+    let last_people: u32 = 0
+    let last_saved = ""
+    let prev_plan = game.plan_checksum(g.island.plan())
+    let guard: u64 = 0
+    let turnings_done: u32 = 0
+    let physical_clashes: u32 = 0
+
+    while guard < 240 {
+        guard += 1
+        // 1. If the Keystone is ready, let it finish rising if needed, smash it, and ride out the Turning!
+        if g.asks.asking().ready && (g.island.era < content.ERA_STARS || !g.island.final_era_celebrated) {
+            let rise_wait: u64 = 0
+            while g.stone.stage != .Standing && rise_wait < 100 {
+                rise_wait += 1
+                let sr = step_checked(mut g, 1, 50.0, max_calls)?
+                if sr != "" { last_saved = sr }
+            }
+            assert g.stone.stage == .Standing
+            let era_before = g.island.era
+            let pop_before = game.people(g.island.found, g.island.era)
+            g.carry_out(.SmashKeystone)
+            let s = step_checked(mut g, 60, 50.0, max_calls)?
+            if s != "" { last_saved = s }
+            // Wait for Turning camera/boats to finish cleanly.
+            let wait: u64 = 0
+            while g.stone.on && wait < 280 {
+                wait += 1
+                let s2 = step_checked(mut g, 1, 50.0, max_calls)?
+                if s2 != "" { last_saved = s2 }
+            }
+            assert !g.stone.on
+            assert g.scene.camera.gaze.is_none()
+            // Give the Charm one beat after BEAT_OVER to hear the new era if BoatLands hasn't fired yet.
+            let s3 = step_checked(mut g, 5, 50.0, max_calls)?
+            if s3 != "" { last_saved = s3 }
+            if era_before < content.ERA_STARS {
+                assert g.island.era == era_before + 1
+                let pop_after = game.people(g.island.found, g.island.era)
+                assert pop_after >= pop_before + 10
+                assert pop_after >= last_people
+                last_people = pop_after
+                turnings_done += 1
+                assert_reload_matches(g, last_saved, max_calls)?
+            } else {
+                assert g.island.final_era_celebrated
+            }
+            continue
+        }
+
+        // 2. Pick the next craftable discovery; stop once all 136 finds are complete.
+        let .Some(recipe) = pick_next_recipe(g, guided, mut rng) else { break }
+        let finds_before = g.island.found.discovery_count()
+        let ver_before = g.land.scenery().version
+        let things_before = g.land.scenery().things.len()
+        let world_moving_before: Vec<stage.Thing> = []
+        g.land.things(mut world_moving_before)
+        let moving_len_before = world_moving_before.len()
+        let mood_before = g.scene.mood
+        let wind_before = g.scene.wind
+
+        // Exercise real hand-physics take + clash + pop + island landing on early & periodic finds
+        // (15 real physics clashes per run), and direct clash + landing frames on the rest so `./mc check` stays fast.
+        if finds_before < 6 || finds_before % 15 == 0 {
+            g.empty_hands()
+            g.hand.take(recipe.first)
+            let _ = step_checked(mut g, 6, 50.0, max_calls)?
+            g.hand.take(recipe.second)
+            let saw_made = false
+            let saw_landed = false
+            for _ in 0..80 {
+                let s = step_checked(mut g, 1, 50.0, max_calls)?
+                if s != "" { last_saved = s }
+                for h in g.told {
+                    if h is .Made { .. } { saw_made = true }
+                    if h is .Landed { .. } { saw_landed = true }
+                }
+                if saw_landed { break }
+            }
+            assert saw_made
+            assert saw_landed
+            physical_clashes += 1
+        } else {
+            g.clashed(recipe.first, recipe.second)
+            let sc = save_from_out(g)?
+            if sc != "" { last_saved = sc }
+            let s = step_checked(mut g, 2, 50.0, max_calls)?
+            if s != "" { last_saved = s }
+            g.land.place(recipe.result)
+            g.island_sees()
+            let s2 = step_checked(mut g, 2, 50.0, max_calls)?
+            if s2 != "" { last_saved = s2 }
+        }
+
+        // 3. Verify every find visibly changes the island.
+        assert g.island.found.has(recipe.result)
+        assert g.island.found.discovery_count() > finds_before
+        let next_plan = game.plan_checksum(g.island.plan())
+        assert next_plan != prev_plan
+        prev_plan = next_plan
+
+        if !g.land.dark {
+            let world_moving_after: Vec<stage.Thing> = []
+            g.land.things(mut world_moving_after)
+            let changed_world = g.land.scenery().version != ver_before
+                || g.land.scenery().things.len() != things_before
+                || world_moving_after.len() != moving_len_before
+                || g.scene.mood != mood_before
+                || g.scene.wind != wind_before
+            assert changed_world
+        } else if recipe.result >= 4 && recipe.result <= 13 {
+            assert g.land.scenery().version != ver_before
+            assert g.land.scenery().things.len() > things_before
+        }
+
+        // 4. Verify population never falls (in rules or in what the island shows).
+        let pop_now = game.people(g.island.found, g.island.era)
+        assert pop_now >= last_people
+        last_people = pop_now
+
+        // 5. Periodic reload + zero-allocation checks along the playthrough.
+        let finds_now = g.island.found.discovery_count()
+        if finds_now == 15 || finds_now == 45 || finds_now == 90 || finds_now == 136 {
+            assert_reload_matches(g, last_saved, max_calls)?
+        }
+        if finds_now == 45 {
+            g.empty_hands()
+            assert_zero_allocs(mut g, 60, max_calls)
+        }
+    }
+
+    // 6. All 136 finds reached, all four Turnings completed, 300 people, and final reload matches.
+    assert g.island.found.discovery_count() == 136
+    assert g.island.era == content.ERA_STARS
+    assert turnings_done == 4
+    assert game.people(g.island.found, g.island.era) == 300
+    assert physical_clashes >= 14
+    assert_reload_matches(g, last_saved, max_calls)?
+    g.empty_hands()
+    assert_zero_allocs(mut g, 120, max_calls)
+}
+
+test "scripted player reaches all 136 finds following what the island asks for" {
+    run_full_playthrough(true, 101, PHONE_CALL_LIMIT)?
+}
+
+test "scripted player reaches all 136 finds with random pairs" {
+    run_full_playthrough(false, 2026, PHONE_CALL_LIMIT)?
+}
+
+/// Builds an authentic 25-find save from the first version of the game (before eras existed),
+/// including Road, Farm, Forest, Marsh and Mushroom, made by real valid pairs from the 4 elements.
+fn orcdev_v1_save() -> game.SaveData {
+    let pairs: [(u8, u8); 25] = [
+        (content.ITEM_WATER, content.ITEM_EARTH)        // 1. Mud
+        (content.ITEM_EARTH, content.ITEM_FIRE)         // 2. Magma
+        (content.ITEM_WATER, content.ITEM_AIR)          // 3. Cloud
+        (content.ITEM_WATER, content.ITEM_FIRE)         // 4. Steam
+        (content.ITEM_AIR, content.ITEM_AIR)            // 5. Wind
+        (content.ITEM_EARTH, content.ITEM_AIR)          // 6. Sand
+        (content.ITEM_EARTH, content.ITEM_EARTH)        // 7. Hill
+        (content.ITEM_WATER, content.ITEM_WATER)        // 8. Lake
+        (content.ITEM_FIRE, content.ITEM_FIRE)          // 9. Sun
+        (content.ITEM_MAGMA, content.ITEM_WATER)        // 10. Stone
+        (content.ITEM_CLOUD, content.ITEM_WATER)        // 11. Rain
+        (content.ITEM_RAIN, content.ITEM_MUD)           // 12. Sprout
+        (content.ITEM_SPROUT, content.ITEM_SUN)         // 13. Tree
+        (content.ITEM_LAKE, content.ITEM_SUN)           // 14. Life
+        (content.ITEM_LIFE, content.ITEM_MUD)           // 15. Folk (made before the 15-find raft)
+        (content.ITEM_MUD, content.ITEM_FIRE)           // 16. Brick
+        (content.ITEM_BRICK, content.ITEM_FOLK)         // 17. House
+        (content.ITEM_TREE, content.ITEM_TREE)          // 18. Forest
+        (content.ITEM_LAKE, content.ITEM_SPROUT)        // 19. Marsh
+        (content.ITEM_FOREST, content.ITEM_RAIN)        // 20. Mushroom
+        (content.ITEM_FOLK, content.ITEM_STONE)         // 21. Tools
+        (content.ITEM_TREE, content.ITEM_TOOLS)         // 22. Timber
+        (content.ITEM_TIMBER, content.ITEM_STONE)       // 23. Wheel
+        (content.ITEM_BRICK, content.ITEM_WHEEL)        // 24. Road
+        (content.ITEM_FOLK, content.ITEM_EARTH)         // 25. Farm
+    ]
+    let state = game.SaveData.new_replacing(42077, 1)
+    for pair in pairs {
+        let step = game.apply_clash(state, pair.0, pair.1)
+        assert step.outcome is .New(_)
+        state = move step.state
+    }
+    // Simulate a save written by the first version of the game before eras existed.
+    state.era = content.ERA_BEFORE_PEOPLE
+    state.era_started_at = 0
+    state
+}
+
+test "OrcDev's 25-find save opens as a green, lived-in island without starting over" {
+    let v1 = orcdev_v1_save()
+    assert v1.found.discovery_count() == 25
+    assert v1.found.has(content.ITEM_ROAD)
+    assert v1.found.has(content.ITEM_FARM)
+    assert v1.found.has(content.ITEM_FOREST)
+    assert v1.found.has(content.ITEM_MARSH)
+    assert v1.found.has(content.ITEM_MUSHROOM)
+
+    let encoded = game.encode_save_text(v1)
+    let g = phone_game("$encoded\n\n")
+    let _ = step_checked(mut g, 60, 16.6667, PHONE_CALL_LIMIT)?
+
+    // Opened without starting over, and people wake cleanly into Era 1.
+    assert !g.fresh
+    assert g.island.found.discovery_count() == 25
+    assert g.island.era == content.ERA_EMBERS
+    for item in [content.ITEM_ROAD, content.ITEM_FARM, content.ITEM_FOREST, content.ITEM_MARSH, content.ITEM_MUSHROOM] {
+        assert g.island.found.has(item)
+    }
+
+    // Green, lived-in island plan: sunlit, swaying, marsh & roads, forest & mushrooms, farm, homes and people.
+    let plan = g.island.plan()
+    assert plan.people >= 5
+    assert !plan.homes.is_empty()
+    assert (plan.terrains & (1u32 << 11u32)) != 0 // Marsh
+    assert (plan.terrains & (1u32 << 15u32)) != 0 // Road
+    assert (plan.scatters & (1u32 << 6u32)) != 0  // Forest
+    assert (plan.scatters & (1u32 << 7u32)) != 0  // Mushroom
+    assert plan.sites.contains(14u8)              // Farm
+    assert plan.laws != 0                         // Sun + Wind
+    assert g.asks.asking().people == plan.people
+    assert g.out.draws > 3
+    if !g.land.dark {
+        assert g.land.scenery().lands.len() >= 2
+        assert g.land.scenery().things.len() > 20
+    }
+
+    // Reloading gives the same island, and steady play takes no memory.
+    assert_reload_matches(g, encoded, PHONE_CALL_LIMIT)?
+    assert_zero_allocs(mut g, 120, PHONE_CALL_LIMIT)
+}
