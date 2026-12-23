@@ -243,6 +243,8 @@ Each quarter keeps the character of its time: Low cottages and the country lanes
 
 **Lots.** A lot has a kind, a front (`yaw`), a size, the most storeys it may have, and `from_people`: the building goes up when so many people live here. People never leave, so a building never disappears either. Lots fill from the middle of each quarter outward, so every town has a dense heart and thins out into fields. Cottage, row house, shop, inn, workshop, warehouse, office and garden are nobody's home: they change no supply. A new building rises on its lot in a small scaffold, with dust. A phone leaves the 30 lots marked `spare` empty, draws streets without their smallest lines, and gives houses simpler shadows. Ten lots (`KEPT_LOTS`) stay gardens, free for finds that may come (docs/MORE.md).
 
+**The railway and the harbour** (`content/railway.blood`). One round track of 300 units runs along the outer edge of the towns, past Works slope, Meadow, Uptown, Brass terraces, Bell quarter, Harbour point and Star gardens. Its rails lie at one height: just above the ground on land, on a viaduct over water. It meets only two streets, on the level. Five stations stand beside it, a siding leads behind the Factory, and the quay with two piers lies on the front shore of Harbour point. Nothing grows or stands on its bed, `RoadNet.on_road` sees to that.
+
 **What nothing may stand on:** a street over its whole width plus 0.1, the wish spots, the Keystone and the place in front of it, and the three free places in front of the lake. Lots are kept low where something behind them must stay in view.
 
 **Who builds what**
