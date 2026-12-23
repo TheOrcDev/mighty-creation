@@ -1,0 +1,144 @@
+namespace wishes
+
+struct Player { state: game.SaveData, h: Help, told: Vec<stage.Happening> }
+
+fn player(found: game.Found) -> Player {
+    let p = Player { state: game.SaveData.new(11), h: Help.new(), told: [] }
+    p.state.found = found
+    if found.has(content.ITEM_FOLK) { p.state.era = content.ERA_EMBERS }
+    p.h.know(p.state)
+    p
+}
+
+/// Presses the button and plays this long. Answers the line.
+fn Player.press(mut p: Player, then: f32) -> str {
+    p.told.clear()
+    p.h.press()
+    let line = p.h.line.clone()
+    p.wait(then)
+    line
+}
+
+fn Player.wait(mut p: Player, seconds: f32) { for _ in 0..(seconds * 30.0).to_u32() { p.h.step(1.0 / 30.0, mut p.told) } }
+
+fn Player.hinted(p: Player) -> u8 {
+    for t in p.told { if t is .Hinted { item } { return item } }
+    255
+}
+
+fn Player.try_a_pair(mut p: Player) {
+    let tried: Vec<stage.Happening> = [.Clash { a: 0, b: 0, speed: 1.0, place: math.Vec3.ZERO }]
+    p.h.step(0.1, mut tried)
+}
+
+fn half() -> game.Found {
+    let f = game.Found.initial()
+    for i in 0..72u8 { f.insert(i) }
+    f
+}
+
+test "a clue first, one ingredient after a try, and then it rests until a find" {
+    for found in [game.Found.initial(), half(), game.Found.all_core().without(content.ITEM_NEW_WORLD)] {
+        let p = player(found)
+        assert p.h.is_there()
+        let clue = p.press(1.0)
+        assert clue == content.ITEMS[p.h.item.to_u64()].wish
+        assert p.hinted() == 255
+        // Something not found yet that can be made now.
+        assert !found.has(p.h.item)
+        assert game.open_discoveries(found).contains(p.h.item)
+        p.try_a_pair()
+        let line = p.press(1.0)
+        let hint = p.hinted()
+        assert found.has(hint)
+        assert line == "Try something with ${content.name(hint)}."
+        assert p.h.is_resting()
+        for _ in 0..10 {
+            assert p.press(1.0) == RESTING_LINE
+            assert p.hinted() == 255
+        }
+        let was = p.h.item
+        p.state.found.insert(was)
+        p.h.know(p.state)
+        assert !p.h.is_resting()
+        if p.h.is_there() {
+            p.press(0.1)
+            assert p.h.item != was
+        }
+    }
+}
+
+test "quick presses only repeat the clue, and after twenty seconds of thinking the ingredient comes" {
+    let p = player(half())
+    let clue = p.press(0.03)
+    for _ in 0..30 {
+        assert p.press(0.1) == clue
+        assert p.hinted() == 255
+    }
+    p.wait(18.0)
+    p.press(0.1)
+    assert p.hinted() != 255
+}
+
+test "after a minute of rest comes another clue, and clues do not come round again at once" {
+    let p = player(half())
+    let seen: Vec<u8> = []
+    for _ in 0..4 {
+        p.press(0.1)
+        assert !seen.contains(p.h.item)
+        seen.push(p.h.item)
+        p.wait(21.0)
+        p.press(0.1)
+        assert p.h.is_resting()
+        p.wait(61.0)
+        assert !p.h.is_resting()
+    }
+}
+
+test "no press ever says both things that make something" {
+    for seed in 0..60u32 {
+        let p = player(if seed % 2 == 0 { half() } else { game.Found.all_slice() })
+        p.state.seed = seed
+        p.h.know(p.state)
+        for _ in 0..12 {
+            let hints: Vec<u8> = []
+            p.press(0.1)
+            if p.hinted() != 255 { hints.push(p.hinted()) }
+            p.try_a_pair()
+            p.press(0.1)
+            if p.hinted() != 255 { hints.push(p.hinted()) }
+            assert hints.len() <= 1
+            p.wait(61.0)
+        }
+    }
+}
+
+test "what the island needs comes first" {
+    let p = player(game.Found.initial().with(content.ITEM_FOLK).with(content.ITEM_MUD))
+    p.press(0.1)
+    // Three people are hungry, and a farm is one step away.
+    assert p.h.item == content.ITEM_FARM
+    let q = player(game.Found.initial())
+    q.press(0.1)
+    let first = game.wishes(q.state.found, q.state.era, q.state.seed, false)[0]
+    assert q.h.item == first.item
+    assert first.role == .TowardsFolk
+}
+
+test "with everything found there is no button, and pressing does nothing" {
+    let p = player(game.Found.all_core())
+    assert !p.h.is_there()
+    assert p.press(1.0) == ""
+    assert p.hinted() == 255
+}
+
+test "with one find left the same clue may come again" {
+    let p = player(game.Found.all_core().without(content.ITEM_NEW_WORLD))
+    for _ in 0..3 {
+        p.press(0.1)
+        assert p.h.item == content.ITEM_NEW_WORLD
+        p.wait(21.0)
+        p.press(0.1)
+        p.wait(61.0)
+    }
+}
