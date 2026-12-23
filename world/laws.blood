@@ -96,8 +96,6 @@ pub struct LawsWorld {
     /// Continuous warped-day phase [0, 1) advancing once Time is found.
     day_phase: f32
     /// Target day_phase offset when Clock is tapped to skip smoothly to dawn/dusk.
-    hour_override: f32
-    hour_override_blend: f32
     stars_dusk_timer: f32
     rain_timer: f32
     rain_cooldown: f32
@@ -134,8 +132,6 @@ pub fn LawsWorld.new(seed: u32) -> LawsWorld {
         time: 0.0
         // Phase 0.2088 maps cleanly to DEFAULT_HOUR (0.42) so discovering Time never jumps!
         day_phase: 0.2088
-        hour_override: DEFAULT_HOUR
-        hour_override_blend: 0.0
         stars_dusk_timer: 0.0
         rain_timer: 0.0
         rain_cooldown: 45.0
@@ -248,29 +244,23 @@ pub fn LawsWorld.on_clash(mut lw: LawsWorld, speed: f32) {
     }
 }
 
-/// Tap surprise on world spots: Clock skips to dawn/dusk; Radio cycles music mood.
+/// The clock is nearer to a tap than this, in units. The bell tower beside it has its own.
+const CLOCK_REACH: f32 = 1.5
+
+/// A tap on the clock skips to dusk by day, and to dawn in the evening and at night.
+pub fn LawsWorld.tap_clock(mut lw: LawsWorld, place: math.Vec3) -> bool {
+    if !lw.has_clock || !lw.has_law(LAW_BIT_TIME) || std.f32.hypot(place.x - CLOCK_X, place.z - CLOCK_Z) > CLOCK_REACH { return false }
+    if lw.current.hour >= 0.30 && lw.current.hour <= 0.68 {
+        lw.day_phase = 0.735
+    } else {
+        lw.day_phase = 0.11
+    }
+    true
+}
+
+/// Tap surprise on world spots: Radio cycles music mood.
 pub fn LawsWorld.tap(mut lw: LawsWorld, place: math.Vec3) -> bool {
     if !std.f32.is_finite(place.x) || !std.f32.is_finite(place.z) { return false }
-
-    // Clock beside Uptown Bell tower (site 26): tap to skip smoothly to dawn or dusk!
-    if lw.has_clock {
-        let cx = content.SITE_SPOTS[26].x_centi.to_f32() / 100.0
-        let cz = content.SITE_SPOTS[26].z_centi.to_f32() / 100.0
-        if std.f32.hypot(place.x - cx, place.z - cz) <= LAW_TAP_REACH {
-            let is_day = lw.current.hour >= 0.30 && lw.current.hour <= 0.70
-            if is_day {
-                // Skip to dusk!
-                lw.day_phase = 0.90
-                lw.hour_override = 0.76
-            } else {
-                // Skip to dawn!
-                lw.day_phase = 0.11
-                lw.hour_override = 0.27
-            }
-            lw.hour_override_blend = 1.0
-            return true
-        }
-    }
 
     // Radio mast on High Crag (site 35): tap to change music mood!
     if lw.has_radio {
@@ -312,18 +302,15 @@ pub fn LawsWorld.step(mut lw: LawsWorld, seconds: f32) {
         lw.day_phase = std.f32.rem_euclid(lw.day_phase + dt / DAY_CYCLE_S, 1.0)
     }
     let base_hour = if has_time { warped_day_hour(lw.day_phase) } else { DEFAULT_HOUR }
-    if lw.hour_override_blend > 0.0 {
-        lw.hour_override_blend = std.f32.max(0.0, lw.hour_override_blend - dt * 0.25)
-    }
     let target_hour = if lw.stars_dusk_timer > 0.0 {
         lw.stars_dusk_timer = std.f32.max(0.0, lw.stars_dusk_timer - dt)
         0.86 // Deep starry dusk!
-    } else if lw.hour_override_blend > 0.0 {
-        std.f32.lerp(base_hour, lw.hour_override, lw.hour_override_blend)
     } else {
         base_hour
     }
-    lw.current.hour = glide(lw.current.hour, target_hour, dt, 2.8)
+    // Round the clock the shorter way, so that midnight does not pass through noon.
+    let ahead = std.f32.rem_euclid(target_hour - lw.current.hour + 0.5, 1.0) - 0.5
+    lw.current.hour = std.f32.rem_euclid(lw.current.hour + ahead * (1.0 - std.f32.exp(-2.8 * dt)), 1.0)
 
     // Darkness factor 0 (noon) .. 1 (midnight) used by Stars, Aurora, Fireworks.
     let night = night_strength(lw.current.hour, lw.current.sun)
