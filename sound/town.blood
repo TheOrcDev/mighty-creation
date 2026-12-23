@@ -28,12 +28,14 @@ const PUFF_GAP: f32 = 0.262
 const STROKE_GAP: f32 = 0.449
 const FIRST_STROKE: f32 = 0.17
 
-/// So much nearer a dance seems when turns are given out: an evening is short, and the tune belongs to it.
+/// So much nearer a dance and the gulls seem when turns are given out: an evening is short, and so is
+/// the time a boat has its nets out.
 const TUNE_FIRST: f32 = 1.8
+const GULLS_FIRST: f32 = 2.6
 
 /// After the noises of `stage.Noise`: a market and a school yard.
-const MARKET: u64 = 23
-const SCHOOL: u64 = 24
+const MARKET: u64 = 25
+const SCHOOL: u64 = 26
 const TRAIN: u64 = 4
 const SHIP: u64 = 5
 const BELL: u64 = 6
@@ -53,14 +55,16 @@ const ANGLER: u64 = 19
 const CAMPFIRE: u64 = 20
 const GULLS: u64 = 21
 const DANCE: u64 = 22
+const BIKE: u64 = 23
+const ENGINE: u64 = 24
 /// Those that take turns.
 const TURNS: [u64; 16] = [0, 1, 2, 3, WORKSHOP, INN, CRANE, FERRY, BEACH, BATHERS, COMPANY, ANGLER, GULLS, DANCE, MARKET, SCHOOL]
 
 @derive(Copy, Eq)
 pub struct Town {
     /// How near the nearest of each is, and on which side.
-    near: [f32; 25] = [0.0; 25]
-    side: [f32; 25] = [0.0; 25]
+    near: [f32; 27] = [0.0; 27]
+    side: [f32; 27] = [0.0; 27]
     /// Who is being called, one bit each, and whose call was not answered yet.
     called: u32 = 0
     calls: u32 = 0
@@ -87,7 +91,7 @@ fn Ear.near_in_town(e: Ear, place: math.Vec3) -> f32 {
 /// What makes a noise in the town now, and where. Call it before `step`, once a frame.
 pub fn Sound.town(mut s: Sound, heard: [stage.Heard], view: stage.View) {
     let ear = ear_of(view)
-    s.town.near = [0.0; 25]
+    s.town.near = [0.0; 27]
     let called: u32 = 0
     for h in heard {
         let i = h.noise.index()
@@ -96,6 +100,7 @@ pub fn Sound.town(mut s: Sound, heard: [stage.Heard], view: stage.View) {
     }
     if s.found.has(content.ITEM_MARKET) { s.comes_from(MARKET, at(spot_of(content.ITEM_MARKET)), ear, view) }
     if s.found.has(content.ITEM_SCHOOL) { s.comes_from(SCHOOL, at(spot_of(content.ITEM_SCHOOL)), ear, view) }
+    s.place_finds(ear, view)
     s.town.calls = s.town.calls | (called & ~s.town.called)
     s.town.called = called
 }
@@ -111,6 +116,7 @@ fn Sound.step_town(mut s: Sound, seconds: f32, mut out: wire.Out) {
     // All of it steps back with the music: while the Keystone is in hand, and during a Turning.
     let level = s.score.level * s.day.lets(1.0, 0.6)
     if s.town.calls != 0 { s.answer_calls(level, mut out) }
+    s.strike_noon(level, mut out)
     let near = s.town.near[TRAIN]
     s.town.puff -= seconds
     s.town.whistle -= seconds
@@ -124,6 +130,7 @@ fn Sound.step_town(mut s: Sound, seconds: f32, mut out: wire.Out) {
     if s.town.rest > 0.0 { return }
     let all: f32 = 0.0
     for i in TURNS { all += s.is_out(i) * s.is_out(i) }
+    for l in s.finds.cues { all += s.find_is_out(l) * s.find_is_out(l) }
     if all == 0.0 { return }
     s.town.rest = s.dice.between(1.8, 6.0) / s.day.lets(1.0, NIGHT_FOLK)
     // The nearer, the more often its turn.
@@ -134,12 +141,21 @@ fn Sound.step_town(mut s: Sound, seconds: f32, mut out: wire.Out) {
         s.town.rest += s.passes(i, s.town.near[i] * level, s.town.side[i], mut out)
         return
     }
+    for i in 0..s.finds.cues.len() {
+        let l = s.finds.cues[i]
+        let near = s.find_is_out(l)
+        pick -= near * near
+        if pick >= 0.0 { continue }
+        let side = s.finds.side[find_index(l.item)]
+        s.town.rest += s.plays_find(l.item, s.time_of_day(), PASSING_LOUDNESS * near * level, side, mut out)
+        return
+    }
 }
 
 /// How near it is when it may be heard now, or 0. Work, markets and school are done when it gets
 /// dark. That is when the inns fill, until midnight.
 fn Sound.is_out(s: Sound, i: u64) -> f32 {
-    let open: f32 = if i < WORKSHOP || i >= CRANE && i < GULLS { 1.0 } else if i == DANCE { TUNE_FIRST } else if i == INN { if s.day.hour > 0.5 { s.day.dark } else { 0.0 } } else { 1.0 - s.day.dark }
+    let open: f32 = if i < WORKSHOP || i >= CRANE && i < GULLS { 1.0 } else if i == DANCE { TUNE_FIRST } else if i == INN { if s.day.hour > 0.5 { s.day.dark } else { 0.0 } } else { (if i == GULLS { GULLS_FIRST } else { 1.0f32 }) * (1.0 - s.day.dark) }
     let near = s.town.near[i] * open
     if near > FAR_OFF { near } else { 0.0 }
 }
@@ -165,6 +181,7 @@ fn Sound.passes(mut s: Sound, i: u64, near: f32, side: f32, mut out: wire.Out) -
         2 | 3 => {
             let pitch = s.dice.between(0.42, 0.52) * (if i == 3 { 1.3f32 } else { 1.0 })
             s.play_behind(SAMPLE_BEE, pitch, loud, side, 0.0, mut out)
+            if i == 2 && s.dice.next() % 5 == 0 { let _ = s.plays_find(content.ITEM_CAR, CALLED, loud, side, mut out) }
             if i == 3 && s.dice.next() % 2 == 0 { s.dings(loud * 0.35, side, 0.4, mut out) }
             1.5 / pitch
         }
@@ -216,9 +233,11 @@ fn Sound.passes(mut s: Sound, i: u64, near: f32, side: f32, mut out: wire.Out) -
             let at = 5 + s.dice.next() % 4
             for n in 0..8u32 {
                 if n == 7 { at = 5 }
-                if n != 3 { s.play_behind(SAMPLE_OCARINA, instrument_pitch(SAMPLE_OCARINA, SCALE[at.to_u64()]), loud * 0.5, side, when, mut out) }
-                if n % 2 == 0 { s.play_behind(SAMPLE_SKIN, 1.4, loud * 0.4, side, when, mut out) }
-                at = std.num.clamp(at + s.dice.next() % 3, 4, 10) - 1
+                if n != 3 { s.play_behind(SAMPLE_OCARINA, instrument_pitch(SAMPLE_OCARINA, SCALE[at.to_u64()]), loud, side, when, mut out) }
+                if n % 2 == 0 { s.play_behind(SAMPLE_SKIN, 1.4, loud * 0.7, side, when, mut out) }
+                // Always one or two places up or down, and back from the ends.
+                let step = 1 + s.dice.next() % 2
+                at = if at > 8 || at > 5 && s.dice.next() % 2 == 0 { at - step } else { at + step }
                 when += beat
             }
             when
@@ -374,6 +393,8 @@ fn Sound.answer_calls(mut s: Sound, level: f32, mut out: wire.Out) {
                 s.play_behind(SAMPLE_CREAK, 0.95 + n.to_f32() * 0.06, ANSWERED * 0.6, side, when + 0.2, mut out)
             }
             BATHERS | COMPANY | ANGLER => for n in 0..2u32 { s.laughs(ANSWERED * 0.6, side, n.to_f32() * 0.35, mut out) }
+            BIKE => { let _ = s.plays_find(content.ITEM_BIKE, CALLED, ANSWERED * 1.6, side, mut out) }
+            ENGINE => s.calls_find(content.ITEM_FIRE_STATION, level, mut out)
             MOORS => s.moors(PASSING_LOUDNESS * s.town.near[i] * level, side, mut out)
             SHIP_LEAVES => s.horn(i, SHIP_HORN, level, mut out)
             FERRY_LEAVES => s.horn(i, FERRY_HORN, level * 0.7, mut out)

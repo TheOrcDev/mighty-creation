@@ -206,6 +206,33 @@ pub fn Scene.lost(mut s: Scene) {
     for b in mut s.built { b = false }
 }
 
+/// Loads post-start models from the second file and rebuilds any form that was already drawn
+/// with its placeholder shape.
+pub fn Scene.load_pack(mut s: Scene, pack: [u8]) -> bool {
+    if !s.mesh.pack.load(pack) { return false }
+    let rebuilt_any = false
+    for f in 0..FORMS {
+        if !s.mesh.pack.has(f.to_u16()) { continue }
+        let near = f.to_u64()
+        let far = (MESH_FAR + f).to_u64()
+        if s.built[near] || s.built[far] || s.stills.weights[near] != 0 {
+            rebuilt_any = true
+        }
+        s.built[near] = false
+        s.built[far] = false
+        s.stills.weights[near] = 0
+    }
+    if rebuilt_any {
+        if s.kept.lands.len() > 0 { s.sort_things() }
+        for b in mut s.stills.baked { b = 0 }
+        s.stills.hurry = true
+        s.things_due = true
+        s.shadow_fresh = false
+        s.hand_shadow = false
+    }
+    true
+}
+
 /// What a form turned out to be, once it has been drawn.
 pub fn Scene.shape(s: Scene, form: u16) -> forms.Shape { s.shapes[form.to_u64()] }
 
@@ -579,18 +606,20 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out) {
 /// So many kinds of moving things have a draw call of their own on a phone. Of the others the lightest
 /// share a mesh that is made anew each frame, so more kinds of carts and lanterns cost no calls.
 const OWN_KINDS: u32 = 36
+/// The same on a larger screen, which may draw 200 times in a frame.
+const OWN_KINDS_LAPTOP: u32 = 52
 /// The most triangles that mesh may have: it is sent again each frame.
 const LIGHT_MOST: u32 = 5000
 
 fn Scene.send_light(mut s: Scene, mut out: wire.Out) {
     s.light_triangles = 0
-    if s.flags & wire.FLAG_TOUCH == 0 { return }
+    let own = if s.flags & wire.FLAG_TOUCH == 0 { OWN_KINDS_LAPTOP } else { OWN_KINDS }
     let kinds: u32 = 0
     for f in 0..FORMS.to_u64() {
         s.light[f] = false
         if s.counts[slot(LAYER_WORLD, f.to_u16())] > 0 && !is_person(f.to_u16()) { kinds += 1 }
     }
-    if kinds <= OWN_KINDS { return }
+    if kinds <= own { return }
     // What throws a shadow is drawn into the shadow map from its own batch.
     for t in s.all {
         if layer_of(t) == LAYER_WORLD && !is_person(t.form) { s.light[known(t.form).to_u64()] = true }
@@ -600,7 +629,7 @@ fn Scene.send_light(mut s: Scene, mut out: wire.Out) {
     }
     let open = false
     // One draw call more than it saves would be none saved.
-    for _ in 0..kinds - OWN_KINDS + 1 {
+    for _ in 0..kinds - own + 1 {
         let least: u32 = LIGHT_MOST - s.light_triangles
         let which: u64 = FORMS.to_u64()
         for f in 0..FORMS.to_u64() {
