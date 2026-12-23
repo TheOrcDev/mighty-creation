@@ -15,7 +15,10 @@ fn playing() -> (Sound, wire.Out) {
     let s = Sound.new(7)
     let out = wire.Out.new()
     s.ready()
-    for _ in 0..100 {
+    // Then a second more, until what never ends has begun.
+    let left: u32 = 60
+    while left > 0 {
+        if s.is_complete() { left -= 1 }
         out.clear()
         s.step(mut out, [], view(), 0.0167)
     }
@@ -54,15 +57,18 @@ fn has(list: [Played], sample: u32) -> bool {
 fn knock(speed: f32) -> stage.Happening { .Knock { a: WATER, b: EARTH, speed, place: HERE } }
 
 /// One finished sample.
-fn made(id: u32) -> Vec<f32> {
-    let samples = Vec.filled(room_for(id), 0.0f32)
-    let to = samples.items.slice_mut(0, samples.len())
-    render(id, mut to)
-    samples.truncate(length_of(id))
+fn made(id: u32) -> Vec<f32> { made_in_steps(id, 1000000000) }
+
+/// The same, stopping again and again after about `step`.
+fn made_in_steps(id: u32, step: u64) -> Vec<f32> {
+    let w = Work.new()
+    let _ = w.begin(id)
+    while !w.is_done() { let _ = w.go_on(step) }
+    let gain = w.gain()
+    let samples = Vec.with_capacity<f32>(w.length)
+    for i in 0..w.length { samples.push(w.to[i] * gain) }
     samples
 }
-
-fn goes_round(id: u32) -> bool { make_of(id) is .Some(m) && m.loops }
 
 /// The highest point when these are played together, the way the browser mixes them.
 fn mixed_peak(list: [Played]) -> f32 {
@@ -137,22 +143,102 @@ test "the three strikes of a material differ" {
     }
 }
 
-test "samples are sent once each, one a frame, all within two seconds" {
+/// Opens an island on a screen where every frame takes `frame` seconds, and says in which frame each
+/// sample was sent. Fails when something is played before its sample is there.
+fn opened(state: game.SaveData, frame: f32, frames: u64, told_at: u64, told: [stage.Happening]) -> [u64; 95] {
     let s = Sound.new(1)
     let out = wire.Out.new()
-    let seen = [0u32; 95]
-    for _ in 0..100 {
+    let sent = [9999u64; 95]
+    s.know(state)
+    s.ready()
+    for f in 0..frames {
         out.clear()
-        s.step(mut out, [], view(), 0.0167)
-        assert wire.count_op(out.words, wire.OUT_SAMPLE) <= 1
+        s.pace(if f == 0 { 0.0 } else { frame * 1000.0 })
+        s.step(mut out, if f == told_at { told } else { told[0..0] }, view(), std.f32.min(frame, 0.05))
         for r in wire.records(out.words) {
+            if r.op != wire.OUT_SAMPLE && r.op != wire.OUT_PLAY { continue }
+            let id = out.words[r.at].to_u64()
+            if r.op == wire.OUT_PLAY {
+                assert sent[id] <= f
+                continue
+            }
+            assert sent[id] == 9999
             assert out.words[r.at + 1] == rate_of(out.words[r.at])
             assert r.size == length_of(out.words[r.at]) + 2
-            seen[out.words[r.at].to_u64()] += 1
+            sent[id] = f
         }
     }
-    assert s.is_complete()
-    for n in seen { assert n == 1 }
+    sent
+}
+
+fn all_found() -> game.SaveData {
+    let everything: Vec<u8> = []
+    for i in 4..140u8 { everything.push(i) }
+    island(everything, content.ERA_STARS)
+}
+
+fn last_of(sent: [u64; 95]) -> u64 {
+    let last: u64 = 0
+    for f in sent { last = std.num.max(last, f) }
+    last
+}
+
+test "a sample is the same however often its making is interrupted" {
+    for id in 0..SAMPLES {
+        let whole = made(id)
+        for step in [997u64, 100003] {
+            let cut = made_in_steps(id, step)
+            assert cut.len() == whole.len()
+            for i in 0..whole.len() { assert cut[i].to_bits() == whole[i].to_bits() }
+        }
+    }
+}
+
+test "every sample is sent once, soon on a fast screen and soon on a slow one" {
+    for state in [island([], 0), all_found()] {
+        assert last_of(opened(state, 0.0167, 260, 9999, [])) < 240
+        // Seven frames a second: the whole island within five seconds.
+        assert last_of(opened(state, 0.15, 60, 9999, [])) < 33
+    }
+}
+
+test "what a clash needs, the sea and a wave are there within a quarter of a second" {
+    for state in [island([], 0), all_found()] {
+        let sent = opened(state, 0.0167, 260, 9999, [])
+        for i in 0..14u64 { assert sent[ORDER[i].to_u64()] <= 15 }
+    }
+}
+
+test "what an island has on it is made before what it has not" {
+    let sent = opened(island([content.ITEM_LAKE, content.ITEM_TREE], 0), 0.0167, 260, 9999, [])
+    for here in [SAMPLE_BIRD, SAMPLE_BAR, SAMPLE_DROP, strike_id(.Wood, 1)] {
+        for not_here in [SAMPLE_SHEEP, SAMPLE_BRASS, SAMPLE_DEEP, strike_id(.Metal, 0)] {
+            assert sent[here.to_u64()] <= sent[not_here.to_u64()]
+        }
+    }
+}
+
+test "whatever happens in the first moments has its sound, whichever two things meet" {
+    for f in [0u64, 1, 9, 40] {
+        for pair in [(WATER, EARTH), (FIRE, 2u8), (content.ITEM_BELL, content.ITEM_GLASS), (content.ITEM_CLOTH, content.ITEM_BOAT)] {
+            let _ = opened(all_found(), 0.0167, 120, f, [.Clash { a: pair.0, b: pair.1, speed: 9.0, place: HERE }])
+        }
+        for h in [stage.Happening.Made { item: MUD, first: true, place: HERE }, .StoneSmashed { era: 2, place: HERE }, .LandRises { plate: 1, place: HERE, seconds: 3.0 }] {
+            let _ = opened(all_found(), 0.0167, 120, f, [h])
+        }
+    }
+}
+
+test "one long frame alone does not make the next one long" {
+    let s = Sound.new(1)
+    let out = wire.Out.new()
+    s.step(mut out, [], view(), 0.0167)
+    for f in 0..40u32 {
+        out.clear()
+        s.pace(if f == 20 { 900.0 } else { 16.7 })
+        s.step(mut out, [], view(), 0.0167)
+        assert out.words.len() < 200000
+    }
 }
 
 test "no sample is long enough to hold up a frame, and all together stay small" {
