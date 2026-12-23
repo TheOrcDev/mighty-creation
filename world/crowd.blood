@@ -9,9 +9,9 @@ pub const LAPTOP_PEOPLE_CAP: u32 = 240
 /// Personal clearance radius of a walking peg-person, in world units.
 pub const WALKER_RADIUS: f32 = 0.34
 /// Minimum terrain normal.y a walker will step onto (keeps walkers off cliffs and volcano cone).
-const WALKER_MIN_SLOPE: f32 = 0.65
+pub const WALKER_MIN_SLOPE: f32 = 0.65
 /// Minimum distance from volcano crater centre for walkers, in world units.
-const WALKER_VOLCANO_CLEAR: f32 = 3.2
+pub const WALKER_VOLCANO_CLEAR: f32 = 3.2
 /// Hop height in world units while walking.
 const WALKER_HOP: f32 = 0.22
 /// Hop cycle rate in radians per second.
@@ -85,6 +85,16 @@ pub fn is_walkable(t: Terrain, obs: ObstacleGrid, x: f32, z: f32) -> bool {
     if !t.bare && t.volcano > 0.5 && t.plates[1] > 0.5 && volcano_distance(x, z) < WALKER_VOLCANO_CLEAR { return false }
     if t.normal(x, z).y < WALKER_MIN_SLOPE { return false }
     !obs.hits(x, z, WALKER_RADIUS)
+}
+
+/// Empty crowd (zero walkers, boats, or clouds) for the opening milestone 1 dark rock.
+pub fn Crowd.empty() -> Crowd {
+    Crowd { walkers: [], boats: [], clouds: [], waypoints: [], rng: 1, time: 0.0 }
+}
+
+/// Fast O(1) walkability check using the pre-baked height grid + spatial obstacle grid.
+pub fn is_walkable_fast(grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32) -> bool {
+    grid.walkable_ground(x, z) && !obs.hits(x, z, WALKER_RADIUS)
 }
 
 /// Builds a deterministic crowd of `people` walkers (clamped to `LAPTOP_PEOPLE_CAP`),
@@ -163,8 +173,9 @@ pub fn Crowd.new(t: Terrain, layout: Layout, seed: u32, people: u32) -> Crowd {
     }
 }
 
-/// Advances walkers, boats, and clouds by `seconds`. Allocates zero heap memory.
-pub fn Crowd.step(mut c: Crowd, t: Terrain, obs: ObstacleGrid, seconds: f32) {
+/// Advances walkers, boats, and clouds by `seconds` using the pre-baked height grid (O(1)/walker).
+/// Allocates zero heap memory.
+pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f32) {
     if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
     let dt = std.f32.clamp(seconds, 0.0, MAX_STEP_S)
     c.time += dt
@@ -190,7 +201,7 @@ pub fn Crowd.step(mut c: Crowd, t: Terrain, obs: ObstacleGrid, seconds: f32) {
 
             // Push smoothly around house/site obstacles, then verify dry land + obstacle clearance.
             let adj = obs.push_out(cand_x, cand_z, WALKER_RADIUS)
-            if is_walkable(t, obs, adj.0, adj.1) {
+            if is_walkable_fast(grid, obs, adj.0, adj.1) {
                 let mx = adj.0 - w.x
                 let mz = adj.1 - w.z
                 if mx * mx + mz * mz > 0.00001 {
@@ -206,12 +217,12 @@ pub fn Crowd.step(mut c: Crowd, t: Terrain, obs: ObstacleGrid, seconds: f32) {
                 let slide1_z = w.z + nx * move_dist
                 let slide2_x = w.x + nz * move_dist
                 let slide2_z = w.z - nx * move_dist
-                if is_walkable(t, obs, slide1_x, slide1_z) {
+                if is_walkable_fast(grid, obs, slide1_x, slide1_z) {
                     w.x = slide1_x
                     w.z = slide1_z
                     w.facing = std.f32.atan2(-nz, nx)
                     w.phase += dt * WALKER_HOP_RATE
-                } else if is_walkable(t, obs, slide2_x, slide2_z) {
+                } else if is_walkable_fast(grid, obs, slide2_x, slide2_z) {
                     w.x = slide2_x
                     w.z = slide2_z
                     w.facing = std.f32.atan2(nz, -nx)
@@ -244,10 +255,10 @@ pub fn Crowd.step(mut c: Crowd, t: Terrain, obs: ObstacleGrid, seconds: f32) {
 
 /// Appends every moving walker, offshore boat, and drifting cloud into `things`.
 /// Allocates zero heap memory when `things` has sufficient capacity.
-pub fn Crowd.push_things(c: Crowd, t: Terrain, mut things: Vec<stage.Thing>) {
+pub fn Crowd.push_things(c: Crowd, grid: HeightGrid, mut things: Vec<stage.Thing>) {
     for w in c.walkers {
         let hop = if w.wait > 0.0 { 0.0 } else { std.f32.abs(std.f32.sin(w.phase)) * WALKER_HOP }
-        let y = t.height(w.x, w.z) + hop
+        let y = grid.height(w.x, w.z) + hop
         things.push(stage.Thing {
             form: FORM_PERSON_0 + w.outfit.to_u16()
             place: math.Vec3 { x: w.x, y, z: w.z }
