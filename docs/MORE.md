@@ -35,7 +35,7 @@ Nothing in this section changed since the approval, except that the map now has 
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 140 | **Mall** | Market + House | Town, glass | Station side | site | A big bright hall with a glass roof, moving stairs and a dozen little shops inside; people come out with stacks of boxes. | - | 210, Stars / 223 | 1 |
 | 141 | **Cafe** | Feast + House | Town, wood | Uptown | site | Small round tables and parasols stand outside a cosy corner house; people sit, chat and sip. | Food, 12 | 57, Brass / 84 | 1 |
-| 152 | **Bank** | Gold + House | Town, stone | Uptown | site | A solid house with columns and a round safe door; a guard hops up and down in front of it. | - | 197, Stars / 215 | 1 |
+| 152 | **Bank** | Gold + House | Town, stone | Station side | site | A solid house with columns and a round safe door; a guard hops up and down in front of it. | - | 197, Stars / 215 | 1 |
 | 168 | **Hotel** | Town + Dream; Skyscraper + Dream | Town, stone | Station side | site, tall | A tall house with many small balconies; guests arrive with cases and the windows go dark one by one at night. | Homes | 121, Stars / 164 | 2 |
 | 145 | **Letter** | Paper + Love; Paper + Village | Materials, soft | Everywhere | dress | Red letter boxes stand on street corners, and someone with a big bag goes from door to door. | - | 117, Stars / 166 | 1 |
 | 167 | **Phone** | Bell + Electricity; Radio + Folk | Machines, metal | Everywhere | dress | Little phone boxes light up on the corners; one rings, someone runs, and a chat bubble pops up. | - | 77, Brass / 143 | 2 |
@@ -154,7 +154,7 @@ Each begins with "Wanted: ", has under 80 characters, and never names the find o
 | Car | Wanted: a wagon that pulls itself. The horse wants a day off. |
 | Traffic light | Wanted: something that says stop and go. Everybody goes at once. |
 | Bus | Wanted: one ride for the whole class. The children walk so far. |
-| Tram | Wanted: a quiet ride through town, on rails, without any smoke. |
+| Tram | Wanted: a quiet ride past the shops, on rails, without any smoke. |
 | Station | Wanted: a place to wait for the wagons. They never stop here. |
 | Tunnel | Wanted: a way straight through. Walking around the peak takes all day. |
 | Ferry | Wanted: a way to take our wagons over the water. |
@@ -583,6 +583,58 @@ Each batch works by itself, feels like a small update, and leaves the counter ho
 - Land that rises: Station side and Power hill with batch 1, Airfield and Promenade with batch 2. The 36 bring no new land; they stand on the open country of the bigger map (Sandy bay, Fisher shore, Quiet lake, High meadow, East fields, Green shore, South sands). A find whose land has not risen yet raises it.
 - Batch 5 uses Toy, Pool, Race, Hotel and Treasure from the first four batches in some pairs; only Volleyball cannot be made without one of them (Toy, batch 1). Batch 6 does not need batch 5.
 - After each batch: size check, calls and triangles, the simulated games, and a contact sheet of the models for OrcDev.
+
+### Where they stand
+
+Chosen on 2026-12-23 on the final bigger map, with the ground heights the game itself gives. Every place is on dry land, clear of streets, rails, lots, homes, landmarks, the places where people play and all other finds in this list. Batch 1 stands in `content/sites.blood`; a batch that is built moves its rows there, and then that file counts.
+
+| Batch | Find | Plate | Middle (x, z) | Radius | Looks to (0 front, 90 right) | Takes over |
+| --- | --- | --- | --- | --- | --- | --- |
+| 2 | Bus | Station side | 42.4, 29.7 | 1.2 | 180 | |
+| 2 | Station | Station side | 40.1, 24.0 | 1.1 | 270 | |
+| 2 | Tunnel | High crag | -22.7, -16.9 | 1.3 | 0 | |
+| 2 | Airport | Airfield | -40.9, 17.4 | 3.2 | 0 | |
+| 2 | Crane | City shelf | 23.7, -31.9 | 1.2 | 0 | Lot 144 |
+| 2 | Quarry | Power hill | 9.5, -36.6 | 1.7 | 0 | |
+| 2 | Power plant | Power hill | 0.9, -42.6 | 1.9 | 0 | |
+| 2 | Water tower | Power hill | 4.5, -46.8 | 1.1 | 0 | |
+| 2 | Dam | High crag | -12.5, -19.3 | 1.5 | 0 | |
+| 2 | Hotel | Station side | 43.8, 33.7 | 1.5 | 95 | |
+| 2 | Science | Grove | -12.9, 2.1 | 1.3 | 183 | Lot 11 |
+| 2 | Cinema | Promenade | -3.8, 40.4 | 1.5 | 346 | |
+| 3 | Pool | Promenade | -0.6, 41.2 | 1.6 | 0 | |
+| 3 | Funfair | Promenade | 6.2, 40.4 | 2.0 | 0 | |
+| 3 | Race | Dunes | 33.1, -12.8 | 2.2 | 0 | |
+| 3 | Stadium | Airfield | -35.7, 20.6 | 2.6 | 0 | |
+| 3 | Fishing | Fisher shore | -14.5, 49.2 | 1.5 | 0 | |
+| 3 | Pier | Promenade | 1.6, 48.0 | 1.8 | 0 | |
+| 3 | Sandcastle | Sandy bay | -7.6, 30.1 | 0.8 | 0 | |
+| 3 | Treehouse | Grove | -18.2, 3.1 | 1.1 | 183 | Lot 12 |
+| 3 | Pie | Village green | 10.1, 12.4 | 0.8 | 103 | Lot 21 |
+| 3 | Ice cream | Promenade | 3.6, 46.0 | 0.8 | 0 | |
+| 3 | Chicken | Meadow | 12.5, -1.6 | 1.0 | 20 | |
+| 4 | Seal | Harbour point | -31.3, 19.1 | 1.1 | 0 | |
+| 4 | Snowman | High crag | -24.5, -18.3 | 0.8 | 0 | |
+| 4 | Treasure | Crag | -7.3, -19.9 | 0.9 | 0 | |
+| 5 | Volleyball | Sandy bay | -11.6, 30.1 | 1.2 | 0 | |
+| 5 | Marina | South sands | 42.5, 48.0 | 1.8 | 0 | |
+| 5 | Shipyard | Fisher shore | -17.7, 47.8 | 1.8 | 0 | |
+| 5 | Barbecue | Sandy bay | -12.2, 27.9 | 0.9 | 0 | |
+| 5 | Sushi | Fisher shore | -11.7, 40.8 | 0.8 | 298 | |
+| 6 | Skiing | High meadow | -14.0, -38.3 | 2.2 | 68 | |
+| 6 | Climbing | High meadow | -17.4, -39.1 | 1.0 | 7 | |
+| 6 | Cable car | High meadow | -18.6, -37.5 | 0.8 | 86 | |
+| 6 | Tent | Quiet lake | -45.8, -3.0 | 1.2 | 47 | |
+| 6 | Popcorn | Promenade | -4.0, 38.0 | 0.7 | 0 | |
+| 6 | Circus | Green shore | 21.3, 38.7 | 1.8 | 0 | |
+| 6 | Maze | East fields | 47.0, 6.0 | 1.6 | 21 | |
+| 6 | Rice | Quiet lake | -45.2, -6.2 | 1.8 | 92 | |
+| 6 | Vineyard | East fields | 49.0, 10.2 | 1.7 | 152 | |
+| 6 | Aquarium | Promenade | -1.6, 38.2 | 1.4 | 144 | |
+
+- Station is a slab of 3.4 along the rails by 1.4 deep. Tunnel and Dam stand on the slope of the mountain.
+- The front left shore of the Promenade stays free in all batches, 4 units round -4.6, 46.6: people bathe there once the Promenade has filled the cove of Sandy bay.
+- Not chosen yet: the four in open water (Swimming, Lagoon, Shipwreck, Iceberg). Circus is tall, and nothing tall may stand on Green shore: batch 6 needs a low tent or another plate.
 
 ## 11. Decisions and weak spots
 

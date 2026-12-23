@@ -1,5 +1,5 @@
 /// The island world: the living growing island built from `game.Plan`, plus the milestone 1
-/// dark rock compatibility constructor and the full-size 19-plate test island for `?bench`.
+/// dark rock compatibility constructor and the full-size test island for `?bench`.
 namespace world
 
 pub const READY: bool = true
@@ -31,7 +31,7 @@ pub struct World {
     pub people_cap: u32 = LAPTOP_PEOPLE_CAP
     scenery_data: stage.Scenery
     /// Per-plate terrain hashes: unchanged plates are moved directly from previous scenery with zero cloning.
-    plate_hashes: [u64; 19]
+    plate_hashes: [u64; 32]
     /// Number of plate meshes rebuilt on the most recent `apply`/`reveal` (for perf tests).
     pub last_rebuilt_plates: u64 = 0
     height_grid: HeightGrid
@@ -95,7 +95,7 @@ pub fn World.living(seed: u32, people_cap: u32) -> World {
         seed
         people_cap: cap
         scenery_data: stage.Scenery.empty()
-        plate_hashes: [0u64; 19]
+        plate_hashes: [0u64; 32]
         height_grid: HeightGrid.empty()
         obstacles: ObstacleGrid.build([])
         crowd: Crowd.empty()
@@ -138,11 +138,11 @@ pub fn World.reveal(mut w: World, plan: game.Plan, item: u8) {
     w.reconcile(plan, .Some(stage.Grown { item, place: origin }))
 }
 
-/// Currently risen land plate bitmask (bits 0..18).
+/// Currently risen land plate bitmask (one bit each).
 pub fn World.plates(w: World) -> u32 {
     if w.kind == .Living { return w.plan.plates }
     if w.dark { return 1u32 }
-    (1u32 << PLATE_COUNT.to_u32()) - 1u32
+    0xFFFFFFFFu32 >> (32u32 - PLATE_COUNT.to_u32())
 }
 
 /// Axis-aligned bounding box of all risen land: `(min_x, min_z, max_x, max_z)` in world units.
@@ -163,23 +163,10 @@ pub fn World.site_spot(w: World, site: u8) -> math.Vec3 {
     living_site_spot(w.terrain, site)
 }
 
-/// True when `item`'s land plate has risen and `World.spot(item)` is its own dedicated place
-/// (for Wishes, so missing things whose land has not risen yet use a reserved Home wish circle).
+/// True when `item`'s land plate has risen and `World.spot(item)` is its own dedicated place.
 pub fn World.has_spot(w: World, item: u8) -> bool {
     if w.dark { return item >= FIRST_TEN_START && item <= FIRST_TEN_END }
     living_has_spot(w.plates(), item)
-}
-
-/// Returns the `stage.Thing` (form, place, turn, wide, tall) that `item` stands as on its spot.
-pub fn World.stand(mut w: World, item: u8) -> stage.Thing {
-    if w.dark {
-        if item >= FIRST_TEN_START && item <= FIRST_TEN_END {
-            let idx = (item - FIRST_TEN_START).to_u64()
-            return first_ten_prop(idx, w.first_ten_feet[idx]).thing
-        }
-        return stage.Thing { form: content.shape(item), place: w.spot(item) }
-    }
-    living_stand_for(w.terrain, w.seed, item, mut w.item_feet)
 }
 
 /// Builds the legacy milestone 1 starting dark rock (kept for compatibility until `app` switches
@@ -203,7 +190,7 @@ pub fn World.dark_island(seed: u32) -> World {
         seed
         people_cap: 0
         scenery_data: move scenery_data
-        plate_hashes: [0u64; 19]
+        plate_hashes: [0u64; 32]
         height_grid: HeightGrid.empty()
         obstacles: ObstacleGrid.build([])
         crowd: Crowd.empty()
@@ -228,13 +215,13 @@ pub fn World.dark_island(seed: u32) -> World {
     }
 }
 
-/// Builds the full-size 19-plate test island (140 items' worth) with `people` walkers
+/// Builds the full-size test island (140 items' worth) with `people` walkers
 /// (120 on a touch screen, 240 elsewhere), using `DEFAULT_SEED`.
 pub fn World.test_island(people: u32) -> World {
     World.test_island_seeded(DEFAULT_SEED, people)
 }
 
-/// Builds the full-size 19-plate test island from an explicit `seed` and walker count.
+/// Builds the full-size test island from an explicit `seed` and walker count.
 pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
     let terrain = Terrain.full_island(seed)
     let lands = terrain.build_all_plates()
@@ -261,7 +248,7 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
         seed
         people_cap: people
         scenery_data: move scenery_data
-        plate_hashes: [0u64; 19]
+        plate_hashes: [0u64; 32]
         height_grid: move height_grid
         obstacles: move obstacles
         crowd: move crowd
@@ -438,6 +425,10 @@ pub fn World.told(mut w: World, happenings: [stage.Happening], mut out_told: Vec
 /// Turning cheers, and the New World ending by `seconds`, emitting happenings into `told`. Zero allocs.
 pub fn World.step_asking(mut w: World, seconds: f32, view: stage.View, mut told: Vec<stage.Happening>) {
     w.needs.step(seconds, view, mut told)
+    if w.crowd.met is .Some(spot) {
+        w.crowd.met = .None
+        told.push(.Met { place: math.Vec3 { x: spot.x, y: spot.y + w.height(spot.x, spot.z), z: spot.z } })
+    }
     if w.kind == .Living { w.new_world.step(seconds, mut told) }
 }
 
@@ -551,7 +542,7 @@ pub fn World.height(w: World, x: f32, z: f32) -> f32 {
 }
 
 /// Fixed 60-second camera flight for `?bench`, covering both working view and whole-island view
-/// across all 19 plates (PLAN.md section 10).
+/// across all plates (PLAN.md section 10).
 pub fn World.bench_gaze(seconds: f32) -> stage.Gaze {
     let s: f32 = if std.f32.is_finite(seconds) && seconds >= 0.0 {
         std.f32.rem_euclid(seconds, BENCH_DURATION_S)
@@ -663,7 +654,7 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     }
     w.last_rebuilt_plates = rebuilt
 
-    // Restore ascending plate order (0..18) by popping from `rev_lands` (pointer moves only).
+    // Restore ascending plate order by popping from `rev_lands` (pointer moves only).
     let lands: Vec<stage.Land> = Vec.with_capacity<stage.Land>(rev_lands.len())
     while rev_lands.len() > 0 {
         let land = rev_lands.pop() ?? stage.Land { plate: 0, middle: math.Vec3.ZERO, reach: 0.0, corners: [] }
@@ -718,8 +709,11 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
         w.crowd = Crowd.empty()
     }
     w.crowd.era = era_of_land(plan.plates)
-    if w.crowd.walkers.len() > 0 { w.crowd.know_streets(plan.plates, w.height_grid, layout.obstacles, layout.town, plan.sites) }
-    if w.crowd.walkers.len() > 0 { w.crowd.know_pastimes(plan, terrain, w.height_grid, layout.obstacles, fresh) }
+    if w.crowd.walkers.len() > 0 {
+        w.crowd.know_streets(plan.plates, w.height_grid, layout.obstacles, layout.town, plan.sites)
+        w.crowd.know_gatherings(plan, terrain, w.height_grid, layout.obstacles, layout.town)
+        w.crowd.know_pastimes(plan, terrain, w.height_grid, layout.obstacles, fresh)
+    }
     w.crowd.places = [false; 3]
     for site in plan.sites {
         if site == 7u8 { w.crowd.places[0] = true } else if site == 17u8 { w.crowd.places[1] = true } else if site == 34u8 { w.crowd.places[2] = true }
