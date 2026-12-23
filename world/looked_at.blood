@@ -18,10 +18,14 @@ pub struct LookedAt {
     seen_in: f32 = SEEN_AFTER
     /// Who jumped last: next time it is somebody else.
     last: u64 = 1000
+    /// Seconds that somebody who is at play still hops. They go on with it, and only the picture shows the hop.
+    pub hops: f32 = 0.0
+    yaw: f32 = 0.0
 }
 
-/// `eye`: from where the player looks. Only the first `shown` people are in the picture.
-fn Crowd.step_looked_at(mut c: Crowd, obs: ObstacleGrid, eye: math.Vec3, shown: u64, seconds: f32) {
+/// Only the first `shown` people are in the picture.
+fn Crowd.step_looked_at(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, view: stage.View, shown: u64, seconds: f32) {
+    c.looked.hops = std.f32.max(0.0, c.looked.hops - seconds)
     let .Some(at) = c.fun.look else { return }
     if std.f32.hypot(at.0 - c.looked.x, at.1 - c.looked.z) > LOOK_RESTS {
         c.looked.x = at.0
@@ -38,16 +42,48 @@ fn Crowd.step_looked_at(mut c: Crowd, obs: ObstacleGrid, eye: math.Vec3, shown: 
     for i in 0..std.num.min(shown, std.num.min(c.walkers.len(), 256u64)) {
         let w = c.walkers[i]
         let far = std.f32.hypot(w.x - at.0, w.z - at.1)
-        if far >= nearest || i == c.looked.last || c.at_kerb[i] || w.indoors || c.shore.runs[i] || !c.may_dance(i) || is_behind_house(obs, w.x, w.z, eye) { continue }
+        if far >= nearest || i == c.looked.last || c.at_kerb[i] || w.indoors || c.shore.runs[i] { continue }
+        if !(if w.fun == NO_FUN { c.may_dance(i) } else { c.plays_upright(i, grid) }) { continue }
+        if !is_in_picture(view, math.Vec3 { x: w.x, y: grid.height(w.x, w.z) + 0.8, z: w.z }) || is_behind_house(obs, w.x, w.z, view.eye) { continue }
         nearest = far
         who = i
     }
     if who >= 256 { return }
     c.looked.last = who
     c.looked.seen_in = SEEN_AGAIN + next_f32(mut c.rng) * SEEN_MORE
-    c.walkers[who].welcome_yaw = std.f32.atan2(eye.x - c.walkers[who].x, eye.z - c.walkers[who].z)
+    let yaw = std.f32.atan2(view.eye.x - c.walkers[who].x, view.eye.z - c.walkers[who].z)
+    if c.walkers[who].fun != NO_FUN {
+        c.looked.hops = 2.0 * WELCOME_HOP_S
+        c.looked.yaw = yaw
+        return
+    }
+    c.walkers[who].welcome_yaw = yaw
     c.walkers[who].welcome_hops = if who % 2 == 0 { 2u8 | 0x80u8 } else { 2u8 }
     c.walkers[who].welcome_time = -0.01
+}
+
+/// Whether somebody stands or strolls at what they do: whoever sits, lies or swims stays as they are.
+fn Crowd.plays_upright(c: Crowd, i: u64, grid: HeightGrid) -> bool {
+    let w = c.walkers[i]
+    if !w.there || w.into < 1.0 || c.fun.spot(w.fun, c.time).afloat { return false }
+    let legs = (c.fun.person_at(i, w, c.era, c.time, grid, 0.0).pose >> 4) & 7
+    legs == stage.STAND || legs == stage.WALK
+}
+
+/// Somebody at play who was just looked at: the same person, but in the air, and with a wave.
+fn LookedAt.hopping(l: LookedAt, i: u64, t: stage.Thing) -> stage.Thing {
+    if i != l.last || l.hops <= 0.0 { return t }
+    let up = t
+    up.place.y += std.f32.abs(std.f32.sin(l.hops / WELCOME_HOP_S * std.f32.PI)) * WELCOME_HOP
+    up.turn = math.Quat.from_rotation_y(l.yaw)
+    up.pose = stage.pose(if i % 2 == 0 { stage.WAVE } else { stage.CHEER }, stage.STAND)
+    up
+}
+
+/// The part of the screen the island has to itself: above the Ring and below the buttons.
+fn is_in_picture(view: stage.View, p: math.Vec3) -> bool {
+    let .Some(at) = view.on_screen(p) else { return false }
+    at.0 > view.width * 0.06 && at.0 < view.width * 0.94 && at.1 > view.height * 0.1 && at.1 < view.height * 0.62
 }
 
 /// How far in front of somebody, toward the player, a house would hide them, in units.
