@@ -40,6 +40,19 @@ pub struct Way {
     /// they go on to where they want to be, whoever honks.
     bothered: f32 = 0.0
     insists: f32 = 0.0
+    /// The point they last got nearer to, how near, and for how many seconds they have not since.
+    by_x: f32 = 1.0e9
+    by_z: f32 = 0.0
+    best: f32 = 1.0e9
+    slow: f32 = 0.0
+    /// Going round something with one hand on it: which hand (1 or -1, 0 when the way is free), the
+    /// direction now, the seconds left, the room to the wall, and how often they have tried.
+    hand: f32 = 0.0
+    was: f32 = 0.0
+    bear: f32 = 0.0
+    hold: f32 = 0.0
+    room: f32 = 0.0
+    tries: u8 = 0
 }
 
 pub struct Pavements {
@@ -301,4 +314,89 @@ fn Pavements.off_road(v: Pavements, grid: HeightGrid, obs: ObstacleGrid, x: f32,
 fn Pavements.on_carriageway(v: Pavements, grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32) -> bool {
     let p = v.off_road(grid, obs, x, z)
     p.0 != x || p.1 != z
+}
+
+/// Without getting nearer for so long, in seconds, somebody goes round whatever is in their way,
+/// and turns back after so long.
+const STUCK_AFTER: f32 = 0.7
+const FEELS_FOR: f32 = 7.0
+/// How far ahead they look, and how closely they pass a wall when there is no wider way, in units.
+const LOOKS_AHEAD: f32 = 0.42
+const HAND_ROOM: f32 = 0.102
+/// How fast they turn back toward a wall that ends, in radians a second.
+const TURNS: f32 = 3.2
+
+/// Whether there is room to walk from (x, z) toward `bear`.
+fn is_open(grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32, bear: f32, far: f32, room: f32) -> bool {
+    let sx = std.f32.sin(bear)
+    let sz = std.f32.cos(bear)
+    for k in 1..4u32 {
+        let d = far * k.to_f32() / 3.0
+        if !grid.walkable_ground(x + sx * d, z + sz * d) || obs.hits(x + sx * d, z + sz * d, room) { return false }
+    }
+    true
+}
+
+/// Puts one hand on what stands in the way: the side on which there is a way sooner.
+fn Way.begin_round(mut w: Way, grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32) {
+    let ahead = std.f32.atan2(w.x - x, w.z - z)
+    w.bear = ahead
+    w.room = if w.tries == 0 && !obs.hits(x, z, WALKER_RADIUS) { WALKER_RADIUS } else { HAND_ROOM }
+    w.hold = FEELS_FOR
+    if w.tries > 0 {
+        w.hand = if w.hand != 0.0 { -w.hand } else { -w.was }
+    } else {
+        w.hand = 1.0
+        for k in 0..12u32 {
+            let off = k.to_f32() * 0.25
+            if is_open(grid, obs, x, z, ahead + off, LOOKS_AHEAD, w.room) { break }
+            if is_open(grid, obs, x, z, ahead - off, LOOKS_AHEAD, w.room) { w.hand = -1.0; break }
+        }
+    }
+    w.tries += 1
+}
+
+/// The next step along it, or nothing when there is no way at all.
+fn Way.feel(mut w: Way, grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32, dt: f32) -> bool {
+    let back = TURNS * dt
+    for k in 0..30u32 {
+        let bear = w.bear + w.hand * (k.to_f32() * 0.2 - back)
+        if is_open(grid, obs, x, z, bear, LOOKS_AHEAD, w.room) { w.bear = bear; return true }
+    }
+    false
+}
+
+/// After a step: whether it brought them nearer. Whoever is past the thing goes straight on.
+fn Way.stepped(mut w: Way, grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32, dt: f32) {
+    let far = std.f32.hypot(w.x - x, w.z - z)
+    if w.by_x != w.x || w.by_z != w.z {
+        w.by_x = w.x
+        w.by_z = w.z
+        w.best = far
+        w.slow = 0.0
+        w.hand = 0.0
+        w.tries = 0
+        return
+    }
+    if w.hand != 0.0 {
+        w.hold -= dt
+        let ahead = std.f32.atan2(w.x - x, w.z - z)
+        let nearer = far < w.best - 0.05
+        // Past it, or at least out in the open.
+        if (nearer && is_open(grid, obs, x, z, ahead, std.f32.min(far, LOOKS_AHEAD * 1.5), w.room)) || (w.hold < FEELS_FOR - 1.2 && is_open(grid, obs, x, z, ahead, std.f32.min(far, LOOKS_AHEAD * 3.5), w.room)) {
+            w.was = w.hand
+            w.hand = 0.0
+            w.best = far
+            w.slow = 0.0
+            if nearer { w.tries = 0 }
+        }
+        return
+    }
+    if far < w.best - 0.02 {
+        w.best = far
+        w.slow = 0.0
+        return
+    }
+    w.slow += dt
+    if w.slow > STUCK_AFTER { w.begin_round(grid, obs, x, z) }
 }

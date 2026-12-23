@@ -28,6 +28,8 @@ const STRIDE: f32 = 5.6
 const TALKS_WITHIN: f32 = 2.4
 /// How long somebody who made way for a vehicle stays aside, in seconds.
 const LETS_PASS: f32 = 1.1
+/// How often somebody tries to get round something before they go elsewhere.
+const TRIES: u8 = 3
 /// How long it counts as the same vehicle that honks again, and how long somebody then goes on.
 const BOTHERED: f32 = 4.0
 const INSISTS: f32 = 2.5
@@ -665,6 +667,19 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
             let d = std.f32.sqrt(d2)
             let nx = dx / d
             let nz = dz / d
+            // Something stands in the way: along it, with one hand on it.
+            if way.hand != 0.0 {
+                if way.hold <= 0.0 && way.tries < TRIES { way.begin_round(grid, obs, w.x, w.z) }
+                if way.hold > 0.0 && way.feel(grid, obs, w.x, w.z, dt) {
+                    nx = std.f32.sin(way.bear)
+                    nz = std.f32.cos(way.bear)
+                } else {
+                    way.hold = 0.0
+                }
+                c.ways[i] = way
+            }
+            let feels = way.hand != 0.0 && way.hold > 0.0
+            let lost = way.hand != 0.0 && !feels
             let move_dist = std.f32.min(w.speed * dt, d)
             let cand_x = w.x + nx * move_dist
             let cand_z = w.z + nz * move_dist
@@ -690,12 +705,12 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
             // Beside a wall already, as on a pavement: out again without being pushed about.
             let close_by = obs.hits(w.x, w.z, WALKER_RADIUS) && !obs.hits(cand_x, cand_z, PAVEMENT_ROOM)
             let in_line = is_last && c.errands[i].stop != NO_STOP && dx * dx + dz * dz < 4.0 && !obs.hits(cand_x, cand_z, PAVEMENT_ROOM)
-            let on_street = way.along || way.crosses || near_street || close_by || in_line || goes_round
+            let on_street = way.along || way.crosses || near_street || close_by || in_line || goes_round || feels
             let adj = if on_street { (cand_x, cand_z, false) } else { obs.push_out(cand_x, cand_z, WALKER_RADIUS) }
             // Head-on against a house a step leads nowhere, and never would.
             let headway = std.f32.hypot(adj.0 - w.x, adj.1 - w.z)
             let goes = (on_street && grid.walkable_ground(cand_x, cand_z)) || is_walkable_fast(grid, obs, adj.0, adj.1)
-            if goes && (headway > move_dist * 0.25 || move_dist < 0.002) {
+            if goes && !lost && (headway > move_dist * 0.25 || move_dist < 0.002) {
                 let mx = adj.0 - w.x
                 let mz = adj.1 - w.z
                 if mx * mx + mz * mz > 0.00001 {
@@ -705,22 +720,14 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
                 w.z = adj.1
                 w.phase += dt * w.speed * STRIDE
                 if w.phase > std.f32.TAU { w.phase -= std.f32.TAU }
+                way.stepped(grid, obs, w.x, w.z, dt)
+                c.ways[i] = way
             } else {
-                // Blocked by shoreline, lake, or tight pinch: try sliding along perpendiculars, else retarget.
-                let slide1_x = if on_street || goes { 1.0e6 } else { w.x - nz * move_dist }
-                let slide1_z = w.z + nx * move_dist
-                let slide2_x = if on_street || goes { 1.0e6 } else { w.x + nz * move_dist }
-                let slide2_z = w.z - nx * move_dist
-                if is_walkable_fast(grid, obs, slide1_x, slide1_z) {
-                    w.x = slide1_x
-                    w.z = slide1_z
-                    w.facing = std.f32.atan2(-nz, nx)
-                    w.phase += dt * w.speed * STRIDE
-                } else if is_walkable_fast(grid, obs, slide2_x, slide2_z) {
-                    w.x = slide2_x
-                    w.z = slide2_z
-                    w.facing = std.f32.atan2(nz, -nx)
-                    w.phase += dt * w.speed * STRIDE
+                // Blocked by a house, the shore or a pinch: round it, or somewhere else if that fails.
+                if !lost && way.hand == 0.0 && way.tries < TRIES {
+                    way.stepped(grid, obs, w.x, w.z, dt)
+                    if way.hand == 0.0 { way.begin_round(grid, obs, w.x, w.z) }
+                    c.ways[i] = way
                 } else {
                     c.end_errand(i)
                     w.fun = NO_FUN
