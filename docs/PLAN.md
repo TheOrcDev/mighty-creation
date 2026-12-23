@@ -167,7 +167,7 @@ Low things go in front and tall things at the back, so nothing hides behind anyt
 | Places already there | A plate or spot never moves or shrinks once released. New content gets new plates or free spots |
 | Old saves | A save stores what was found and the era, not where things are. A test opens every saved example from every earlier version and fails if anything moved, disappeared, or if fewer people live there |
 | The hand | Crafting floats in front of the camera, not over a fixed spot, so its size and feel never change |
-| The camera | Two views. The **working view** follows what you last changed and stays the same size all game: 45 units across on a phone, 70 on a laptop. Pinch out, or double-tap the sea, for the **whole-island view**, which fits the island at any size |
+| The camera | Two views. The **working view** follows what you last changed: 45 units across on a phone, 70 on a laptop. While the whole island is smaller than that, it shows the whole island instead; after that it stays the same size all game. Pinch out, or double-tap the sea, for the **whole-island view**, which fits the island at any size |
 | A phone screen | Working view first. In the whole-island view, people become dots and districts read by shape and colour: tents, thatch, blue roofs, brick, white towers |
 | Things landing far away | The camera glides there in 0.6 s, and only when the spot is off screen |
 | Speed | Cost follows what is in view. Plates out of view are skipped, and distant ones use a simpler version (section 10) |
@@ -626,7 +626,7 @@ Checked on 2026-12-23 at release 0.0.19. All come from Blood's own repository, a
 | Any machine | `./mc` downloads Blood and, where there is none, the linker, and checks both against the checksums **written in our repo**, not only the ones beside the downloads. It needs Clang 19 or newer. Then: `./mc test`, `./mc check`, `./mc serve` |
 | Warchief | Has Clang 23 but not `lld`, so `./mc` keeps a pinned `lld` 23.1.5 beside the compiler in `~/.local/share/mighty-creation/toolchain/`. Nothing is installed on the system. Every thread shares it |
 | GitHub Actions | `ubuntu-26.04` with `clang-22` and `lld-22`, versions pinned. The toolchain is cached. Every push: check, lint, tests on three engines, content and layout checks, web build, size check, one real run in Chrome |
-| Vercel, without its CLI | Actions puts the finished files on a branch called `site`, and Vercel serves that branch as it is: framework "Other", no build step. Production tracks `site`, which is rebuilt after every change to `main` |
+| Vercel, without its CLI | Actions puts the finished files on a branch called `site`, and Vercel serves that branch as it is: framework "Other", no build step. Production tracks `site`, which is rebuilt after every change to `main`. The `vercel.json` at the root of the source tells Vercel never to publish any other branch, because those hold the source and this plan |
 
 - **Pinned:** Blood 0.0.19, Linux x86-64 archive, SHA-256 `1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8`. `workspace.blood` also names the version, so a different compiler fetches the pinned one instead of building with itself. A copy of the archive is kept on Warchief in case the download disappears.
 - **The repo is private, and Vercel only publishes commits from people in the Vercel account.** So commits on `site` keep the author of the commit they were built from. A bot author would be refused.
