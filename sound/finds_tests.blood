@@ -1,0 +1,147 @@
+namespace sound
+
+fn with_finds() -> (Sound, wire.Out) {
+    let (s, out) = playing()
+    let file: Vec<u8> = [77, 67, 80, 75]
+    write_finds(mut file)
+    assert s.load_finds(file)
+    (s, out)
+}
+
+test "the table goes into the second file and comes back as it was" {
+    let (s, _) = with_finds()
+    assert s.finds.cues.len() == CUES.len()
+    for i in 0..CUES.len() { assert s.finds.cues[i] == CUES[i] }
+    // Ten bytes each, before it is compressed.
+    let file: Vec<u8> = []
+    write_finds(mut file)
+    assert file.len() < 1024
+}
+
+test "a second file without sounds, or a broken one, changes nothing" {
+    let (s, _) = playing()
+    assert s.load_finds([]) == false
+    assert s.load_finds([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]) == false
+    // It says more than there is.
+    assert s.load_finds([140, 13, 50, 0, 40, 1, 0, 0, 100, 1, 9, 83, 78]) == false
+    // A sample nobody has.
+    assert s.load_finds([140, 200, 50, 0, 40, 1, 0, 0, 100, 1, 1, 83, 78]) == false
+    assert s.finds.cues.is_empty()
+}
+
+test "every find of the first two batches announces itself, briefly and in a way of its own" {
+    for item in 140..172u8 {
+        let mine: Vec<Cue> = []
+        for l in CUES { if l.item == item && l.when & BORN_NOW != 0 { mine.push(l) } }
+        assert !mine.is_empty()
+        let first = mine[0]
+        for l in mine { assert (l.start.to_u32() + l.gap.to_u32() * l.times.to_u32()) < 150 && l.loud <= 50 }
+        for v in BIRTHS { assert first.sample != v.sample || first.low != (v.pitch * 50.0).to_u8() || first.times.to_u32() != v.times }
+        for l in CUES {
+            if l.item == item || l.when & BORN_NOW == 0 { continue }
+            assert l.sample != first.sample || l.low != first.low || l.times != first.times || l.start != first.start
+        }
+    }
+}
+
+/// The player looks at where this one stands.
+fn over(item: u8) -> stage.View {
+    let v = view()
+    let spot = spot_of(item)
+    v.eye.x += spot.0
+    v.eye.z += spot.1
+    v.middle.x += spot.0
+    v.middle.z += spot.1
+    v
+}
+
+/// What the finds alone let us hear in so many seconds.
+fn heard_of(items: [u8], view: stage.View, hour: f32, seconds: f32) -> Vec<Played> {
+    let (s, out) = with_finds()
+    s.know(island(items, 0))
+    s.score.voices = 0
+    s.sky(stage.Sky { sun: 1.0, hour })
+    let all: Vec<Played> = []
+    for f in 0..(seconds / 0.05).to_u64() {
+        out.clear()
+        s.town([], view)
+        s.step_town(0.05, mut out)
+        for p in played(out) { all.push(Played { delay: p.delay + f.to_f32() * 0.05, ..p }) }
+    }
+    all
+}
+
+test "a find is heard where it stands, the playground and the band only by day" {
+    for f in [(content.ITEM_CAFE, 17u32, true), (content.ITEM_FOUNTAIN, SAMPLE_SPLASH, true), (content.ITEM_PLAYGROUND, SAMPLE_CREAK, false), (content.ITEM_BAND, SAMPLE_HORN, false)] {
+        assert has(heard_of([f.0], over(f.0), 0.5, 200.0), f.1)
+        assert has(heard_of([f.0], over(f.0), 0.95, 200.0), f.1) == f.2
+        assert has(heard_of([], over(f.0), 0.5, 200.0), f.1) == false
+    }
+}
+
+test "one after the other: what is called keeps the next one waiting" {
+    let (s, out) = with_finds()
+    s.know(island([content.ITEM_CAFE, content.ITEM_TOWN_HALL, content.ITEM_FOUNTAIN], 0))
+    s.score.voices = 0
+    s.sky(stage.Sky { sun: 1.0, hour: 0.499 })
+    s.town([], over(content.ITEM_TOWN_HALL))
+    s.step_town(0.05, mut out)
+    out.clear()
+    s.sky(stage.Sky { sun: 1.0, hour: 0.501 })
+    s.town([], over(content.ITEM_TOWN_HALL))
+    s.step_town(0.05, mut out)
+    let bell = played(out)
+    let strokes: u32 = 0
+    let ends: f32 = 0.0
+    for p in bell { if p.sample == SAMPLE_LOW_BELL { strokes += 1 }; ends = std.f32.max(ends, p.delay) }
+    assert strokes == 4
+    assert s.town.rest > ends
+    // Once a day, and not when an island is opened in the afternoon.
+    out.clear()
+    s.sky(stage.Sky { sun: 1.0, hour: 0.52 })
+    s.step_town(0.05, mut out)
+    assert played(out).is_empty()
+}
+
+test "the band keeps to the chord and the beat of the music" {
+    let (s, out) = with_finds()
+    s.know(island([content.ITEM_BAND, content.ITEM_MUSIC], 0))
+    s.sky(stage.Sky { sun: 1.0, hour: 0.5 })
+    for start in 0..STEPS_IN_PHRASE {
+        s.score.step = start
+        s.score.left = 0.1
+        out.clear()
+        let ends = s.plays_find(content.ITEM_BAND, BY_DAY, 0.1, 0.0, mut out)
+        assert ends > 2.0
+        let tubas: u32 = 0
+        for p in played(out) {
+            let steps = (p.delay - 0.1) / s.score.eighth()
+            assert std.f32.abs(steps - std.f32.round(steps)) < 0.02
+            if p.sample != SAMPLE_HORN { continue }
+            tubas += 1
+            // On the first beat of a bar, on the root of its chord.
+            assert (start + std.f32.round(steps).to_u32()) % STEPS_IN_BAR == 0
+            let fits = false
+            for c in CHORDS { if std.f32.abs(p.pitch - note_pitch(c[0] - 12)) < 0.001 { fits = true } }
+            assert fits
+        }
+        assert tubas == BARS_IN_TUNE
+    }
+}
+
+test "a bell for the fire engine and one for a bike, once each time" {
+    for n in [(stage.Noise.Engine, content.ITEM_FIRE_STATION), (.Bike, content.ITEM_BIKE)] {
+        let (s, out) = with_finds()
+        s.know(island([n.1], 0))
+        s.score.voices = 0
+        let rings: u32 = 0
+        for _ in 0..20 {
+            out.clear()
+            s.town([stage.Heard { noise: n.0, place: at(spot_of(n.1)), called: true }], over(n.1))
+            s.town.rest = 9.0
+            s.step_town(0.05, mut out)
+            if has(played(out), 13) { rings += 1 }
+        }
+        assert rings == 1
+    }
+}
