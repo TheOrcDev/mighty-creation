@@ -573,6 +573,17 @@ test "windows are dark by day, lit at dusk and at night, and never before the su
     assert s.evening() == 0.0
 }
 
+test "after midnight the windows go dark one after the other, and lamps stay lit" {
+    let s = island_scene(0)
+    s.sky(stage.Sky { sun: 1.0, hour: 0.9 })
+    assert s.bedtime() == 0.0
+    s.sky(stage.Sky { sun: 1.0, hour: 0.1 })
+    let some = s.bedtime()
+    assert some > 0.2 && some < 0.8
+    s.sky(stage.Sky { sun: 1.0, hour: 0.21 })
+    assert s.bedtime() == 1.0 && s.evening() == 1.0
+}
+
 test "a phone that is turned shows the island as if the game had been opened that way" {
     let upright: f32 = 390.0 / 844.0
     let sideways: f32 = 844.0 / 390.0
@@ -650,8 +661,48 @@ test "a swimmer in swimwear gets no shadow on the water, and the chip hears what
 test "the shapes' batches and meshes end before those of the land and everything after it begin" {
     let last = (FORMS - 1).to_u16()
     assert slot(LAYERS - 1, last) < BATCH_LAND.to_u64()
-    for other in [BATCH_SEA, BATCH_RIM, BATCH_POOLS, BATCH_SPRITES, BATCH_BAKED, BATCH_BAKED_FAR, BATCH_JOINED, BATCH_STIRRING, BATCH_LIGHT, BATCH_BAKED_SHADE] { assert other > BATCH_LAND }
+    for other in [BATCH_SEA, BATCH_RIM, BATCH_POOLS, BATCH_SPRITES, BATCH_BAKED, BATCH_BAKED_FAR, BATCH_JOINED, BATCH_STIRRING, BATCH_LIGHT, BATCH_BAKED_SHADE, BATCH_PERSON_NEAR] { assert other > BATCH_LAND }
     assert FORMS <= MESH_LAND
     assert MESH_BAKED_SHADE + 16 < MESH_FAR
     assert content.shape(239).to_u32() < FORMS
+}
+
+test "close people get the fine mesh and far ones stay simple, with their gear matching" {
+    let s = island_scene(wire.FLAG_TOUCH)
+    let out = wire.Out.new()
+    s.camera.go_to(math.Vec3.ZERO, 22.0)
+    s.camera.settle()
+    let view = look(mut s)
+    // Put one fishing person right in front of the camera and one well behind the middle.
+    let close = stage.Thing { form: forms.FORM_PERSON, place: view.eye.sub(view.toward.scale(45.0)), pose: stage.pose(stage.FISH, stage.SIT), wears: stage.WEAR_FISHER }
+    let far = stage.Thing { form: forms.FORM_PERSON, place: view.eye.sub(view.toward.scale(110.0)), pose: stage.pose(stage.FISH, stage.SIT), wears: stage.WEAR_FISHER }
+    s.draw(mut out, view, [close, far], 0.016)
+    let near_person = false
+    let far_person = false
+    let near_gear = false
+    let far_gear = false
+    for r in wire.records(out.words) {
+        if r.op == wire.OUT_BATCH {
+            let bid = out.words[r.at]
+            let mid = out.words[r.at + 1]
+            let n = (r.size - 2) / wire.INSTANCE_WORDS.to_u64()
+            if bid == BATCH_PERSON_NEAR && mid == mesh_of(forms.FORM_PERSON, .Near) && n == 1 { near_person = true }
+            if bid == slot(LAYER_WORLD, forms.FORM_PERSON).to_u32() && mid == mesh_of(forms.FORM_PERSON, .Far) && n == 1 { far_person = true }
+            if bid == BATCH_PERSON_NEAR + forms.PERSON_OUTFITS.to_u32() && mid == mesh_of(forms.FORM_GEAR, .Near) && n == 1 { near_gear = true }
+            if bid == slot(LAYER_WORLD, forms.FORM_GEAR).to_u32() && mid == mesh_of(forms.FORM_GEAR, .Far) && n == 1 { far_gear = true }
+        }
+    }
+    assert near_person && far_person && near_gear && far_gear
+    // Steady frames with mixed near and far people allocate nothing on the heap.
+    s.draw(mut out, view, [close, far], 0.016)
+    let before = std.perf.heap_allocs()
+    for _ in 0..8 {
+        out.clear()
+        s.draw(mut out, view, [close, far], 0.016)
+    }
+    assert std.perf.heap_allocs() == before
+    // When nobody is close, no near-person batch is opened.
+    out.clear()
+    s.draw(mut out, view, [far], 0.016)
+    assert s.near_person_calls() == 0
 }

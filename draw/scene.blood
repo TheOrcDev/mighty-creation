@@ -35,6 +35,9 @@ const MESH_POOLS: u32 = 643
 /// The lightest moving things of a phone's frame.
 const MESH_LIGHT: u32 = 662
 const BATCH_LIGHT: u32 = 4118
+/// Batches for people (and their gear) close enough to show their finer mesh.
+const PERSON_SLOTS: u32 = forms.PERSON_OUTFITS.to_u32() + 1
+const BATCH_PERSON_NEAR: u32 = 4130
 const BATCH_LAND: u32 = 4000
 const BATCH_SEA: u32 = 4040
 const BATCH_RIM: u32 = 4041
@@ -124,8 +127,11 @@ pub struct Scene {
     /// How many times the sharpness was lowered.
     softer: u32 = 0
     sharpness_sent: bool = false
-    /// People are large enough on the screen for their finer mesh.
-    sees_faces: bool = false
+    /// People closer than `face_dist_sq` to `face_eye` get their finer mesh; farther ones use `.Far`.
+    face_eye: math.Vec3 = math.Vec3.ZERO
+    face_dist_sq: f32 = 0.0
+    /// How many close people (four outfits plus gear) are in `BATCH_PERSON_NEAR` this frame.
+    near_people: [u32; 5] = [0, 0, 0, 0, 0]
     pub drawn: Drawn = Drawn {}
     /// 0 to 1: how dark the world goes, for example while the Keystone is held.
     pub dim: f32 = 0.0
@@ -279,8 +285,9 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     s.growth.leavers(mut s.all)
     s.push_scaffolds(view)
     s.breathe(view, seconds)
-    let pixels = view.width / view.plane_width * view.eye.sub(view.middle).length() / std.f32.max(1.0, view.eye.sub(s.camera.aim()).length())
-    s.sees_faces = pixels > FACES_FROM * (if s.sees_faces { 0.93 } else { 1.0 })
+    let face_dist = view.width / std.f32.max(0.001, view.plane_width) * view.eye.sub(view.middle).length() / FACES_FROM
+    s.face_dist_sq = face_dist * face_dist
+    s.face_eye = view.eye
     s.gather(mut out)
     let cast = casting(s.all)
     if cast != s.cast { s.shadow_fresh = false }
@@ -331,6 +338,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     out.state(wire.DRAW_SOLID)
     // What stands in front first, so what it hides costs little.
     s.draw_layer(mut out, LAYER_WORLD, PROGRAM_SOLID)
+    s.draw_near_people(mut out)
     if s.light_triangles > 0 { s.one(mut out, PROGRAM_SOLID, BATCH_LIGHT, s.light_triangles) }
     let close = s.close_parts()
     s.draw_baked(mut out, seen, close)
@@ -437,6 +445,18 @@ fn is_person(form: u16) -> bool { form >= forms.FORM_PERSON && form < forms.FORM
 
 /// People and what they have on them: the shader moves their limbs.
 priv fn has_limbs(form: u16) -> bool { is_person(form) || form == forms.FORM_GEAR }
+
+priv fn person_slot(form: u16) -> u64 {
+    if form == forms.FORM_GEAR { forms.PERSON_OUTFITS.to_u64() } else { (form - forms.FORM_PERSON).to_u64() }
+}
+
+priv fn person_form(slot_i: u64) -> u16 {
+    if slot_i == forms.PERSON_OUTFITS.to_u64() { forms.FORM_GEAR } else { forms.FORM_PERSON + slot_i.to_u16() }
+}
+
+fn Scene.person_near(s: Scene, place: math.Vec3) -> bool {
+    s.face_eye.distance_sq(place) < s.face_dist_sq
+}
 
 /// Whether any of FORM_GEAR shows on this person. The shader hides the rest of it.
 fn uses_gear(t: stage.Thing) -> bool {
@@ -566,8 +586,8 @@ pub fn Scene.dress(mut s: Scene, era: u8) {
     }
 }
 
-/// From this many pixels for one unit on, people get their finer mesh, with a nose and a mouth.
-const FACES_FROM: f32 = 15.0
+/// From this many pixels for one unit at a person's own distance on, they get their finer mesh.
+const FACES_FROM: f32 = 18.0
 
 const LIGHT_TINT: u8 = 170
 
@@ -597,11 +617,17 @@ priv fn layer_of(t: stage.Thing) -> u32 {
 /// Sorts this frame's things into one batch for each form and layer, and sends them.
 fn Scene.gather(mut s: Scene, mut out: wire.Out) {
     for layer in LAYER_WORLD..=LAYER_HAND_CLEAR { s.clear_layer(layer) }
+    for p in 0..PERSON_SLOTS.to_u64() { s.near_people[p] = 0 }
     for i in 0..s.all.len() {
         let form = known(s.all[i].form)
         let layer = layer_of(s.all[i])
-        s.need(mut out, form, s.detail_of(layer, form))
-        s.counts[slot(layer, form)] += 1
+        if layer == LAYER_WORLD && has_limbs(form) && s.person_near(s.all[i].place) {
+            s.need(mut out, form, .Near)
+            s.near_people[person_slot(form)] += 1
+        } else {
+            s.need(mut out, form, s.detail_of(layer, form))
+            s.counts[slot(layer, form)] += 1
+        }
     }
     s.send_light(mut out)
     for layer in LAYER_WORLD..=LAYER_HAND_CLEAR {
@@ -609,19 +635,33 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out) {
             let form = f.to_u16()
             if s.counts[slot(layer, form)] == 0 { continue }
             out.begin_batch(slot(layer, form).to_u32(), mesh_of(form, s.detail_of(layer, form)))
-            for t in s.all { if known(t.form) == form && layer_of(t) == layer { write(mut out, t) } }
+            for t in s.all {
+                if known(t.form) == form && layer_of(t) == layer {
+                    if layer == LAYER_WORLD && has_limbs(form) && s.person_near(t.place) { continue }
+                    write(mut out, t)
+                }
+            }
             out.end()
         }
+    }
+    for p in 0..PERSON_SLOTS.to_u64() {
+        if s.near_people[p] == 0 { continue }
+        let form = person_form(p)
+        out.begin_batch(BATCH_PERSON_NEAR + p.to_u32(), mesh_of(form, .Near))
+        for t in s.all {
+            if known(t.form) == form && layer_of(t) == LAYER_WORLD && s.person_near(t.place) { write(mut out, t) }
+        }
+        out.end()
     }
 }
 
 /// So many kinds of moving things have a draw call of their own on a phone. Of the others the lightest
 /// share a mesh that is made anew each frame, so more kinds of carts and lanterns cost no calls.
-const OWN_KINDS: u32 = 36
+const OWN_KINDS: u32 = 28
 /// The same on a larger screen, which may draw 200 times in a frame.
 const OWN_KINDS_LAPTOP: u32 = 52
 /// The most triangles that mesh may have: it is sent again each frame.
-const LIGHT_MOST: u32 = 6000
+const LIGHT_MOST: u32 = 7000
 
 fn Scene.send_light(mut s: Scene, mut out: wire.Out) {
     s.light_triangles = 0
@@ -631,6 +671,12 @@ fn Scene.send_light(mut s: Scene, mut out: wire.Out) {
         s.light[f] = false
         // What people hold counts too: its draw call is won back from the light things.
         if s.counts[slot(LAYER_WORLD, f.to_u16())] > 0 && !is_person(f.to_u16()) { kinds += 1 }
+    }
+    // Any extra batch opened because both near and far people (or near gear) are on screen counts too.
+    for p in 0..PERSON_SLOTS.to_u64() {
+        if s.near_people[p] > 0 && (p == forms.PERSON_OUTFITS.to_u64() || s.counts[slot(LAYER_WORLD, person_form(p))] > 0) {
+            kinds += 1
+        }
     }
     if kinds <= own { return }
     // What throws a shadow is drawn into the shadow map from its own batch.
@@ -703,14 +749,20 @@ fn Scene.layer_calls(s: Scene, layer: u32) -> u32 {
     calls
 }
 
-/// The draw calls of everything on the screen that comes in copies.
-pub fn Scene.batches(s: Scene) -> u32 {
-    s.layer_calls(LAYER_WORLD) + s.layer_calls(LAYER_WORLD_CLEAR) + s.layer_calls(LAYER_STILL) + s.layer_calls(LAYER_HAND) + s.layer_calls(LAYER_HAND_CLEAR)
+fn Scene.near_person_calls(s: Scene) -> u32 {
+    let calls: u32 = 0
+    for p in 0..PERSON_SLOTS.to_u64() { if s.near_people[p] > 0 { calls += 1 } }
+    calls
 }
 
-/// How fine a form is drawn in a layer. People are fine only when they are large enough to see it.
+/// The draw calls of everything on the screen that comes in copies.
+pub fn Scene.batches(s: Scene) -> u32 {
+    s.layer_calls(LAYER_WORLD) + s.near_person_calls() + s.layer_calls(LAYER_WORLD_CLEAR) + s.layer_calls(LAYER_STILL) + s.layer_calls(LAYER_HAND) + s.layer_calls(LAYER_HAND_CLEAR)
+}
+
+/// How fine a form is drawn in a layer. People in the world use `.Far` here; close ones go into `BATCH_PERSON_NEAR`.
 fn Scene.detail_of(s: Scene, layer: u32, form: u16) -> forms.Detail {
-    if has_limbs(form) && !s.sees_faces { .Far } else { s.detail(layer) }
+    if has_limbs(form) && layer != LAYER_HAND && layer != LAYER_HAND_CLEAR { .Far } else { s.detail(layer) }
 }
 
 fn Scene.draw_layer(mut s: Scene, mut out: wire.Out, layer: u32, program: u32) {
@@ -718,6 +770,16 @@ fn Scene.draw_layer(mut s: Scene, mut out: wire.Out, layer: u32, program: u32) {
         let at = slot(layer, f.to_u16())
         let n = s.counts[at]
         if n > 0 { s.one(mut out, program, at.to_u32(), s.shapes[mesh_of(f.to_u16(), s.detail_of(layer, f.to_u16())).to_u64()].triangles * n) }
+    }
+}
+
+fn Scene.draw_near_people(mut s: Scene, mut out: wire.Out) {
+    for p in 0..PERSON_SLOTS.to_u64() {
+        let n = s.near_people[p]
+        if n > 0 {
+            let form = person_form(p)
+            s.one(mut out, PROGRAM_SOLID, BATCH_PERSON_NEAR + p.to_u32(), s.shapes[mesh_of(form, .Near).to_u64()].triangles * n)
+        }
     }
 }
 
@@ -786,7 +848,7 @@ fn Scene.uniforms(s: Scene, mut out: wire.Out, view: stage.View) {
     row(mut out, math.Vec3 { x: s.ebbing.place.x, y: s.ebbing.place.z, z: s.ebbing.reach }, s.ebbing.amount)
     let light = s.light_on_water(view)
     row(mut out, light.0, m.lively)
-    row(mut out, light.1.scale(lit), s.evening())
+    row(mut out, light.1.scale(lit), s.evening() * (1.0 + s.bedtime()))
     out.end()
 }
 
