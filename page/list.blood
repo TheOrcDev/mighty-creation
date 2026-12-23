@@ -5,9 +5,13 @@ namespace page
 /// The numbers on the buttons. An item's button is its id, a family's is 200 and up.
 pub const BUTTON_FAMILY: u32 = 200
 pub const BUTTON_PUT_BACK: u32 = 300
+pub const BUTTON_SMASH: u32 = 316
+pub const BUTTON_NEED_HINT: u32 = 318
 pub const BUTTON_WISH: u32 = 320
 /// Recent holds this many.
 const RECENT_COUNT: u64 = 10
+/// This many pieces of news stay in sight.
+const NEWS_COUNT: u64 = 3
 
 /// What came of the last clash.
 @derive(Copy, Eq)
@@ -23,8 +27,18 @@ pub enum Result {
 pub struct List {
     found: game.Found
     tried: game.TriedPairs
-    people: u32 = 0
-    waiting: u32 = 0
+    /// What the island asks for, and whether `app` has told us at all.
+    asking: stage.Asking = stage.Asking {}
+    is_told: bool = false
+    /// Which plates are above the water, one bit each.
+    land: u32 = 1
+    /// How many hints were asked for what is short, and what those hints are.
+    need_hints: u8 = 0
+    need_pair: Option<(u8, u8)> = .None
+    /// The latest things that happened to the island, newest first.
+    news: Vec<str>
+    /// How many of them were not read aloud yet.
+    unread: u64 = 0
     /// Scarcest first. Empty until there are people.
     supplies: Vec<game.Supply>
     wishes: Vec<game.Wish>
@@ -44,7 +58,7 @@ pub struct List {
 
 pub fn List.new() -> List {
     let l = List {
-        found: game.Found.initial(), tried: game.TriedPairs.empty(), supplies: [], wishes: []
+        found: game.Found.initial(), tried: game.TriedPairs.empty(), supplies: [], wishes: [], news: Vec.with_capacity(4)
         in_hand: Vec.with_capacity(8), recent: Vec.with_capacity(16), used: Vec.with_capacity(16)
     }
     l.remember_found()
@@ -57,14 +71,64 @@ pub fn List.know(mut l: List, state: game.SaveData) {
     let count = l.found.count()
     l.found = state.found
     l.tried = state.tried.clone()
-    l.people = game.people(state.found, state.era)
-    l.waiting = game.waiting_people(state.found, state.era)
-    l.supplies = if l.people > 0 { game.supplies(state.found, state.era) } else { [] }
-    let wishes = game.wishes(state.found, state.era, state.seed, false)
+    l.supplies = if game.people(state.found, state.era) > 0 { game.supplies(state.found, state.era) } else { [] }
+    let wishes = game.wishes(state.found, state.era, state.seed, l.asking.acted)
     if wishes != l.wishes { l.hints = [0; 3] }
     l.wishes = move wishes
+    let steps = game.hint_for_shortage(state.found, state.era, 3)
+    let pair: Option<(u8, u8)> = if steps is .Some(.BothIngredients { first, second }) { .Some((first, second)) } else { .None }
+    if pair != l.need_pair { l.need_hints = 0 }
+    l.need_pair = pair
+    let land = game.land(state.found, state.era)
     // More than one new item at once is a saved island being opened, not a discovery.
-    if is_other || state.found.count() > count + 2 { l.remember_found() }
+    if is_other || state.found.count() > count + 2 {
+        l.remember_found()
+        l.news.clear()
+        l.is_told = false
+    } else {
+        for p in 0..content.PLATE_COUNT {
+            if land & ~l.land & (1u32 << p.to_u32()) != 0 { l.report("New land rises from the sea: ${content.PLATES[p].name}.") }
+        }
+    }
+    l.land = land
+    if !l.is_told { l.asking = asking_from(state) }
+}
+
+/// What the rules alone say, until `app` hands over what the island really asks for.
+fn asking_from(state: game.SaveData) -> stage.Asking {
+    let people = game.people(state.found, state.era)
+    if people == 0 { return stage.Asking {} }
+    stage.Asking {
+        era: state.era, people, full_at: content.ERAS[state.era.to_u64()].full_at
+        waiting: game.waiting_people(state.found, state.era)
+        need: game.shortage_need(state.found, state.era) ?? stage.NO_NEED
+        gems: game.keystone_gems(state.found, state.era)
+        ready: game.can_turn(state.found, state.era, state.era_started_at)
+    }
+}
+
+/// Something happened to the island. It stays in the list for a while.
+priv fn List.report(mut l: List, move news: str) {
+    if l.news.len() >= NEWS_COUNT { let _ = l.news.pop() ?? "" }
+    put_first(mut l.news, move news)
+    l.unread = std.num.min(l.unread + 1, NEWS_COUNT)
+}
+
+/// What the island asks for now. The difference from what it asked before is the news.
+pub fn List.ask(mut l: List, now: stage.Asking) {
+    let was = l.asking
+    let is_first = !l.is_told
+    l.asking = now
+    l.is_told = true
+    if is_first || now.era < was.era { return }
+    if now.people > was.people { l.report(arrival(now.people - was.people, now.people)) }
+    if now.era != was.era { l.report(era_words(now.era)) }
+    if now.acted && (!was.acted || now.need != was.need) { l.report(shortage_words(now.need)) }
+    if now.ready && !was.ready {
+        l.report("The Keystone hums. Smash it and a new era begins.")
+    } else if now.gems > was.gems && now.era == was.era {
+        l.report("${count_of(now.gems)} of the Keystone's three gems glow${if now.gems == 1 { "s" } else { "" }}.")
+    }
 }
 
 /// Fills Recent for an island just opened: the elements, then the latest things that still have
@@ -100,7 +164,7 @@ priv fn List.remember(mut l: List, item: u8) {
     put_first(mut l.used, now)
 }
 
-fn put_first<T: std.Copy>(mut list: Vec<T>, move x: T) {
+fn put_first<T>(mut list: Vec<T>, move x: T) {
     list.reverse()
     list.push(move x)
     list.reverse()
@@ -165,7 +229,9 @@ priv fn List.has_any(l: List, family: u8) -> bool {
 pub fn List.write(l: List, mut html: str) {
     html.push("<div class=\"plain\"><h1>Mighty Creation</h1><section class=\"hands\" aria-label=\"In your hands\">")
     l.write_hands(mut html)
-    html.push("</section><nav aria-label=\"Families\"><ul class=\"families\">")
+    html.push("</section>")
+    l.write_news(mut html)
+    html.push("<nav aria-label=\"Families\"><ul class=\"families\">")
     l.write_family(mut html, ALL)
     l.write_family(mut html, RECENT)
     for f in 0..FAMILIES.len() { l.write_family(mut html, f.to_u8()) }
@@ -249,20 +315,74 @@ priv fn List.write_item(l: List, mut html: str, item: u8) {
     html.push("</li>")
 }
 
+priv fn List.write_news(l: List, mut html: str) {
+    if l.news.is_empty() { return }
+    html.push("<section aria-labelledby=\"news\"><h2 id=\"news\">News</h2><ul class=\"news\">")
+    for n in l.news {
+        html.push("<li>")
+        words(mut html, n)
+        html.push("</li>")
+    }
+    html.push("</ul></section>")
+}
+
 priv fn List.write_island(l: List, mut html: str) {
-    if l.people == 0 { return }
+    let a = l.asking
+    if a.people == 0 { return }
     html.push("<section aria-labelledby=\"island\"><h2 id=\"island\">The island</h2><p>")
-    words(mut html, if l.people == 1 { "1 person lives here." } else { "${l.people} people live here." })
-    if l.waiting > 0 { words(mut html, " More are waiting in their boats.") }
-    html.push("</p><ul class=\"supplies\">")
+    words(mut html, "${era_name(a.era)}. ${if a.people == 1 { "1 person lives" } else { "${a.people} people live" }} here")
+    words(mut html, if a.people < a.full_at { ", and this era has room for ${a.full_at}." } else { ". No more fit in this era." })
+    if a.waiting > 0 { words(mut html, if a.waiting == 1 { " 1 more waits in a boat." } else { " ${a.waiting} more wait in their boats." }) }
+    html.push("</p>")
+    if a.need.to_u64() < content.NEEDS.len() && !a.ready {
+        html.push("<div class=\"asks\"><p>")
+        words(mut html, shortage_words(a.need))
+        html.push("</p>")
+        if l.need_pair is .Some(p) {
+            begin_button(mut html, BUTTON_NEED_HINT, "hint", if l.need_hints >= 2 { .Idle } else { .Plain })
+            write_hint(mut html, l.need_hints, p.0, p.1)
+            if l.need_hints == 0 { unseen(mut html, " for what is short") }
+            end_button(mut html)
+        }
+        html.push("</div>")
+    }
+    html.push("<ul class=\"supplies\">")
     for s in l.supplies {
         let name = content.NEEDS[s.need.to_u64()].name
-        let short = s.capacity <= l.people
+        let short = s.capacity <= a.people
         html.push(if short { "<li class=\"short\">" } else { "<li>" })
         words(mut html, if short { "$name for ${s.capacity}: no more room" } else { "$name for ${s.capacity}" })
         html.push("</li>")
     }
-    html.push("</ul></section>")
+    html.push("</ul>")
+    l.write_keystone(mut html)
+    html.push("</section>")
+}
+
+priv fn List.write_keystone(l: List, mut html: str) {
+    let a = l.asking
+    html.push("<div class=\"keystone\"><p><span class=\"gems\" aria-hidden=\"true\">")
+    for i in 0..3u8 { html.push(if i < a.gems { "<i class=\"lit\"></i>" } else { "<i></i>" }) }
+    html.push("</span> ")
+    if a.ready {
+        words(mut html, "The Keystone hums. The island is full, and ready for a new era.")
+    } else if a.gems == 3 {
+        words(mut html, "All three gems of the Keystone glow, but it is still cold. A few more discoveries will warm it.")
+    } else {
+        words(mut html, "${count_of(a.gems)} of the Keystone's three gems glow${if a.gems == 1 { "s" } else { "" }}. The third means the island is full.")
+    }
+    html.push("</p>")
+    if a.ready { button(mut html, BUTTON_SMASH, "smash", .Plain, "Smash the Keystone") }
+    html.push("</div>")
+}
+
+/// "Hint", then one ingredient, then both.
+fn write_hint(mut html: str, asked: u8, first: u8, second: u8) {
+    words(mut html, match asked {
+        0 => "Hint"
+        1 => "${name_of(first)} and what?"
+        _ => "${name_of(first)} and ${name_of(second)}"
+    })
 }
 
 priv fn List.write_wishes(l: List, mut html: str) {
@@ -274,11 +394,7 @@ priv fn List.write_wishes(l: List, mut html: str) {
         words(mut html, content.ITEMS[w.item.to_u64()].wish)
         html.push("</p>")
         begin_button(mut html, BUTTON_WISH + i.to_u32(), "hint", if l.hints[i] >= 2 { .Idle } else { .Plain })
-        words(mut html, match l.hints[i] {
-            0 => "Hint"
-            1 => "${name_of(w.first_ingredient)} and what?"
-            _ => "${name_of(w.first_ingredient)} and ${name_of(w.second_ingredient)}"
-        })
+        write_hint(mut html, l.hints[i], w.first_ingredient, w.second_ingredient)
         // Three buttons called Hint would sound alike.
         if l.hints[i] == 0 { unseen(mut html, " for wish ${i + 1}") }
         end_button(mut html)
@@ -292,8 +408,9 @@ fn pair(mut html: str, a: u8, b: u8) { words(mut html, pair_text(a, b)) }
 
 fn pair_text(a: u8, b: u8) -> str { if a == b { "Two ${name_of(a)}" } else { "${name_of(a)} and ${name_of(b)}" } }
 
-/// What a screen reader says after something happened, or "" when there is nothing to say.
-pub fn List.spoken(l: List, h: stage.Happening) -> str {
+/// What a screen reader says after something happened, or "" when there is nothing to say. What
+/// happens to the island is told here only when it can be seen; in plain list mode it is news.
+pub fn List.spoken(l: List, h: stage.Happening, is_list: bool) -> str {
     match h {
         .Taken { item, .. } => "${name_of(item)} in hand."
         .PutBack { item } => "${name_of(item)} put back."
@@ -301,6 +418,17 @@ pub fn List.spoken(l: List, h: stage.Happening) -> str {
             if first { "New: ${name_of(item)}. ${content.ITEMS[item.to_u64()].description}" } else { "${name_of(item)} again." }
         }
         .Dud { a, b, .. } => "${pair_text(a, b)} make nothing."
+        .Hinted { item } => "Try ${name_of(item)}."
+        .StoneSmashed { .. } => "The Keystone strikes the island."
+        _ if is_list => ""
+        .LandRises { plate, .. } => if plate.to_u64() < content.PLATE_COUNT { "New land rises: ${content.PLATES[plate.to_u64()].name}." } else { "" }
+        .BoatLands { people, .. } => if people == 1 { "1 newcomer steps ashore." } else { "$people newcomers jump ashore." }
+        .NeedAsked { need, .. } => shortage_words(need)
+        .NeedAnswered { need, .. } => if need.to_u64() < content.NEEDS.len() { "${content.NEEDS[need.to_u64()].name} for everyone again." } else { "" }
+        .GemLit { gem, .. } => if gem >= 3 { "All three gems of the Keystone glow." } else { "A gem lights up in the Keystone." }
+        .StoneLifted { .. } => "The Keystone is in your hand. Smash it down on the island."
+        .StoneLowered { .. } => "The Keystone stands again."
+        .EraNamed { era, .. } => era_words(era)
         _ => ""
     }
 }
