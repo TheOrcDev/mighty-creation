@@ -100,6 +100,41 @@ const PASTIMES: [Pastime; 13] = [
 ]
 const ROWS: u64 = 13
 
+/// Once the Promenade stands it fills the cove, and with Fisher shore it makes one wide beach in front
+/// of the town: from x -9 to -0.4 no find stands there (docs/MORE.md, "Where they stand"). So whoever
+/// bathed in the cove goes there from then on.
+@derive(Copy, Eq)
+struct Move { row: u64, plate: u8, x: f32, z: f32 }
+const MOVES: [Move; 6] = [
+    Move { row: 0, plate: content.PLATE_PROMENADE, x: -2.6, z: 46.8 }
+    Move { row: 1, plate: content.PLATE_PROMENADE, x: -2.6, z: 46.7 }
+    Move { row: 2, plate: content.PLATE_PROMENADE, x: -5.3, z: 45.5 }
+    Move { row: 3, plate: content.PLATE_PROMENADE, x: -5.6, z: 45.5 }
+    Move { row: 4, plate: content.PLATE_PROMENADE, x: -2.6, z: 46.4 }
+    Move { row: 5, plate: content.PLATE_FISHER_SHORE, x: -7.8, z: 46.9 }
+]
+
+fn has_moved(row: u64) -> bool {
+    for m in MOVES { if m.row == row { return true } }
+    false
+}
+
+fn beach_moved(plates: u32) -> bool { has_bit(plates, content.PLATE_PROMENADE.to_u32()) }
+
+/// A row of `PASTIMES` where it is now.
+fn pastime(row: u64, moved: bool) -> Pastime {
+    let p = PASTIMES[row]
+    if !moved { return p }
+    for m in MOVES {
+        if m.row != row { continue }
+        p.plate = m.plate
+        p.x = m.x
+        p.z = m.z
+        p.yaw = 0
+    }
+    p
+}
+
 /// Things that stand there or fly about: numbers of `forms/details.blood`.
 const FORM_PARASOL: u16 = 406
 const FORM_TOWEL: u16 = 407
@@ -135,7 +170,12 @@ pub struct Pastimes {
     parties: [Party; 13] = [Party {}; 13]
     clock: f32 = 0.0
     next: u64 = 0
+    /// The Promenade stands, and the beach is before it.
+    moved: bool = false
 }
+
+/// A row where it is now.
+fn Pastimes.row(f: Pastimes, i: u64) -> Pastime { pastime(i, f.moved) }
 
 /// Whether an item is on the island, read from its plan.
 fn plan_has(plan: game.Plan, item: u8) -> bool {
@@ -143,8 +183,8 @@ fn plan_has(plan: game.Plan, item: u8) -> bool {
         .Terrain { layer } => has_bit(plan.terrains, layer.to_u32())
         .Site { site } => plan.sites.contains(site)
         .Scatter { form, .. } => has_bit(plan.scatters, form.to_u32())
-        .Dress { tag, .. } => has_bit(plan.dresses, tag.to_u32())
-        .Life { actor, .. } => has_bit(plan.lives, actor.to_u32())
+        .Dress { detail, .. } => has_bit(plan.dresses, detail.to_u32())
+        .Life { actor, .. } => plan.has_life(actor)
         .Law(bit) => has_bit(plan.laws, bit.to_u32())
         _ => true
     }
@@ -185,14 +225,16 @@ fn Pastime.opens(p: Pastime, plan: game.Plan, t: Terrain) -> bool {
 
 /// The room these places keep free of houses, trees and passers-by, from when their land is there.
 fn keep_pastime_room(plan: game.Plan, mut obstacles: Vec<Obstacle>) {
-    for p in PASTIMES {
+    for i in 0..ROWS {
+        let p = pastime(i, beach_moved(plan.plates))
         if p.room > 0.0 && has_bit(plan.plates, p.plate.to_u32()) { obstacles.push(Obstacle { x: p.x, z: p.z, radius: p.room, plate: p.plate }) }
     }
 }
 
 /// What stands there: parasols and towels, the castle, the cloth, the fire.
 fn push_pastime_stills(t: Terrain, plan: game.Plan, mut still: Vec<stage.Still>) {
-    for p in PASTIMES {
+    for i in 0..ROWS {
+        let p = pastime(i, beach_moved(plan.plates))
         if !p.opens(plan, t) { continue }
         match p.doing {
             .Towels => {
@@ -226,8 +268,18 @@ fn Pastime.stands(p: Pastime, t: Terrain, form: u16, u: f32, v: f32, turn: f32, 
 
 /// Hears what the island has now. `fresh`: it was just opened, and the day is on its way already.
 fn Crowd.know_pastimes(mut c: Crowd, plan: game.Plan, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, fresh: bool) {
+    let moved = beach_moved(plan.plates)
+    if moved != c.fun.moved {
+        // Whoever is there now goes home; the next ones go to the other beach.
+        for i in 0..c.walkers.len() {
+            let fun = c.walkers[i].fun
+            if fun != NO_FUN && has_moved((fun / PLACES_EACH).to_u64()) { c.leave_fun(i) }
+        }
+        for m in MOVES { c.fun.parties[m.row].on = false }
+        c.fun.moved = moved
+    }
     for i in 0..ROWS {
-        let p = PASTIMES[i]
+        let p = c.fun.row(i)
         c.fun.parties[i].open = p.opens(plan, t)
         if !c.fun.parties[i].open { continue }
         for e in 0..EDGES { c.fun.parties[i].edges[e] = if p.needs_sea() { p.sea_from(t, e.to_f32() - 5.0) } else { 0.35 } }
@@ -264,7 +316,7 @@ fn Crowd.begin_one(mut c: Crowd, hour: f32, has_time: bool, now: bool) {
     let busy = c.at_play()
     for step in 0..ROWS {
         let i = (c.fun.next + step) % ROWS
-        let p = PASTIMES[i]
+        let p = c.fun.row(i)
         let s = c.fun.parties[i]
         if !s.open || s.on || s.blocked || s.left > 0.0 || !may_play(p, hour, has_time) || busy + p.people.to_u64() > most { continue }
         c.fun.next = (i + 1) % ROWS
@@ -277,7 +329,7 @@ fn Crowd.begin_one(mut c: Crowd, hour: f32, has_time: bool, now: bool) {
 
 /// Somebody for every place of a row that nobody has. Answers how many were found.
 fn Crowd.call_people(mut c: Crowd, row: u64, now: bool) -> u32 {
-    let p = PASTIMES[row]
+    let p = c.fun.row(row)
     let s = c.fun.parties[row]
     let came: u32 = 0
     for k in 0..p.people {
@@ -369,7 +421,7 @@ fn Crowd.step_pastimes(mut c: Crowd, hour: f32, has_time: bool, dt: f32) {
         c.fun.clock = DECIDES
         for i in 0..ROWS {
             let s = c.fun.parties[i]
-            if s.on && (s.left <= 0.0 || s.blocked || !s.open || !may_play(PASTIMES[i], hour, has_time)) {
+            if s.on && (s.left <= 0.0 || s.blocked || !s.open || !may_play(c.fun.row(i), hour, has_time)) {
                 c.fun.parties[i].on = false
                 c.fun.parties[i].left = EMPTY + next_f32(mut c.rng) * EMPTY_MORE
             } else if s.on && s.left > WORTH_COMING {
@@ -407,7 +459,7 @@ fn Crowd.step_pastimes(mut c: Crowd, hour: f32, has_time: bool, dt: f32) {
 /// People act something out round (x, z): nobody plays there meanwhile.
 fn Crowd.keep_pastimes_from(mut c: Crowd, x: f32, z: f32, radius: f32) {
     for i in 0..ROWS {
-        if std.f32.hypot(PASTIMES[i].x - x, PASTIMES[i].z - z) < radius + PASTIMES[i].room { c.fun.parties[i].blocked = true }
+        if std.f32.hypot(c.fun.row(i).x - x, c.fun.row(i).z - z) < radius + c.fun.row(i).room { c.fun.parties[i].blocked = true }
     }
 }
 
@@ -461,7 +513,7 @@ fn throw_now(time: f32) -> (u32, f32) {
 
 /// The place of somebody in a ball game, round the middle.
 fn Pastimes.ball_place(f: Pastimes, row: u64, k: u32) -> (f32, f32) {
-    let p = PASTIMES[row]
+    let p = f.row(row)
     let water = p.doing == .WaterBall
     let r: f32 = if water { 1.15 } else { 1.6 }
     let a = (k.to_f32() + 0.35) / p.people.to_f32() * std.f32.TAU
@@ -471,7 +523,7 @@ fn Pastimes.ball_place(f: Pastimes, row: u64, k: u32) -> (f32, f32) {
 fn Pastimes.spot(f: Pastimes, fun: u8, time: f32) -> Spot {
     let row = (fun / PLACES_EACH).to_u64()
     let k = (fun % PLACES_EACH).to_f32()
-    let p = PASTIMES[row]
+    let p = f.row(row)
     let s = f.parties[row]
     let yaw = front(p.yaw)
     match p.doing {
@@ -569,7 +621,7 @@ fn bites(fun: u8, time: f32) -> bool { (std.f32.floor(time / CAST_EVERY + fun.to
 fn Pastimes.person_at(f: Pastimes, i: u64, w: Walker, era: u8, time: f32, grid: HeightGrid, joy: f32) -> stage.Thing {
     let q = f.spot(w.fun, time)
     let s = f.parties[(w.fun / PLACES_EACH).to_u64()]
-    let doing = PASTIMES[(w.fun / PLACES_EACH).to_u64()].doing
+    let doing = f.row((w.fun / PLACES_EACH).to_u64()).doing
     let x = w.x
     let z = w.z
     let ground = grid.height(x, z)
@@ -602,7 +654,7 @@ fn Pastimes.person_at(f: Pastimes, i: u64, w: Walker, era: u8, time: f32, grid: 
 /// What flies and floats: the balls, the ring, the kite.
 fn Pastimes.push_props(f: Pastimes, time: f32, grid: HeightGrid, mut things: Vec<stage.Thing>) {
     for row in 0..ROWS {
-        let p = PASTIMES[row]
+        let p = f.row(row)
         let s = f.parties[row]
         if s.here == 0u8 { continue }
         match p.doing {
