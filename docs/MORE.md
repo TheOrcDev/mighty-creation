@@ -605,7 +605,7 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 3 | Pool | Promenade | -0.6, 41.2 | 1.6 | 0 | |
 | 3 | Funfair | Promenade | 6.2, 40.4 | 2.0 | 0 | |
 | 3 | Race | Dunes | 33.1, -12.8 | 2.2 | 0 | |
-| 3 | Stadium | Airfield | -35.7, 20.6 | 2.6 | 0 | |
+| 3 | Stadium | Airfield | -35.3, 16.1 | 2.4 | 0 | |
 | 3 | Fishing | Harbour point | -28.9, 22.3 | 1.0 | 0 | |
 | 3 | Pier | Promenade | 1.6, 48.0 | 1.8 | 0 | |
 | 3 | Sandcastle | Long beach | -9.3, 16.9 | 0.8 | 0 | |
