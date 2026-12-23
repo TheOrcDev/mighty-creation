@@ -208,11 +208,14 @@ pub struct LifeWorld {
     civilization: bool
     has_lake: bool
     has_statue: bool
+    has_cactus: bool
     has_house: bool
     /// Warmest roof anchor for Cat (x, y, z).
     cat_roof: math.Vec3
-    /// Highest perch anchor for Birds (x, y, z).
+    /// Highest perch anchor for Birds (x, y, z) — Statue head or roof/hill.
     bird_perch: math.Vec3
+    /// Dunes cactus nest perch for a second Bird once Cactus is found.
+    cactus_perch: math.Vec3
     /// Optional chase target for Dog (when player taps or a discovery lands).
     dog_target: math.Vec3
     dog_chase_timer: f32
@@ -273,9 +276,11 @@ pub fn LifeWorld.new(seed: u32, cap: u32) -> LifeWorld {
         civilization: false
         has_lake: false
         has_statue: false
+        has_cactus: false
         has_house: false
         cat_roof: math.Vec3 { x: 6.57, y: 2.75, z: 0.0 }
         bird_perch: math.Vec3 { x: 0.0, y: 3.6, z: -2.0 }
+        cactus_perch: math.Vec3 { x: 32.5, y: 2.2, z: -9.0 }
         dog_target: math.Vec3.ZERO
         dog_chase_timer: 0.0
         time: 0.0
@@ -304,9 +309,23 @@ pub fn LifeWorld.reveal(mut lw: LifeWorld, plan: game.Plan, t: Terrain, obs: Obs
     let prev_species = lw.active_species
     lw.rebuild_from_plan(plan, t, obs)
 
-    // Small surprise: if Dog is already active and something new lands on dry ground, Dog chases it!
+    // Small surprise: if Dog is already active and something new lands on dry ground, Dog chases it,
+    // and nearby creatures perk up (birds flutter up, sheep/frogs hop happily)!
     if item != content.ITEM_DOG && t.is_dry_land(place.x, place.z) {
         lw.chase_debris(place)
+        for i in 0..lw.creatures.len() {
+            let c = lw.creatures[i]
+            let d = std.f32.hypot(c.x - place.x, c.z - place.z)
+            if d < 6.5 {
+                if c.species == .Bird && c.state == 0u8 {
+                    c.state = 1u8
+                    c.react = 1.2
+                } else if c.species == .Sheep || c.species == .Frog {
+                    c.react = 0.9
+                }
+                lw.creatures[i] = c
+            }
+        }
     }
     // If Dragon just hatched, give it a lively waking wiggle.
     if item == content.ITEM_DRAGON && ((prev_species & (1u32 << 6u32)) == 0u32) {
@@ -418,15 +437,23 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
         lw.dog_chase_timer = std.f32.max(0.0, lw.dog_chase_timer - dt)
     }
 
-    // Compute Sheep flock centre once for gentle lazy-flock cohesion (zero alloc).
+    // Compute Sheep flock centre and Horse position once for cross-species interactions (zero alloc).
     let sheep_cx: f32 = 0.0
     let sheep_cz: f32 = 0.0
     let sheep_n: f32 = 0.0
+    let horse_x: f32 = 1.0e5
+    let horse_z: f32 = 1.0e5
+    let has_galloping_horse = false
     for i in 0..lw.creatures.len() {
-        if lw.creatures[i].species == .Sheep {
-            sheep_cx += lw.creatures[i].x
-            sheep_cz += lw.creatures[i].z
+        let cr = lw.creatures[i]
+        if cr.species == .Sheep {
+            sheep_cx += cr.x
+            sheep_cz += cr.z
             sheep_n += 1.0
+        } else if cr.species == .Horse && cr.state == 1u8 && !has_galloping_horse {
+            horse_x = cr.x
+            horse_z = cr.z
+            has_galloping_horse = true
         }
     }
     if sheep_n > 0.0 {
@@ -449,7 +476,10 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
         }
 
         match c.species {
-            .Bird => step_bird(mut c, lw.bird_perch, lw.time, dt, sky.wind, mut lw.rng)
+            .Bird => {
+                let perch = if c.tag == 1u8 && lw.has_cactus { lw.cactus_perch } else { lw.bird_perch }
+                step_bird(mut c, perch, lw.time, dt, sky.wind, mut lw.rng)
+            }
             .Fish => step_fish(mut c, t, lw.has_lake, dt, mut lw.rng)
             .Turtle => step_turtle(mut c, t, grid, obs, dt, mut lw.rng)
             .Frog => step_frog(mut c, t, grid, obs, sky.music, lw.time, dt, mut lw.rng)
@@ -458,7 +488,13 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
             .Dragon => step_dragon(mut c, t, lw.peace, lw.civilization, lw.time, dt)
             .Whale => step_whale(mut c, t, lw.time, dt)
             .Wolf => step_wolf(mut c, t, grid, obs, lw.peace, is_moonrise, sheep_cx, sheep_cz, sheep_n > 0.0, dt, mut lw.rng)
-            .Sheep => step_sheep(mut c, t, grid, obs, sheep_cx, sheep_cz, dt, mut lw.rng)
+            .Sheep => {
+                // Cross-species surprise: a galloping Horse racing past makes nearby Sheep do a cute woolly hop!
+                if has_galloping_horse && c.react <= 0.0 && std.f32.hypot(c.x - horse_x, c.z - horse_z) < 2.6 {
+                    c.react = 0.75
+                }
+                step_sheep(mut c, t, grid, obs, sheep_cx, sheep_cz, dt, mut lw.rng)
+            }
             .Horse => step_horse(mut c, t, grid, obs, sky.wind, dt, mut lw.rng)
             .Dog => step_dog(mut c, t, grid, obs, walkers, lw.dog_target, lw.dog_chase_timer > 0.0, dt, mut lw.rng)
             .Cat => step_cat(mut c, lw.cat_roof, is_night_or_dusk, dt)
@@ -724,6 +760,7 @@ priv fn LifeWorld.rebuild_from_plan(mut lw: LifeWorld, plan: game.Plan, t: Terra
     lw.peace = ((plan.laws >> LAW_BIT_PEACE.to_u32()) & 1u32) != 0u32
     lw.civilization = ((plan.laws >> LAW_BIT_CIVILIZATION.to_u32()) & 1u32) != 0u32
     lw.has_lake = ((plan.terrains >> 4u32) & 1u32) != 0u32
+    lw.has_cactus = ((plan.scatters >> 5u32) & 1u32) != 0u32
     lw.has_house = plan.homes.len() > 0
     lw.has_statue = false
     for s in plan.sites {
@@ -806,6 +843,11 @@ priv fn LifeWorld.update_landmarks(mut lw: LifeWorld, plan: game.Plan, t: Terrai
         let bz: f32 = -4.2
         lw.bird_perch = math.Vec3 { x: bx, y: t.height(bx, bz) + 0.35, z: bz }
     }
+
+    // Dunes cactus nest perch (PLAN.md section 15: "one wears a bird's nest once birds exist").
+    let cx = plate_cx(content.PLATE_DUNES.to_u64()) + 1.6
+    let cz = plate_cz(content.PLATE_DUNES.to_u64()) - 1.2
+    lw.cactus_perch = math.Vec3 { x: cx, y: t.height(cx, cz) + 1.45, z: cz }
 }
 
 priv fn species_mask_for_plan(plan: game.Plan) -> u32 {
