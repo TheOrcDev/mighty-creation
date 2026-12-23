@@ -68,6 +68,7 @@ pub fn world.World.test_island(people: u32) -> World                       // 12
 pub fn world.World.step(mut w: World, seconds: f32)
 pub fn world.World.scenery(w: World) -> view stage.Scenery                 // land and everything that stands still
 pub fn world.World.things(w: World, mut things: Vec<stage.Thing>)          // what moves: people, boats, clouds
+pub fn world.World.heard(w: World, mut heard: Vec<stage.Heard>)            // what of it makes a sound by itself, and where: `world/heard.blood`
 pub fn world.World.ground(w: World) -> stage.Ground
 pub fn world.World.bench_gaze(seconds: f32) -> stage.Gaze                  // the fixed 60-second flight
 pub fn draw.Scene.scenery(mut s: Scene, scenery: stage.Scenery)            // draw: keep it on the chip until its version changes
@@ -79,6 +80,7 @@ pub fn sound.Sound.step(mut s: Sound, mut out: wire.Out, told: [stage.Happening]
 pub fn sound.Sound.pace(mut s: Sound, frame_ms: f32)                       // how long the last frame really took: slower screens make more samples in each
 pub fn sound.Sound.sky(mut s: Sound, sky: stage.Sky)                       // before `step`: the hour and the weather, for birds, crickets, surf, rain and thunder
 pub fn sound.Sound.mood(mut s: Sound, mood: u8)                            // before `step`: what the radio is tuned to, 0 to 3
+pub fn sound.Sound.town(mut s: Sound, heard: [stage.Heard], view: stage.View)   // before `step`: what drives, sails and swings now
 pub fn sound.Sound.ready(mut s: Sound)                                     // the browser allows sound from now on
 pub fn sound.Sound.mute(mut s: Sound, on: bool)
 pub fn page.Page.new(flags: u32) -> Page
