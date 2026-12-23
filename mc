@@ -20,7 +20,7 @@ fetch() { # url sha256 file
 
 setup() {
   mkdir -p "$KEEP"
-  local tmp; tmp=$(mktemp -d "$KEEP/new.XXXXXX"); trap 'rm -rf "$tmp"' RETURN
+  local tmp; tmp=$(mktemp -d "$KEEP/new.XXXXXX")
   if [ ! -x "$BLOOD_DIR/blood" ]; then
     fetch "$BLOOD_URL" "$BLOOD_SHA256" "$tmp/blood.tgz"
     mkdir "$tmp/blood"; tar -xzf "$tmp/blood.tgz" -C "$tmp/blood"
@@ -31,6 +31,7 @@ setup() {
     mkdir "$tmp/lld"; tar --zstd -xf "$tmp/lld.tzst" -C "$tmp/lld"
     mv -T "$tmp/lld/usr" "$LLD_DIR" 2>/dev/null || [ -x "$LLD_DIR/bin/lld" ]
   fi
+  rm -rf "$tmp"
 }
 
 find_clang() { # newest Clang, or the one CI names in BLOOD_CC
@@ -71,6 +72,9 @@ env_ready() {
     chmod 755 "$new"; mv -T "$new" "$bin" 2>/dev/null || rm -rf "$new"
   fi
   export PATH="$bin:$BLOOD_DIR:$PATH" BLOOD_CC="$CLANG" BLOOD_WASM_LD="$bin/wasm-ld" BLOOD_TOOLCHAIN="$BLOOD_VERSION"
+  # A new machine, or a changed package.lock, needs Blood's own packages fetched once.
+  local lock; lock=$KEEP/packages-$(sha256sum < "$ROOT/package.lock" | cut -c1-16)
+  if [ ! -e "$lock" ]; then blood pkg fetch >&2 && touch "$lock"; fi
 }
 
 cmd=${1:-help}; [ $# -gt 0 ] && shift
