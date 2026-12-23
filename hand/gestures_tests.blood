@@ -1,0 +1,136 @@
+/// Recorded touch-tape tests for the two-finger gesture recognizer.
+namespace hand
+
+fn ptr_event(kind: u32, id: u32, x: f32, y: f32, touch: bool, time: u32) -> wire.Event {
+    wire.Event { kind, id, x, y, a: if touch { 1 } else { 0 }, time }
+}
+
+test "a short press and release is a tap, and a second quick one is a double-tap" {
+    let g = GestureTracker.new()
+    let _ = g.on_event(ptr_event(wire.IN_DOWN, 1, 200.0, 400.0, true, 1000))
+    let _ = g.on_event(ptr_event(wire.IN_UP, 1, 202.0, 401.0, true, 1800))
+    assert g.emitted.len() == 1
+    assert g.emitted[0] is .Tap { pointer: 1, .. }
+
+    g.clear_gestures()
+    g.step_timers(0.12)
+    let _ = g.on_event(ptr_event(wire.IN_DOWN, 2, 204.0, 402.0, true, 3000))
+    let _ = g.on_event(ptr_event(wire.IN_UP, 2, 205.0, 402.0, true, 3700))
+    assert g.emitted.len() == 2
+    assert g.emitted[0] is .Tap { pointer: 2, .. }
+    assert g.emitted[1] is .DoubleTap { pointer: 2, .. }
+
+    // A third immediate tap starts a fresh sequence instead of double-firing DoubleTap.
+    g.clear_gestures()
+    g.step_timers(0.10)
+    let _ = g.on_event(ptr_event(wire.IN_DOWN, 3, 205.0, 402.0, true, 4700))
+    let _ = g.on_event(ptr_event(wire.IN_UP, 3, 205.0, 402.0, true, 5200))
+    assert g.emitted.len() == 1
+    assert g.emitted[0] is .Tap { pointer: 3, .. }
+}
+
+test "holding still for 250 ms fires Hold once and does not fire Tap on release" {
+    let g = GestureTracker.new()
+    let _ = g.on_event(ptr_event(wire.IN_DOWN, 1, 150.0, 300.0, true, 0))
+    for _ in 0..16u64 { g.step_timers(0.01667) }
+    assert g.emitted.len() == 1
+    assert g.emitted[0] is .Hold { pointer: 1, .. }
+
+    g.clear_gestures()
+    for _ in 0..10u64 { g.step_timers(0.01667) }
+    assert g.emitted.len() == 0
+
+    let _ = g.on_event(ptr_event(wire.IN_UP, 1, 151.0, 300.0, true, 4500))
+    assert g.emitted.len() == 1
+    assert g.emitted[0] is .DragEnd { cancelled: false, .. }
+}
+
+test "a fast downward swipe marks flick_down, while IN_CANCEL zeroes release velocity" {
+    let g = GestureTracker.new()
+    let _ = g.on_event(ptr_event(wire.IN_DOWN, 5, 200.0, 200.0, true, 0))
+    for i in 1..=5u32 {
+        let _ = g.on_event(ptr_event(wire.IN_MOVE, 5, 200.0, 200.0 + i.to_f32() * 24.0, true, i * 160))
+    }
+    g.clear_gestures()
+    let _ = g.on_event(ptr_event(wire.IN_UP, 5, 200.0, 344.0, true, 960))
+    assert g.emitted.len() == 1
+    let .DragEnd { vy, flick_down, cancelled, .. } = g.emitted[0] else { assert false; return }
+    assert vy > 1200.0
+    assert flick_down
+    assert !cancelled
+
+    // Now replay the same downward swipe ending with IN_CANCEL.
+    let g2 = GestureTracker.new()
+    let _ = g2.on_event(ptr_event(wire.IN_DOWN, 6, 200.0, 200.0, true, 0))
+    for i in 1..=5u32 {
+        let _ = g2.on_event(ptr_event(wire.IN_MOVE, 6, 200.0, 200.0 + i.to_f32() * 24.0, true, i * 160))
+    }
+    g2.clear_gestures()
+    let _ = g2.on_event(ptr_event(wire.IN_CANCEL, 6, 200.0, 344.0, true, 960))
+    assert g2.emitted.len() == 1
+    let .DragEnd { vx: cvx, vy: cvy, flick_down: cfd, cancelled: cc, .. } = g2.emitted[0] else { assert false; return }
+    assert cvx == 0.0
+    assert cvy == 0.0
+    assert !cfd
+    assert cc
+}
+
+test "at most two fingers count and a third is ignored without disturbing the first two" {
+    let g = GestureTracker.new()
+    assert g.on_event(ptr_event(wire.IN_DOWN, 10, 100.0, 400.0, true, 0)).is_some()
+    assert g.on_event(ptr_event(wire.IN_DOWN, 20, 300.0, 400.0, true, 100)).is_some()
+    assert g.on_event(ptr_event(wire.IN_DOWN, 30, 200.0, 200.0, true, 200)).is_none()
+    assert g.on_event(ptr_event(wire.IN_MOVE, 30, 250.0, 250.0, true, 300)).is_none()
+    assert g.fingers[0].active && g.fingers[0].id == 10
+    assert g.fingers[1].active && g.fingers[1].id == 20
+}
+
+test "two fingers on empty space emit Pinch when spreading and pinching" {
+    let g = GestureTracker.new()
+    let _ = g.on_event(ptr_event(wire.IN_DOWN, 1, 150.0, 400.0, true, 0))
+    let _ = g.on_event(ptr_event(wire.IN_DOWN, 2, 250.0, 400.0, true, 50))
+    g.clear_gestures()
+    let _ = g.on_event(ptr_event(wire.IN_MOVE, 2, 310.0, 400.0, true, 200))
+    let saw_spread = false
+    for ev in g.emitted {
+        if ev is .Pinch { scale_delta, spread_delta, .. } {
+            assert scale_delta > 1.5
+            assert spread_delta > 50.0
+            saw_spread = true
+        }
+    }
+    assert saw_spread
+}
+
+test "velocity window uses only the last 80 ms so a slow start does not dull a crisp flick" {
+    let g = GestureTracker.new()
+    let _ = g.on_event(ptr_event(wire.IN_DOWN, 1, 100.0, 300.0, true, 0))
+    // Sit almost still for 300 ms
+    let _ = g.on_event(ptr_event(wire.IN_MOVE, 1, 102.0, 300.0, true, 3000))
+    // Then flick right by 120 px over 60 ms
+    let _ = g.on_event(ptr_event(wire.IN_MOVE, 1, 162.0, 300.0, true, 3300))
+    g.clear_gestures()
+    let _ = g.on_event(ptr_event(wire.IN_UP, 1, 222.0, 300.0, true, 3600))
+    let .DragEnd { vx, .. } = g.emitted[0] else { assert false; return }
+    assert vx > 1500.0
+}
+
+test "touch rides 48 px above the finger and mouse does not" {
+    let lifted = lifted_pixels(200.0, 500.0, true)
+    assert std.f32.abs(lifted.0 - 200.0) < 0.001
+    assert std.f32.abs(lifted.1 - (500.0 - TOUCH_LIFT_PIXELS)) < 0.001
+    let mouse = lifted_pixels(200.0, 500.0, false)
+    assert std.f32.abs(mouse.1 - 500.0) < 0.001
+}
+
+test "page hidden cancels all active fingers gently" {
+    let g = GestureTracker.new()
+    let _ = g.on_event(ptr_event(wire.IN_DOWN, 1, 100.0, 300.0, true, 0))
+    let _ = g.on_event(ptr_event(wire.IN_DOWN, 2, 260.0, 300.0, true, 50))
+    g.clear_gestures()
+    let _ = g.on_event(wire.Event { kind: wire.IN_HIDDEN })
+    assert !g.fingers[0].active && !g.fingers[1].active
+    assert g.emitted.len() == 2
+    assert g.emitted[0] is .DragEnd { cancelled: true, .. }
+    assert g.emitted[1] is .DragEnd { cancelled: true, .. }
+}

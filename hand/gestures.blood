@@ -1,0 +1,396 @@
+/// Raw pointer and wheel records turned into gestures: tap, double-tap, hold, drag, flick and
+/// pinch. At most two fingers count; a cancelled pointer or hidden page lets go gently.
+namespace hand
+
+/// Maximum number of simultaneous active fingers tracked.
+pub const MAX_FINGERS: u64 = 2
+/// Vertical offset on touch so a dragged object rides above the thumb, in CSS pixels.
+pub const TOUCH_LIFT_PIXELS: f32 = 48.0
+/// Maximum duration of a tap, in seconds.
+pub const TAP_MAX_SECONDS: f32 = 0.25
+/// Maximum travel before a press stops counting as a tap or hold, in CSS pixels.
+pub const TAP_MAX_PIXELS: f32 = 12.0
+/// Duration a finger must stay still to trigger a hold, in seconds.
+pub const HOLD_SECONDS: f32 = 0.25
+/// Maximum gap between two taps to count as a double-tap, in seconds.
+pub const DOUBLE_TAP_SECONDS: f32 = 0.35
+/// Maximum distance between two taps to count as a double-tap, in CSS pixels.
+pub const DOUBLE_TAP_PIXELS: f32 = 36.0
+/// Travel required to begin a drag gesture on empty space, in CSS pixels.
+pub const DRAG_START_PIXELS: f32 = 10.0
+/// Trailing window used to estimate flick and throw speed, in seconds.
+pub const THROW_WINDOW_SECONDS: f32 = 0.080
+/// Downward release speed that counts as a flick-down back to the Ring, in CSS pixels a second.
+pub const FLICK_DOWN_PIXELS_PER_SECOND: f32 = 650.0
+/// Maximum duration of a single frame's gesture timer step, in seconds.
+const GESTURE_LONGEST_STEP: f32 = 0.05
+/// Number of recent pointer positions kept per finger for velocity estimation.
+const VELOCITY_SAMPLES: u64 = 8
+
+/// One recognized gesture produced during a frame, in CSS pixels and seconds.
+@derive(Copy, Eq)
+pub enum Gesture {
+    /// Short press and release with little movement.
+    Tap { pointer: u32, x: f32, y: f32, touch: bool }
+    /// Second tap close in time and place to the previous tap.
+    DoubleTap { pointer: u32, x: f32, y: f32, touch: bool }
+    /// Finger held still for `HOLD_SECONDS`.
+    Hold { pointer: u32, x: f32, y: f32, touch: bool }
+    /// Finger began dragging.
+    DragStart { pointer: u32, x: f32, y: f32, touch: bool }
+    /// Finger moved while dragging. `dx` and `dy` are CSS pixels since the previous move.
+    DragMove { pointer: u32, x: f32, y: f32, dx: f32, dy: f32, touch: bool }
+    /// Finger lifted or was cancelled. `vx` and `vy` are in CSS pixels a second (0 when cancelled).
+    DragEnd { pointer: u32, x: f32, y: f32, vx: f32, vy: f32, flick_down: bool, cancelled: bool }
+    /// Two fingers on empty space moved closer or further apart.
+    Pinch { center_x: f32, center_y: f32, scale_delta: f32, spread_delta: f32 }
+    /// Mouse wheel or trackpad scroll, in CSS pixels.
+    Wheel { delta: f32 }
+}
+
+/// One timestamped pointer sample used for trailing 80 ms throw velocity.
+@derive(Copy, Eq)
+priv struct PointerSample {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    time_tenths: u32 = 0
+}
+
+/// Internal per-finger tracking slot (non-Copy; mutated in place inside `GestureTracker`).
+pub struct FingerSlot {
+    pub active: bool = false
+    pub id: u32 = 0
+    pub touch: bool = false
+    pub start_x: f32 = 0.0
+    pub start_y: f32 = 0.0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub down_time_tenths: u32 = 0
+    pub held_seconds: f32 = 0.0
+    pub travel: f32 = 0.0
+    pub dragging: bool = false
+    pub hold_fired: bool = false
+    /// Body index grabbed by this finger, or -1 if touching empty space.
+    pub grabbed_body: i32 = -1
+    samples: [PointerSample; 8]
+    sample_count: u64 = 0
+    sample_head: u64 = 0
+}
+
+/// Stateful two-finger gesture recognizer with zero per-frame allocations.
+pub struct GestureTracker {
+    pub fingers: [FingerSlot; 2]
+    /// Gestures emitted since the previous `clear_gestures` call.
+    pub emitted: Vec<Gesture>
+    last_tap_valid: bool = false
+    last_tap_x: f32 = 0.0
+    last_tap_y: f32 = 0.0
+    last_tap_age: f32 = 0.0
+    pinch_active: bool = false
+    pinch_distance: f32 = 0.0
+}
+
+priv fn empty_finger() -> FingerSlot {
+    let empty = PointerSample {}
+    FingerSlot { samples: [empty; 8] }
+}
+
+/// Creates a fresh gesture tracker with pre-allocated gesture storage.
+pub fn GestureTracker.new() -> GestureTracker {
+    GestureTracker {
+        fingers: [empty_finger(), empty_finger()]
+        emitted: Vec.with_capacity(32)
+    }
+}
+
+/// Clears the list of emitted gestures at the start of a frame.
+pub fn GestureTracker.clear_gestures(mut g: GestureTracker) {
+    g.emitted.clear()
+}
+
+/// Returns the finger slot index (0 or 1) for `pointer_id`, if active.
+pub fn GestureTracker.find_slot(g: GestureTracker, pointer_id: u32) -> Option<u64> {
+    if g.fingers[0].active && g.fingers[0].id == pointer_id { return .Some(0) }
+    if g.fingers[1].active && g.fingers[1].id == pointer_id { return .Some(1) }
+    .None
+}
+
+/// Lifted screen position for a finger: touch rides `TOUCH_LIFT_PIXELS` above the thumb.
+pub fn lifted_pixels(x: f32, y: f32, touch: bool) -> (f32, f32) {
+    if touch { (x, y - TOUCH_LIFT_PIXELS) } else { (x, y) }
+}
+
+/// Advances hold and double-tap timers by `seconds` (clamped to prevent jumps after pauses).
+pub fn GestureTracker.step_timers(mut g: GestureTracker, seconds: f32) {
+    if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
+    let dt = std.f32.min(seconds, GESTURE_LONGEST_STEP)
+    if g.last_tap_valid {
+        g.last_tap_age += dt
+        if g.last_tap_age > DOUBLE_TAP_SECONDS {
+            g.last_tap_valid = false
+        }
+    }
+    for i in 0..MAX_FINGERS {
+        if g.fingers[i].active && !g.fingers[i].dragging && !g.fingers[i].hold_fired {
+            g.fingers[i].held_seconds += dt
+            if g.fingers[i].held_seconds >= HOLD_SECONDS && g.fingers[i].travel < TAP_MAX_PIXELS {
+                g.fingers[i].hold_fired = true
+                g.push_gesture(Gesture.Hold {
+                    pointer: g.fingers[i].id
+                    x: g.fingers[i].x
+                    y: g.fingers[i].y
+                    touch: g.fingers[i].touch
+                })
+            }
+        }
+    }
+}
+
+/// Pushes a gesture without ever growing past initial capacity during steady play.
+priv fn GestureTracker.push_gesture(mut g: GestureTracker, item: Gesture) {
+    if g.emitted.len() < 32 {
+        g.emitted.push(item)
+    }
+}
+
+priv fn push_sample(mut g: GestureTracker, slot: u64, x: f32, y: f32, time_tenths: u32) {
+    let head = g.fingers[slot].sample_head
+    g.fingers[slot].samples[head] = PointerSample { x, y, time_tenths }
+    g.fingers[slot].sample_head = (head + 1) % VELOCITY_SAMPLES
+    if g.fingers[slot].sample_count < VELOCITY_SAMPLES {
+        g.fingers[slot].sample_count += 1
+    }
+}
+
+/// Estimates finger release velocity in CSS pixels a second over the last `THROW_WINDOW_SECONDS`.
+pub fn GestureTracker.velocity_pixels(g: GestureTracker, slot: u64, now_tenths: u32) -> (f32, f32) {
+    let count = g.fingers[slot].sample_count
+    if count < 2 { return (0.0, 0.0) }
+    let latest_idx = (g.fingers[slot].sample_head + VELOCITY_SAMPLES - 1) % VELOCITY_SAMPLES
+    let latest = g.fingers[slot].samples[latest_idx]
+    let ref_time = if now_tenths != 0 { now_tenths } else { latest.time_tenths }
+
+    // Walk backward to find the oldest sample still inside the 80 ms trailing window.
+    let chosen = latest
+    let found_older = false
+    for step in 1..count {
+        let idx = (g.fingers[slot].sample_head + VELOCITY_SAMPLES - 1 - step) % VELOCITY_SAMPLES
+        let s = g.fingers[slot].samples[idx]
+        let age = ref_time.wrapping_sub(s.time_tenths).to_f32() / 10000.0
+        if age <= THROW_WINDOW_SECONDS + 0.005 {
+            chosen = s
+            found_older = true
+        } else {
+            if !found_older {
+                chosen = s
+                found_older = true
+            }
+            break
+        }
+    }
+    if !found_older { return (0.0, 0.0) }
+    let dt = latest.time_tenths.wrapping_sub(chosen.time_tenths).to_f32() / 10000.0
+    if !std.f32.is_finite(dt) || dt < 0.004 { return (0.0, 0.0) }
+    ((latest.x - chosen.x) / dt, (latest.y - chosen.y) / dt)
+}
+
+/// Feeds one `wire.Event` into the recognizer. Returns the affected finger slot when applicable.
+pub fn GestureTracker.on_event(mut g: GestureTracker, e: wire.Event) -> Option<u64> {
+    if e.kind == wire.IN_WHEEL {
+        if std.f32.is_finite(e.y) {
+            g.push_gesture(Gesture.Wheel { delta: e.y })
+        }
+        return .None
+    }
+    if e.kind == wire.IN_HIDDEN {
+        g.cancel_all()
+        return .None
+    }
+    if e.kind != wire.IN_DOWN && e.kind != wire.IN_MOVE && e.kind != wire.IN_UP && e.kind != wire.IN_CANCEL {
+        return .None
+    }
+    if !std.f32.is_finite(e.x) || !std.f32.is_finite(e.y) {
+        return .None
+    }
+
+    if e.kind == wire.IN_DOWN {
+        if g.find_slot(e.id).is_some() { return .None }
+        let slot: u64 = if !g.fingers[0].active { 0 } else if !g.fingers[1].active { 1 } else { return .None }
+        let is_touch = e.a == 1
+        g.fingers[slot].active = true
+        g.fingers[slot].id = e.id
+        g.fingers[slot].touch = is_touch
+        g.fingers[slot].start_x = e.x
+        g.fingers[slot].start_y = e.y
+        g.fingers[slot].x = e.x
+        g.fingers[slot].y = e.y
+        g.fingers[slot].down_time_tenths = e.time
+        g.fingers[slot].held_seconds = 0.0
+        g.fingers[slot].travel = 0.0
+        g.fingers[slot].dragging = false
+        g.fingers[slot].hold_fired = false
+        g.fingers[slot].grabbed_body = -1
+        g.fingers[slot].sample_count = 0
+        g.fingers[slot].sample_head = 0
+        push_sample(mut g, slot, e.x, e.y, e.time)
+        g.update_pinch_baseline()
+        return .Some(slot)
+    }
+
+    let .Some(slot) = g.find_slot(e.id) else { return .None }
+
+    if e.kind == wire.IN_MOVE {
+        let dx = e.x - g.fingers[slot].x
+        let dy = e.y - g.fingers[slot].y
+        let dist = std.f32.sqrt(dx * dx + dy * dy)
+        g.fingers[slot].x = e.x
+        g.fingers[slot].y = e.y
+        g.fingers[slot].travel += dist
+        push_sample(mut g, slot, e.x, e.y, e.time)
+
+        if !g.fingers[slot].dragging && g.fingers[slot].travel >= DRAG_START_PIXELS {
+            g.fingers[slot].dragging = true
+            g.push_gesture(Gesture.DragStart {
+                pointer: e.id
+                x: g.fingers[slot].start_x
+                y: g.fingers[slot].start_y
+                touch: g.fingers[slot].touch
+            })
+        }
+        if g.fingers[slot].dragging {
+            g.push_gesture(Gesture.DragMove {
+                pointer: e.id
+                x: e.x
+                y: e.y
+                dx
+                dy
+                touch: g.fingers[slot].touch
+            })
+        }
+        g.maybe_emit_pinch()
+        return .Some(slot)
+    }
+
+    if e.kind == wire.IN_UP {
+        let dx = e.x - g.fingers[slot].x
+        let dy = e.y - g.fingers[slot].y
+        g.fingers[slot].travel += std.f32.sqrt(dx * dx + dy * dy)
+        g.fingers[slot].x = e.x
+        g.fingers[slot].y = e.y
+        push_sample(mut g, slot, e.x, e.y, e.time)
+
+        let duration = e.time.wrapping_sub(g.fingers[slot].down_time_tenths).to_f32() / 10000.0
+        let was_tap = !g.fingers[slot].dragging && !g.fingers[slot].hold_fired && g.fingers[slot].travel < TAP_MAX_PIXELS && duration <= TAP_MAX_SECONDS
+        let touch = g.fingers[slot].touch
+        if was_tap {
+            let is_double = g.last_tap_valid
+                && g.last_tap_age <= DOUBLE_TAP_SECONDS
+                && std.f32.sqrt((e.x - g.last_tap_x) * (e.x - g.last_tap_x) + (e.y - g.last_tap_y) * (e.y - g.last_tap_y)) <= DOUBLE_TAP_PIXELS
+            g.push_gesture(Gesture.Tap { pointer: e.id, x: e.x, y: e.y, touch })
+            if is_double {
+                g.push_gesture(Gesture.DoubleTap { pointer: e.id, x: e.x, y: e.y, touch })
+                g.last_tap_valid = false
+            } else {
+                g.last_tap_valid = true
+                g.last_tap_x = e.x
+                g.last_tap_y = e.y
+                g.last_tap_age = 0.0
+            }
+        } else {
+            let vel = g.velocity_pixels(slot, e.time)
+            let flick_down = vel.1 >= FLICK_DOWN_PIXELS_PER_SECOND && vel.1 > std.f32.abs(vel.0) * 1.15
+            g.push_gesture(Gesture.DragEnd {
+                pointer: e.id
+                x: e.x
+                y: e.y
+                vx: vel.0
+                vy: vel.1
+                flick_down
+                cancelled: false
+            })
+        }
+        g.fingers[slot].active = false
+        g.fingers[slot].grabbed_body = -1
+        g.pinch_active = false
+        return .Some(slot)
+    }
+
+    // IN_CANCEL: let go gently, never throw and never count as a tap.
+    let cx = g.fingers[slot].x
+    let cy = g.fingers[slot].y
+    g.push_gesture(Gesture.DragEnd {
+        pointer: e.id
+        x: cx
+        y: cy
+        vx: 0.0
+        vy: 0.0
+        flick_down: false
+        cancelled: true
+    })
+    g.fingers[slot].active = false
+    g.fingers[slot].grabbed_body = -1
+    g.pinch_active = false
+    .Some(slot)
+}
+
+/// Cancels every active finger gently (used when the browser hides the page).
+pub fn GestureTracker.cancel_all(mut g: GestureTracker) {
+    for i in 0..MAX_FINGERS {
+        if g.fingers[i].active {
+            let pid = g.fingers[i].id
+            let cx = g.fingers[i].x
+            let cy = g.fingers[i].y
+            g.push_gesture(Gesture.DragEnd {
+                pointer: pid
+                x: cx
+                y: cy
+                vx: 0.0
+                vy: 0.0
+                flick_down: false
+                cancelled: true
+            })
+            g.fingers[i].active = false
+            g.fingers[i].grabbed_body = -1
+        }
+    }
+    g.pinch_active = false
+}
+
+priv fn GestureTracker.update_pinch_baseline(mut g: GestureTracker) {
+    if g.fingers[0].active && g.fingers[1].active && g.fingers[0].grabbed_body < 0 && g.fingers[1].grabbed_body < 0 {
+        let dx = g.fingers[1].x - g.fingers[0].x
+        let dy = g.fingers[1].y - g.fingers[0].y
+        g.pinch_distance = std.f32.sqrt(dx * dx + dy * dy)
+        g.pinch_active = g.pinch_distance > 8.0
+    } else {
+        g.pinch_active = false
+    }
+}
+
+priv fn GestureTracker.maybe_emit_pinch(mut g: GestureTracker) {
+    if !g.fingers[0].active || !g.fingers[1].active || g.fingers[0].grabbed_body >= 0 || g.fingers[1].grabbed_body >= 0 {
+        g.pinch_active = false
+        return
+    }
+    let dx = g.fingers[1].x - g.fingers[0].x
+    let dy = g.fingers[1].y - g.fingers[0].y
+    let dist = std.f32.sqrt(dx * dx + dy * dy)
+    if !g.pinch_active {
+        if dist > 8.0 {
+            g.pinch_distance = dist
+            g.pinch_active = true
+        }
+        return
+    }
+    let spread_delta = dist - g.pinch_distance
+    if std.f32.abs(spread_delta) > 0.5 && g.pinch_distance > 8.0 {
+        let scale_delta = dist / g.pinch_distance
+        g.pinch_distance = dist
+        g.push_gesture(Gesture.Pinch {
+            center_x: (g.fingers[0].x + g.fingers[1].x) * 0.5
+            center_y: (g.fingers[0].y + g.fingers[1].y) * 0.5
+            scale_delta
+            spread_delta
+        })
+    }
+}
