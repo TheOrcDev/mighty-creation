@@ -113,11 +113,23 @@ pub fn street_right_lane_offset(kind: content.StreetKind) -> f32 {
     street_carriageway(kind) * 0.25
 }
 
-/// Reconciles the open street graph and deterministic traffic fleet with `plan`.
-pub fn TrafficWorld.apply(mut tw: TrafficWorld, plan: game.Plan, t: Terrain) {
-    tw.seed = plan.seed
+/// Single unlock point deciding when each street vehicle kind appears from `game.Plan`.
+/// Kept in one place so future standalone finds (Car, Tram, Bus in `docs/MORE.md`) can be wired
+/// by editing only this function.
+@derive(Copy, Eq)
+pub struct TrafficUnlocks {
+    pub carts: bool = false
+    pub wagons: bool = false
+    pub riders: bool = false
+    pub trams: bool = false
+    pub cars: bool = false
+    pub buses: bool = false
+}
+
+/// Decides which street vehicle kinds are unlocked for `plan` right now.
+pub fn traffic_unlocks(plan: game.Plan) -> TrafficUnlocks {
+    if plan.people == 0 { return TrafficUnlocks {} }
     let era = era_of_land(plan.plates)
-    let has_people = plan.people > 0
     let has_cart = has_bit(plan.lives, ACTOR_CART.to_u32())
     let has_wheel = has_plan_site(plan, 10u8)
     let has_horse = has_bit(plan.lives, ACTOR_HORSE.to_u32())
@@ -125,22 +137,36 @@ pub fn TrafficWorld.apply(mut tw: TrafficWorld, plan: game.Plan, t: Terrain) {
     let has_engine = has_plan_site(plan, 31u8)
     let has_elec = has_plan_site(plan, 30u8)
     let has_town_or_city = era >= content.ERA_BELLS || plan.people >= 45
-    let has_trams = has_elec && has_road && has_town_or_city
-    let has_cars = has_engine && has_road && era >= content.ERA_BRASS
+    TrafficUnlocks {
+        carts: has_cart || has_wheel
+        wagons: (has_cart || has_wheel) && has_horse
+        riders: has_horse
+        trams: has_elec && has_road && has_town_or_city
+        cars: has_engine && has_road && era >= content.ERA_BRASS
+        buses: has_engine && has_road && era >= content.ERA_STARS
+    }
+}
+
+/// Reconciles the open street graph and deterministic traffic fleet with `plan`.
+pub fn TrafficWorld.apply(mut tw: TrafficWorld, plan: game.Plan, t: Terrain) {
+    tw.seed = plan.seed
+    let era = era_of_land(plan.plates)
+    let has_people = plan.people > 0
+    let u = traffic_unlocks(plan)
 
     let next_sig: u64 = plan.plates.to_u64()
         | ((era.to_u64() & 7u64) << 20u64)
         | ((if has_people { 1u64 } else { 0u64 }) << 24u64)
-        | ((if has_cart { 1u64 } else { 0u64 }) << 25u64)
-        | ((if has_wheel { 1u64 } else { 0u64 }) << 26u64)
-        | ((if has_horse { 1u64 } else { 0u64 }) << 27u64)
-        | ((if has_road { 1u64 } else { 0u64 }) << 28u64)
-        | ((if has_trams { 1u64 } else { 0u64 }) << 29u64)
-        | ((if has_cars { 1u64 } else { 0u64 }) << 30u64)
+        | ((if u.carts { 1u64 } else { 0u64 }) << 25u64)
+        | ((if u.wagons { 1u64 } else { 0u64 }) << 26u64)
+        | ((if u.riders { 1u64 } else { 0u64 }) << 27u64)
+        | ((if u.trams { 1u64 } else { 0u64 }) << 28u64)
+        | ((if u.cars { 1u64 } else { 0u64 }) << 29u64)
+        | ((if u.buses { 1u64 } else { 0u64 }) << 30u64)
         | ((plan.seed.to_u64() & 0xFFFFu64) << 32u64)
     if next_sig == tw.sig { return }
     tw.sig = next_sig
-    tw.has_horse = has_horse
+    tw.has_horse = u.riders
 
     // 1. Mark which authored streets in `content.STREETS` are open now.
     tw.open_count = 0
@@ -160,24 +186,24 @@ pub fn TrafficWorld.apply(mut tw: TrafficWorld, plan: game.Plan, t: Terrain) {
     let rng: u32 = if plan.seed == 0u32 { 0x7a3d91c5u32 } else { plan.seed ^ 0x9e3779b9u32 }
     let laptop = tw.cap > PHONE_TRAFFIC_CAP
 
-    // Trams on open Avenues (Electricity + Road + Town/City).
-    if has_trams {
+    // Trams on open Avenues.
+    if u.trams {
         let want_trams: u32 = if laptop { 4u32 } else { 2u32 }
         spawn_vehicles_of_kind(mut tw, .Tram, want_trams, false, t, mut rng)
     }
 
-    // Town cars & delivery vans on Streets and Avenues (Engine + Road + Brass/Stars).
-    if has_cars {
+    // Town cars & delivery vans on Streets and Avenues.
+    if u.cars {
         let want_cars: u32 = if laptop { 10u32 } else { 5u32 }
         spawn_vehicles_of_kind(mut tw, .Car, want_cars, false, t, mut rng)
         let want_parked_cars: u32 = if laptop { 6u32 } else { 2u32 }
         spawn_vehicles_of_kind(mut tw, .Car, want_parked_cars, true, t, mut rng)
     }
 
-    // Horse-drawn wagons or wooden carts (Cart or Wheel).
-    if has_cart || has_wheel {
-        let wagon_kind: VehicleKind = if has_horse { .Wagon } else { .Cart }
-        let want_carts: u32 = if has_cars {
+    // Horse-drawn wagons or wooden carts (carry the streets from early eras onward).
+    if u.carts {
+        let wagon_kind: VehicleKind = if u.wagons { .Wagon } else { .Cart }
+        let want_carts: u32 = if u.cars {
             if laptop { 4u32 } else { 2u32 }
         } else {
             if laptop { 7u32 } else { 4u32 }
@@ -187,8 +213,8 @@ pub fn TrafficWorld.apply(mut tw: TrafficWorld, plan: game.Plan, t: Terrain) {
         spawn_vehicles_of_kind(mut tw, .Cart, want_parked_carts, true, t, mut rng)
     }
 
-    // Riders on lanes & streets (Horse + Folk).
-    if has_horse {
+    // Riders on lanes & streets.
+    if u.riders {
         let want_riders: u32 = if laptop { 3u32 } else { 2u32 }
         spawn_vehicles_of_kind(mut tw, .Rider, want_riders, false, t, mut rng)
     }
@@ -411,7 +437,7 @@ priv fn street_length(street: u16) -> f32 {
 
 /// Computes `(x, z, facing)` for a vehicle at normalized `t` along `street` in the right-hand lane
 /// (or parked neatly near the right curb).
-pub fn compute_vehicle_pose(street: u16, forward: bool, parked: bool, t: f32) -> (f32, f32, f32) {
+priv fn compute_vehicle_pose(street: u16, forward: bool, parked: bool, t: f32) -> (f32, f32, f32) {
     let st = content.STREETS[street.to_u64()]
     let e = street_ends(street)
     let x0 = if forward { e.0 } else { e.2 }
