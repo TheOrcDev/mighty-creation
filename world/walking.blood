@@ -11,15 +11,66 @@ const PUSHED_MOST: f32 = 0.22
 /// The camera stays this far out of a house, and tries places this far apart.
 const CAMERA_ROOM: f32 = 0.16
 const CAMERA_TRIES: f32 = 0.12
+/// What is thinner than this, as a radius, does not stop it.
+const CAMERA_SEES_PAST: f32 = 0.35
 /// The camera never goes lower over the ground than this.
 const CAMERA_OVER_GROUND: f32 = 0.35
 /// How the little person looks, as `dressed` writes it: brown hair and no hat, a cream coat over blue
 /// trousers, and a red scarf, so nobody loses sight of them.
 const LOOKS: (u8, u8, u8) = (10, 112, 10)
 
+/// The bridge over the river: its middle, how far its deck and the steps up to it reach to each side, how
+/// wide one can walk, and the height of its middle and of its ends, in units.
+const BRIDGE_X: f32 = 0.49
+const BRIDGE_Z: f32 = 5.25
+const BRIDGE_DECK: f32 = 1.1
+const BRIDGE_ENDS: f32 = 2.45
+const BRIDGE_WIDE: f32 = 0.27
+const BRIDGE_TOP: f32 = 2.62
+const BRIDGE_EDGE: f32 = 2.34
+/// Beside the deck and its steps there is no way: one would fall off, or climb through the rail.
+const BRIDGE_SIDE: f32 = 0.52
+
+fn World.has_bridge(w: World) -> bool { w.plan.sites.contains(content.SITE_BRIDGE) }
+
+/// How high the bridge is here, or `.None` beside it.
+fn World.bridge_at(w: World, x: f32, z: f32) -> Option<f32> {
+    let along = std.f32.abs(x - BRIDGE_X)
+    if along > BRIDGE_ENDS || std.f32.abs(z - BRIDGE_Z) > BRIDGE_WIDE || !w.has_bridge() { return .None }
+    if along <= BRIDGE_DECK { return .Some(std.f32.lerp(BRIDGE_TOP, BRIDGE_EDGE, along * along / (BRIDGE_DECK * BRIDGE_DECK))) }
+    let ground = w.height(x, z)
+    .Some(std.f32.max(ground, std.f32.lerp(BRIDGE_EDGE, ground, (along - BRIDGE_DECK) / (BRIDGE_ENDS - BRIDGE_DECK))))
+}
+
+/// The way up on each side: slices of a tree trunk, one higher than the other.
+fn push_bridge_steps(t: Terrain, plan: game.Plan, mut still: Vec<stage.Still>) {
+    if !plan.sites.contains(content.SITE_BRIDGE) { return }
+    for side in [-1.0f32, 1.0] {
+        for k in 0..STEPS_UP {
+            let part = (k.to_f32() + 0.6) / STEPS_UP.to_f32()
+            let x = BRIDGE_X + side * std.f32.lerp(BRIDGE_ENDS, BRIDGE_DECK, part)
+            let ground = t.height(x, BRIDGE_Z) - 0.05
+            let high = std.f32.lerp(ground, BRIDGE_EDGE, part) - ground
+            still.push(stage.Still {
+                plate: content.PLATE_HOME
+                thing: stage.Thing {
+                    form: forms.FORM_SLAB, place: math.Vec3 { x, y: ground, z: BRIDGE_Z }, turn: math.Quat.from_rotation_y(k.to_f32() * 0.5)
+                    wide: 0.25, tall: high / 0.30, r: 206, g: 156, b: 104, shadow: true
+                }
+            })
+        }
+    }
+}
+const STEPS_UP: u32 = 4
+
+/// The height of whatever one walks on here: the ground, or the bridge.
+pub fn World.walk_height(w: World, x: f32, z: f32) -> f32 { w.bridge_at(x, z) ?? w.height(x, z) }
+
 /// Whether the little person can stand here.
 pub fn World.walk_free(w: World, x: f32, z: f32) -> bool {
-    w.height_grid.walkable_ground(x, z) && !w.obstacles.hits(x, z, WALKER_ROOM)
+    if w.bridge_at(x, z).is_some() { return true }
+    if std.f32.abs(z - BRIDGE_Z) < BRIDGE_SIDE && std.f32.abs(x - BRIDGE_X) < BRIDGE_ENDS - 0.25 && w.has_bridge() { return false }
+    w.height_grid.walkable_ground(x, z) && !w.walls.stands(x, z, WALKER_ROOM, 0.0)
 }
 
 /// A free spot on a street with houses, as near to `x`, `z` as there is one, and the way along it:
@@ -53,6 +104,31 @@ pub fn World.walk_spot(w: World, x: f32, z: f32) -> Option<(f32, f32, f32)> {
 const STREET_SPOTS: u32 = 8
 const RING_SPOTS: u32 = 900
 
+/// Where somebody lands who is let go over `x`, `z`: right there when the ground is free, beside the house
+/// when it is a roof, and else in the nearest street. The way is into the picture, as the player saw it.
+pub fn World.walk_landing(w: World, x: f32, z: f32) -> Option<(f32, f32, f32)> {
+    if w.kind != .Living || w.plan.people == 0 { return .None }
+    let out = w.walls.steps_out(x, z, WALKER_ROOM)
+    if std.f32.hypot(out.0 - x, out.1 - z) < 3.0 && w.walk_free(out.0, out.1) && !w.walk_trapped(out.0, out.1) { return .Some((out.0, out.1, std.f32.PI)) }
+    w.walk_spot(x, z)
+}
+
+/// Whoever is near looks round, hops and waves, because somebody came down from the sky.
+pub fn World.greet(mut w: World, place: math.Vec3) {
+    for i in 0..w.crowd.walkers.len() {
+        let dx = place.x - w.crowd.walkers[i].x
+        let dz = place.z - w.crowd.walkers[i].z
+        let far = std.f32.hypot(dx, dz)
+        if far > GREETS_WITHIN || w.crowd.walkers[i].indoors || w.crowd.walkers[i].there { continue }
+        let h = hash_u32(i.to_u32(), 51)
+        w.crowd.walkers[i].welcome_yaw = std.f32.atan2(dx, dz)
+        w.crowd.walkers[i].welcome_hops = (if h % 2 == 0 { 2u8 } else { 3u8 }) | (if h % 3 == 0 { 0x80u8 } else { 0u8 })
+        // The nearest first.
+        w.crowd.walkers[i].welcome_time = -0.05 - 0.09 * far
+    }
+}
+const GREETS_WITHIN: f32 = 7.0
+
 /// Along a street or back: whichever way one can see and walk farther.
 fn World.open_way(w: World, x: f32, z: f32, yaw: f32) -> f32 {
     let far: [u32; 2] = [0, 0]
@@ -78,7 +154,9 @@ fn World.walk_part(w: World, x: f32, z: f32, dx: f32, dz: f32) -> (f32, f32) {
     // Straight on, and else as much of it as goes one way or the other.
     let tries: [(f32, f32); 3] = [(dx, dz), (dx, 0.0), (0.0, dz)]
     for t in tries {
-        let out = w.obstacles.push_out(x + t.0, z + t.1, WALKER_ROOM)
+        // On the bridge nothing pushes, and one gets there only from its ends.
+        if w.bridge_at(x + t.0, z + t.1).is_some() { return (x + t.0, z + t.1) }
+        let out = w.walls.steps_out(x + t.0, z + t.1, WALKER_ROOM)
         if std.f32.hypot(out.0 - x, out.1 - z) <= PUSHED_MOST && w.walk_free(out.0, out.1) { return (out.0, out.1) }
     }
     (x, z)
@@ -101,7 +179,7 @@ pub fn World.camera_room(w: World, from: math.Vec3, ahead: math.Vec3, wanted: f3
         let next = std.f32.min(wanted, far + CAMERA_TRIES)
         let at = from.sub(ahead.scale(next))
         // Over the roofs there is always room.
-        if at.y < from.y + ROOFS_OVER && w.obstacles.hits(at.x, at.z, CAMERA_ROOM) { break }
+        if at.y < from.y + ROOFS_OVER && w.walls.stands(at.x, at.z, CAMERA_ROOM, CAMERA_SEES_PAST) { break }
         far = next
     }
     far
@@ -110,6 +188,31 @@ const ROOFS_OVER: f32 = 3.0
 
 /// The lowest the camera may be here.
 pub fn World.camera_floor(w: World, x: f32, z: f32) -> f32 { std.f32.max(0.0, w.height(x, z)) + CAMERA_OVER_GROUND }
+
+/// The umbrella that carries the little person down and up. `open` is 0 closed to 1 open.
+pub fn World.umbrella(w: World, person: stage.Thing, open: f32) -> stage.Thing {
+    // It stands in the hands over the head, and closes by getting narrow.
+    let up = person.turn.mul_vec3(math.Vec3 { x: 0.0, y: 0.62 * person.tall, z: 0.10 * person.wide })
+    stage.Thing { form: forms.FORM_PARASOL, place: person.place.add(up), turn: person.turn, wide: person.wide * 0.62 * open, tall: person.tall * 0.60, r: 226, g: 66, b: 54, in_hand: person.in_hand }
+}
+
+/// The bench within reach: where to sit on it, as the feet of somebody who sits, and which way it looks.
+pub fn World.bench_near(w: World, x: f32, z: f32) -> Option<(math.Vec3, f32)> {
+    for s in w.scenery_data.things {
+        if s.thing.form != forms.FORM_BENCH { continue }
+        let dx = x - s.thing.place.x
+        let dz = z - s.thing.place.z
+        if dx * dx + dz * dz > BENCH_REACH * BENCH_REACH { continue }
+        let ahead = s.thing.turn.mul_vec3(math.Vec3.Z)
+        // At the end that is nearer to them.
+        let side = std.f32.clamp(dx * ahead.z - dz * ahead.x, -0.28, 0.28)
+        return .Some((s.thing.place.add(math.Vec3 { x: ahead.z * side + ahead.x * 0.04, y: BENCH_SEAT * s.thing.tall, z: -ahead.x * side + ahead.z * 0.04 }), std.f32.atan2(ahead.x, ahead.z)))
+    }
+    .None
+}
+const BENCH_REACH: f32 = 0.95
+/// The seat of a bench, less the length of a lower leg and a thigh: where the feet would be if they stood.
+const BENCH_SEAT: f32 = -0.05
 
 /// The little person the player is.
 pub fn World.little_person(w: World, place: math.Vec3, yaw: f32, act: u8, step: f32) -> stage.Thing {

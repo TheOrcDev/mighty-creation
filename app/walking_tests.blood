@@ -104,6 +104,67 @@ test "nobody walks before there are people, with something in hand, or while the
     assert !full.may_walk()
 }
 
+/// The little person as they are drawn now, or nobody.
+fn drawn_person(g: Game) -> Option<stage.Thing> {
+    let feet = math.Vec3 { x: g.walking.x, y: g.walking.y, z: g.walking.z }
+    let me = g.land.little_person(feet, 0.0, 0, 0.0)
+    for t in g.things { if t.form == me.form && t.r == me.r && t.g == me.g && t.b == me.b { return .Some(t) } }
+    .None
+}
+
+/// On the way they stay in the picture, neither tiny nor a giant.
+fn stays_seen(g: Game) needs { std.test.Asserts } {
+    let .Some(t) = drawn_person(g) else { assert false; return }
+    let feet = g.view.on_screen(t.place) ?? (-1.0, -1.0)
+    let head = g.view.on_screen(t.place.add(g.view.up.scale(t.tall))) ?? (-1.0, -1.0)
+    assert feet.0 > 0.0 && feet.0 < g.width && feet.1 > 0.0 && feet.1 < g.height * 1.05
+    assert head.1 > -0.12 * g.height
+    let share = (feet.1 - head.1) / g.height
+    assert share > 0.04 && share < 0.55
+}
+
+test "dragged over the island they come down there, and stay in the picture down and up" {
+    for touch in [true, false] {
+        let g = town(120, touch, 0)
+        let at = g.waits_at()
+        tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 1, x: at.0, y: at.1, a: 1 })
+        let x = g.width * 0.55
+        let y = g.height * 0.40
+        tell(mut g, wire.Event { kind: wire.IN_MOVE, id: 1, x, y, a: 1 })
+        rest(mut g, 3)
+        assert drawn_person(g).is_some()
+        let .Some(spot) = g.walking.over else { assert false; return }
+        assert g.scene.landing.is_some()
+        tell(mut g, wire.Event { kind: wire.IN_UP, id: 1, x, y, a: 1 })
+        assert g.walking.phase == .Down && far_from(g, spot.0, spot.1) < 0.01 && g.scene.landing.is_none()
+        while g.walking.phase == .Down {
+            stays_seen(g)
+            g.frame([], g.now_ms + 16.6667)
+        }
+        rest(mut g, 30)
+        stays_seen(g)
+        tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_BACK })
+        while g.walking.phase == .Up {
+            stays_seen(g)
+            g.frame([], g.now_ms + 16.6667)
+        }
+    }
+}
+
+test "wherever they are let go they land on free ground, and a cancelled finger puts them back" {
+    let g = town(300, true, 0)
+    let at = g.waits_at()
+    // Over the sea, roofs, the volcano, the rails and the edge of the picture.
+    for k in 0..40u32 {
+        tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 1, x: at.0, y: at.1, a: 1 })
+        tell(mut g, wire.Event { kind: wire.IN_MOVE, id: 1, x: 12.0 + (k % 8).to_f32() * 52.0, y: 60.0 + (k / 8).to_f32() * 95.0, a: 1 })
+        if g.walking.over is .Some(spot) { assert g.land.walk_free(spot.0, spot.1) }
+        tell(mut g, wire.Event { kind: wire.IN_CANCEL, id: 1 })
+        assert !g.walks() && g.walking.held.is_none() && g.scene.landing.is_none()
+    }
+    assert g.may_walk()
+}
+
 test "with less motion nothing flies: the picture melts" {
     let g = town(60, false, wire.FLAG_REDUCED_MOTION)
     let eye = g.view.eye
@@ -173,3 +234,37 @@ test "streets of 120 people fit a phone" { streets_fit(120, true, 13, 2) }
 test "streets of 300 people fit a phone" { streets_fit(300, true, 24, 3) }
 test "streets with everything found fit a phone" { streets_fit(0, true, 24, 5) }
 test "streets with everything found fit a laptop" { streets_fit(0, false, 40, 7) }
+
+test "a bench offers a seat, whoever sits gets up to walk on, and the quiet look hides everything" {
+    let g = town(120, false, 0)
+    goes_down(mut g)
+    // Beside the first bench one can walk up to.
+    let found = false
+    for s in g.land.scenery().things {
+        if found || s.thing.form != forms.FORM_BENCH { continue }
+        let front = s.thing.place.add(s.thing.turn.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: 0.6 }))
+        if !g.land.walk_free(front.x, front.z) { continue }
+        found = true
+        g.walking.x = front.x
+        g.walking.z = front.z
+    }
+    assert found
+    rest(mut g, 2)
+    assert g.walk_offer() == .Sit
+    tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_DO })
+    rest(mut g, 5)
+    assert g.walk_offer() == .GetUp
+    let .Some(sits) = drawn_person(g) else { assert false; return }
+    assert (sits.pose >> 4) & 7 == stage.SIT
+    tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_EYES })
+    rest(mut g, 2)
+    assert drawn_person(g).is_none()
+    assert g.view.eye.distance(g.body()) < 1.2
+    // A tap ends the look, not the walk.
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 3, x: 700.0, y: 400.0 })
+    tell(mut g, wire.Event { kind: wire.IN_UP, id: 3, x: 700.0, y: 400.0 })
+    assert !g.walking.looks && g.walking.phase == .There
+    tell(mut g, wire.Event { kind: wire.IN_KEY, id: wire.KEY_UP })
+    rest(mut g, 3)
+    assert g.walking.seat.is_none()
+}
