@@ -20,7 +20,7 @@ This adds to section 15 of `docs/PLAN.md`. `content/` is the truth for whatever 
 
 ## 2. The 64 approved finds
 
-Nothing in this section changed since the approval, except that the map now has names for the new land.
+Nothing in this section changed since the approval, except that the map now has names for the new land, and Fishing and Sandcastle stand on Fisher shore and Sandy bay, because Long beach is nearly full.
 
 - **Goes with** is the need whose scene and thinking it belongs to. **Helps** is how many more people that need can serve (section 8).
 - **Possible / made**: the middle of 200 simulated games with all 100 finds, by a player who follows about half the shortages. "Possible" is the find after which both ingredients are there, with its era. "Made" is when half of the simulated players had it. They pick blindly among everything possible; a person tries what looks sensible, so expect the truth between the two.
@@ -31,105 +31,105 @@ Nothing in this section changed since the approval, except that the map now has 
 
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 140 | **Mall** | Market + House | Town, glass | Station side | site | A big bright hall with a glass roof, moving stairs and a dozen little shops inside; people come out with stacks of boxes. | - | 207, Stars / 220 | 1 |
-| 141 | **Cafe** | Feast + House | Town, wood | Uptown | site | Small round tables and parasols stand outside a cosy corner house; people sit, chat and sip. | Food, 12 | 49, Bells / 79 | 1 |
-| 152 | **Bank** | Gold + House | Town, stone | Uptown | site | A solid house with columns and a round safe door; a guard hops up and down in front of it. | - | 200, Stars / 217 | 1 |
-| 168 | **Hotel** | Town + Dream; Skyscraper + Dream | Town, stone | Station side | site, tall | A tall house with many small balconies; guests arrive with cases and the windows go dark one by one at night. | Homes | 114, Stars / 166 | 2 |
-| 145 | **Letter** | Paper + Love; Paper + Village | Materials, soft | Everywhere | dress | Red letter boxes stand on street corners, and someone with a big bag goes from door to door. | - | 123, Stars / 164 | 1 |
-| 167 | **Phone** | Bell + Electricity; Radio + Folk | Machines, metal | Everywhere | dress | Little phone boxes light up on the corners; one rings, someone runs, and a chat bubble pops up. | - | 77, Brass / 138 | 2 |
+| 140 | **Mall** | Market + House | Town, glass | Station side | site | A big bright hall with a glass roof, moving stairs and a dozen little shops inside; people come out with stacks of boxes. | - | 210, Stars / 223 | 1 |
+| 141 | **Cafe** | Feast + House | Town, wood | Uptown | site | Small round tables and parasols stand outside a cosy corner house; people sit, chat and sip. | Food, 12 | 57, Brass / 84 | 1 |
+| 152 | **Bank** | Gold + House | Town, stone | Uptown | site | A solid house with columns and a round safe door; a guard hops up and down in front of it. | - | 197, Stars / 215 | 1 |
+| 168 | **Hotel** | Town + Dream; Skyscraper + Dream | Town, stone | Station side | site, tall | A tall house with many small balconies; guests arrive with cases and the windows go dark one by one at night. | Homes | 121, Stars / 164 | 2 |
+| 145 | **Letter** | Paper + Love; Paper + Village | Materials, soft | Everywhere | dress | Red letter boxes stand on street corners, and someone with a big bag goes from door to door. | - | 117, Stars / 166 | 1 |
+| 167 | **Phone** | Bell + Electricity; Radio + Folk | Machines, metal | Everywhere | dress | Little phone boxes light up on the corners; one rings, someone runs, and a chat bubble pops up. | - | 77, Brass / 143 | 2 |
 
 ### On the move (10 finds, 13 pairs)
 
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 142 | **Garage** | Car + House | Machines, metal | Station side | site | A workshop with a wide door; a car goes up on the lift, sparks fly, and it rolls out shining. | - | 130, Stars / 178 | 1 |
-| 146 | **Bike** | Wheel + Wheel | Machines, metal | Village green | life | Three people pedal round the village and along the roads, ringing their bells. | Carrying, 8 | 47, Bells / 96 | 1 |
-| 147 | **Car** | Engine + Cart; Engine + Wheel | Machines, metal | Everywhere | life | Small round cars in many colours drive along the roads and wait for people who cross. | Carrying, 15 | 73, Brass / 130 | 1 |
-| 148 | **Traffic light** | Lamp + Road | Fire, glass | Everywhere | dress | Red, amber and green lamps stand at the crossings, and everyone stops and goes with them. | - | 61, Brass / 138 | 1 |
-| 156 | **Bus** | Car + School | Machines, metal | Station side | site | A yellow bus waits at a shelter with a queue; it leaves with full windows and comes back. | Carrying, 15 | 133, Stars / 180 | 2 |
-| 157 | **Tram** | Train + Town; Electricity + Cart | Machines, metal | Uptown | life | A bright yellow tram hums along the avenues, rings its bell and picks people up at every stop. | Carrying, 15 | 88, Stars / 149 | 2 |
-| 158 | **Station** | Train + Village | Town, stone | Station side | site | A long platform with a glass roof and a round clock; the train now stops and people get off. | Carrying | 87, Brass / 164 | 2 |
-| 159 | **Tunnel** | Road + Mountain | Stone, stone | High crag | site | A round stone gate opens in the cliff; carts and cars go in and come out on the other side. | Carrying | 77, Brass / 151 | 2 |
-| 160 | **Ferry** | Boat + Road; Ship + Car | Machines, wood | Sea | life | A flat white boat with a ramp goes back and forth along the shore and carries people and carts. | Carrying, 15 | 137, Stars / 188 | 2 |
-| 161 | **Airport** | Plane + Road | Sky, metal | Airfield | site, tall | A runway with lights, a control tower and a hangar; the plane now lands, rests and takes off. | Carrying | 156, Stars / 191 | 2 |
+| 142 | **Garage** | Car + House | Machines, metal | Station side | site | A workshop with a wide door; a car goes up on the lift, sparks fly, and it rolls out shining. | - | 131, Stars / 176 | 1 |
+| 146 | **Bike** | Wheel + Wheel | Machines, metal | Village green | life | Three people pedal round the village and along the roads, ringing their bells. | Carrying, 8 | 47, Bells / 97 | 1 |
+| 147 | **Car** | Engine + Cart; Engine + Wheel | Machines, metal | Everywhere | life | Small round cars in many colours drive along the roads and wait for people who cross. | Carrying, 15 | 75, Brass / 131 | 1 |
+| 148 | **Traffic light** | Lamp + Road | Fire, glass | Everywhere | dress | Red, amber and green lamps stand at the crossings, and everyone stops and goes with them. | - | 62, Brass / 133 | 1 |
+| 156 | **Bus** | Car + School | Machines, metal | Station side | site | A yellow bus waits at a shelter with a queue; it leaves with full windows and comes back. | Carrying, 15 | 132, Stars / 179 | 2 |
+| 157 | **Tram** | Train + Town; Electricity + Cart | Machines, metal | Uptown | life | A bright yellow tram hums along the avenues, rings its bell and picks people up at every stop. | Carrying, 15 | 88, Stars / 154 | 2 |
+| 158 | **Station** | Train + Village | Town, stone | Station side | site | A long platform with a glass roof and a round clock; the train now stops and people get off. | Carrying | 91, Stars / 168 | 2 |
+| 159 | **Tunnel** | Road + Mountain | Stone, stone | High crag | site | A round stone gate opens in the cliff; carts and cars go in and come out on the other side. | Carrying | 77, Brass / 150 | 2 |
+| 160 | **Ferry** | Boat + Road; Ship + Car | Machines, wood | Sea | life | A flat white boat with a ramp goes back and forth along the shore and carries people and carts. | Carrying, 15 | 139, Stars / 178 | 2 |
+| 161 | **Airport** | Plane + Road | Sky, metal | Airfield | site, tall | A runway with lights, a control tower and a hangar; the plane now lands, rests and takes off. | Carrying | 148, Stars / 188 | 2 |
 
 ### Work and power (6 finds, 9 pairs)
 
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 143 | **Recycling** | Factory + Park | Materials, metal | Power hill | site | Coloured bins stand on the corners, and a green truck takes them to a yard where old things become new ones. | Cleanliness | 171, Stars / 198 | 1 |
-| 162 | **Crane** | Engine + Tower | Machines, metal | City shelf | site, tall | A yellow crane swings over a half-built house and lifts beams; the house grows a floor each day and starts again. | - | 136, Stars / 173 | 2 |
-| 163 | **Quarry** | Hill + Tools | Stone, stone | Power hill | site | Steps are cut into a pale slope; blocks stand in rows and someone chips away all day. | - | 59, Bells / 136 | 2 |
-| 164 | **Power plant** | Factory + Electricity; Coal + Electricity | Fire, metal | Power hill | site, tall | Two wide white towers puff clean steam, and wires on tall masts run from here to every quarter. | Warmth, 25 | 91, Stars / 154 | 2 |
-| 165 | **Water tower** | Tower + Water; Tower + Well | Water, metal | Power hill | site, tall | A round tank on long legs stands above the roofs; taps drip in the streets below. | Water, 20 | 102, Stars / 157 | 2 |
-| 166 | **Dam** | Waterfall + Tools; Canal + Stone | Water, stone | High crag | site | A curved wall holds back a small blue lake above the falls, and water shoots out of three gates. | Water, 20 | 79, Brass / 121 | 2 |
+| 143 | **Recycling** | Factory + Park | Materials, metal | Power hill | site | Coloured bins stand on the corners, and a green truck takes them to a yard where old things become new ones. | Cleanliness | 173, Stars / 200 | 1 |
+| 162 | **Crane** | Engine + Tower | Machines, metal | City shelf | site, tall | A yellow crane swings over a half-built house and lifts beams; the house grows a floor each day and starts again. | - | 128, Stars / 172 | 2 |
+| 163 | **Quarry** | Hill + Tools | Stone, stone | Power hill | site | Steps are cut into a pale slope; blocks stand in rows and someone chips away all day. | - | 57, Bells / 134 | 2 |
+| 164 | **Power plant** | Factory + Electricity; Coal + Electricity | Fire, metal | Power hill | site, tall | Two wide white towers puff clean steam, and wires on tall masts run from here to every quarter. | Warmth, 25 | 89, Stars / 157 | 2 |
+| 165 | **Water tower** | Tower + Water; Tower + Well | Water, metal | Power hill | site, tall | A round tank on long legs stands above the roofs; taps drip in the streets below. | Water, 20 | 92, Stars / 141 | 2 |
+| 166 | **Dam** | Waterfall + Tools; Canal + Stone | Water, stone | High crag | site | A curved wall holds back a small blue lake above the falls, and water shoots out of three gates. | Water, 20 | 77, Brass / 126 | 2 |
 
 ### Fun and free time (11 finds, 14 pairs)
 
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 175 | **Stadium** | Race + Town | Town, stone | Airfield | site, tall | A great round stand with flags and floodlights; on match days the whole crowd jumps up at once. | Culture | 177, Stars / 202 | 3 |
-| 172 | **Pool** | Bath + Sun | Water, water | Promenade | site | A blue swimming pool with a springboard and striped towels; people jump in with a splash. | Cleanliness, 12 | 22, Clay / 44 | 3 |
-| 171 | **Cinema** | Theatre + Electricity | Fire, glass | Promenade | site | A big screen flickers in the open air at dusk, showing moments from this island, and rows of people watch. | Culture, 15 | 66, Brass / 140 | 2 |
-| 173 | **Funfair** | Festival + Wheel; Festival + Balloon | Folk and Ideas, metal | Promenade | site, tall | A big wheel with coloured cabins turns over the sea front, all lit up at night. | Culture, 15 | 70, Brass / 134 | 3 |
-| 174 | **Race** | Turtle + Rabbit; Horse + Horse | Folk and Ideas, wood | Dunes | site | The animals tread an oval track into the sand and set off at noon, and the slowest one sometimes wins. Once people live here they add flags and a small stand. | Culture | 136, Stars / 177 | 3 |
-| 144 | **Band** | Music + Music | Folk and Ideas, metal | Village green | site | Five players with a drum and a tuba set up on the green and play along with the melody you hear. | Culture | 29, Bells / 93 | 1 |
-| 176 | **Fishing** | Fish + Folk | Folk and Ideas, wood | Long beach | site | People sit on the rocks with long rods; now and then one pulls out an old boot, or a big one. | Food, 10 | 32, Bells / 80 | 3 |
-| 177 | **Pier** | Bridge + Ocean | Water, wood | Promenade | site | A long wooden walkway on poles reaches out over the waves, with lights and gulls at the end. | Culture | 74, Brass / 136 | 3 |
-| 178 | **Sandcastle** | Sand + Family | Stone, soft | Long beach | site | Children build a big one with shells and a flag on the beach; the tide rounds it off and they start again. | - | 53, Bells / 136 | 3 |
-| 154 | **Toy** | Family + Timber; Timber + Paint | Materials, wood | Village green | site | A rocking horse, blocks and a spinning top stand by the square, and children take turns. | Culture | 126, Stars / 175 | 1 |
-| 179 | **Treehouse** | House + Tree | Green, wood | Grove | site | A small hut with a rope ladder sits in the biggest tree, and somebody waves from the window. | Homes | 106, Stars / 148 | 3 |
+| 175 | **Stadium** | Race + Town | Town, stone | Airfield | site, tall | A great round stand with flags and floodlights; on match days the whole crowd jumps up at once. | Culture | 179, Stars / 202 | 3 |
+| 172 | **Pool** | Bath + Sun | Water, water | Promenade | site | A blue swimming pool with a springboard and striped towels; people jump in with a splash. | Cleanliness, 12 | 21, Clay / 42 | 3 |
+| 171 | **Cinema** | Theatre + Electricity | Fire, glass | Promenade | site | A big screen flickers in the open air at dusk, showing moments from this island, and rows of people watch. | Culture, 15 | 68, Brass / 133 | 2 |
+| 173 | **Funfair** | Festival + Wheel; Festival + Balloon | Folk and Ideas, metal | Promenade | site, tall | A big wheel with coloured cabins turns over the sea front, all lit up at night. | Culture, 15 | 72, Brass / 140 | 3 |
+| 174 | **Race** | Turtle + Rabbit; Horse + Horse | Folk and Ideas, wood | Dunes | site | The animals tread an oval track into the sand and set off at noon, and the slowest one sometimes wins. Once people live here they add flags and a small stand. | Culture | 139, Stars / 179 | 3 |
+| 144 | **Band** | Music + Music | Folk and Ideas, metal | Village green | site | Five players with a drum and a tuba set up on the green and play along with the melody you hear. | Culture | 30, Bells / 89 | 1 |
+| 176 | **Fishing** | Fish + Folk | Folk and Ideas, wood | Fisher shore | site | People sit on the rocks with long rods; now and then one pulls out an old boot, or a big one. | Food, 10 | 36, Bells / 82 | 3 |
+| 177 | **Pier** | Bridge + Ocean | Water, wood | Promenade | site | A long wooden walkway on poles reaches out over the waves, with lights and gulls at the end. | Culture | 78, Brass / 142 | 3 |
+| 178 | **Sandcastle** | Sand + Family | Stone, soft | Sandy bay | site | Children build a big one with shells and a flag on the beach; the tide rounds it off and they start again. | - | 52, Bells / 140 | 3 |
+| 154 | **Toy** | Family + Timber; Timber + Paint | Materials, wood | Village green | site | A rocking horse, blocks and a spinning top stand by the square, and children take turns. | Culture | 127, Stars / 168 | 1 |
+| 179 | **Treehouse** | House + Tree | Green, wood | Grove | site | A small hut with a rope ladder sits in the biggest tree, and somebody waves from the window. | Homes | 105, Stars / 148 | 3 |
 
 ### Public places (6 finds, 11 pairs)
 
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 151 | **Town hall** | Clock + Town; Bell + Town | Town, stone | Uptown | site, tall | A proud hall with wide steps, a flag and a tower clock; people gather in front of it at noon. | - | 157, Stars / 188 | 1 |
-| 150 | **Museum** | Fossil + House; Statue + House | Town, stone | Station side | site | A hall with tall pillars opens, with old bones behind the glass; a line of children goes in. | Learning, 10 | 73, Brass / 112 | 1 |
-| 153 | **Fire station** | Town + Fire; Village + Fire | Fire, stone | Station side | site | A red gate, a hose tower and a shiny red truck; when lightning strikes, the bell rings and it rolls out. | - | 25, Clay / 85 | 1 |
-| 169 | **Science** | School + Lens; School + Observatory | Folk and Ideas, glass | Grove | site | A bright workshop with bubbling jars; now and then it goes puff in a new colour, and people clap. | Learning, 15 | 108, Stars / 130 | 2 |
-| 149 | **Fountain** | Statue + Water | Water, stone | Home | site | Water leaps from a round stone bowl; children run through the spray and birds bathe in it. | Culture, 8 | 122, Stars / 167 | 1 |
-| 155 | **Playground** | Park + Family; Park + Toy | Green, wood | City shelf | site | A slide, two swings and a sandpit in bright colours, always full of children. | Culture | 133, Stars / 177 | 1 |
+| 151 | **Town hall** | Clock + Town; Bell + Town | Town, stone | Uptown | site, tall | A proud hall with wide steps, a flag and a tower clock; people gather in front of it at noon. | - | 165, Stars / 196 | 1 |
+| 150 | **Museum** | Fossil + House; Statue + House | Town, stone | Station side | site | A hall with tall pillars opens, with old bones behind the glass; a line of children goes in. | Learning, 10 | 72, Brass / 111 | 1 |
+| 153 | **Fire station** | Town + Fire; Village + Fire | Fire, stone | Station side | site | A red gate, a hose tower and a shiny red truck; when lightning strikes, the bell rings and it rolls out. | - | 25, Clay / 83 | 1 |
+| 169 | **Science** | School + Lens; School + Observatory | Folk and Ideas, glass | Grove | site | A bright workshop with bubbling jars; now and then it goes puff in a new colour, and people clap. | Learning, 15 | 109, Stars / 132 | 2 |
+| 149 | **Fountain** | Statue + Water | Water, stone | Home | site | Water leaps from a round stone bowl; children run through the spray and birds bathe in it. | Culture, 8 | 119, Stars / 173 | 1 |
+| 155 | **Playground** | Park + Family; Park + Toy | Green, wood | City shelf | site | A slide, two swings and a sandpit in bright colours, always full of children. | Culture | 134, Stars / 180 | 1 |
 
 ### Food and festivities (5 finds, 6 pairs)
 
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 180 | **Pie** | Orchard + Bread | Materials, soft | Village green | site | A pie as big as a cart wheel cools on a window sill, and the smell pulls people in from all sides. | Food, 8 | 108, Stars / 121 | 3 |
-| 181 | **Ice cream** | Ice + Honey | Materials, soft | Promenade | site | A little cart with a striped roof and a giant cone; people walk away with cones on their heads. | Food, 8 | 211, Stars / 222 | 3 |
-| 182 | **Birthday** | Family + Time | Folk and Ideas, spirit | Everywhere | law | Each day another home has its turn: balloons at the door, a cake with candles and a small crowd. | Culture | 129, Stars / 172 | 3 |
-| 183 | **Wedding** | Love + Gold; Love + Bell | Folk and Ideas, spirit | Village green | law | Now and then a couple in white walks through the village under a rain of petals while everyone follows. | Culture | 206, Stars / 221 | 3 |
-| 184 | **Friends** | Cat + Dog | Folk and Ideas, spirit | Village green | law | The cat rides on the dog, animals nap side by side, and people wave when they pass each other. | - | 178, Stars / 199 | 3 |
+| 180 | **Pie** | Orchard + Bread | Materials, soft | Village green | site | A pie as big as a cart wheel cools on a window sill, and the smell pulls people in from all sides. | Food, 8 | 110, Stars / 125 | 3 |
+| 181 | **Ice cream** | Ice + Honey | Materials, soft | Promenade | site | A little cart with a striped roof and a giant cone; people walk away with cones on their heads. | Food, 8 | 209, Stars / 222 | 3 |
+| 182 | **Birthday** | Family + Time | Folk and Ideas, spirit | Everywhere | law | Each day another home has its turn: balloons at the door, a cake with candles and a small crowd. | Culture | 126, Stars / 170 | 3 |
+| 183 | **Wedding** | Love + Gold; Love + Bell | Folk and Ideas, spirit | Village green | law | Now and then a couple in white walks through the village under a rain of petals while everyone follows. | Culture | 207, Stars / 222 | 3 |
+| 184 | **Friends** | Cat + Dog | Folk and Ideas, spirit | Village green | law | The cat rides on the dog, animals nap side by side, and people wave when they pass each other. | - | 166, Stars / 199 | 3 |
 
 ### Animals (8 finds, 10 pairs)
 
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 185 | **Rabbit** | Life + Sprout | Creatures, soft | Meadow | life | Five rabbits hop through the grass, sit up, and vanish into their holes when you tap them. | - | 100, Stars / 140 | 3 |
-| 188 | **Crab** | Life + Sand; Life + Reef | Creatures, stone | Long beach | life | Small red crabs walk sideways along the beach and wave their claws. | - | 19, Clay / 68 | 4 |
-| 189 | **Butterfly** | Flower + Bird; Bee + Rainbow | Creatures, air | Home | life | Butterflies in the colours of your own flowers dance above the grass by day. | - | 140, Stars / 178 | 4 |
-| 190 | **Owl** | Bird + Moon | Creatures, air | Deepwood | dress | A round owl sits on the highest branch near you, blinks at night and turns its head after your hand. | - | 71, Brass / 145 | 4 |
+| 185 | **Rabbit** | Life + Sprout | Creatures, soft | Meadow | life | Five rabbits hop through the grass, sit up, and vanish into their holes when you tap them. | - | 94, Stars / 149 | 3 |
+| 188 | **Crab** | Life + Sand; Life + Reef | Creatures, stone | Long beach | life | Small red crabs walk sideways along the beach and wave their claws. | - | 19, Clay / 71 | 4 |
+| 189 | **Butterfly** | Flower + Bird; Bee + Rainbow | Creatures, air | Home | life | Butterflies in the colours of your own flowers dance above the grass by day. | - | 147, Stars / 180 | 4 |
+| 190 | **Owl** | Bird + Moon | Creatures, air | Deepwood | dress | A round owl sits on the highest branch near you, blinks at night and turns its head after your hand. | - | 76, Brass / 145 | 4 |
 | 186 | **Chicken** | Bird + Farm | Creatures, soft | Meadow | site | A small coop with a ramp; hens peck round it, and a rooster calls when the day begins. | Food, 12 | 33, Bells / 84 | 3 |
-| 191 | **Seal** | Dog + Ocean | Creatures, water | Harbour point | site | Three seals lie on a flat rock by the harbour, clap when a boat passes and slide into the water. | - | 167, Stars / 199 | 4 |
-| 192 | **Unicorn** | Horse + Rainbow | Creatures, spirit | Deepwood | life | A white unicorn steps out of the wood after rain and leaves small flowers where it walks. | Wonder | 175, Stars / 204 | 4 |
-| 193 | **Dinosaur** | Fossil + Life | Creatures, soft | Deepwood | life | A gentle long-neck as high as a house comes to the forest edge and nibbles the tree tops. | Wonder, 12 | 100, Stars / 141 | 4 |
+| 191 | **Seal** | Dog + Ocean | Creatures, water | Harbour point | site | Three seals lie on a flat rock by the harbour, clap when a boat passes and slide into the water. | - | 164, Stars / 198 | 4 |
+| 192 | **Unicorn** | Horse + Rainbow | Creatures, spirit | Deepwood | life | A white unicorn steps out of the wood after rain and leaves small flowers where it walks. | Wonder | 177, Stars / 200 | 4 |
+| 193 | **Dinosaur** | Fossil + Life | Creatures, soft | Deepwood | life | A gentle long-neck as high as a house comes to the forest edge and nibbles the tree tops. | Wonder, 12 | 98, Stars / 123 | 4 |
 
 ### Nature and sky (12 finds, 18 pairs)
 
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 194 | **Sunflower** | Flower + Sun | Green, soft | Meadow | scatter | A row of tall yellow sunflowers stands behind the fields, and all their faces turn with the light. | - | 138, Stars / 179 | 4 |
-| 195 | **Lily** | Flower + Lake; Frog + Flower | Green, soft | Home | scatter | Round green pads with pink blossoms float on the lake, and frogs use them as seats. | - | 138, Stars / 176 | 4 |
-| 187 | **Palm** | Tree + Sand | Green, wood | Long beach | scatter | Eight palms lean over the beaches and drop a coconut now and then. | - | 107, Stars / 148 | 3 |
-| 196 | **Oasis** | Desert + Water; Cactus + Lake | Water, water | Dunes | terrain | A blue pond with green edges opens between the dunes, and animals come to drink. | Water | 41, Bells / 130 | 4 |
-| 197 | **Canyon** | River + Desert | Stone, stone | Dunes | terrain | A deep red gorge with striped walls cuts through the dunes; what you say there comes back as an echo. | - | 60, Brass / 134 | 4 |
-| 198 | **Wave** | Wind + Ocean; Storm + Ocean | Water, water | Sea | law | Long rolling waves with white tops run to the shore, and people ride them on boards. | - | 52, Bells / 118 | 4 |
-| 199 | **Snowman** | Snow + Family | Sky, soft | High crag | site | A snowman with a hat and a crooked nose stands on the crag; every few days he looks another way. | - | 136, Stars / 183 | 4 |
-| 200 | **Seasons** | Time + Tree | Sky, spirit | Everywhere | law | Every few days the island changes: blossom in spring, deep green, red and gold leaves, then a little white. | - | 127, Stars / 175 | 4 |
-| 201 | **Galaxy** | Stars + Stars | Sky, spirit | Sky | law | A wide, soft band of light with a slow swirl crosses the night sky from edge to edge. | Wonder, 10 | 98, Stars / 139 | 4 |
-| 202 | **Planet** | Earth + Stars; Observatory + Stars | Sky, stone | Sky | law | A big striped ball with a ring rises after dusk and drifts slowly over the sea. | Wonder, 10 | 98, Stars / 134 | 4 |
-| 170 | **Satellite** | Rocket + Radio; Moonbase + Radio | Sky, metal | Sky | site | A blinking point crosses the night sky; tap it and you see your whole island from high above. | Learning | 116, Stars / 164 | 2 |
-| 203 | **Treasure** | Gold + Cave; Gold + Dragon | Materials, metal | Crag | site | An open chest full of coins and gems glitters below the crater, and someone big sleeps next to it. | Wonder | 200, Stars / 217 | 4 |
+| 194 | **Sunflower** | Flower + Sun | Green, soft | Meadow | scatter | A row of tall yellow sunflowers stands behind the fields, and all their faces turn with the light. | - | 143, Stars / 183 | 4 |
+| 195 | **Lily** | Flower + Lake; Frog + Flower | Green, soft | Home | scatter | Round green pads with pink blossoms float on the lake, and frogs use them as seats. | - | 143, Stars / 178 | 4 |
+| 187 | **Palm** | Tree + Sand | Green, wood | Long beach | scatter | Eight palms lean over the beaches and drop a coconut now and then. | - | 109, Stars / 151 | 3 |
+| 196 | **Oasis** | Desert + Water; Cactus + Lake | Water, water | Dunes | terrain | A blue pond with green edges opens between the dunes, and animals come to drink. | Water | 40, Bells / 120 | 4 |
+| 197 | **Canyon** | River + Desert | Stone, stone | Dunes | terrain | A deep red gorge with striped walls cuts through the dunes; what you say there comes back as an echo. | - | 57, Brass / 131 | 4 |
+| 198 | **Wave** | Wind + Ocean; Storm + Ocean | Water, water | Sea | law | Long rolling waves with white tops run to the shore, and people ride them on boards. | - | 52, Bells / 119 | 4 |
+| 199 | **Snowman** | Snow + Family | Sky, soft | High crag | site | A snowman with a hat and a crooked nose stands on the crag; every few days he looks another way. | - | 135, Stars / 177 | 4 |
+| 200 | **Seasons** | Time + Tree | Sky, spirit | Everywhere | law | Every few days the island changes: blossom in spring, deep green, red and gold leaves, then a little white. | - | 125, Stars / 174 | 4 |
+| 201 | **Galaxy** | Stars + Stars | Sky, spirit | Sky | law | A wide, soft band of light with a slow swirl crosses the night sky from edge to edge. | Wonder, 10 | 96, Stars / 136 | 4 |
+| 202 | **Planet** | Earth + Stars; Observatory + Stars | Sky, stone | Sky | law | A big striped ball with a ring rises after dusk and drifts slowly over the sea. | Wonder, 10 | 96, Stars / 132 | 4 |
+| 170 | **Satellite** | Rocket + Radio; Moonbase + Radio | Sky, metal | Sky | site | A blinking point crosses the night sky; tap it and you see your whole island from high above. | Learning | 119, Stars / 170 | 2 |
+| 203 | **Treasure** | Gold + Cave; Gold + Dragon | Materials, metal | Crag | site | An open chest full of coins and gems glitters below the crater, and someone big sleeps next to it. | Wonder | 197, Stars / 214 | 4 |
 
 ### Clues of the 64
 
@@ -202,7 +202,7 @@ Each begins with "Wanted: ", has under 80 characters, and never names the find o
 | Satellite | Wanted: an eye high above us that sees the weather coming. |
 | Treasure | Wanted: a chest full of shiny things. An old map has an X on it. |
 
-**7 old clues must be reworded**, because they use a word that is now the name of a find. All 7 belong to the approved part; the 36 need none.
+**Five old clues must be reworded**, because they use a word that is now the name of a find: Geyser, Bridge and Kite with batch 1, Lake with batch 3, Fish with batch 4. Ice and Gold name no find; their new wording is only clearer and may wait. All seven belong to the approved part; the 36 need none.
 
 | Old find | Clue today | New clue |
 | --- | --- | --- |
@@ -222,73 +222,73 @@ Each begins with "Wanted: ", has under 80 characters, and never names the find o
 
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 204 | **Swimming** | Folk + Ocean; Folk + Pool; Bath + Ocean | Water, water | Sea | site | A raft with a diving board floats off the beach behind a line of floats, and once a day everybody races to it. | Cleanliness, 8 | 29, Bells / 47 | 5 |
-| 207 | **Diver** | Folk + Reef; Swimming + Reef | Water, metal | Sea | life | Somebody with a round helmet walks over the coral in a stream of bubbles and brings up a shell. | Learning, 5 | 130, Stars / 159 | 5 |
-| 206 | **Volleyball** | Toy + Sand | Folk and Ideas, soft | Sandy bay | site | A net goes up on the beach, two teams jump and dive, and the ball sometimes flies into the sea. | Culture, 5 | 176, Stars / 201 | 5 |
-| 208 | **Seaweed** | Ocean + Sprout; Moss + Ocean | Green, soft | Sea | scatter | A tall green forest sways under the clear water near the shore, and fish hide in it. | - | 90, Stars / 140 | 5 |
-| 205 | **Starfish** | Ocean + Stars; Fish + Stars | Creatures, soft | Sandy bay | scatter | Orange and purple ones lie along the edge of the sea and glow softly at night, like a sky below. | - | 98, Stars / 150 | 5 |
-| 209 | **Lagoon** | Volcano + Ocean; Reef + Sand | Water, water | Sea | terrain | A tiny ring of white sand rises offshore, with bright turquoise water in its middle. | Wonder, 8 | 81, Brass / 106 | 5 |
+| 204 | **Swimming** | Folk + Ocean; Folk + Pool; Bath + Ocean | Water, water | Sea | site | A raft with a diving board floats off the beach behind a line of floats, and once a day everybody races to it. | Cleanliness, 8 | 27, Clay / 46 | 5 |
+| 207 | **Diver** | Folk + Reef; Swimming + Reef | Water, metal | Sea | life | Somebody with a round helmet walks over the coral in a stream of bubbles and brings up a shell. | Learning, 5 | 132, Stars / 168 | 5 |
+| 206 | **Volleyball** | Toy + Sand | Folk and Ideas, soft | Sandy bay | site | A net goes up on the beach, two teams jump and dive, and the ball sometimes flies into the sea. | Culture, 5 | 168, Stars / 200 | 5 |
+| 208 | **Seaweed** | Ocean + Sprout; Moss + Ocean | Green, soft | Sea | scatter | A tall green forest sways under the clear water near the shore, and fish hide in it. | - | 91, Stars / 141 | 5 |
+| 205 | **Starfish** | Ocean + Stars; Fish + Stars | Creatures, soft | Sandy bay | scatter | Orange and purple ones lie along the edge of the sea and glow softly at night, like a sky below. | - | 96, Stars / 149 | 5 |
+| 209 | **Lagoon** | Volcano + Ocean; Reef + Sand | Water, water | Sea | terrain | A tiny ring of white sand rises offshore, with bright turquoise water in its middle. | Wonder, 8 | 86, Stars / 107 | 5 |
 
 ### Boats and ships (8 finds, 17 pairs)
 
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 210 | **Regatta** | Boat + Boat; Boat + Race; Ship + Ship | Machines, wood | Sea | law | Once a day a dozen little sails in every colour race around the island, and people cheer from the shore. | Culture, 8 | 137, Stars / 188 | 5 |
-| 212 | **Marina** | Harbour + Boat; Boat + Town | Town, wood | South sands | site | White jetties full of small yachts, which rock and clink; owners polish them or fall in. | Culture, 5 | 137, Stars / 190 | 5 |
-| 213 | **Shipyard** | Harbour + Tools; Harbour + Timber | Town, wood | Fisher shore | site | A hull grows plank by plank on a slipway. Every few days it slides into the water with a great splash. | Carrying, 10 | 75, Brass / 121 | 5 |
-| 214 | **Cruise** | Ship + Hotel; Ship + Town | Machines, metal | Sea | life | A tall white liner with rows of lit windows calls at the island, and visitors with cameras stroll through the streets. | Culture, 8 | 168, Stars / 199 | 5 |
-| 215 | **Pirates** | Ship + Treasure; Ship + Gold | Folk and Ideas, wood | Sea | life | A black sail with a grinning skull circles the island and fires confetti. The crew waves back. | - | 214, Stars / 227 | 5 |
-| 216 | **Shipwreck** | Ship + Storm; Ship + Reef | Water, wood | Sea | site | An old broken hull leans on the rocks offshore; fish swim through it, and at night a faint light goes round inside. | Wonder, 5 | 176, Stars / 197 | 5 |
-| 211 | **Canoe** | Boat + River; Boat + Canal | Machines, wood | Quiet lake | life | Two people paddle over the quiet lake and down the river, then carry it home on their heads. | Carrying, 4 | 137, Stars / 182 | 5 |
-| 217 | **Buoy** | Bell + Ocean; Lighthouse + Ocean | Water, metal | Sea | scatter | Red and green floats mark the way to the shore. They rock, ring softly, and blink at night. | - | 117, Stars / 162 | 5 |
+| 210 | **Regatta** | Boat + Boat; Boat + Race; Ship + Ship | Machines, wood | Sea | law | Once a day a dozen little sails in every colour race around the island, and people cheer from the shore. | Culture, 8 | 139, Stars / 181 | 5 |
+| 212 | **Marina** | Harbour + Boat; Boat + Town | Town, wood | South sands | site | White jetties full of small yachts, which rock and clink; owners polish them or fall in. | Culture, 5 | 139, Stars / 181 | 5 |
+| 213 | **Shipyard** | Harbour + Tools; Harbour + Timber | Town, wood | Fisher shore | site | A hull grows plank by plank on a slipway. Every few days it slides into the water with a great splash. | Carrying, 10 | 76, Brass / 132 | 5 |
+| 214 | **Cruise** | Ship + Hotel; Ship + Town | Machines, metal | Sea | life | A tall white liner with rows of lit windows calls at the island, and visitors with cameras stroll through the streets. | Culture, 8 | 173, Stars / 201 | 5 |
+| 215 | **Pirates** | Ship + Treasure; Ship + Gold | Folk and Ideas, wood | Sea | life | A black sail with a grinning skull circles the island and fires confetti. The crew waves back. | - | 208, Stars / 225 | 5 |
+| 216 | **Shipwreck** | Ship + Storm; Ship + Reef | Water, wood | Sea | site | An old broken hull leans on the rocks offshore; fish swim through it, and at night a faint light goes round inside. | Wonder, 5 | 178, Stars / 201 | 5 |
+| 211 | **Canoe** | Boat + River; Boat + Canal | Machines, wood | Quiet lake | life | Two people paddle over the quiet lake and down the river, then carry it home on their heads. | Carrying, 4 | 139, Stars / 186 | 5 |
+| 217 | **Buoy** | Bell + Ocean; Lighthouse + Ocean | Water, metal | Sea | scatter | Red and green floats mark the way to the shore. They rock, ring softly, and blink at night. | - | 120, Stars / 163 | 5 |
 
 ### Sport and free time (7 finds, 13 pairs)
 
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 222 | **Skiing** | Snow + Hill; Snow + Timber | Sky, wood | High meadow | site | A smooth white run opens down the slope. People swoosh down between little flags, fall over, and walk up again. | Culture, 8 | 131, Stars / 176 | 6 |
-| 223 | **Climbing** | Folk + Mountain | Stone, stone | High meadow | site | Somebody on a rope works up the cliff with small red flags, waves from the top and slides down. | - | 50, Bells / 140 | 6 |
-| 224 | **Glider** | Kite + Mountain; Folk + Kite | Sky, soft | High meadow | life | Somebody runs off the crag under a bright wing and circles slowly down over the roofs. | Culture | 53, Bells / 130 | 6 |
-| 227 | **Tent** | Cloth + House; Cloth + Hearth | Materials, soft | Quiet lake | site | Three bright tents stand at the edge of the wood with a camp fire, songs and toasted bread. | Homes | 27, Clay / 85 | 6 |
-| 229 | **Circus** | Festival + Cloth; Festival + Horse | Folk and Ideas, soft | Green shore | site, tall | A huge striped tent goes up: jugglers, a tightrope and a brass band, with a show every evening. | Culture, 10 | 70, Brass / 131 | 6 |
-| 230 | **Maze** | Garden + Garden; Garden + Road | Green, soft | East fields | site | Tall hedges form a round puzzle with a flag in its middle; you can watch people take the wrong turn. | Culture, 5 | 181, Stars / 203 | 6 |
-| 239 | **New Year** | Clock + Fireworks; Fireworks + Time | Fire, fire | Everywhere | law | Every twelfth night everybody counts down together, then the whole shore lights up and people hug. | Culture, 8 | 137, Stars / 178 | 6 |
+| 222 | **Skiing** | Snow + Hill; Snow + Timber | Sky, wood | High meadow | site | A smooth white run opens down the slope. People swoosh down between little flags, fall over, and walk up again. | Culture, 8 | 126, Stars / 175 | 6 |
+| 223 | **Climbing** | Folk + Mountain | Stone, stone | High meadow | site | Somebody on a rope works up the cliff with small red flags, waves from the top and slides down. | - | 53, Bells / 134 | 6 |
+| 224 | **Glider** | Kite + Mountain; Folk + Kite | Sky, soft | High meadow | life | Somebody runs off the crag under a bright wing and circles slowly down over the roofs. | Culture | 54, Bells / 129 | 6 |
+| 227 | **Tent** | Cloth + House; Cloth + Hearth | Materials, soft | Quiet lake | site | Three bright tents stand at the edge of the wood, glow from inside at night, and somebody always snores. | Homes | 27, Clay / 95 | 6 |
+| 229 | **Circus** | Festival + Cloth; Festival + Horse | Folk and Ideas, soft | Green shore | site, tall | A huge striped tent goes up: jugglers, a tightrope and a brass band, with a show every evening. | Culture, 10 | 72, Brass / 134 | 6 |
+| 230 | **Maze** | Garden + Garden; Garden + Road | Green, soft | East fields | site | Tall hedges form a round puzzle with a flag in its middle; you can watch people take the wrong turn. | Culture, 5 | 183, Stars / 204 | 6 |
+| 239 | **New Year** | Clock + Fireworks; Fireworks + Time | Fire, fire | Everywhere | law | Every twelfth night everybody counts down together, then the whole shore lights up and people hug. | Culture, 8 | 147, Stars / 180 | 6 |
 
 ### Food and fields (6 finds, 12 pairs)
 
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 220 | **Barbecue** | Feast + Fire; Feast + Garden | Fire, fire | Sandy bay | site | A long grill smokes on the beach at dusk; people queue with plates, and the dog waits for its chance. | Food, 6 | 49, Bells / 90 | 5 |
-| 228 | **Picnic** | Feast + Tree; Feast + Park | Green, soft | Everywhere | dress | Checked blankets with baskets appear in the grass on fine days, and ants carry off a cake. | Food, 4 | 108, Stars / 128 | 6 |
-| 221 | **Sushi** | Fish + Rice; Fish + Grain | Materials, soft | Fisher shore | site | A tiny place by the water with paper lamps; plates travel round the counter on little boats. | Food, 6 | 37, Bells / 84 | 5 |
-| 232 | **Rice** | Grain + Water; Grain + Marsh | Green, water | Quiet lake | terrain | Green steps full of water climb the hillside and mirror the sky; people with wide hats wade in them. | Food, 12 | 19, Clay / 63 | 6 |
-| 233 | **Vineyard** | Hill + Orchard | Green, wood | East fields | site | Rows of vines run up a sunny slope to a small stone house; at dusk people stamp grapes in a tub. | Food, 6 | 108, Stars / 130 | 6 |
-| 234 | **Tractor** | Engine + Farm; Car + Farm; Farm + Robot | Machines, metal | East fields | life | A little red tractor pulls a plough across the plots, with birds behind it, and rests by the barn. | Food, 12 | 73, Brass / 107 | 6 |
+| 220 | **Barbecue** | Feast + Fire; Feast + Garden | Fire, fire | Sandy bay | site | A long grill smokes on the beach at dusk; people queue with plates, and the dog waits for its chance. | Food, 6 | 57, Brass / 89 | 5 |
+| 228 | **Popcorn** | Cinema + Grain; Grain + Spark | Materials, soft | Promenade | site | A glass cart on the sea front pops all evening until its lid jumps, and white puffs roll down the street. | Food, 4 | 29, Clay / 71 | 6 |
+| 221 | **Sushi** | Fish + Rice; Fish + Grain | Materials, soft | Fisher shore | site | A tiny place by the water with paper lamps; plates travel round the counter on little boats. | Food, 6 | 40, Bells / 94 | 5 |
+| 232 | **Rice** | Grain + Water; Grain + Marsh | Green, water | Quiet lake | terrain | Green steps full of water climb the hillside and mirror the sky; people with wide hats wade in them. | Food, 12 | 19, Clay / 66 | 6 |
+| 233 | **Vineyard** | Hill + Orchard | Green, wood | East fields | site | Rows of vines run up a sunny slope to a small stone house; at dusk people stamp grapes in a tub. | Food, 6 | 110, Stars / 132 | 6 |
+| 234 | **Tractor** | Engine + Farm; Car + Farm; Farm + Robot | Machines, metal | East fields | life | A little red tractor pulls a plough across the plots, with birds behind it, and rests by the barn. | Food, 12 | 75, Brass / 109 | 6 |
 
 ### Town and travel (3 finds, 5 pairs)
 
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 238 | **Aquarium** | Fish + Glass; Glass + Reef | Town, glass | Promenade | site | A fish bowl as big as a house stands by the sea. Once people live here they build a round hall around it and press their noses to the glass. | Learning, 8 | 48, Bells / 97 | 6 |
-| 225 | **Cable car** | Mountain + Train; Electricity + Mountain | Machines, metal | High meadow | site | Round cabins on a long rope glide from the old village up to the high meadow and back. | Carrying, 10 | 72, Brass / 127 | 6 |
-| 237 | **Umbrella** | Cloth + Rain | Sky, soft | Everywhere | dress | When a shower comes, bright round roofs pop open over everybody; the wind turns one inside out. | - | 61, Bells / 134 | 6 |
+| 238 | **Aquarium** | Fish + Glass; Glass + Reef | Town, glass | Promenade | site | A fish bowl as big as a house stands by the sea. Once people live here they build a round hall around it and press their noses to the glass. | Learning, 8 | 49, Bells / 99 | 6 |
+| 225 | **Cable car** | Mountain + Train; Electricity + Mountain | Machines, metal | High meadow | site | Round cabins on a long rope glide from the old village up to the high meadow and back. | Carrying, 10 | 73, Brass / 122 | 6 |
+| 237 | **Umbrella** | Cloth + Rain | Sky, soft | Everywhere | dress | When a shower comes, bright round roofs pop open over everybody; the wind turns one inside out. | - | 63, Brass / 136 | 6 |
 
 ### Animals and nature (6 finds, 11 pairs)
 
 | No. | Find | Pairs | Family, material | Place | Kind | What changes on the island | Goes with, helps | Possible / made | Batch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 218 | **Dolphin** | Fish + Whale | Creatures, water | Sea | life | Five dolphins leap in a row beside every boat, and one always does a somersault. | - | 117, Stars / 172 | 5 |
-| 219 | **Shark** | Fish + Wolf | Creatures, water | Sea | life | A grey fin circles offshore while everybody holds still. Then he shows a wide, friendly smile. | - | 113, Stars / 168 | 5 |
-| 236 | **Flamingo** | Bird + Marsh; Bird + Salt | Creatures, air | Quiet lake | life | Pink birds stand on one leg in the shallow pools and all take off together at dusk. | - | 76, Brass / 141 | 6 |
-| 235 | **Camel** | Desert + Horse; Desert + Life | Creatures, soft | Dunes | life | Three camels walk over the dunes in a slow line, carry bright bundles and look down on everyone. | Carrying, 6 | 41, Bells / 46 | 6 |
-| 231 | **Rose** | Flower + Love; Garden + Love; Flower + Greenhouse | Green, soft | Everywhere | dress | Red and white ones climb over doors and garden gates, and somebody always stops to smell them. | - | 171, Stars / 199 | 6 |
-| 226 | **Iceberg** | Ice + Ocean; Ocean + Snow | Water, water | Sea | site | A blue-white giant drifts off the cold back shore, slowly turns over and shows another face. | Wonder, 6 | 132, Stars / 175 | 6 |
+| 218 | **Dolphin** | Fish + Whale | Creatures, water | Sea | life | Five dolphins leap in a row beside every boat, and one always does a somersault. | - | 115, Stars / 167 | 5 |
+| 219 | **Shark** | Fish + Wolf | Creatures, water | Sea | life | A grey fin circles offshore while everybody holds still. Then he shows a wide, friendly smile. | - | 117, Stars / 169 | 5 |
+| 236 | **Flamingo** | Bird + Marsh; Bird + Salt | Creatures, air | Quiet lake | life | Pink birds stand on one leg in the shallow pools and all take off together at dusk. | - | 75, Brass / 141 | 6 |
+| 235 | **Camel** | Desert + Horse; Desert + Life | Creatures, soft | Dunes | life | Three camels walk over the dunes in a slow line, carry bright bundles and look down on everyone. | Carrying, 6 | 40, Bells / 46 | 6 |
+| 231 | **Rose** | Flower + Love; Garden + Love; Flower + Greenhouse | Green, soft | Everywhere | dress | Red and white ones climb over doors and garden gates, and somebody always stops to smell them. | - | 175, Stars / 202 | 6 |
+| 226 | **Iceberg** | Ice + Ocean; Ocean + Snow | Water, water | Sea | site | A blue-white giant drifts off the cold back shore, slowly turns over and shows another face. | Wonder, 6 | 130, Stars / 169 | 6 |
 
 ### Clues of the 36
 
 | Find | Clue |
 | --- | --- |
-| Swimming | Wanted: a dip in the salty blue. Splashing at the edge is not enough. |
+| Swimming | Wanted: something to dive from, out in the bay. Who gets there first? |
 | Starfish | Wanted: five arms and no hurry at all. |
 | Volleyball | Wanted: a net and two teams with bare feet. Who serves? |
 | Diver | Wanted: someone brave who looks what lives down there. |
@@ -312,7 +312,7 @@ Each begins with "Wanted: ", has under 80 characters, and never names the find o
 | Cable car | Wanted: a ride to the peak. The path is steep and our knees hurt. |
 | Iceberg | Wanted: a frozen giant that shows us only its tip. |
 | Tent | Wanted: a night outdoors, with stars instead of a ceiling. |
-| Picnic | Wanted: a checked blanket and a basket. The grass is dry. |
+| Popcorn | Wanted: a crunchy snack that jumps in the pan. |
 | Circus | Wanted: clowns, jugglers and a big striped top. |
 | Maze | Wanted: green walls to get lost between. Left or right? |
 | Rose | Wanted: something red with thorns for somebody special. |
@@ -325,7 +325,7 @@ Each begins with "Wanted: ", has under 80 characters, and never names the find o
 | Aquarium | Wanted: a window to the deep. We want to see without getting wet. |
 | New Year | Wanted: ten, nine, eight ... Everybody up until midnight! |
 
-**Left out on purpose**, because the island already shows them or an approved find covers them: Pine and Blossom (the woods have both), Surfing (the approved Wave brings people on boards), Football (there is a pitch with goals), Seagull, Duck, Swan, University (close to Science). Good spares if one of the 36 falls: Melon (Farm + Water), Willow (Tree + Lake), Pelican (Bird + Ocean), Popcorn (Cinema + Grain), Igloo (Ice + House), Meteor (Stars + Stone), Horse + House = Stable.
+**Left out on purpose**, because the island already shows them or an approved find covers them: Pine and Blossom (the woods have both), Surfing (the approved Wave brings people on boards), Football (there is a pitch with goals), Picnic (people already spread a cloth), Seagull, Duck, Swan, University (close to Science). Good spares if one of the 36 falls: Melon (Farm + Water), Willow (Tree + Lake), Pelican (Bird + Ocean), Igloo (Ice + House), Meteor (Stars + Stone), Horse + House = Stable.
 
 ## 4. New ways to old finds
 
@@ -350,7 +350,7 @@ Folk + Water and Stone + Ocean use only slice items, so `SLICE_RECIPE_COUNT` gro
 
 ## 5. What the island already shows
 
-Since the approval the town, the harbour, the railway and wild life landed, and the bigger island, pastimes and more boats are being built. Some of them show in a simple form what is also a find. **Rule: nothing that runs today is taken away. The find comes on top and must be seen at once.** The threads for boats, animals, plants, pastimes and the map have this list since 2026-12-23. The boats thread agreed to its part; the others had not answered to all of it yet.
+Since the approval the town, the harbour, the railway and wild life landed, and the bigger island, pastimes and more boats are being built. Some of them show in a simple form what is also a find. **Rule: nothing that runs today is taken away. The find comes on top and must be seen at once.** The threads for boats, animals, plants, pastimes and the map have this list since 2026-12-23. The boats, pastimes and map threads agreed to their parts; animals and plants had not answered to all of it yet.
 
 | Find | Shown before the find | What the find adds |
 | --- | --- | --- |
@@ -365,15 +365,15 @@ Since the approval the town, the harbour, the railway and wild life landed, and 
 | Cafe | Corner houses with an awning among the shops | The one with tables and parasols outside, where people sit and sip |
 | Recycling | Bins on the corners | Bins in colours, the green truck and the yard |
 | Fountain | Nothing that runs | Water that leaps, children and birds in the spray |
-| Fishing | People with rods, fishing boats | A small village by the water with huts, nets to dry and a contest each week. The old boot stays |
-| Sandcastle | Children with small heaps of sand | One huge castle with towers, a moat and a flag that the tide takes |
+| Fishing | One or two people with rods at the lake, the shore and the jetty; fishing boats | A small village by the water with huts, nets to dry and a contest each week. The old boot stays |
+| Sandcastle | A knee-high one that two children pat | One huge castle with towers, a moat and a flag that the tide takes |
 | Pier | Working piers and small jetties | The long white one for strolling, with lights and gulls at its end |
 | Wave | A calm sea with foam at the shore | Long rollers, and people on boards |
-| Swimming (36) | People paddling at the edge | The raft, the line of floats, the race |
+| Swimming (36) | People swim and splash in the front bay, with a toy ring and a ball | The raft with its diving board, the line of floats, the daily race |
 | Marina, Regatta (36) | A few small sails, rowing boats | Jetties full of yachts; a dozen bright sails racing once a day |
-| Tent (36) | The open hearth and evenings round it | Three bright tents at the wood with a camp fire of their own |
+| Tent, Barbecue (36) | A small camp fire on the beach in the evening, a picnic cloth for four | Three bright tents at the edge of the wood; a long grill with a queue |
 
-**Not shown before their find.** Promised by the animals thread: rabbits, crabs, seals, owls, chickens, unicorns. Promised by the boats thread: yachts, slipway, liner, pirates, wreck, buoys, canoes, divers, strolling piers. Asked for, not answered yet: butterflies, dolphins, sharks, flamingos, starfish, camels, palms, sunflowers, water lilies, roses in hedges, rice, vines, sea plants, a maze, bikes, umbrellas in the rain, tents, picnic blankets.
+**Not shown before their find.** Promised by the animals thread: rabbits, crabs, seals, owls, chickens, unicorns. Promised by the boats thread: yachts, slipway, liner, pirates, wreck, buoys, canoes, divers, strolling piers. Promised by the pastimes thread: volleyball nets, tents, surfing, diving, pools, skiing, bikes, umbrellas, stands, band, circus, races, weddings. Asked for, not answered yet: butterflies, dolphins, sharks, flamingos, starfish, camels, palms, sunflowers, water lilies, roses in hedges, rice, vines, sea plants, a maze.
 
 ## 6. Balance
 
@@ -383,10 +383,10 @@ Since the approval the town, the harbour, the railway and wild life landed, and 
 | Stone | 13 | 4 | 1 | 18 |
 | Sky | 12 | 6 | 3 | 21 |
 | Fire | 12 | 4 | 2 | 18 |
-| Green | 16 | 5 | 6 | 27 |
+| Green | 16 | 5 | 5 | 26 |
 | Creatures | 15 | 8 | 5 | 28 |
 | Folk and Ideas | 16 | 8 | 3 | 27 |
-| Materials | 13 | 6 | 2 | 21 |
+| Materials | 13 | 6 | 3 | 22 |
 | Machines | 15 | 8 | 5 | 28 |
 | Town | 16 | 8 | 3 | 27 |
 | **All** | **140** | **64** | **36** | **240** |
@@ -394,19 +394,19 @@ Since the approval the town, the harbour, the railway and wild life landed, and 
 | Era | The 64: possible / usually made (blind player) | The 36: possible / usually made |
 | --- | --- | --- |
 | Embers | 0 / 0 | 0 / 0 |
-| Clay | 3 / 0 | 2 / 0 |
-| Bells | 9 / 1 | 8 / 2 |
-| Brass | 12 / 4 | 6 / 3 |
-| Stars | 40 / 59 | 20 / 31 |
+| Clay | 3 / 0 | 4 / 0 |
+| Bells | 8 / 1 | 5 / 2 |
+| Brass | 12 / 3 | 7 / 2 |
+| Stars | 41 / 60 | 20 / 32 |
 
-By number of finds, all 100: 10 become possible before 40, 38 between 40 and 100, 52 after 100.
+By number of finds, all 100: 10 become possible before 40, 40 between 40 and 100, 50 after 100.
 
 | Kind | Today | With the 64 | With all 100 |
 | --- | --- | --- | --- |
-| site | 50 | 89 | 105 |
+| site | 50 | 89 | 106 |
 | life | 23 | 32 | 42 |
 | law | 23 | 30 | 32 |
-| dress | 12 | 16 | 19 |
+| dress | 12 | 16 | 18 |
 | scatter | 9 | 12 | 15 |
 | terrain | 16 | 18 | 20 |
 
@@ -417,7 +417,7 @@ By number of finds, all 100: 10 become possible before 40, 38 between 40 and 100
 - 35 of the 42 get a use: Storm, Waterfall, Cactus, Turtle, Frog, Dragon, Reef, Whale, Fossil, Dog, Cat, Bridge, Ship, Kite, Paint, Orchard, Lighthouse, Gold, Clock, Observatory, Train, Greenhouse, Theatre, Fireworks, Radio, Balloon, Robot, Skyscraper, Moonbase, Well, Canal, Bath, School, Statue, Park.
 - 27 of the 33 get a second use: Volcano, Snow, Ice, Time, Rainbow, Salt, Desert, Coal, Bee, Wolf, Horse, Dream, Cart, Boat, Paper, Grain, Bread, Honey, Feast, Tower, Market, Harbour, Bell, Lens, Lamp, Festival, Plane.
 - Still nothing: Aurora, Library, Sunfield, Turbine, Peace, New World, Hospital. New World stays the end on purpose.
-- 91 of the 100 new finds are ends themselves. Of all 240 items, 98 lead nowhere (41%, today 30%).
+- 90 of the 100 new finds are ends themselves. Of all 240 items, 97 lead nowhere (40%, today 30%).
 
 ## 7. What was checked
 
@@ -438,7 +438,7 @@ A script read `content/*.blood` as it is on `main` and this design. It is not in
 | Name width on a token | Widest is Water tower, 0.6% wider than Observatory, the widest today |
 | New World, steps in a row | 10, as today. No old find gets nearer |
 | Each batch alone, on top of the ones before | Complete, nothing out of reach |
-| Room for the 52 places on land | On the draft of the bigger map (thread "Bigger island map", 2026-12-23): each one fits clear of streets, lots, homes, landmarks, rails, stations and the quay. The ten kept lots are needed; Town hall takes two of them side by side |
+| Room for the 55 places on land | On the draft of the bigger map (thread "Bigger island map", 2026-12-23): each one fits clear of streets, lots, homes, landmarks, rails, stations and the quay. The ten kept lots are needed; Town hall takes two of them side by side |
 
 **Not checked:** nothing was built or drawn. How finds feel to guess, whether children know every word, and whether the models read well at phone size need people. Hills, lakes, and the 4 places in open water (Swimming, Lagoon, Shipwreck, Iceberg) were not part of the room check, and the map was not on `main` yet.
 
@@ -452,27 +452,27 @@ Finds made when each era begins, and when the last one is full:
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Follows every shortage | Today | 10 | 20 | 41 | 61 | 88 of 136 | 130 |
 |  | With the 64 | 10 | 20 | 42 | 58 | 94 of 200 | 177 |
-|  | With all 100 | 10 | 20 | 46 | 62 | 104 of 236 | 204 |
+|  | With all 100 | 10 | 20 | 47 | 63 | 104 of 236 | 204 |
 | Follows about half | Today | 15 | 28 | 59 | 83 | 114 of 136 | 132 |
 |  | With the 64 | 15 | 28 | 59 | 82 | 126 of 200 | 178 |
-|  | With all 100 | 15 | 28 | 60 | 86 | 133 of 236 | 208 |
+|  | With all 100 | 15 | 28 | 61 | 86 | 133 of 236 | 212 |
 | Follows one in four | Today | 23 | 40 | 73 | 100 | 126 of 136 | 133 |
 |  | With the 64 | 24 | 41 | 77 | 106 | 151 of 200 | 184 |
-|  | With all 100 | 23 | 40 | 80 | 111 | 157 of 236 | 215 |
+|  | With all 100 | 23 | 41 | 79 | 111 | 158 of 236 | 214 |
 | Combines at random | Today | 51 | 70 | 103 | 122 | 132 of 136 | 134 |
 |  | With the 64 | 57 | 84 | 130 | 159 | 182 of 200 | 195 |
-|  | With all 100 | 62 | 92 | 144 | 177 | 205 of 236 | 227 |
+|  | With all 100 | 62 | 92 | 144 | 178 | 210 of 236 | 227 |
 
 - Every simulated game was finished: 236 finds, all five eras, 300 people. The number of people never fell once.
 - Era sizes, the need numbers, the raft after 15 finds and the pause of 5 finds after a Turning stay as they are.
 - A player who only combines at random reaches the eras clearly later than today, because there is more that answers no shortage. The land's clues are for that player.
-- **More to find at every moment.** After 100 finds about 46 are open (today 23). A blind pair among things that can still make something works in 2.8% of tries at 100 finds (today 3.2%) and in 2.2% at 170. Clues and the glimmering families matter more than before.
+- **More to find at every moment.** After 100 finds about 48 are open (today 23). A blind pair among things that can still make something works in 2.8% of tries at 100 finds (today 3.2%) and in 2.2% at 170. Clues and the glimmering families matter more than before.
 
 **Small supplies.** For the 64 approved, for the 36 proposed in the same size.
 
 | Need | The 64 | The 36 |
 | --- | --- | --- |
-| Food | Cafe 12, Pie 8, Ice cream 8, Chicken 12, Fishing 10 (together 50) | Barbecue 6, Picnic 4, Sushi 6, Rice 12, Vineyard 6, Tractor 12 (together 46) |
+| Food | Cafe 12, Pie 8, Ice cream 8, Chicken 12, Fishing 10 (together 50) | Barbecue 6, Popcorn 4, Sushi 6, Rice 12, Vineyard 6, Tractor 12 (together 46) |
 | Warmth | Power plant 25 (together 25) | - |
 | Water | Water tower 20, Dam 20 (together 40) | - |
 | Cleanliness | Pool 12 (together 12) | Swimming 8 (together 8) |
@@ -514,7 +514,7 @@ These would go wrong without an error message:
 
 | Place | What happens |
 | --- | --- |
-| Shapes. Item number and shape number are the same thing today (`item.to_u16()` in `world`, `hand`, `wishes`, `app`) | New items need shapes of their own and one function that says which. **Taken by now:** 140 to 179 the Oddities; 200 to 204 and 210 to 273 stones, people, trees and props; 294 to 312; 320 to 354 homes; 360 to 365 shops; 400 to 405 details; 420 to 433 plants; 440 to 443 vehicles; 460 to 476 harbour and rails, and more is coming. The old proposal "320 to 383" in this file is void. The thread that builds step 0 chooses a free block of 100 in one piece |
+| Shapes. Item number and shape number are the same thing today (`item.to_u16()` in `world`, `hand`, `wishes`, `app`) | New items need shapes of their own and one function that says which. **Taken by now:** 140 to 179 the Oddities; 200 to 204 and 210 to 273 stones, people, trees and props; 294 to 312; 320 to 354 homes; 360 to 365 shops; 400 to 405 details; 420 to 433 plants; 440 to 443 vehicles; 460 to 476 harbour and rails, and more is coming. The old proposal "320 to 383" in this file is void. **Shapes 480 to 579 are reserved for items 140 to 239** (chosen by the thread that builds step 0, 2026-12-23); nobody else may use them |
 | `hand/ring.blood:95` and `:97`, `page/names.blood:15` and `:17` | A label of 200 to 211 is taken for a family stone, 220 to 231 for a stone not opened yet. **Items 200 to 211 and 220 to 231 would show a family's name or a question mark.** Labels need a mark of their own |
 | `app/reaching.blood` | Would take an Oddity or the Ring's own shape for a find |
 | `hand/ring.blood:10` | The Ring holds 160 tokens. **The last 80 of All, from A to Z, would be missing.** Make it 240 |
@@ -554,12 +554,12 @@ Measured in a scratch copy of `main` on 2026-12-23, with the town, before the bi
 
 | | The 64 | The 36 |
 | --- | --- | --- |
-| Buildings and other places | 38, about 18,000 to 24,000 triangles | 18, about 8,000 to 11,000 |
+| Buildings and other places | 40, about 18,000 to 24,000 triangles | 19, about 8,000 to 11,500 |
 | Things that move, scattered small things | about 8,000 | about 8,000 |
 | **All, if everything were in one picture** | **about 26,000 to 32,000** | **about 16,000 to 19,000** |
 
 - **The 64 fit just so, all 100 do not**, before the bigger map takes its part. What has to give, in the plan's order: trees per plate in the distance, props per home, shadows only for what is large. People living there are never cut.
-- The bigger map helps as well: places are farther apart, so fewer of them are in one picture. The whole-island view is the hard case, and there small finds (crabs, rabbits, picnics, starfish, canoes) are not drawn.
+- The bigger map helps as well: places are farther apart, so fewer of them are in one picture. The whole-island view is the hard case, and there small finds (crabs, rabbits, starfish, canoes) are not drawn.
 - **Draw calls are the tighter limit.** Buildings cost almost none, because things that stand in few places share a mesh. Things that move cost one each. With all 100 there are 19 moving finds, plus wheel, crane arm and cable car. Rule: they share the one mesh for light moving things that the phone build already has, and at most 5 calls of their own in any picture.
 - After each batch both numbers are measured again. If a batch does not fit, it waits.
 
@@ -575,7 +575,7 @@ Each batch works by itself, feels like a small update, and leaves the counter ho
 | 3. Free time by the sea | Numbers 172 to 187: Pool, Funfair, Race, Stadium, Fishing, Pier, Sandcastle, Treehouse, Pie, Ice cream, Birthday, Wedding, Friends, Rabbit, Chicken, Palm | 188 | 326 |
 | 4. Wild corners and big skies | Numbers 188 to 203: Crab, Butterfly, Owl, Seal, Unicorn, Dinosaur, Sunflower, Lily, Oasis, Canyon, Wave, Snowman, Seasons, Galaxy, Planet, Treasure | 204 | 351 |
 | 5. Summer on the water (proposed) | Numbers 204 to 221: Swimming, Starfish, Volleyball, Diver, Seaweed, Lagoon, Regatta, Canoe, Marina, Shipyard, Cruise, Pirates, Shipwreck, Buoy, Dolphin, Shark, Barbecue, Sushi | 222 | 385 |
-| 6. Hills, fields and holidays (proposed) | Numbers 222 to 239: Skiing, Climbing, Glider, Cable car, Iceberg, Tent, Picnic, Circus, Maze, Rose, Rice, Vineyard, Tractor, Camel, Flamingo, Umbrella, Aquarium, New Year | 240 | 421 |
+| 6. Hills, fields and holidays (proposed) | Numbers 222 to 239: Skiing, Climbing, Glider, Cable car, Iceberg, Tent, Popcorn, Circus, Maze, Rose, Rice, Vineyard, Tractor, Camel, Flamingo, Umbrella, Aquarium, New Year | 240 | 421 |
 
 - Item numbers are given in this order and never change after that.
 - Land that rises: Station side and Power hill with batch 1, Airfield and Promenade with batch 2. The 36 bring no new land; they stand on the open country of the bigger map (Sandy bay, Fisher shore, Quiet lake, High meadow, East fields, Green shore, South sands). A find whose land has not risen yet raises it.
