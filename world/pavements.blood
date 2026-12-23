@@ -1,0 +1,239 @@
+/// How people get about in a town: to the nearest corner, along the right-hand pavement, over the
+/// street only at corners, and off again near where they are going. Streets and corners are those of
+/// `content/town.blood`; one that is not there yet, or has something standing on its pavement, is no
+/// way for anybody.
+namespace world
+
+const NO_CORNER: u8 = 255
+/// Shorter ways than this, in units, go straight.
+const STRAIGHT_WITHIN: f32 = 5.0
+/// How much longer than the straight way a way along streets may be to be worth it.
+const WORTH: f32 = 2.2
+/// How far from the middle of a corner people turn and cross, in units.
+const CROSSES_AT: f32 = 0.95
+/// Room a walker needs on a pavement, where houses are close, in units.
+const PAVEMENT_ROOM: f32 = 0.12
+/// So near a point is reached, in units.
+const REACHED: f32 = 0.12
+
+/// Where somebody is on their way. It is worked out anew when their goal changes.
+@derive(Copy, Eq)
+pub struct Way {
+    /// The goal it leads to.
+    goal_x: f32 = 1.0e9
+    goal_z: f32 = 0.0
+    /// The point to walk to now.
+    x: f32 = 0.0
+    z: f32 = 0.0
+    /// The corner left last, the next one, and the one where they leave the streets.
+    from: u8 = 255
+    to: u8 = 255
+    last: u8 = 255
+    /// On a pavement; before that they cross to it.
+    along: bool = false
+}
+
+pub struct Pavements {
+    /// Which streets can be walked, as one number, and for each pair of corners the next one.
+    sig: u64 = 0
+    open: [bool; 168] = [false; 168]
+    /// Whether the right-hand pavement is free on the way from `from` to `to`, and on the way back.
+    /// With only one free, everybody walks there: by the lake the other one is under water.
+    there: [bool; 168] = [false; 168]
+    back: [bool; 168] = [false; 168]
+    next: Vec<u8>
+    /// Corners that belong to an open street.
+    used: Vec<bool>
+}
+
+pub fn Pavements.empty() -> Pavements { Pavements { next: [], used: [] } }
+
+fn corner_at(c: u8) -> (f32, f32) {
+    let p = content.CORNERS[c.to_u64()]
+    (p.x_centi.to_f32() / 100.0, p.z_centi.to_f32() / 100.0)
+}
+
+/// How far from the middle of a street its walkers go, in units: between the kerb and the outer 0.1,
+/// where lamps and benches stand.
+fn walks_at(kind: content.StreetKind) -> f32 {
+    match kind {
+        .Lane => 0.37
+        .Street => 0.61
+        .Avenue => 0.78
+    }
+}
+
+/// The two ends of the right-hand pavement from one corner to the next.
+fn pavement(from: u8, to: u8, kind: content.StreetKind) -> (f32, f32, f32, f32) {
+    let a = corner_at(from)
+    let b = corner_at(to)
+    let long = std.f32.max(0.001, std.f32.hypot(b.0 - a.0, b.1 - a.1))
+    let ux = (b.0 - a.0) / long
+    let uz = (b.1 - a.1) / long
+    let side = walks_at(kind)
+    let back = std.f32.min(CROSSES_AT, long * 0.4)
+    (a.0 - uz * side + ux * back, a.1 + ux * side + uz * back, b.0 - uz * side - ux * back, b.1 + ux * side - uz * back)
+}
+
+fn is_free(grid: HeightGrid, obs: ObstacleGrid, from: u8, to: u8, kind: content.StreetKind) -> bool {
+    let p = pavement(from, to, kind)
+    let long = std.f32.hypot(p.2 - p.0, p.3 - p.1)
+    let steps = std.num.max(2u32, std.f32.ceil(long / 0.5).to_u32())
+    for i in 0..=steps {
+        let t = i.to_f32() / steps.to_f32()
+        let x = p.0 + (p.2 - p.0) * t
+        let z = p.1 + (p.3 - p.1) * t
+        if !grid.walkable_ground(x, z) || obs.hits(x, z, PAVEMENT_ROOM) { return false }
+    }
+    true
+}
+
+/// Hears which land is there and what stands on it.
+pub fn Pavements.know(mut v: Pavements, plates: u32, grid: HeightGrid, obs: ObstacleGrid) {
+    let sig: u64 = 0xcbf29ce484222325
+    for i in 0..content.STREETS.len() {
+        let s = content.STREETS[i]
+        let risen = (plates >> s.plate.to_u32()) & 1u32 == 1u32 && (plates >> s.also.to_u32()) & 1u32 == 1u32
+        v.there[i] = risen && is_free(grid, obs, s.from, s.to, s.kind)
+        v.back[i] = risen && is_free(grid, obs, s.to, s.from, s.kind)
+        v.open[i] = v.there[i] || v.back[i]
+        sig = mix_open(sig, v.there[i])
+        sig = mix_open(sig, v.back[i])
+    }
+    if sig == v.sig { return }
+    v.sig = sig
+    let n = content.CORNERS.len()
+    v.next = Vec.filled(n * n, NO_CORNER)
+    v.used = Vec.filled(n, false)
+    // Neighbours of each corner, one list after another.
+    let start: Vec<u32> = Vec.filled(n + 1, 0u32)
+    for i in 0..content.STREETS.len() {
+        if !v.open[i] { continue }
+        let s = content.STREETS[i]
+        start[s.from.to_u64() + 1] += 1
+        start[s.to.to_u64() + 1] += 1
+        v.used[s.from.to_u64()] = true
+        v.used[s.to.to_u64()] = true
+    }
+    for i in 0..n {
+        let before = start[i]
+        start[i + 1] += before
+    }
+    let near: Vec<u8> = Vec.filled(start[n].to_u64() + 1, 0u8)
+    let fill = start.clone()
+    for i in 0..content.STREETS.len() {
+        if !v.open[i] { continue }
+        let s = content.STREETS[i]
+        let a = s.from.to_u64()
+        let b = s.to.to_u64()
+        let at_a = fill[a].to_u64()
+        let at_b = fill[b].to_u64()
+        near[at_a] = s.to
+        near[at_b] = s.from
+        fill[a] += 1
+        fill[b] += 1
+    }
+    // From every goal outward: whoever is reached first goes back the way it was reached.
+    let queue: Vec<u8> = Vec.with_capacity(n)
+    for goal in 0..n {
+        if !v.used[goal] { continue }
+        queue.clear()
+        queue.push(goal.to_u8())
+        v.next[goal * n + goal] = goal.to_u8()
+        let head: u64 = 0
+        while head < queue.len() {
+            let at = queue[head]
+            head += 1
+            for k in start[at.to_u64()]..start[at.to_u64() + 1] {
+                let other = near[k.to_u64()]
+                if v.next[goal * n + other.to_u64()] != NO_CORNER { continue }
+                v.next[goal * n + other.to_u64()] = at
+                queue.push(other)
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn mix_open(h: u64, open: bool) -> u64 { (h ^ (if open { 2u64 } else { 1u64 })) * 0x100000001b3 }
+
+fn Pavements.nearest(v: Pavements, x: f32, z: f32) -> (u8, f32) {
+    let best = NO_CORNER
+    let least: f32 = 1.0e12
+    for i in 0..v.used.len() {
+        if !v.used[i] { continue }
+        let p = corner_at(i.to_u8())
+        let d = (p.0 - x) * (p.0 - x) + (p.1 - z) * (p.1 - z)
+        if d < least { least = d; best = i.to_u8() }
+    }
+    (best, std.f32.sqrt(least))
+}
+
+/// The free pavement on the way from one corner to the next: on the right, or else on the left.
+fn Pavements.beside(v: Pavements, from: u8, to: u8) -> (f32, f32, f32, f32) {
+    for i in 0..content.STREETS.len() {
+        let s = content.STREETS[i]
+        let ahead = s.from == from && s.to == to
+        if !ahead && !(s.from == to && s.to == from) { continue }
+        if if ahead { v.there[i] } else { v.back[i] } { return pavement(from, to, s.kind) }
+        let p = pavement(to, from, s.kind)
+        return (p.2, p.3, p.0, p.1)
+    }
+    pavement(from, to, .Lane)
+}
+
+/// Moves `way` on for somebody at (x, z) who wants to get to (gx, gz). Its `x` and `z` are then the
+/// point to walk to.
+fn Pavements.lead(v: Pavements, mut way: Way, x: f32, z: f32, gx: f32, gz: f32) {
+    if way.goal_x != gx || way.goal_z != gz {
+        way = Way { goal_x: gx, goal_z: gz, x: gx, z: gz }
+        let direct = std.f32.hypot(gx - x, gz - z)
+        if direct < STRAIGHT_WITHIN || v.next.len() == 0 { return }
+        let first = v.nearest(x, z)
+        let last = v.nearest(gx, gz)
+        if first.0 == NO_CORNER || first.0 == last.0 { return }
+        if v.next[last.0.to_u64() * v.used.len() + first.0.to_u64()] == NO_CORNER { return }
+        // Not all the way round the island for a neighbour.
+        let a = corner_at(first.0)
+        let b = corner_at(last.0)
+        if first.1 + last.1 + std.f32.hypot(b.0 - a.0, b.1 - a.1) > direct * WORTH { return }
+        way.to = first.0
+        way.last = last.0
+        way.x = a.0
+        way.z = a.1
+        return
+    }
+    if way.to == NO_CORNER { return }
+    // The first corner is reached from the grass, so nobody has to stand in its very middle.
+    let near = if way.from == NO_CORNER { CROSSES_AT } else { REACHED }
+    if (way.x - x) * (way.x - x) + (way.z - z) * (way.z - z) > near * near { return }
+    if way.from != NO_CORNER && !way.along {
+        // Over the street: now along it.
+        let p = v.beside(way.from, way.to)
+        way.x = p.2
+        way.z = p.3
+        way.along = true
+        return
+    }
+    if way.to == way.last {
+        way.to = NO_CORNER
+        way.from = NO_CORNER
+        way.along = false
+        way.x = gx
+        way.z = gz
+        return
+    }
+    let next = v.next[way.last.to_u64() * v.used.len() + way.to.to_u64()]
+    if next == NO_CORNER {
+        way.to = NO_CORNER
+        way.x = gx
+        way.z = gz
+        return
+    }
+    way.from = way.to
+    way.to = next
+    way.along = false
+    let p = v.beside(way.from, way.to)
+    way.x = p.0
+    way.z = p.1
+}
