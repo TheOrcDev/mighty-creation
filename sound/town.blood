@@ -1,0 +1,210 @@
+/// The town as it is heard: whatever passes near the middle of the picture, one thing at a time and
+/// with a rest in between, so that no beat ever settles in. A train puffs and whistles, a ship is
+/// heard over the water, and the bell rings while it swings.
+namespace sound
+
+/// How loud each is in the middle of the picture, seen from near.
+const PASSING_LOUDNESS: f32 = 0.14
+const MURMUR_LOUDNESS: f32 = 0.08
+const PUFF_LOUDNESS: f32 = 0.15
+const WHISTLE_LOUDNESS: f32 = 0.05
+const SHIP_LOUDNESS: f32 = 0.13
+const STROKE_LOUDNESS: f32 = 0.24
+/// What was tapped answers this loud, near or far.
+const ANSWERED: f32 = 0.2
+/// What is less near than this is not heard. See `Ear.hears`.
+const FAR_OFF: f32 = 0.06
+/// Seconds without anybody passing after a find.
+const PEACE: f32 = 2.5
+/// The train's puffs keep time with its bounce, and the strokes with the bell's swing, in `world`.
+const PUFF_GAP: f32 = 0.262
+const STROKE_GAP: f32 = 0.449
+const FIRST_STROKE: f32 = 0.17
+
+/// After the noises of `stage.Noise`: a market and a school yard.
+const MARKET: u64 = 7
+const SCHOOL: u64 = 8
+const TRAIN: u64 = 4
+const SHIP: u64 = 5
+const BELL: u64 = 6
+/// Those that take turns.
+const TURNS: [u64; 6] = [0, 1, 2, 3, MARKET, SCHOOL]
+
+@derive(Copy, Eq)
+pub struct Town {
+    /// How near the nearest of each is, and on which side.
+    near: [f32; 9] = [0.0; 9]
+    side: [f32; 9] = [0.0; 9]
+    /// Who is being called, one bit each, and whose call was not answered yet.
+    called: u32 = 0
+    calls: u32 = 0
+    /// Seconds until the next one passes, puffs, whistles, and until the ship's horn.
+    rest: f32 = 3.0
+    puff: f32 = 1.0
+    whistle: f32 = 5.0
+    horn: f32 = 25.0
+}
+
+/// What makes a noise in the town now, and where. Call it before `step`, once a frame.
+pub fn Sound.town(mut s: Sound, heard: [stage.Heard], view: stage.View) {
+    let ear = ear_of(view)
+    s.town.near = [0.0; 9]
+    let called: u32 = 0
+    for h in heard {
+        let i = h.noise.index()
+        if h.called { called = called | 1u32 << i.to_u32() }
+        s.comes_from(i, h.place, ear, view)
+    }
+    if s.found.has(content.ITEM_MARKET) { s.comes_from(MARKET, at(spot_of(content.ITEM_MARKET)), ear, view) }
+    if s.found.has(content.ITEM_SCHOOL) { s.comes_from(SCHOOL, at(spot_of(content.ITEM_SCHOOL)), ear, view) }
+    s.town.calls = s.town.calls | (called & ~s.town.called)
+    s.town.called = called
+}
+
+fn Sound.comes_from(mut s: Sound, i: u64, place: math.Vec3, ear: Ear, view: stage.View) {
+    let near = ear.hears(place.x, place.z)
+    if !(near > s.town.near[i]) { return }
+    s.town.near[i] = near
+    s.town.side[i] = side_of(view, place)
+}
+
+fn Sound.step_town(mut s: Sound, seconds: f32, mut out: wire.Out) {
+    if s.town.calls != 0 { s.answer_calls(mut out) }
+    // All of it steps back with the music: while the Keystone is in hand, and during a Turning.
+    let level = s.score.level * s.day.lets(1.0, 0.6)
+    let near = s.town.near[TRAIN]
+    s.town.puff -= seconds
+    s.town.whistle -= seconds
+    if near > FAR_OFF && s.town.puff <= 0.0 {
+        s.puffs(PUFF_LOUDNESS * near * level, s.town.side[TRAIN], mut out)
+        // It never goes on for long: now and then it only rolls.
+        s.town.puff = PUFF_GAP * 4.0 + (if s.dice.next() % 3 == 0 { s.dice.between(1.5, 4.5) } else { 0.0 })
+    }
+    if near > 0.3 && s.town.whistle <= 0.0 {
+        s.town.whistle = s.dice.between(50.0, 120.0)
+        s.whistles(WHISTLE_LOUDNESS * near * level, s.town.side[TRAIN], mut out)
+    }
+    s.town.horn -= seconds
+    if s.town.near[SHIP] > 0.0 && s.town.horn <= 0.0 {
+        s.town.horn = s.dice.between(80.0, 170.0) / s.day.lets(1.0, 0.5)
+        let pitch = s.dice.between(0.52, 0.58)
+        s.play_behind(SAMPLE_HORN, pitch, SHIP_LOUDNESS * std.f32.max(s.town.near[SHIP], 0.25) * level, s.town.side[SHIP], 0.0, mut out)
+    }
+    s.town.rest -= seconds
+    if s.town.rest > 0.0 { return }
+    let all: f32 = 0.0
+    for i in TURNS { all += s.is_out(i) }
+    if all == 0.0 { return }
+    s.town.rest = s.dice.between(1.8, 6.0) / s.day.lets(1.0, NIGHT_FOLK)
+    // The nearer, the more often its turn.
+    let pick = s.dice.between(0.0, all * 0.999)
+    for i in TURNS {
+        pick -= s.is_out(i)
+        if pick >= 0.0 { continue }
+        s.town.rest += s.passes(i, s.town.near[i] * level, s.town.side[i], mut out)
+        return
+    }
+}
+
+/// How near it is when it may be heard now, or 0. Markets and schools are closed at night.
+fn Sound.is_out(s: Sound, i: u64) -> f32 {
+    let near = if i >= MARKET { s.town.near[i] * (1.0 - s.day.dark) } else { s.town.near[i] }
+    if near > FAR_OFF { near } else { 0.0 }
+}
+
+/// Somebody goes by. Returns for how many seconds they are heard.
+fn Sound.passes(mut s: Sound, i: u64, near: f32, side: f32, mut out: wire.Out) -> f32 {
+    let loud = PASSING_LOUDNESS * near
+    match i {
+        0 => {
+            let pitch = s.dice.between(1.1, 1.4)
+            let gap = s.dice.between(0.15, 0.24)
+            let count = 5 + s.dice.next() % 5
+            s.steps(strike_id(.Wood, 0), count, gap, pitch, loud, side, mut out)
+        }
+        1 => {
+            let pitch = s.dice.between(0.72, 1.0)
+            s.play_behind(SAMPLE_CREAK, pitch, loud * 0.7, side, 0.2, mut out)
+            let gap = s.dice.between(0.24, 0.36)
+            let count = 4 + s.dice.next() % 4
+            s.steps(strike_id(.Wood, 1), count, gap, 0.55, loud * 0.8, side, mut out)
+        }
+        // What comes near and goes past as a bee does is, an octave lower, a small motor.
+        2 | 3 => {
+            let pitch = s.dice.between(0.42, 0.52) * (if i == 3 { 1.3f32 } else { 1.0 })
+            s.play_behind(SAMPLE_BEE, pitch, loud, side, 0.0, mut out)
+            if i == 3 && s.dice.next() % 2 == 0 { s.dings(loud * 0.35, side, 0.4, mut out) }
+            1.5 / pitch
+        }
+        // Several talk at once, further apart than two who meet. Children are higher and quicker.
+        _ => {
+            let ends: f32 = 0.0
+            for n in 0..4 + s.dice.next() % 3 {
+                let voice = if i == SCHOOL { s.dice.between(1.35, 1.75) } else { s.dice.between(0.72, 1.2) }
+                let place = std.f32.clamp(side + s.dice.between(-0.2, 0.2), -WIDEST, WIDEST)
+                let count = 2 + s.dice.next() % 4
+                let force = MURMUR_LOUDNESS * near * s.dice.between(0.5, 1.0)
+                let start = n.to_f32() * s.dice.between(0.2, 0.45)
+                ends = std.f32.max(ends, s.talk(count, voice, force, place, start, mut out))
+            }
+            ends
+        }
+    }
+}
+
+/// Uneven steps that come nearer and go away again. Returns when they end.
+fn Sound.steps(mut s: Sound, sample: u32, count: u32, gap: f32, pitch: f32, loud: f32, side: f32, mut out: wire.Out) -> f32 {
+    let when: f32 = 0.0
+    for n in 0..count {
+        let way = n.to_f32() / count.to_f32()
+        let bent = pitch * (if n % 2 == 0 { 1.0f32 } else { 0.9 }) * s.dice.between(0.97, 1.03)
+        let force = loud * (1.0 - std.f32.abs(way - 0.5)) * s.dice.between(0.7, 1.0)
+        s.play_behind(sample, bent, force, side * (1.1 - way * 0.2), when, mut out)
+        when += gap * s.dice.between(0.88, 1.12)
+    }
+    when
+}
+
+/// Four puffs, the first the strongest, and the wheels over a joint in the rail.
+fn Sound.puffs(mut s: Sound, loud: f32, side: f32, mut out: wire.Out) {
+    for n in 0..4u32 {
+        let pitch = s.dice.between(0.3, 0.36)
+        let force = loud * (if n == 0 { 1.0f32 } else { 0.6 }) * s.dice.between(0.8, 1.0)
+        s.play_behind(SAMPLE_SHAKER, pitch, force, side, n.to_f32() * PUFF_GAP, mut out)
+    }
+    for n in 0..2u32 { s.play_behind(edge_id(.Wood), 0.7, loud * 0.35, side, 0.4 + n.to_f32() * 0.11, mut out) }
+}
+
+/// A short and a long one, each of two notes of the music's own scale.
+fn Sound.whistles(mut s: Sound, loud: f32, side: f32, mut out: wire.Out) {
+    for n in [(0.0f32, 7i32), (0.0, 12), (0.3, 7), (0.31, 12), (0.62, 7)] {
+        s.play_behind(SAMPLE_OCARINA, instrument_pitch(SAMPLE_OCARINA, n.1), loud, side, n.0, mut out)
+    }
+}
+
+/// The tram's little bell, twice.
+fn Sound.dings(mut s: Sound, loud: f32, side: f32, start: f32, mut out: wire.Out) {
+    for n in 0..2u32 { s.play_behind(strike_id(.Metal, 1), 2.1, loud, side, start + n.to_f32() * 0.19, mut out) }
+}
+
+/// Whoever was tapped answers, and the bell rings as it begins to swing.
+fn Sound.answer_calls(mut s: Sound, mut out: wire.Out) {
+    for i in 0..stage.NOISE_COUNT {
+        if s.town.calls & 1u32 << i.to_u32() == 0 { continue }
+        let side = s.town.side[i]
+        match i {
+            0 | 1 => { let _ = s.passes(i, ANSWERED * 1.6 / PASSING_LOUDNESS, side, mut out) }
+            2 => s.play_behind(SAMPLE_HORN, 2.1, ANSWERED * 0.8, side, 0.0, mut out)
+            3 => s.dings(ANSWERED * 1.2, side, 0.0, mut out)
+            TRAIN => s.whistles(ANSWERED * 0.5, side, mut out)
+            BELL => {
+                let loud = STROKE_LOUDNESS * std.f32.max(s.town.near[BELL], 0.3)
+                for n in 0..5u32 {
+                    s.play_behind(SAMPLE_LOW_BELL, instrument_pitch(SAMPLE_LOW_BELL, -17), loud * (1.0 - n.to_f32() * 0.18), side, FIRST_STROKE + n.to_f32() * STROKE_GAP, mut out)
+                }
+            }
+            _ => {}
+        }
+    }
+    s.town.calls = 0
+}
