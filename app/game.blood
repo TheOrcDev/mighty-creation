@@ -21,7 +21,7 @@ pub struct Game {
     pub shelf: Vec<u8>
 
     hand: hand.Hand
-    scene: PlainScene
+    scene: draw.Scene
     sound: sound.Sound
     page: page.Page
     view: stage.View
@@ -46,13 +46,16 @@ pub fn Game.new(saves: [u8], flags: u32) -> Game {
         out: wire.Out.new(), flags
         slot: start.slot, fresh: start.fresh, island: move start.island
         shelf: Vec.with_capacity<u8>(SHELF)
-        hand: hand.Hand.new(flags + 7), scene: PlainScene.new(), sound: sound.Sound.new(flags + 11), page: page.Page.new(flags)
+        hand: hand.Hand.new(flags + 7), scene: draw.Scene.new(flags), sound: sound.Sound.new(flags + 11), page: page.Page.new(flags)
         view: stage.View.looking(math.Vec3 { x: 0.0, y: 10.0, z: 14.0 }, math.Vec3.ZERO, 0.6, 9.0, 800.0, 600.0)
         told: Vec.with_capacity<stage.Happening>(64), asked: Vec.with_capacity<stage.Command>(16)
         things: Vec.with_capacity<stage.Thing>(256), labels: Vec.with_capacity<stage.Label>(32)
         trial: SelfTest.new(saves, flags)
     }
     g.fill_shelf()
+    g.sound.mute(g.island.settings.muted)
+    if start.warning is .Some(what) { g.page.warn(what) }
+    g.page.know(g.island)
     g
 }
 
@@ -62,6 +65,7 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     g.told.clear()
     g.asked.clear()
     let step: f32 = if g.started { std.f32.clamp(((now_ms - g.now_ms) / 1000.0).to_f32(), 0.0, LONGEST_STEP) } else { 0.0 }
+    if g.started { g.scene.pace((now_ms - g.now_ms).to_f32()) }
     if !g.started && g.fresh { g.island.seed = seed_from(now_ms) }
     g.started = true
     g.now_ms = now_ms
@@ -69,7 +73,7 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     for i in 0..wire.event_count(events) { g.happened(wire.event_at(events, i)) }
     for i in 0..g.asked.len() { g.carry_out(g.asked[i]) }
 
-    g.view = g.scene.look(g.width, g.height, g.hand.looked(), g.hand.shake(), (now_ms / 1000.0).to_f32())
+    g.view = g.scene.look(step, g.width, g.height, g.hand.looked(), g.hand.shake())
     g.hand.step(step, g.view, stage.Ground {}, mut g.told)
     // `told` grows no more in this loop: answers are told in a later frame.
     for i in 0..g.told.len() {
@@ -81,10 +85,11 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
         }
     }
 
-    if g.flags & wire.FLAG_NO_GRAPHICS == 0 {
+    if g.flags & wire.FLAG_NO_GRAPHICS == 0 && !g.page.is_list() {
+        g.scene.told(g.told)
         g.things.clear()
         g.hand.things(g.view, mut g.things)
-        g.scene.draw(mut g.out, g.view, g.things)
+        g.scene.draw(mut g.out, g.view, g.things, step)
     }
     g.labels.clear()
     g.hand.labels(g.view, mut g.labels)
@@ -97,6 +102,7 @@ fn Game.happened(mut g: Game, e: wire.Event) {
     if e.kind == wire.IN_SIZE {
         g.width = std.f32.max(1.0, e.x)
         g.height = std.f32.max(1.0, e.y)
+        g.scene.screen(std.f32.max(0.5, wire.finite(e.a)))
     } else if e.kind == wire.IN_GRAPHICS_LOST {
         g.scene.lost()
         g.trial.graphics_back = true
@@ -120,14 +126,21 @@ fn Game.carry_out(mut g: Game, c: stage.Command) {
             g.sound.mute(on)
             g.island.settings.muted = on
             g.save()
+            g.page.know(g.island)
         }
         .CopyIsland => g.out.text(wire.OUT_COPY, [], "#${game.encode_link(g.island)}")
         .PlainList { on } => {
             g.island.settings.list_mode = on
             g.save()
+            g.page.know(g.island)
         }
         .PutBack => {}
-        .NewIsland => {}
+        .NewIsland => {
+            g.island = game.SaveData.new_replacing(seed_from(g.now_ms), g.island.generation)
+            g.save()
+            g.fill_shelf()
+            g.page.know(g.island)
+        }
     }
 }
 
@@ -142,7 +155,10 @@ fn Game.clashed(mut g: Game, a: u8, b: u8) {
         .Known(item) => g.hand.answer(.Some(item), false)
         _ => g.hand.answer(.None, false)
     }
-    if g.island.generation != was { g.save() }
+    if g.island.generation != was {
+        g.save()
+        g.page.know(g.island)
+    }
 }
 
 // ---- What is within reach, until the Ring is here ------------------------------------------
