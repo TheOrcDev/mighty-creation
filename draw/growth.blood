@@ -1,0 +1,550 @@
+/// How the island changes before the player's eyes.
+///
+/// `world` only ever hands over a finished island. Here it is compared with the one on the screen,
+/// and the difference runs outward from where the new thing came down: ground swells and turns
+/// green, land heaves out of the sea, trees pop up, houses build themselves. Nobody else has to know.
+namespace draw
+
+/// How fast a change runs over the land, in units a second. On a big island it hurries, so that it
+/// has crossed the whole of it after WAVE_LONGEST seconds.
+const WAVE_SPEED: f32 = 6.5
+const WAVE_LONGEST: f32 = 2.6
+/// How long one spot takes to swell to its new height, and to change its colour.
+const SWELL: f32 = 0.6
+const TURN_GREEN: f32 = 0.45
+/// How long a spot takes to come up out of the sea.
+const RISE: f32 = 2.1
+/// New land is bare and wet for this long before its own colour runs over it.
+const WET: f32 = 0.25
+/// How long a new thing takes to pop up, and an old one to shrink away.
+const POP: f32 = 0.55
+const SHRINK: f32 = 0.25
+/// The most seconds between two trees and between two homes, so each can be heard; many come faster.
+const TREE_GAP: f32 = 0.09
+const TREES_WITHIN: f32 = 2.4
+const HOME_GAP: f32 = 0.24
+const HOMES_WITHIN: f32 = 4.0
+/// Ground this far under water, in units, was sea.
+const SEA_BED: f32 = -3.0
+
+/// A corner or a triangle of the land on the screen, found again by where it lies.
+@derive(Copy, Eq)
+struct Known {
+    key: u32 = 0
+    y: f32 = 0.0
+    color: [u8; 4] = [0, 0, 0, 0]
+}
+
+/// How one triangle of the land gets to where it belongs.
+@derive(Copy, Eq)
+struct Change {
+    from: [f32; 3]
+    begin: [f32; 3]
+    /// Bit i: corner i comes up out of the sea.
+    deep: u8
+    color: [u8; 4]
+    /// When its colour begins to change.
+    late: f32
+}
+
+/// How a thing that stands on the island gets there.
+@derive(Copy, Eq)
+pub enum Coming {
+    /// It stood there already.
+    Stands
+    /// The ground under it moves.
+    Rides { from: f32, begin: f32, deep: bool }
+    /// It is new.
+    Pops { begin: f32 }
+    /// A rock: it drops from the sky.
+    Drops { begin: f32 }
+}
+
+@derive(Copy, Eq)
+struct Leaving { thing: stage.Thing, begin: f32 }
+
+pub struct Growth {
+    pub age: f32 = 0.0
+    /// When everything stands still again. Nothing grows once `age` has reached it.
+    pub ends: f32 = 0.0
+    /// Where it began.
+    pub place: math.Vec3 = math.Vec3.ZERO
+    pub speed: f32 = WAVE_SPEED
+    /// How long land takes to come up, and the beat the Turning wants its homes on.
+    rise: f32 = RISE
+    homes_after: f32 = 0.0
+    homes_over: f32 = 0.0
+    corners: Vec<Known>
+    triangles: Vec<Known>
+    /// Where there was dry land: one entry for each square unit.
+    dry: Vec<bool>
+    changes: Vec<Change>
+    /// For each surface, its first change, or none: it stays as it is. The last one is the pools.
+    first: Vec<Option<u64>>
+    /// When each surface begins to move and when it is still again.
+    spans: Vec<(f32, f32)>
+    /// `age` in the frame before.
+    before: f32 = 0.0
+    /// One entry for each thing in the scenery.
+    pub coming: Vec<Coming>
+    leaving: Vec<Leaving>
+    /// New plates, and whether their standing still was told.
+    risen: Vec<Rising>
+    news: Vec<stage.Happening>
+}
+
+@derive(Copy, Eq)
+pub struct Rising { plate: u8, place: math.Vec3, reach: f32, begin: f32, ends: f32, told: u8 = 0 }
+
+pub fn Growth.new() -> Growth {
+    Growth { corners: [], triangles: [], dry: [], changes: [], first: [], spans: [], coming: [], leaving: [], risen: [], news: Vec.with_capacity<stage.Happening>(64) }
+}
+
+pub fn Growth.busy(g: Growth) -> bool { g.age < g.ends }
+
+/// Everything is where it belongs, at once.
+pub fn Growth.settle(mut g: Growth) {
+    g.age = 0.0
+    g.before = 0.0
+    g.ends = 0.0
+    g.changes.clear()
+    g.first.clear()
+    g.spans.clear()
+    g.leaving.clear()
+    g.risen.clear()
+}
+
+// ---- Finding again what is on the screen -------------------------------------------------------
+
+@overflow(wrap)
+priv fn stirred(a: u32, b: u32) -> u32 {
+    let h = (a * 0x9E3779B1) ^ (b * 0x85EBCA6B)
+    h = (h ^ (h >> 15)) * 0x2C1B3C6D
+    h = h ^ (h >> 13)
+    // 0 marks an empty place.
+    if h == 0 { 1 } else { h }
+}
+
+/// A triangle is known by its first two corners and by whether it lies on the ground or on the water.
+priv fn triangle_key(a: wire.Vertex, b: wire.Vertex, c: wire.Vertex) -> u32 {
+    stirred(stirred(a.x.to_bits(), a.z.to_bits()), stirred(stirred(b.x.to_bits(), b.z.to_bits()), stirred(c.x.to_bits(), c.z.to_bits())))
+}
+
+priv fn corner_key(c: wire.Vertex, pool: bool) -> u32 { stirred(c.x.to_bits(), if pool { stirred(c.z.to_bits(), 7) } else { c.z.to_bits() }) }
+
+priv fn make_room(mut table: Vec<Known>, entries: u64) {
+    let size: u64 = 1024
+    while size < entries * 2 { size *= 2 }
+    if table.len() < size { table = Vec.filled(size, Known {}) } else { for k in mut table { k.key = 0 } }
+}
+
+priv fn place_in(table: Vec<Known>, key: u32) -> u64 {
+    let at = key.to_u64() & (table.len() - 1)
+    while table[at].key != 0 && table[at].key != key { at = (at + 1) & (table.len() - 1) }
+    at
+}
+
+priv fn put(mut table: Vec<Known>, k: Known) {
+    let at = place_in(table, k.key)
+    table[at] = k
+}
+
+priv fn look_up(table: Vec<Known>, key: u32) -> Option<Known> {
+    if table.len() == 0 { return .None }
+    let k = table[place_in(table, key)]
+    if k.key == 0 { .None } else { .Some(k) }
+}
+
+const DRY_ACROSS: u64 = 256
+priv fn dry_square(x: f32, z: f32) -> u64 {
+    let i = std.f32.clamp(x + 128.0, 0.0, 255.0).to_u64()
+    let k = std.f32.clamp(z + 128.0, 0.0, 255.0).to_u64()
+    k * DRY_ACROSS + i
+}
+
+/// The surfaces of an island: its lands and, last, its pools.
+priv fn surfaces(s: stage.Scenery) -> u64 { s.lands.len() + 1 }
+
+/// Remembers the island as it is on the screen this very moment, growing or not.
+pub fn Growth.remember(mut g: Growth, shown: stage.Scenery) {
+    let total = shown.pools.len()
+    for land in shown.lands { total += land.corners.len() }
+    make_room(mut g.corners, total)
+    make_room(mut g.triangles, total / 3)
+    if g.dry.len() == 0 { g.dry = Vec.filled(DRY_ACROSS * DRY_ACROSS, false) } else { for d in mut g.dry { d = false } }
+    for i in 0..shown.lands.len() { g.remember_surface(shown.lands[i].corners, i, false) }
+    g.remember_surface(shown.pools, shown.lands.len(), true)
+}
+
+priv fn Growth.remember_surface(mut g: Growth, corners: Vec<wire.Vertex>, surface: u64, pool: bool) {
+    for t in 0..corners.len() / 3 {
+        let now = g.triangle(corners, surface, t)
+        for c in now {
+            put(mut g.corners, Known { key: corner_key(c, pool), y: c.y })
+            if !pool && c.y > 0.0 { g.dry[dry_square(c.x, c.z)] = true }
+        }
+        put(mut g.triangles, Known { key: triangle_key(now[0], now[1], now[2]), color: [now[0].r, now[0].g, now[0].b, now[0].glow] })
+    }
+}
+
+// ---- Working out what changes ------------------------------------------------------------------
+
+/// When the change reaches a spot, in seconds.
+pub fn Growth.reaches(g: Growth, x: f32, z: f32) -> f32 { std.f32.hypot(x - g.place.x, z - g.place.z) / g.speed }
+
+priv fn from_the_sea(from: f32, to: f32) -> bool { from < -0.2 && to > 0.0 }
+
+priv fn Growth.lasts(g: Growth, deep: bool) -> f32 { if deep { g.rise } else { SWELL } }
+
+/// Compares a new island with the one remembered and begins to grow. `old` are the things that
+/// stood there; `calm` keeps the change and leaves out the movement.
+pub fn Growth.begin(mut g: Growth, next: stage.Scenery, old: Vec<stage.Still>, grown: stage.Grown, calm: bool) {
+    g.settle()
+    let place = grown.place
+    g.place = place
+    g.rise = if grown.homes_after > 0.0 { std.f32.max(0.5, grown.homes_after) } else { RISE }
+    g.homes_after = grown.homes_after
+    g.homes_over = grown.homes_over
+    let farthest: f32 = 1.0
+    for land in next.lands { farthest = std.f32.max(farthest, std.f32.hypot(land.middle.x - place.x, land.middle.z - place.z) + land.reach) }
+    g.speed = if calm { 1000.0 } else { std.f32.max(WAVE_SPEED, farthest / WAVE_LONGEST) }
+    for i in 0..next.lands.len() { g.compare(next.lands[i].corners, false) }
+    g.compare(next.pools, true)
+    g.find_new_plates(next)
+    g.place_things(next.things, old)
+}
+
+/// Works out one surface. If nothing about it changes, it stays out of the way.
+priv fn Growth.compare(mut g: Growth, corners: Vec<wire.Vertex>, pool: bool) {
+    let start = g.changes.len()
+    let changes = false
+    let from_when: f32 = 1.0e6
+    let until: f32 = 0.0
+    for t in 0..corners.len() / 3 {
+        let a = corners[t * 3]
+        let b = corners[t * 3 + 1]
+        let c = corners[t * 3 + 2]
+        let points: [wire.Vertex; 3] = [a, b, c]
+        let known = look_up(g.triangles, triangle_key(a, b, c))
+        let change = Change { from: [a.y, b.y, c.y], begin: [0.0, 0.0, 0.0], deep: 0, color: [a.r, a.g, a.b, a.glow], late: 0.0 }
+        let dries: f32 = 0.0
+        for i in 0..3u64 {
+            let p = points[i]
+            let was = look_up(g.corners, corner_key(p, pool))
+            let from = if was is .Some(k) { k.y } else if pool { p.y - 1.3 } else if g.dry[dry_square(p.x, p.z)] { p.y - 0.25 } else { SEA_BED }
+            let deep = !pool && from_the_sea(from, p.y)
+            change.from[i] = from
+            change.begin[i] = g.reaches(p.x, p.z)
+            if deep { change.deep = change.deep | (1u8 << i.to_u8()) }
+            if std.f32.abs(from - p.y) > 0.001 {
+                changes = true
+                from_when = std.f32.min(from_when, change.begin[i])
+                until = std.f32.max(until, change.begin[i] + g.lasts(deep))
+            }
+            if deep { dries = std.f32.max(dries, change.begin[i] + g.rise * 0.8 + WET) }
+        }
+        // A little out of step with its neighbours, so the edge of the wave sparkles.
+        change.late = std.f32.max(dries, change.begin[0] + 0.1) + 0.18 * chance((a.x * 8.0).to_i32(), (a.z * 8.0).to_i32(), 5)
+        if known is .Some(k) { change.color = k.color } else if dries > 0.0 { change.color = wet(a) }
+        if change.color != [a.r, a.g, a.b, a.glow] {
+            changes = true
+            from_when = std.f32.min(from_when, change.late)
+            until = std.f32.max(until, change.late + TURN_GREEN)
+        }
+        g.changes.push(change)
+    }
+    g.ends = std.f32.max(g.ends, until)
+    g.spans.push((from_when, until))
+    if changes { g.first.push(.Some(start)) } else {
+        g.changes.truncate(start)
+        g.first.push(.None)
+    }
+}
+
+/// What a piece of ground looks like when it has just come out of the sea.
+priv fn wet(c: wire.Vertex) -> [u8; 4] {
+    let mud = if c.y > 0.7 { forms.Paint.Soil.rgb() } else { forms.Paint.Bark.rgb() }
+    [mud[0], mud[1], mud[2], 0]
+}
+
+priv fn Growth.find_new_plates(mut g: Growth, next: stage.Scenery) {
+    for i in 0..next.lands.len() {
+        let land = next.lands[i]
+        if g.first[i].is_none() || g.dry[dry_square(land.middle.x, land.middle.z)] { continue }
+        let begin = std.f32.max(0.0, g.reaches(land.middle.x, land.middle.z) - land.reach / g.speed)
+        let ends = g.reaches(land.middle.x, land.middle.z) + g.rise
+        g.risen.push(Rising { plate: land.plate, place: math.Vec3 { x: land.middle.x, y: 0.0, z: land.middle.z }, reach: land.reach, begin, ends })
+    }
+}
+
+/// Things are known by what they are and where they stand.
+priv fn thing_key(t: stage.Thing) -> u32 { stirred(stirred(t.place.x.to_bits(), t.place.z.to_bits()), t.form.to_u32() + 1) }
+
+priv fn Growth.place_things(mut g: Growth, next: Vec<stage.Still>, old: Vec<stage.Still>) {
+    // The old things, by key: `y` where each stands, and the number of the thing in the two lower
+    // bytes of its colour.
+    make_room(mut g.triangles, old.len())
+    for i in 0..old.len() {
+        put(mut g.triangles, Known { key: thing_key(old[i].thing), y: old[i].thing.place.y, color: [(i & 255).to_u8(), ((i >> 8) & 255).to_u8(), 0, 0] })
+    }
+    let trees: u32 = 0
+    let homes: u32 = 0
+    g.coming.clear()
+    for s in next {
+        let p = s.thing.place
+        let at = place_in(g.triangles, thing_key(s.thing))
+        let k = g.triangles[at]
+        if k.key != 0 {
+            g.triangles[at].color[3] = 1
+            if std.f32.abs(k.y - p.y) < 0.001 { g.coming.push(.Stands) } else {
+                let deep = from_the_sea(k.y, p.y)
+                let begin = g.reaches(p.x, p.z)
+                g.ends = std.f32.max(g.ends, begin + g.lasts(deep))
+                g.coming.push(.Rides { from: k.y, begin, deep })
+            }
+            continue
+        }
+        let begin = g.reaches(p.x, p.z) + 0.2 + 0.3 * chance((p.x * 16.0).to_i32(), (p.z * 16.0).to_i32(), 9)
+        if !g.dry[dry_square(p.x, p.z)] { begin += g.rise + WET }
+        if s.thing.form == forms.FORM_ROCK { g.coming.push(.Drops { begin }) } else { g.coming.push(.Pops { begin }) }
+        if !s.fine { if is_built(s.thing.form) { homes += 1 } else { trees += 1 } }
+    }
+    for i in 0..old.len() {
+        if look_up(g.triangles, thing_key(old[i].thing)) is .Some(k) && k.color[3] == 0 {
+            let p = old[i].thing.place
+            g.leaving.push(Leaving { thing: old[i].thing, begin: g.reaches(p.x, p.z) })
+        }
+    }
+    g.keep_apart(next, is_built, std.f32.min(HOME_GAP, HOMES_WITHIN / std.f32.max(1.0, homes.to_f32())))
+    g.keep_apart(next, is_planted, std.f32.min(TREE_GAP, TREES_WITHIN / std.f32.max(1.0, trees.to_f32())))
+    if g.homes_over > 0.0 { g.space_out(next, homes) }
+    for c in g.coming { if begins(c) >= 0.0 { g.ends = std.f32.max(g.ends, begins(c) + POP) } }
+}
+
+/// Homes and landmarks, as opposed to what grows.
+pub fn is_built(form: u16) -> bool { form >= forms.FORM_LEAN_TO || form == forms.FORM_LAMP || form < 200 }
+priv fn is_planted(form: u16) -> bool { !is_built(form) }
+
+/// Moves the beginnings of new things apart, so that they come one after the other and not in a heap.
+/// The order stays: nearest first.
+priv fn Growth.keep_apart(mut g: Growth, next: Vec<stage.Still>, which: fn(u16) -> bool, gap: f32) {
+    let last: f32 = -1.0
+    let done: f32 = 0.0
+    // Each round takes the earliest that has not had its turn. There are a few hundred at most.
+    loop {
+        let best: Option<u64> = .None
+        let least: f32 = 1.0e9
+        for i in 0..next.len() {
+            if next[i].fine || !which(next[i].thing.form) { continue }
+            let begin = begins(g.coming[i])
+            if begin > done && begin < least {
+                least = begin
+                best = .Some(i)
+            }
+        }
+        let .Some(i) = best else { break }
+        let begin = std.f32.max(least, last + gap)
+        done = least
+        last = begin
+        // Below zero marks the ones that had their turn.
+        g.coming[i] = at_time(g.coming[i], -begin)
+    }
+    for i in 0..g.coming.len() {
+        if next[i].fine || !which(next[i].thing.form) { continue }
+        let begin = begins(g.coming[i])
+        if g.coming[i] != .Stands && begin < 0.0 { g.coming[i] = at_time(g.coming[i], -begin) }
+    }
+}
+
+/// A Turning's homes come one by one, evenly over the time it asks for.
+priv fn Growth.space_out(mut g: Growth, next: Vec<stage.Still>, homes: u32) {
+    let nth: u32 = 0
+    for i in 0..next.len() {
+        if next[i].fine || !is_built(next[i].thing.form) || begins(g.coming[i]) < 0.0 { continue }
+        g.coming[i] = at_time(g.coming[i], g.homes_after + g.homes_over * nth.to_f32() / std.f32.max(1.0, homes.to_f32()))
+        nth += 1
+    }
+}
+
+priv fn at_time(c: Coming, begin: f32) -> Coming {
+    match c {
+        .Pops { .. } => .Pops { begin }
+        .Drops { .. } => .Drops { begin }
+        other => other
+    }
+}
+
+/// When a new thing begins, or -1 for one that stood there.
+priv fn begins(c: Coming) -> f32 {
+    match c {
+        .Pops { begin } | .Drops { begin } => begin
+        _ => -1.0
+    }
+}
+
+// ---- This very moment ----------------------------------------------------------------------------
+
+priv fn swell(t: f32) -> f32 {
+    let u = 1.0 - t
+    1.0 - u * u * u * (1.0 - 2.4 * t)
+}
+
+/// Out of the sea: slowly at first, then a heave that goes a little too far and sinks back.
+priv fn heave(t: f32) -> f32 {
+    let s = t * t * (3.0 - 2.0 * t)
+    s + 0.09 * std.f32.sin(s * std.f32.PI) * t
+}
+
+priv fn part_of(age: f32, begin: f32, long: f32) -> f32 { std.f32.clamp((age - begin) / long, 0.0, 1.0) }
+
+priv fn Growth.height(g: Growth, from: f32, to: f32, begin: f32, deep: bool) -> f32 {
+    let t = part_of(g.age, begin, g.lasts(deep))
+    if t >= 1.0 { return to }
+    from + (to - from) * (if deep { heave(t) } else { swell(t) })
+}
+
+/// The three corners of triangle `t` of a surface, as they are now.
+pub fn Growth.triangle(g: Growth, corners: Vec<wire.Vertex>, surface: u64, t: u64) -> [wire.Vertex; 3] {
+    let now: [wire.Vertex; 3] = [corners[t * 3], corners[t * 3 + 1], corners[t * 3 + 2]]
+    if !g.busy() || surface >= g.first.len() { return now }
+    let .Some(first) = g.first[surface] else { return now }
+    let c = g.changes[first + t]
+    for i in 0..3u64 { now[i].y = g.height(c.from[i], now[i].y, c.begin[i], (c.deep >> i.to_u8()) & 1 == 1) }
+    let turned = part_of(g.age, c.late, TURN_GREEN)
+    if turned < 1.0 {
+        // The edge of the wave is a line of light.
+        let shine = std.f32.sin(turned * std.f32.PI) * 0.3
+        let to = now[0]
+        for v in mut now {
+            v.r = melted(c.color[0], to.r, turned, shine)
+            v.g = melted(c.color[1], to.g, turned, shine)
+            v.b = melted(c.color[2], to.b, turned, shine * 0.5)
+            v.glow = melted(c.color[3], to.glow, turned, 0.0)
+        }
+    }
+    let up = corner_place(now[1]).sub(corner_place(now[0])).cross(corner_place(now[2]).sub(corner_place(now[0]))).normalize_or_zero()
+    for v in mut now {
+        v.nx = up.x
+        v.ny = up.y
+        v.nz = up.z
+    }
+    now
+}
+
+priv fn melted(from: u8, to: u8, t: f32, shine: f32) -> u8 {
+    let c = std.f32.lerp(from.to_f32(), to.to_f32(), t)
+    std.f32.clamp(c + (255.0 - c) * shine, 0.0, 255.0).to_u8()
+}
+
+/// Whether a surface has anything to change in this growth at all, and whether it did in this frame.
+pub fn Growth.changing(g: Growth, surface: u64) -> bool { g.busy() && surface < g.first.len() && g.first[surface].is_some() }
+pub fn Growth.touches(g: Growth, surface: u64) -> bool {
+    surface < g.first.len() && g.first[surface].is_some() && g.age >= g.spans[surface].0 && g.before < g.spans[surface].1
+}
+
+/// Whether any land changes. The last surface is the pools.
+pub fn Growth.changes_land(g: Growth) -> bool {
+    for i in 1..g.first.len() { if g.first[i - 1].is_some() { return true } }
+    false
+}
+
+/// The things as they stand on the screen now, for the next growth to begin from.
+pub fn Growth.shown(g: Growth, things: Vec<stage.Still>) -> Vec<stage.Still> {
+    let seen: Vec<stage.Still> = Vec.with_capacity<stage.Still>(things.len())
+    for i in 0..things.len() {
+        let .Some(now) = g.thing(things[i].thing, i) else { continue }
+        let still = things[i]
+        if g.busy() && g.coming[i] is .Rides { .. } { still.thing.place.y = now.place.y }
+        seen.push(still)
+    }
+    seen
+}
+
+/// A new thing springs up past its size, tall and thin, and settles.
+priv fn sprung(t: f32) -> f32 {
+    if t <= 0.0 { return 0.0 }
+    1.0 + std.f32.exp(-5.5 * t) * (0.6 * std.f32.sin(t * 13.0) - std.f32.cos(t * 13.0))
+}
+
+/// Thing number `i` as it is now, or `.None` while there is nothing to see.
+pub fn Growth.thing(g: Growth, thing: stage.Thing, i: u64) -> Option<stage.Thing> {
+    if !g.busy() || i >= g.coming.len() { return .Some(thing) }
+    let now = thing
+    match g.coming[i] {
+        .Stands => {}
+        .Rides { from, begin, deep } => { now.place.y = g.height(from, thing.place.y, begin, deep) }
+        .Pops { begin } => {
+            if g.age <= begin { return .None }
+            let t = std.f32.min(1.0, (g.age - begin) / POP)
+            let size = if t >= 1.0 { 1.0 } else { sprung(t) }
+            let lean = (size - 1.0) * 0.6
+            now.wide = thing.wide * std.f32.clamp(size - lean, 0.02, 2.0)
+            now.tall = thing.tall * std.f32.clamp(size + lean, 0.02, 2.0)
+            // Its middle stays above its foot when it is not one that stands on y = 0.
+            if thing.form < forms.FORM_PERSON { now.place.y = thing.place.y - thing.tall * 0.5 * (1.0 - std.f32.min(1.0, now.tall / thing.tall)) }
+        }
+        .Drops { begin } => {
+            if g.age <= begin { return .None }
+            let t = std.f32.min(1.0, (g.age - begin) / POP)
+            let fall = 1.0 - t / 0.62
+            let hop = (t - 0.62) / 0.38
+            now.place.y += if fall > 0.0 { 9.0 * (1.0 - (1.0 - fall) * (1.0 - fall)) } else { 0.9 * hop * (1.0 - hop) }
+        }
+    }
+    .Some(now)
+}
+
+/// Whether thing number `i` is on its way, so it cannot be part of a finished mesh yet.
+pub fn Growth.unsettled(g: Growth, i: u64) -> bool { g.busy() && i < g.coming.len() && g.coming[i] != .Stands }
+
+/// The old things that shrink away.
+pub fn Growth.leavers(g: Growth, mut things: Vec<stage.Thing>) {
+    if !g.busy() { return }
+    for l in g.leaving {
+        let left = 1.0 - part_of(g.age, l.begin, SHRINK)
+        if left <= 0.0 { continue }
+        let t = l.thing
+        t.wide *= left
+        t.tall *= left
+        things.push(t)
+    }
+}
+
+/// Moves on and notes what began in this moment. Answers whether something still grows.
+pub fn Growth.step(mut g: Growth, seconds: f32, things: Vec<stage.Still>) -> bool {
+    if !g.busy() { return false }
+    let before = g.age
+    g.before = before
+    g.age += seconds
+    for i in 0..g.coming.len() {
+        let begin = begins(g.coming[i])
+        // A rock is heard when it hits the ground.
+        if g.coming[i] is .Drops { .. } { begin += POP * 0.62 }
+        if begin < before || begin >= g.age || begin < 0.0 || things[i].fine { continue }
+        let t = things[i].thing
+        g.tell(if is_built(t.form) { .Built { place: t.place, size: t.tall } } else { .Sprouted { place: t.place, size: t.tall } })
+    }
+    for i in 0..g.risen.len() {
+        let r = g.risen[i]
+        if r.told == 0 && g.age >= r.begin {
+            g.risen[i].told = 1
+            g.tell(.LandRises { plate: r.plate, place: r.place, seconds: r.ends - r.begin })
+        } else if r.told == 1 && g.age >= r.ends {
+            g.risen[i].told = 2
+            g.tell(.LandStands { plate: r.plate, place: r.place })
+        }
+    }
+    g.busy()
+}
+
+priv fn Growth.tell(mut g: Growth, h: stage.Happening) { if g.news.len() < 60 { g.news.push(h) } }
+
+/// Whether land is coming out of the sea right now.
+pub fn Growth.is_rising(g: Growth) -> bool {
+    if !g.busy() { return false }
+    for r in g.risen { if g.age >= r.begin && g.age < r.ends { return true } }
+    false
+}
+
+/// Whether any land comes up at all in this growth.
+pub fn Growth.brings_land(g: Growth) -> bool { g.busy() && g.risen.len() > 0 }

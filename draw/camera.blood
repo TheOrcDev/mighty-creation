@@ -39,6 +39,28 @@ pub struct Camera {
     pub middle: math.Vec3 = math.Vec3.ZERO
     /// Set while the camera flies a path of its own.
     pub gaze: Option<stage.Gaze> = .None
+    /// Set while land rises: the whole island is in the picture until it stands.
+    pub showing: bool = false
+    aspect: f32 = 1.0
+}
+
+/// Where it looks now, for whoever flies it on from here.
+pub fn Camera.now(c: Camera) -> stage.Gaze { if c.gaze is .Some(g) { g } else { stage.Gaze { target: c.focus, across: c.span, turn: c.turn } } }
+
+/// The flight is over: the player goes on from where it left them, and it eases back from there.
+pub fn Camera.take_over(mut c: Camera) {
+    let last = c.now()
+    c.focus = last.target
+    c.span = last.across
+    c.turn = last.turn
+}
+
+/// The island has another size. Whoever had the working view keeps it, so it takes in more.
+pub fn Camera.grown(mut c: Camera, island: math.Vec2, middle: math.Vec3) {
+    let at_home = std.f32.abs(c.span_goal - c.span_home) < 0.5
+    c.island = island
+    c.middle = middle
+    if at_home { c.come_home(c.aspect) }
 }
 
 pub fn Camera.turn_by(mut c: Camera, angle: f32) {
@@ -57,6 +79,7 @@ pub fn Camera.go_to(mut c: Camera, focus: math.Vec3, span: f32) {
 
 /// Does what the fingers asked: turn, zoom, and the whole island or back.
 pub fn Camera.follow(mut c: Camera, look: stage.Look, aspect: f32) {
+    c.aspect = aspect
     if look.turn != 0.0 { c.turn_by(look.turn) }
     if look.zoom != 1.0 { c.zoom_by(look.zoom) }
     if look.whole {
@@ -80,6 +103,8 @@ pub fn Camera.whole_span(c: Camera, aspect: f32) -> f32 {
 pub fn Camera.come_home(mut c: Camera, aspect: f32) {
     c.span_home = std.f32.min(c.whole_span(aspect), if aspect < 1.0 { SPAN_PHONE } else { SPAN_LAPTOP })
     c.span_goal = c.span_home
+    // An island that fits is seen whole, a bigger one from its first lake.
+    if c.span_home >= c.whole_span(aspect) - 0.5 { c.focus_goal = c.middle }
 }
 
 /// Goes there at once, for the first frame and for reduced motion.
@@ -89,15 +114,27 @@ pub fn Camera.settle(mut c: Camera) {
     c.focus = c.focus_goal
 }
 
-/// Leans a little toward a spot where something is about to happen.
+/// Moves over just as far as it takes to have a spot well inside the picture.
 pub fn Camera.lean_to(mut c: Camera, place: math.Vec3) {
-    c.focus_goal = c.focus_goal.lerp(math.Vec3 { x: place.x, y: 0.0, z: place.z }, LEAN)
+    let way = math.Vec3 { x: place.x - c.focus_goal.x, y: 0.0, z: place.z - c.focus_goal.z }
+    let far = way.length()
+    let near = c.span_goal * LEAN
+    if far > near { c.focus_goal = c.focus_goal.add(way.scale(1.0 - near / far)) }
 }
-const LEAN: f32 = 0.25
+/// How far from the middle a spot may be, as a share of what is seen across.
+const LEAN: f32 = 0.27
+/// How quickly it pulls back to show land rising, per second.
+const PULL_BACK: f32 = 2.2
 
 pub fn Camera.step(mut c: Camera, seconds: f32) {
     let t: f32 = 1.0 - std.f32.exp(-FOLLOW * seconds)
     c.turn += (c.turn_goal - c.turn) * t
+    if c.showing {
+        let slow: f32 = 1.0 - std.f32.exp(-PULL_BACK * seconds)
+        c.span += (std.f32.max(c.span_goal, c.whole_span(c.aspect)) - c.span) * slow
+        c.focus = c.focus.lerp(c.middle, slow)
+        return
+    }
     c.span += (c.span_goal - c.span) * t
     c.focus = c.focus.lerp(c.focus_goal, t)
 }
