@@ -1,0 +1,194 @@
+/// Second file after the start (`extra-<hash>.wasm`): binary unpacker for post-start item
+/// descriptions, wish clues, and Oddity lines (docs/PLAN.md section 10).
+///
+/// The file is a spec-valid WebAssembly module containing only one Custom Section named `"mc"`
+/// (so it passes `imports_nothing`, gets `application/wasm` Brotli compression and immutable
+/// caching automatically). Inside that custom section lies:
+///   [0..4]   magic "MCPK"
+///   [4..6]   version u16 LE (= 1)
+///   [6..8]   model count M u16 LE
+///   [8..10]  item text count T u16 LE
+///   [10..12] oddity line count O u16 LE
+///   Section 1: M models (form: u16, part_count: u16, part_count * 28 bytes)
+///   Section 2: T item texts (item: u16, wish_len: u16, wish_utf8, desc_len: u16, desc_utf8)
+///   Section 3: O oddity lines (id: u16, line_len: u16, line_utf8)
+///   Footer:    IEEE CRC-32 (u32 LE) over all preceding payload bytes.
+namespace content
+
+pub const PACK_MAGIC: [u8; 4] = [77, 67, 80, 75]
+pub const PACK_VERSION: u16 = 1
+/// Bytes per packed `forms.Part` record in Section 1.
+pub const PACK_PART_BYTES: u64 = 28
+/// Default offline wish clue when `extra` has not arrived yet.
+pub const FALLBACK_WISH: str = "Wanted: something new for the island."
+
+/// IEEE 802.3 CRC-32 over `data[0..len]`.
+pub fn pack_crc32(data: [u8], len: u64) -> u32 {
+    let crc: u32 = 0xFFFFFFFFu32
+    for i in 0..len {
+        crc = crc ^ data[i].to_u32()
+        for _ in 0..8u32 {
+            if (crc & 1u32) != 0u32 {
+                crc = (crc >> 1u32) ^ 0xEDB88320u32
+            } else {
+                crc = crc >> 1u32
+            }
+        }
+    }
+    crc ^ 0xFFFFFFFFu32
+}
+
+pub fn pack_u16_le(data: [u8], at: u64) -> u16 {
+    data[at].to_u16() | (data[at + 1].to_u16() << 8u16)
+}
+
+pub fn pack_u32_le(data: [u8], at: u64) -> u32 {
+    data[at].to_u32()
+        | (data[at + 1].to_u32() << 8u32)
+        | (data[at + 2].to_u32() << 16u32)
+        | (data[at + 3].to_u32() << 24u32)
+}
+
+/// Validates the WebAssembly custom-section wrapper, header magic, version, and IEEE CRC-32.
+/// Returns `(payload_start, payload_end)` where `payload_end` excludes the trailing 4-byte CRC,
+/// or `.None` on any corruption, truncation, or version mismatch.
+pub fn pack_payload_span(wasm: [u8]) -> Option<(u64, u64)> {
+    // 8-byte Wasm header + 1-byte section id + >=1-byte leb + 3-byte name + 12-byte header + 4-byte crc
+    if wasm.len() < 29 { return .None }
+    if wasm[0] != 0x00 || wasm[1] != 0x61 || wasm[2] != 0x73 || wasm[3] != 0x6D { return .None }
+    if wasm[4] != 0x01 || wasm[5] != 0x00 || wasm[6] != 0x00 || wasm[7] != 0x00 { return .None }
+    if wasm[8] != 0x00 { return .None }
+    let at: u64 = 9
+    let sec_len: u64 = 0
+    let shift: u32 = 0
+    loop {
+        if at >= wasm.len() || shift > 28 { return .None }
+        let b = wasm[at]
+        at += 1
+        sec_len = sec_len | ((b & 0x7Fu8).to_u64() << shift)
+        shift += 7
+        if b < 0x80 { break }
+    }
+    if at + sec_len > wasm.len() || sec_len < 19 { return .None }
+    // Section name: length 2, "mc"
+    if wasm[at] != 2 || wasm[at + 1] != 109 || wasm[at + 2] != 99 { return .None }
+    let p0 = at + 3
+    let p_end_with_crc = at + sec_len
+    if p_end_with_crc < p0 + 16 { return .None }
+    let p1 = p_end_with_crc - 4
+    if wasm[p0] != PACK_MAGIC[0] || wasm[p0 + 1] != PACK_MAGIC[1] || wasm[p0 + 2] != PACK_MAGIC[2] || wasm[p0 + 3] != PACK_MAGIC[3] {
+        return .None
+    }
+    if pack_u16_le(wasm, p0 + 4) != PACK_VERSION { return .None }
+    let body = wasm[p0..p1]
+    let got_crc = pack_u32_le(wasm, p1)
+    if pack_crc32(body, body.len()) != got_crc { return .None }
+    .Some((p0, p1))
+}
+
+/// Decoded post-start texts (item wishes, item descriptions, and Oddity lines).
+pub struct TextPack {
+    pub loaded: bool = false
+    wishes: Vec<str>
+    descriptions: Vec<str>
+    oddity_lines: Vec<str>
+}
+
+pub fn TextPack.empty() -> TextPack {
+    TextPack { loaded: false, wishes: [], descriptions: [], oddity_lines: [] }
+}
+
+priv fn ensure_str_slot(mut list: Vec<str>, idx: u64) {
+    if idx >= list.len() {
+        list.reserve(idx + 1 - list.len())
+        while list.len() <= idx { list.push("") }
+    }
+}
+
+/// Unpacks Section 2 (item texts) and Section 3 (Oddity lines) from `extra-<hash>.wasm`.
+/// Returns `true` on a valid pack, `false` (leaving previous state untouched) on bad bytes.
+pub fn TextPack.load(mut p: TextPack, wasm: [u8]) -> bool {
+    let .Some(span) = pack_payload_span(wasm) else { return false }
+    let p0 = span.0
+    let p1 = span.1
+    let model_count = pack_u16_le(wasm, p0 + 6).to_u64()
+    let text_count = pack_u16_le(wasm, p0 + 8).to_u64()
+    let odd_count = pack_u16_le(wasm, p0 + 10).to_u64()
+    let at = p0 + 12
+
+    // Skip Section 1 (models).
+    for _ in 0..model_count {
+        if at + 4 > p1 { return false }
+        let part_count = pack_u16_le(wasm, at + 2).to_u64()
+        at += 4 + part_count * PACK_PART_BYTES
+        if at > p1 { return false }
+    }
+
+    let wishes: Vec<str> = Vec.with_capacity<str>(ITEM_COUNT)
+    let descriptions: Vec<str> = Vec.with_capacity<str>(ITEM_COUNT)
+    for _ in 0..text_count {
+        if at + 6 > p1 { return false }
+        let item = pack_u16_le(wasm, at).to_u64()
+        let wlen = pack_u16_le(wasm, at + 2).to_u64()
+        at += 4
+        if at + wlen + 2 > p1 { return false }
+        let w_bytes = wasm[at..at + wlen].to_vec()
+        let wish = std.text.from_utf8(w_bytes) ?? ""
+        at += wlen
+        let dlen = pack_u16_le(wasm, at).to_u64()
+        at += 2
+        if at + dlen > p1 { return false }
+        let d_bytes = wasm[at..at + dlen].to_vec()
+        let desc = std.text.from_utf8(d_bytes) ?? ""
+        at += dlen
+        ensure_str_slot(mut wishes, item)
+        ensure_str_slot(mut descriptions, item)
+        wishes[item] = move wish
+        descriptions[item] = move desc
+    }
+
+    let oddity_lines: Vec<str> = Vec.with_capacity<str>(ODDITY_COUNT)
+    for _ in 0..odd_count {
+        if at + 4 > p1 { return false }
+        let id = pack_u16_le(wasm, at).to_u64()
+        let llen = pack_u16_le(wasm, at + 2).to_u64()
+        at += 4
+        if at + llen > p1 { return false }
+        let l_bytes = wasm[at..at + llen].to_vec()
+        let line = std.text.from_utf8(l_bytes) ?? ""
+        at += llen
+        ensure_str_slot(mut oddity_lines, id)
+        oddity_lines[id] = move line
+    }
+    if at != p1 { return false }
+
+    p.wishes = move wishes
+    p.descriptions = move descriptions
+    p.oddity_lines = move oddity_lines
+    p.loaded = true
+    true
+}
+
+/// Wish clue text for `item`, falling back to built-in Embers texts or a safe generic line.
+pub fn TextPack.wish(p: TextPack, item: u8) -> str {
+    let idx = item.to_u64()
+    if idx < p.wishes.len() && !p.wishes[idx].is_empty() { return p.wishes[idx].clone() }
+    if idx < ITEMS.len() && !ITEMS[idx].wish.is_empty() { return ITEMS[idx].wish.clone() }
+    if idx < ELEMENT_COUNT { return "" }
+    FALLBACK_WISH.clone()
+}
+
+/// Long plain-list description for `item`, falling back to built-in Embers texts or empty.
+pub fn TextPack.description(p: TextPack, item: u8) -> str {
+    let idx = item.to_u64()
+    if idx < p.descriptions.len() && !p.descriptions[idx].is_empty() { return p.descriptions[idx].clone() }
+    if idx < ITEMS.len() { return ITEMS[idx].description.clone() }
+    ""
+}
+
+/// Funny one-liner for Oddity `id`, falling back to built-in or empty when offline.
+pub fn TextPack.oddity_line(p: TextPack, id: u16) -> str {
+    let idx = id.to_u64()
+    if idx < p.oddity_lines.len() && !p.oddity_lines[idx].is_empty() { return p.oddity_lines[idx].clone() }
+    content.oddity_line(id).clone()
+}
