@@ -43,7 +43,7 @@ fn push_ice_pond(t: Terrain, mut still: Vec<stage.Still>, mut obstacles: Vec<Obs
 }
 
 /// Whether a place belongs to this file. The others are shops and work.
-fn StopKind.gathers(k: StopKind) -> bool { k == .Date || k == .Yard || k == .Teacher || k == .Inside || k == .Skate }
+fn StopKind.gathers(k: StopKind) -> bool { k == .Date || k == .Yard || k == .Teacher || k == .Inside || k == .Skate || k == .Ride }
 
 /// Hears what was found. Comes after `know_shops`, whose list it goes on with.
 fn Crowd.know_gatherings(mut c: Crowd, plan: game.Plan, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, town: [TownHouse]) {
@@ -97,15 +97,16 @@ priv fn Crowd.calls(c: Crowd, s: Stop) -> bool {
     match s.kind {
         .Yard | .Teacher | .Inside => c.class_on
         .Date | .Skate => true
+        .Ride => c.wants_riders(s)
         _ => false
     }
 }
 
-/// Whoever is nearest, has nothing to do and has the right age, or `walkers.len()`.
-priv fn Crowd.idle_near(c: Crowd, x: f32, z: f32, child: Option<bool>) -> u64 {
+/// Whoever is nearest, has nothing to do and has the right age, or `walkers.len()`. Only the first `among` of them are asked.
+priv fn Crowd.idle_near(c: Crowd, x: f32, z: f32, child: Option<bool>, within: f32, among: u64) -> u64 {
     let who: u64 = c.walkers.len()
-    let nearest = GATHERS_FROM * GATHERS_FROM
-    for i in 0..c.walkers.len() {
+    let nearest = within * within
+    for i in 0..std.num.min(among, c.walkers.len()) {
         let w = c.walkers[i]
         if c.errands[i].stop != NO_STOP || w.seat != NO_SEAT || w.fun != NO_FUN || w.indoors || w.welcome_hops != 0u8 || c.ways[i].crosses { continue }
         if child is .Some(young) && young != w.child { continue }
@@ -131,16 +132,20 @@ fn Crowd.step_gatherings(mut c: Crowd, hour: f32, has_time: bool, dt: f32) {
             if !c.calls(s) { continue }
             let child: Option<bool> = match s.kind {
                 .Yard | .Inside => .Some(true)
-                .Skate => .None
+                .Skate | .Ride => .None
                 _ => .Some(false)
             }
-            let who = c.idle_near(s.x, s.z, child)
+            // Nobody would see the others wait.
+            let who = if s.kind == .Ride { c.idle_near(s.x, s.z, child, COMES_TO_HALT, c.drawn) } else { c.idle_near(s.x, s.z, child, GATHERS_FROM, c.walkers.len()) }
             if who >= c.walkers.len() { continue }
             c.take_place(who, c.called.to_u8())
             break
         }
     }
-    for i in 0..c.walkers.len() { if c.errands[i].busy { c.skate(i, dt) } }
+    for i in 0..c.walkers.len() {
+        if !c.errands[i].busy { continue }
+        if c.stops[c.errands[i].stop.to_u64()].kind == .Ride { c.ride(i, dt) } else { c.skate(i, dt) }
+    }
 }
 
 /// The bell rings while some are still on their way to school: they turn to something else.
@@ -224,6 +229,10 @@ fn Crowd.gather(mut c: Crowd, i: u64) {
                 w.indoors = e.since <= e.place.to_f32() * 2.0
                 e.done = !w.indoors
             }
+        }
+        .Ride => {
+            e.busy = true
+            e.since = 0.0
         }
         _ => {
             e.busy = true

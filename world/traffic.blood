@@ -17,8 +17,6 @@ const PARK_CORNER_CLEAR: f32 = 1.55
 
 /// How quickly a vehicle follows its lane round a corner, per second.
 const SWINGS: f32 = 7.0
-/// So far after a corner a tram stops, in units.
-const TRAM_STOPS_AT: f32 = 2.4
 /// After so many seconds a vehicle asks whoever is in front to move on, or no longer waits for other
 /// vehicles on the crossing.
 const HONKS_AFTER: f32 = 2.0
@@ -126,8 +124,8 @@ pub struct Vehicle {
     /// because it has waited long enough.
     pub eager: f32 = 0.0
     pub passes: f32 = 0.0
-    /// A tram that has not made its stop on this street yet.
-    pub stop_due: bool = false
+    /// The stop of a tram or a bus on this street, until it drives on from there: see `world/tram_stops.blood`.
+    halt: u8 = 255
     /// Tint index (0..5) for varied cheerful vehicle paint without extra meshes/draw calls.
     pub paint: u8
     /// Cached world position & heading updated every step for zero-alloc push_things & tap.
@@ -149,6 +147,8 @@ pub struct TrafficWorld {
     open_count: u64
     /// Streets with nothing standing on them, as `Pavements` found. Set it before `apply`.
     pub clear: [bool; 256]
+    /// Which stops there are, one bit for each. Set it before `apply`.
+    halts: u32 = 0
     /// Cached item foot heights for cart, horse, and tram/car base forms.
     cart_foot: f32
     horse_foot: f32
@@ -375,6 +375,12 @@ pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32, wal
     tw.is_night = sky.hour >= 0.74 || sky.hour <= 0.22
 
     let n = tw.vehicles.len()
+    for i in 0..std.num.min(n, 48) {
+        let v = tw.vehicles[i]
+        crossings.car_rides[i] = is_ride(v.kind)
+        crossings.car_halt[i] = v.halt
+        crossings.car_open[i] = v.halt != NO_HALT && v.wait > 0.0
+    }
     for i in 0..n { crossings.stands(tw.vehicles[i].x, tw.vehicles[i].z, tw.vehicles[i].facing, length_of(tw.vehicles[i].kind), tw.vehicles[i].parked || tw.vehicles[i].held > 0.5 || tw.vehicles[i].wait > 0.0, i == 0) }
     for i in 0..n {
         let v = tw.vehicles[i]
@@ -386,6 +392,9 @@ pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32, wal
 
         if v.wait > 0.0 {
             v.wait = std.f32.max(0.0, v.wait - dt)
+            // Everybody who wants to is on board.
+            if v.wait < STANDS_MOST - STANDS_LEAST && !crossings.boards[i] { v.wait = 0.0 }
+            if v.wait == 0.0 { v.halt = NO_HALT }
             tw.vehicles[i] = v
             continue
         }
@@ -453,10 +462,7 @@ pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32, wal
         v.phase += dt * (4.0 + v.speed * 2.2)
         v.t += dist_step / std.f32.max(0.8, len)
 
-        if v.stop_due && v.t * len > TRAM_STOPS_AT {
-            v.stop_due = false
-            v.wait = 1.4
-        }
+        if v.halt != NO_HALT && v.t * len >= halt_along(v.halt.to_u64()) { v.wait = STANDS_MOST }
         if v.t >= 1.0 {
             // Reached the end corner: choose a connected open street of a valid kind!
             // Not into a narrow lane that somebody is coming out of, if there is another way.
@@ -473,7 +479,7 @@ pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32, wal
             v.street = next.0
             v.forward = next.1
             v.t = 0.02
-            v.stop_due = v.kind == .Tram && street_length(v.street) > TRAM_STOPS_AT + STOPS_AT + 1.5
+            v.halt = if is_ride(v.kind) { next_halt(tw.halts, v.street, v.forward, 0.0) } else { NO_HALT }
         }
 
         tw.vehicles[i] = v.swung(dt)
@@ -672,7 +678,14 @@ priv fn spawn_vehicles_of_kind(
         let len = std.f32.max(1.0, street_length(street))
         let pos_t: f32 = if parked {
             let margin = std.f32.min(PARK_CORNER_CLEAR / len, 0.48)
-            margin + next_traffic_f32(mut rng) * (1.0 - 2.0 * margin)
+            // Not where a tram or a bus stops.
+            let spot = margin + next_traffic_f32(mut rng) * (1.0 - 2.0 * margin)
+            for _ in 0..5 {
+                let at = compute_vehicle_pose(street, forward, true, spot)
+                if !is_at_halt(at.0, at.1, length_of(kind) + 0.75) { break }
+                spot = margin + next_traffic_f32(mut rng) * (1.0 - 2.0 * margin)
+            }
+            spot
         } else {
             0.12 + next_traffic_f32(mut rng) * 0.76
         }
@@ -692,6 +705,7 @@ priv fn spawn_vehicles_of_kind(
             street
             forward
             parked
+            halt: if parked || !is_ride(kind) { NO_HALT } else { next_halt(tw.halts, street, forward, pos_t * len) }
             t: pos_t
             speed
             wait: 0.0

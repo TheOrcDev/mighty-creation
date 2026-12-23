@@ -1,0 +1,297 @@
+/// Where trams and buses stop: a shelter beside the street, people who wait in it, get on, ride along and
+/// get off again somewhere else. They come and go as on any errand; `world/errands.blood` keeps their places.
+///
+/// The stops are fixed like the streets themselves, each in a gap between the lots, so they never move
+/// whatever is found, and every shelter is the same model.
+namespace world
+
+/// A stop on the right-hand side of a street: so far from the corner it comes from, in hundredths of a unit,
+/// is the middle of the shelter.
+@derive(Copy)
+struct Halt { street: u8, forward: bool, at_centi: i32 }
+
+const HALTS: [Halt; 20] = [
+    // Uptown.
+    Halt { street: 65, forward: true, at_centi: 190 }
+    Halt { street: 65, forward: false, at_centi: 146 }
+    Halt { street: 67, forward: true, at_centi: 240 }
+    // Brass Terraces.
+    Halt { street: 110, forward: true, at_centi: 466 }
+    Halt { street: 111, forward: true, at_centi: 322 }
+    Halt { street: 111, forward: false, at_centi: 410 }
+    // The City.
+    Halt { street: 142, forward: true, at_centi: 155 }
+    Halt { street: 143, forward: false, at_centi: 465 }
+    // Star Gardens.
+    Halt { street: 166, forward: false, at_centi: 190 }
+    Halt { street: 167, forward: true, at_centi: 132 }
+    Halt { street: 168, forward: false, at_centi: 190 }
+    Halt { street: 171, forward: true, at_centi: 132 }
+    Halt { street: 172, forward: false, at_centi: 190 }
+    // Station side.
+    Halt { street: 226, forward: true, at_centi: 282 }
+    Halt { street: 227, forward: false, at_centi: 240 }
+    Halt { street: 228, forward: true, at_centi: 345 }
+    // Streets without rails: only the bus comes by.
+    Halt { street: 106, forward: true, at_centi: 330 }
+    Halt { street: 151, forward: true, at_centi: 310 }
+    Halt { street: 234, forward: true, at_centi: 345 }
+    Halt { street: 244, forward: true, at_centi: 330 }
+]
+const NO_HALT: u8 = 255
+
+/// From the edge of the pavement to the middle of a shelter, and half its size, in units.
+const SHELTER_OFF: f32 = 0.055
+const SHELTER_WIDE: f32 = 0.52
+const SHELTER_DEEP: f32 = 0.135
+/// The shortest and the longest time doors stay open, in seconds: longer than the first only while somebody gets on.
+const STANDS_LEAST: f32 = 1.7
+const STANDS_MOST: f32 = 5.0
+/// People come to a stop from this near, once something is this near to it, in units.
+const COMES_TO_HALT: f32 = 11.0
+const RIDE_IS_NEAR: f32 = 22.0
+/// From here they see it coming.
+const SEES_IT: f32 = 4.5
+/// Whoever has waited so long walks after all, and whoever has sat so long gets off wherever that is, in seconds.
+const GIVES_UP: f32 = 50.0
+const RIDES_MOST: f32 = 60.0
+/// How fast somebody steps on and off, in units a second.
+const GETS_IN: f32 = 0.95
+/// Where three people wait, from the middle of the shelter: along it, away from the rails, and toward the street.
+const WAIT_SPOTS: [(f32, f32); 3] = [(0.20, -0.02), (-0.27, 0.10), (0.76, 0.12)]
+/// With the player this near, whoever would sit stands on the other side of the sign instead.
+const GUEST_SITS: f32 = 0.8
+const BESIDE_SIGN: (f32, f32) = (-0.78, 0.12)
+/// From the middle of the shelter to the middle of the pavement, in units.
+const PAVEMENT_BEFORE: f32 = 0.24
+/// The `place` of somebody on board.
+const RIDES_ALONG: u8 = 250
+
+/// What somebody does at a stop.
+@derive(Copy, Eq)
+enum Leg { Waits, Boards, Rides, Leaves }
+
+/// Where a stop is, and which way its front looks.
+fn halt_patch(k: u64) -> Patch {
+    let h = HALTS[k]
+    let st = content.STREETS[h.street.to_u64()]
+    let lane = compute_vehicle_pose(h.street.to_u16(), h.forward, false, h.at_centi.to_f32() / 100.0 / street_length(h.street.to_u16()))
+    let out = half_street(st.kind) + SHELTER_OFF - street_right_lane_offset(st.kind)
+    let ux = std.f32.sin(lane.2)
+    let uz = std.f32.cos(lane.2)
+    Patch { plate: st.plate, x: lane.0 - uz * out, z: lane.1 + ux * out, yaw: std.f32.atan2(uz, -ux), wide: SHELTER_WIDE, deep: SHELTER_DEEP }
+}
+
+/// So far along its street the middle of a tram or bus stops there, in units: beside the shelter, but off the
+/// crossing behind it and before the line of the one in front.
+fn halt_along(k: u64) -> f32 {
+    let line = street_length(HALTS[k].street.to_u16()) - STOPS_AT - length_of(.Tram)
+    std.f32.min(std.f32.max(HALTS[k].at_centi.to_f32() / 100.0, INSIDE + length_of(.Tram)), line - 0.01)
+}
+
+/// Whether a spot is in a shelter, or nearer to one than `room`, found or not.
+fn is_at_halt(x: f32, z: f32, room: f32) -> bool {
+    for k in 0..HALTS.len() { if halt_patch(k).touches(Obstacle { x, z, radius: room, plate: 0 }, 1.0e6, 0.0) { return true } }
+    false
+}
+
+/// Which stops there are now, one bit for each: where trams run, and where buses do. A phone has no buses.
+fn halts_now(plan: game.Plan, roads: RoadNet) -> u32 {
+    let u = traffic_unlocks(plan)
+    let buses = u.buses && roads.rich
+    let there: u32 = 0
+    for k in 0..HALTS.len() {
+        let street = HALTS[k].street.to_u64()
+        if street < roads.open.len() && roads.open[street] && (buses || (u.trams && content.STREETS[street].kind == .Avenue)) { there |= 1u32 << k.to_u32() }
+    }
+    there
+}
+
+/// Puts up the shelters.
+fn push_shelters(plan: game.Plan, hgrid: HeightGrid, roads: RoadNet, mut still: Vec<stage.Still>) {
+    let there = halts_now(plan, roads)
+    for k in 0..HALTS.len() {
+        if !has_bit(there, k.to_u32()) { continue }
+        let p = halt_patch(k)
+        let high: f32 = -99.0
+        for i in 0..4u32 {
+            let q = p.at(((i % 2).to_f32() * 2.0 - 1.0) * p.wide, ((i / 2).to_f32() * 2.0 - 1.0) * p.deep)
+            high = std.f32.max(high, hgrid.height(q.0, q.1))
+        }
+        push_flat(p, forms.FORM_BUS_SHELTER, 1.0, high, (255, 255, 255), mut still)
+    }
+}
+
+/// The next stop of somebody who drives along a street and has come so far, or NO_HALT.
+fn next_halt(there: u32, street: u16, forward: bool, done: f32) -> u8 {
+    for k in 0..HALTS.len() {
+        let h = HALTS[k]
+        if h.street.to_u16() == street && h.forward == forward && has_bit(there, k.to_u32()) && halt_along(k) > done { return k.to_u8() }
+    }
+    NO_HALT
+}
+
+fn is_ride(kind: VehicleKind) -> bool { kind == .Tram || kind == .Bus }
+
+/// Hears which stops there are. Comes after `know_gatherings`, whose list it goes on with.
+fn Crowd.know_halts(mut c: Crowd, there: u32, most: u64) {
+    c.riders_most = most
+    for k in 0..HALTS.len() {
+        if !has_bit(there, k.to_u32()) { continue }
+        let p = halt_patch(k)
+        stage.add(mut c.stops, Stop { kind: .Ride, plate: p.plate, x: p.x, z: p.z, along_x: std.f32.cos(p.yaw), along_z: -std.f32.sin(p.yaw), door: p.yaw, room: WAIT_SPOTS.len().to_u8(), halt: k.to_u8() })
+    }
+}
+
+/// So far along a stop and so far toward the street.
+fn Stop.at(s: Stop, along: f32, out: f32) -> (f32, f32) { (s.x + s.along_x * along + std.f32.sin(s.door) * out, s.z + s.along_z * along + std.f32.cos(s.door) * out) }
+
+/// Whether somebody should come and wait: there is something to wait for, and not half the town waits already.
+fn Crowd.wants_riders(c: Crowd, s: Stop) -> bool {
+    let near = for i in 0..c.crossings.car_count {
+        if c.crossings.car_rides[i] && std.f32.hypot(c.crossings.car_x[i] - s.x, c.crossings.car_z[i] - s.z) < RIDE_IS_NEAR { break true }
+    } else { false }
+    if !near { return false }
+    let riders: u64 = 0
+    for e in c.errands { if e.stop != NO_STOP && c.stops[e.stop.to_u64()].kind == .Ride { riders += 1 } }
+    riders < c.riders_most
+}
+
+/// What stands at a stop with its doors open.
+fn Crossings.stands_at(c: Crossings, halt: u8) -> Option<u64> {
+    for i in 0..c.car_count { if c.car_open[i] && c.car_halt[i] == halt { return .Some(i) } }
+    .None
+}
+
+/// What is on its last bit of the way to a stop.
+fn Crossings.comes_to(c: Crossings, halt: u8, x: f32, z: f32) -> Option<u64> {
+    for i in 0..c.car_count { if c.car_halt[i] == halt && !c.car_open[i] && std.f32.hypot(c.car_x[i] - x, c.car_z[i] - z) < SEES_IT { return .Some(i) } }
+    .None
+}
+
+/// Beside a door of a vehicle: `which` is the one in front or the one behind.
+fn Crossings.car_door(c: Crossings, car: u64, which: u64) -> (f32, f32) {
+    let ahead: f32 = if which % 2 == 0 { 0.02 } else { -0.32 }
+    (c.car_x[car] + c.car_sin[car] * ahead - c.car_cos[car] * 0.25, c.car_z[car] + c.car_cos[car] * ahead + c.car_sin[car] * 0.25)
+}
+
+/// One step on foot straight to a spot. Answers whether they are there.
+fn Walker.steps_to(mut w: Walker, x: f32, z: f32, dt: f32) -> bool {
+    let dx = x - w.x
+    let dz = z - w.z
+    let far = std.f32.hypot(dx, dz)
+    if far < 0.015 { return true }
+    let share = std.f32.min(1.0, GETS_IN * dt / far)
+    w.x += dx * share
+    w.z += dz * share
+    w.facing = std.f32.atan2(dx, dz)
+    w.phase = std.f32.rem_euclid(w.phase + GETS_IN * dt * STRIDE, std.f32.TAU)
+    w.act = stage.pose(stage.HANG, stage.WALK)
+    false
+}
+
+/// One step of somebody at a stop or on board, from the pavement on until they are back on it.
+fn Crowd.ride(mut c: Crowd, i: u64, dt: f32) {
+    let e = c.errands[i]
+    let s = c.stops[e.stop.to_u64()]
+    let w = c.walkers[i]
+    e.since += dt
+    w.wait = 0.2
+    w.tool = false
+    match e.leg {
+        .Waits => {
+            // The bench is for the player when they come and sit down.
+            let guest = if c.crossings.visitor is .Some(v) { std.f32.hypot(v.0 - s.x, v.1 - s.z) < GUEST_SITS } else { false }
+            let spot = if e.place == 0 && guest { BESIDE_SIGN } else { WAIT_SPOTS[e.place.to_u64() % WAIT_SPOTS.len()] }
+            let p = s.at(spot.0, spot.1)
+            let is_there = w.steps_to(p.0, p.1, dt)
+            if c.crossings.stands_at(s.halt) is .Some(car) {
+                e.leg = .Boards
+                e.car = car.to_u8()
+            } else if is_there {
+                if c.crossings.comes_to(s.halt, s.x, s.z) is .Some(car) {
+                    // Here it comes: everybody looks, and whoever stands in front waves.
+                    w.facing = std.f32.atan2(c.crossings.car_x[car] - w.x, c.crossings.car_z[car] - w.z)
+                    w.act = stage.pose(if e.place == 1 { stage.WAVE } else { stage.HANG }, stage.STAND)
+                } else {
+                    // One on the bench, the others look down the street or at their paper.
+                    w.facing = s.door + (if e.place == 0 { 0.0 } else if e.place == 1 { 0.5 } else { -0.7 })
+                    w.act = stage.pose(if i % 3 == 0 { stage.READ } else if i % 3 == 1 { stage.HANG } else { stage.CHAT }, if e.place == 0 && !guest { stage.SIT } else { stage.STAND })
+                }
+                if e.since > GIVES_UP { e.leg = .Leaves; e.at = s.halt }
+            }
+        }
+        .Boards => {
+            let car = e.car.to_u64()
+            if car >= c.crossings.car_count || !c.crossings.car_open[car] || c.crossings.car_halt[car] != s.halt {
+                // Gone. The next one, then.
+                e.leg = .Waits
+            } else {
+                c.crossings.boards[car] = true
+                let door = c.crossings.car_door(car, i)
+                if w.steps_to(door.0, door.1, dt) {
+                    // Those behind move up, and the place is free for the next one.
+                    c.end_errand(i)
+                    e = Errand { stop: e.stop, place: RIDES_ALONG, busy: true, leg: .Rides, car: e.car }
+                    w.indoors = true
+                }
+            }
+        }
+        .Rides => {
+            let car = e.car.to_u64()
+            if car >= c.crossings.car_count || !c.crossings.car_rides[car] {
+                // It is not there any more, as when a find brings other vehicles.
+                let p = s.at(0.0, PAVEMENT_BEFORE)
+                w.x = p.0
+                w.z = p.1
+                w.indoors = false
+                e.leg = .Leaves
+                e.at = s.halt
+            } else {
+                w.x = c.crossings.car_x[car]
+                w.z = c.crossings.car_z[car]
+                let halt = c.crossings.car_halt[car]
+                // One stop on, or two.
+                let far_enough = halt != s.halt && (i.to_u32() + halt.to_u32()) % 3 != 0
+                if c.crossings.car_open[car] && ((e.since > STANDS_MOST && far_enough) || e.since > RIDES_MOST) {
+                    let door = c.crossings.car_door(car, i)
+                    w.x = door.0
+                    w.z = door.1
+                    w.indoors = false
+                    e.leg = .Leaves
+                    e.at = halt
+                }
+            }
+        }
+        .Leaves => {
+            let p = halt_patch(e.at.to_u64())
+            // Past the end of the shelter, so that nobody walks through those who want to get on.
+            let q = p.at(if i % 2 == 0 { 0.86 } else { -0.80 }, PAVEMENT_BEFORE)
+            if w.steps_to(q.0, q.1, dt) {
+                c.end_errand(i)
+                e = Errand {}
+                // Something in the streets around it is what they came for.
+                let goal = c.place_near(q.0, q.1, w)
+                w.tx = goal.0
+                w.tz = goal.1
+                w.going_out = true
+                w.wait = 0.1
+            }
+        }
+    }
+    c.errands[i] = e
+    c.walkers[i] = w
+}
+
+/// A meeting place not far away, or else their own door.
+fn Crowd.place_near(mut c: Crowd, x: f32, z: f32, w: Walker) -> (f32, f32) {
+    let best = (w.home_x, w.home_z)
+    let n = c.waypoints.len()
+    if n == 0 { return best }
+    for _ in 0..24u32 {
+        let p = c.waypoints[next_u32(mut c.rng).to_u64() % n]
+        let far = std.f32.hypot(p.x - x, p.z - z)
+        if far > 2.0 && far < COMES_TO_HALT { return (p.x, p.z) }
+    }
+    best
+}
