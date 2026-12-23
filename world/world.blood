@@ -51,6 +51,8 @@ pub struct World {
     pub traffic: TrafficWorld
     /// What the finds of the first batch do: lights at the corners, the band, the fire engine.
     pub street_life: MainStreet
+    /// What the finds of "Fun and free time" do: the wheel, the race, the wedding, rabbits and hens.
+    pub free_time: FreeTime
     /// Sky, weather, day/night clock, and world laws from `world/laws.blood`.
     pub laws: LawsWorld
     /// Quiet New World ending sequence and permanent horizon rock (`world/new_world.blood`).
@@ -108,6 +110,7 @@ pub fn World.living(seed: u32, people_cap: u32) -> World {
         motion: MotionWorld.new(seed)
         traffic: TrafficWorld.new(seed, traffic_cap)
         street_life: MainStreet.new()
+        free_time: FreeTime.new()
         laws: LawsWorld.new(seed)
         new_world: NewWorld.new()
         home_anchors: []
@@ -204,6 +207,7 @@ pub fn World.dark_island(seed: u32) -> World {
         motion: MotionWorld.new(seed)
         traffic: TrafficWorld.new(seed, 0)
         street_life: MainStreet.new()
+        free_time: FreeTime.new()
         laws: LawsWorld.new(seed)
         new_world: NewWorld.new()
         home_anchors: []
@@ -263,6 +267,7 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
         motion: MotionWorld.new(seed)
         traffic: TrafficWorld.new(seed, 0)
         street_life: MainStreet.new()
+        free_time: FreeTime.new()
         laws: LawsWorld.new(seed)
         new_world: NewWorld.new()
         home_anchors: []
@@ -336,6 +341,7 @@ pub fn World.step(mut w: World, seconds: f32) {
         w.railway.step(dt)
         w.motion.step(sky, dt)
         w.street_life.step(sky, dt, mut w.crowd.crossings)
+        w.free_time.step(sky, w.height_grid, w.obstacles, dt)
         w.traffic.step(sky, dt, w.crowd.walkers, w.crowd.at_kerb, mut w.crowd.crossings)
         w.oddities.step(dt, w.terrain)
         if w.oddities.dirty { w.refresh_oddity_stills() }
@@ -362,6 +368,7 @@ pub fn World.tap_spot(mut w: World, place: math.Vec3) -> bool {
     if w.laws.tap_clock(place) { return true }
     if w.motion.tap_bell(place) { return true }
     if w.crowd.tap_pastime(place) { return true }
+    if w.free_time.tap(place) { return true }
     if w.life.tap(place) { return true }
     if w.harbour.tap(place, w.terrain) { return true }
     if w.railway.tap(place) { return true }
@@ -432,6 +439,12 @@ pub fn World.told(mut w: World, happenings: [stage.Happening], mut out_told: Vec
 /// Turning cheers, and the New World ending by `seconds`, emitting happenings into `told`. Zero allocs.
 pub fn World.step_asking(mut w: World, seconds: f32, view: stage.View, mut told: Vec<stage.Happening>) {
     w.needs.step(seconds, view, mut told)
+    // The ground in the middle of what the Ring leaves free.
+    let ray = view.ray(view.width * 0.5, view.height * 0.38)
+    if ray.1.y < -0.05 {
+        let far = (1.0 - ray.0.y) / ray.1.y
+        w.crowd.fun.look = .Some((ray.0.x + ray.1.x * far, ray.0.z + ray.1.z * far))
+    }
     if w.crowd.met is .Some(spot) {
         w.crowd.met = .None
         told.push(.Met { place: math.Vec3 { x: spot.x, y: spot.y + w.height(spot.x, spot.z), z: spot.z } })
@@ -523,8 +536,11 @@ pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
             let rail_pegs = std.num.min(w.railway.desired_pegs(), after_harbour)
             let after_rail = after_harbour - rail_pegs
             let street_pegs = std.num.min(w.street_life.desired_pegs(), after_rail)
-            let bike_pegs = std.num.min(w.traffic.cyclists(), after_rail - street_pegs)
-            let walkers_left = after_rail - street_pegs - bike_pegs
+            let after_street = after_rail - street_pegs
+            let free_pegs = std.num.min(w.free_time.desired_pegs(), after_street)
+            let after_free = after_street - free_pegs
+            let bike_pegs = std.num.min(w.traffic.cyclists(), after_free)
+            let walkers_left = after_free - bike_pegs
             if walkers_left > 0 && w.crowd.walkers.len() > 0 {
                 w.crowd.push_things_limited(w.height_grid, walkers_left, w.needs.hush(), w.needs.joy(), mut things)
             }
@@ -536,6 +552,7 @@ pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
             w.traffic.push_things(w.terrain, w.height_grid, mut things)
             w.traffic.push_cyclists(w.terrain, w.height_grid, w.crowd.era, bike_pegs, mut things)
             w.street_life.push_things(w.height_grid, w.crowd.crossings, w.crowd.era, street_pegs, mut things)
+            w.free_time.push_things(w.height_grid, w.crowd.era, free_pegs, mut things)
             w.new_world.push_things(w.terrain, mut things)
             w.oddities.push_things(mut things)
         } else if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
@@ -742,14 +759,14 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
             w.laws.reveal(plan, terrain, g.item)
             w.life.reveal(plan, terrain, layout.obstacles, g.item, g.place)
             w.motion.reveal(plan, terrain, g.item)
-            w.railway.reveal(plan, g.item)
+            w.railway.reveal(plan, terrain, g.item)
             w.new_world.reveal(plan, terrain, g.item)
         }
         .None => {
             w.laws.apply(plan, terrain)
             w.life.apply(plan, terrain, layout.obstacles)
             w.motion.apply(plan, terrain)
-            w.railway.apply(plan)
+            w.railway.apply(plan, terrain)
             w.new_world.apply(plan)
         }
     }
@@ -760,10 +777,14 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     w.street_life.apply(plan, terrain, w.height_grid, layout.obstacles, w.traffic.open, w.people_cap <= PHONE_PEOPLE_CAP)
     w.street_life.ferry_foot = w.item_feet.foot(content.ITEM_FERRY)
     w.street_life.set_lights(mut w.crowd.crossings)
+    w.free_time.apply(plan, terrain, w.height_grid, layout.obstacles, roads, layout.home_anchors, w.traffic.open, mut w.item_feet)
+    w.crowd.friendly = has_bit(plan.laws, LAW_FRIENDS)
 
     let LivingLayout { still, signs, obstacles, home_anchors, town, .. } = move layout
     push_pastime_stills(terrain, plan, mut still)
+    push_pastime_signs(terrain, plan, mut signs)
     w.street_life.push_stills(w.height_grid, obstacles, mut still, mut signs)
+    w.free_time.push_stills(w.height_grid, mut still, mut signs)
     let base_still_len = still.len()
     w.oddities.plates = plan.plates
     w.oddities.dirty = false
