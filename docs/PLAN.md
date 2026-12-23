@@ -317,7 +317,7 @@ OrcDev, 2026-12-23: "drop in and go into 3D mode through our city as a person to
 | 3 | People greet and step aside, vehicles stop, the bridge can be crossed, and whatever stands before the player is drawn full of holes round them |
 | 4 | Real walls, trunks and posts instead of circles, and the town heard from where one stands |
 | 5 | Benches to sit on, and the eye button: a quiet look through one's own eyes, without any buttons, for a picture |
-| 6 | Rides: balloon, train, tram, ferry |
+| 6 | Rides. The balloon comes down to a meadow near the town when one waits there, and takes one round; on the train one sits on the roof of the coach and gets off at any station (`world/rides.blood`). Tram and ferry come later |
 
 It is joined in `app/walking.blood`; `world/walking.blood` knows where one can go and `world/walls.blood` what stands in the way; `stage.Street` is the camera down there.
 
