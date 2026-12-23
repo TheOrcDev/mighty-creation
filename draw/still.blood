@@ -1,0 +1,364 @@
+/// The island that stands still: keeping it, growing it, and getting it onto the graphics chip.
+///
+/// Forms that stand in many places are one batch each. A form that stands in only a few would cost
+/// a whole draw call too, so those are baked: their corners go into one shared mesh for each part
+/// of the island. That is how 136 finds fit into 120 draw calls.
+namespace draw
+
+/// A form is baked when it has fewer copies than this, or when all of them together are fewer
+/// triangles than that: lamps, cactuses, what homes hang out.
+const BAKED_BELOW: u32 = 6
+const BAKED_TRIANGLES: u32 = 6000
+/// Parts of the island, each with its own shared mesh, so what is out of view is skipped.
+pub const PARTS: u64 = 5
+const MESH_BAKED: u32 = 500
+const MESH_BAKED_FAR: u32 = 505
+const BATCH_BAKED: u32 = 3100
+const BATCH_BAKED_FAR: u32 = 3105
+
+/// Which part each plate of `content` belongs to: middle, left, back, right, far right.
+const PART_OF: [u8; 19] = [0, 2, 1, 1, 3, 3, 0, 2, 1, 2, 1, 3, 4, 0, 4, 2, 2, 4, 4]
+priv fn part_of_plate(plate: u8) -> u64 { if plate.to_u64() < PART_OF.len() { PART_OF[plate.to_u64()].to_u64() } else { 0 } }
+
+/// Everything `draw` works out about the still things of one island.
+pub struct Stills {
+    /// Which of the lands each thing stands on.
+    home_of: Vec<u8>
+    /// The things sorted by form, and where each form begins in that order.
+    order: Vec<u32>
+    first: Vec<u32>
+    /// Forms that stand in only a few places.
+    few: Vec<bool>
+    /// Triangles of each form's fine mesh, or 0 while nobody asked.
+    weights: Vec<u32>
+    /// Forms with something on its way.
+    stirs: Vec<bool>
+    /// What was baked into each part, as one number, so it is baked again only when it differs.
+    baked: [u32; 5] = [0, 0, 0, 0, 0]
+    baked_triangles: [u32; 10] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    /// How many corners of each plate's land are on the chip. The last one is the pools.
+    corners: [u64; 33] = [0; 33]
+}
+
+pub fn Stills.new() -> Stills {
+    Stills { home_of: [], order: [], first: Vec.filled((FORMS + 1).to_u64(), 0u32), few: Vec.filled(FORMS.to_u64(), false), weights: Vec.filled(FORMS.to_u64(), 0u32), stirs: Vec.filled(FORMS.to_u64(), false) }
+}
+
+/// Keeps the island that stands still. Costs nothing while its version is the one kept.
+pub fn Scene.scenery(mut s: Scene, scenery: stage.Scenery) {
+    if scenery.version == s.kept.version && s.kept.lands.len() > 0 { return }
+    assert scenery.lands.len() <= LANDS.to_u64()
+    let grown = if s.kept.lands.len() > 0 { scenery.grown } else { Option<stage.Grown>.None }
+    if grown is .Some(what) {
+        let g = what
+        if s.homes_after > 0.0 {
+            g.homes_after = s.homes_after
+            g.homes_over = s.homes_over
+            s.homes_after = 0.0
+        }
+        s.growth.remember(s.kept)
+        let old = s.growth.shown(s.kept.things)
+        s.kept = scenery.clone()
+        s.growth.begin(s.kept, old, g, s.flags & wire.FLAG_REDUCED_MOTION != 0)
+        if g.item == content.ITEM_SPROUT {
+            s.growth.news.push(.GreenWave { place: g.place, reach: s.growth.ends * s.growth.speed, seconds: s.growth.ends })
+        }
+        // What was not changed is on the chip already. New plates are, as long as they are changed.
+        for i in 0..s.kept.lands.len() {
+            let on_chip = s.stills.corners[land_slot(s.kept.lands[i].plate)]
+            if on_chip != s.kept.lands[i].corners.len() { s.due = s.due | (1u64 << i.to_u32()) }
+        }
+        s.sea_due = s.growth.changes_land()
+    } else {
+        s.kept = scenery.clone()
+        s.growth.settle()
+        s.still_sent = false
+        s.air.fresh = false
+    }
+    s.pools_due = true
+    s.measure_island()
+    s.find_hot_spots()
+    s.sort_things()
+    s.things_due = true
+    s.shadow_fresh = false
+}
+
+/// Where the island is and how big, for the camera and the sun.
+fn Scene.measure_island(mut s: Scene) {
+    let low = math.Vec3.splat(1.0e6)
+    let high = math.Vec3.splat(-1.0e6)
+    s.tall_lands = 0
+    let top = math.Vec3.ZERO
+    for i in 0..s.kept.lands.len() {
+        let peak: f32 = 0.0
+        for c in s.kept.lands[i].corners {
+            peak = std.f32.max(peak, c.y)
+            if c.y > top.y { top = corner_place(c) }
+            // Only what is dry counts.
+            if c.y > 0.0 {
+                low = low.min(corner_place(c))
+                high = high.max(corner_place(c))
+            }
+        }
+        // A small island can afford the shadow of its own shore on the sea.
+        if peak > FLAT_LAND || s.kept.lands.len() <= FEW_LANDS { s.tall_lands = s.tall_lands | (1u32 << i.to_u32()) }
+    }
+    if high.x < low.x { return }
+    s.air.peak = top
+    s.middle = math.Vec3 { x: (low.x + high.x) * 0.5, y: 0.0, z: (low.z + high.z) * 0.5 }
+    s.reach = std.f32.max(8.0, std.f32.hypot(high.x - low.x, high.z - low.z) * 0.5 + 1.0)
+    s.camera.grown(math.Vec2 { x: high.x - low.x + 2.0, y: high.z - low.z + 2.0 }, s.middle)
+}
+
+/// Sorts the things by form, and finds the forms with only a few.
+fn Scene.sort_things(mut s: Scene) {
+    s.stills.home_of.clear()
+    s.stills.order.clear()
+    for f in mut s.stills.first { f = 0 }
+    for f in mut s.stills.stirs { f = false }
+    for i in 0..s.kept.things.len() {
+        let still = s.kept.things[i]
+        let home: u8 = 0
+        for l in 0..s.kept.lands.len() { if s.kept.lands[l].plate == still.plate { home = l.to_u8() } }
+        s.stills.home_of.push(home)
+        s.stills.order.push(0)
+        let form = known(still.thing.form).to_u64()
+        s.stills.first[form + 1] += 1
+        if s.growth.unsettled(i) { s.stills.stirs[form] = true }
+    }
+    for f in 0..FORMS.to_u64() {
+        let copies = s.stills.first[f + 1]
+        if copies > 0 && s.stills.weights[f] == 0 { s.stills.weights[f] = s.mesh.build(f.to_u16(), .Near).triangles }
+        s.stills.few[f] = copies < BAKED_BELOW || copies * s.stills.weights[f] < BAKED_TRIANGLES
+        s.stills.first[f + 1] += s.stills.first[f]
+    }
+    // Things take their places from the last to the first, so equal forms keep their order.
+    for back in 1..=s.kept.things.len() {
+        let i = s.kept.things.len() - back
+        let form = known(s.kept.things[i].thing.form).to_u64()
+        s.stills.order[(s.stills.first[form + 1] - 1).to_u64()] = i.to_u32()
+        s.stills.first[form + 1] -= 1
+    }
+    // Now each entry holds where its own form begins, one place too far on.
+    for f in 0..FORMS.to_u64() { s.stills.first[f] = s.stills.first[f + 1] }
+    s.stills.first[FORMS.to_u64()] = s.kept.things.len().to_u32()
+}
+
+priv fn land_slot(plate: u8) -> u64 { std.num.min(plate.to_u64(), 31u64) }
+priv fn land_mesh(plate: u8) -> u32 { MESH_LAND + land_slot(plate).to_u32() }
+priv fn land_batch(plate: u8) -> u32 { BATCH_LAND + land_slot(plate).to_u32() }
+
+/// Moves the growth on and sends whatever changed since the last frame.
+fn Scene.send_island(mut s: Scene, mut out: wire.Out, seconds: f32) {
+    let grew = s.growth.busy()
+    let grows = s.growth.step(seconds, s.kept.things)
+    if !s.still_sent {
+        for i in 0..s.kept.lands.len() { s.send_land(mut out, i) }
+        s.send_sea(mut out)
+        s.need_everything(mut out)
+        for b in mut s.stills.baked { b = 0 }
+        s.seen = 0xFFFFFFFF
+        s.things_due = true
+        s.pools_due = true
+        s.still_sent = true
+        s.sea_due = false
+        s.due = 0
+    }
+    if s.sea_due {
+        s.send_sea(mut out)
+        s.need_everything(mut out)
+        s.sea_due = false
+    }
+    if grew || s.due != 0 {
+        for i in 0..s.kept.lands.len() {
+            if s.growth.touches(i) || (s.due >> i.to_u32()) & 1 == 1 { s.send_land(mut out, i) }
+        }
+        s.due = 0
+    }
+    if s.pools_due || (grew && s.growth.touches(s.kept.lands.len())) { s.send_pools(mut out) }
+    if grew && !grows {
+        // The last picture of the growth was just sent. From here on everything stands.
+        s.growth.settle()
+        for f in mut s.stills.stirs { f = false }
+        s.things_due = true
+        s.shadow_fresh = false
+    }
+}
+
+fn Scene.send_land(mut s: Scene, mut out: wire.Out, i: u64) {
+    let plate = s.kept.lands[i].plate
+    out.begin_mesh(land_mesh(plate))
+    write_surface(mut out, s.growth, s.kept.lands[i].corners, i)
+    out.end()
+    s.stills.corners[land_slot(plate)] = s.kept.lands[i].corners.len()
+    once(mut out, land_batch(plate), land_mesh(plate), 1.0)
+}
+
+priv fn write_surface(mut out: wire.Out, g: Growth, corners: Vec<wire.Vertex>, surface: u64) {
+    if !g.changing(surface) {
+        for c in corners { out.vertex(c) }
+        return
+    }
+    for t in 0..corners.len() / 3 {
+        let now = g.triangle(corners, surface, t)
+        for c in now { out.vertex(c) }
+    }
+}
+
+fn Scene.send_pools(mut s: Scene, mut out: wire.Out) {
+    s.pools_due = false
+    s.pool_triangles = (s.kept.pools.len() / 3).to_u32()
+    if s.pool_triangles == 0 { return }
+    out.begin_mesh(MESH_POOLS)
+    write_surface(mut out, s.growth, s.kept.pools, s.kept.lands.len())
+    out.end()
+    once(mut out, BATCH_POOLS, MESH_POOLS, 1.0)
+}
+
+fn Scene.send_sea(mut s: Scene, mut out: wire.Out) {
+    if s.kept.sea.len() > 0 {
+        out.begin_mesh(MESH_SEA)
+        for c in s.kept.sea { out.vertex(c) }
+        out.end()
+        s.sea_triangles = (s.kept.sea.len() / 3).to_u32()
+    } else {
+        build_sea(s.kept.lands, mut s.mesh)
+        s.mesh.send(mut out, MESH_SEA)
+        s.sea_triangles = s.mesh.triangles().to_u32()
+    }
+    once(mut out, BATCH_SEA, MESH_SEA, 1.0)
+    build_rim(mut s.mesh)
+    s.mesh.send(mut out, MESH_RIM)
+    once(mut out, BATCH_RIM, MESH_RIM, RIM_SCALE)
+}
+
+/// Both versions of every mesh now, so no frame has to build one while the camera flies.
+fn Scene.need_everything(mut s: Scene, mut out: wire.Out) {
+    for f in 0..FORMS {
+        if s.stills.first[f.to_u64()] == s.stills.first[f.to_u64() + 1] { continue }
+        if s.stills.few[f.to_u64()] && !s.stills.stirs[f.to_u64()] { continue }
+        s.need(mut out, f.to_u16(), .Near)
+        s.need(mut out, f.to_u16(), .Far)
+    }
+}
+
+/// A batch of one, at the origin. `lift` tells the shader that its corners lie in the world.
+priv fn once(mut out: wire.Out, batch: u32, mesh: u32, scale: f32) {
+    out.begin_batch(batch, mesh)
+    out.instance(wire.Instance { x: 0.0, y: 0.0, z: 0.0, wide: scale, tall: scale, lift: 255 })
+    out.end()
+}
+
+// ---- Batches ------------------------------------------------------------------------------------
+
+/// Sends the batches of a layer. `all` sends every form, otherwise only those that stir.
+fn Scene.send_still_things(mut s: Scene, mut out: wire.Out, layer: u32, all: bool) {
+    let detail = s.detail(layer)
+    for f in 0..FORMS {
+        let at = f.to_u64()
+        if !all && !s.stills.stirs[at] { continue }
+        let from = s.stills.first[at].to_u64()
+        let to = s.stills.first[at + 1].to_u64()
+        let batch = slot(layer, f.to_u16())
+        s.counts[batch] = 0
+        if from == to { continue }
+        let open = false
+        for k in from..to {
+            let i = s.stills.order[k].to_u64()
+            if !s.wanted(i, layer) || (s.stills.few[at] && !s.growth.unsettled(i)) { continue }
+            let .Some(now) = s.growth.thing(s.kept.things[i].thing, i) else { continue }
+            if !open {
+                s.need(mut out, f.to_u16(), detail)
+                out.begin_batch(batch.to_u32(), mesh_of(f.to_u16(), detail))
+                open = true
+            }
+            write(mut out, now)
+            s.counts[batch] += 1
+        }
+        if open { out.end() }
+    }
+}
+
+fn Scene.wanted(s: Scene, i: u64, layer: u32) -> bool {
+    if layer == LAYER_STILL_SHADOW { s.kept.things[i].thing.shadow } else { (s.seen >> s.stills.home_of[i].to_u32()) & 1 == 1 && !(s.distant && s.kept.things[i].fine) }
+}
+
+// ---- Baking -------------------------------------------------------------------------------------
+
+/// Bakes every part whose few-of-a-kind things are not the ones baked before.
+fn Scene.bake(mut s: Scene, mut out: wire.Out) {
+    let wants: [u32; 5] = [1, 1, 1, 1, 1]
+    for k in 0..s.stills.order.len() {
+        let i = s.stills.order[k].to_u64()
+        if !s.is_baked(i) { continue }
+        let part = part_of_plate(s.kept.things[i].plate)
+        let t = s.kept.things[i].thing
+        wants[part] = stirred(wants[part], stirred(thing_key(t), stirred(t.place.y.to_bits(), t.wide.to_bits())))
+    }
+    for part in 0..PARTS {
+        if wants[part] == s.stills.baked[part] { continue }
+        s.stills.baked[part] = wants[part]
+        for far in 0..2u64 {
+            let at = part + far * PARTS
+            s.stills.baked_triangles[at] = 0
+            if wants[part] == 1 { continue }
+            let mesh = (if far == 1 { MESH_BAKED_FAR } else { MESH_BAKED }) + part.to_u32()
+            out.begin_mesh(mesh)
+            s.stills.baked_triangles[at] = s.bake_part(mut out, part, if far == 1 { .Far } else { .Near })
+            out.end()
+            once(mut out, (if far == 1 { BATCH_BAKED_FAR } else { BATCH_BAKED }) + part.to_u32(), mesh, 1.0)
+        }
+    }
+}
+
+fn Scene.is_baked(s: Scene, i: u64) -> bool { s.stills.few[known(s.kept.things[i].thing.form).to_u64()] && !s.growth.unsettled(i) }
+
+/// Writes the corners of one part and answers how many triangles they are.
+fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, detail: forms.Detail) -> u32 {
+    let triangles: u32 = 0
+    let built: u16 = 65535
+    for k in 0..s.stills.order.len() {
+        let i = s.stills.order[k].to_u64()
+        if !s.is_baked(i) || part_of_plate(s.kept.things[i].plate) != part { continue }
+        let t = s.kept.things[i].thing
+        // Things come sorted by form, so each mesh is built once.
+        if built != t.form {
+            let _ = s.mesh.build(t.form, detail)
+            built = t.form
+        }
+        bake_thing(mut out, s.mesh, t)
+        triangles += s.mesh.triangles().to_u32()
+    }
+    triangles
+}
+
+/// Does to a form's corners what the vertex shader does to those of an instance.
+priv fn bake_thing(mut out: wire.Out, m: forms.Mesh, t: stage.Thing) {
+    let coated = forms.coats(t.form).is_some()
+    let tint = tint_of(t)
+    let glow = (t.glow.to_f32() / 1.5).to_u8()
+    for c in m.corners {
+        let p = t.turn.mul_vec3(corner_place(c))
+        let n = t.turn.mul_vec3(math.Vec3 { x: c.nx, y: c.ny, z: c.nz })
+        let plain = coated && c.glow != forms.COAT
+        out.vertex(wire.Vertex {
+            x: t.place.x + p.x * t.wide, y: t.place.y + p.y * t.tall, z: t.place.z + p.z * t.wide
+            nx: n.x, ny: n.y, nz: n.z
+            r: if plain { c.r } else { shaded(c.r, tint[0]) }
+            g: if plain { c.g } else { shaded(c.g, tint[1]) }
+            b: if plain { c.b } else { shaded(c.b, tint[2]) }
+            sway: std.f32.min(255.0, c.sway.to_f32() * t.wide).to_u8()
+            glow: std.num.min(255u32, (if c.glow == forms.COAT { 0u32 } else { c.glow.to_u32() }) + glow.to_u32()).to_u8()
+        })
+    }
+}
+
+/// Draws the baked parts: into the shadow map all of them, on the screen those in view.
+fn Scene.draw_baked(mut s: Scene, mut out: wire.Out, program: u32, seen: u32, far: bool) {
+    let visible: [bool; 5] = [false; 5]
+    for i in 0..s.kept.lands.len() { if (seen >> i.to_u32()) & 1 == 1 { visible[part_of_plate(s.kept.lands[i].plate)] = true } }
+    for part in 0..PARTS {
+        let n = s.stills.baked_triangles[part + (if far { PARTS } else { 0 })]
+        if n > 0 && visible[part] { s.one(mut out, program, (if far { BATCH_BAKED_FAR } else { BATCH_BAKED }) + part.to_u32(), n) }
+    }
+}
