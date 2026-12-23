@@ -1,10 +1,13 @@
 /// The island that stands still: keeping it, growing it, and getting it onto the graphics chip.
 ///
-/// Forms that stand in many places are one batch each. A form that stands in only a few would cost
-/// a whole draw call too, so those are baked: their corners go into one shared mesh for each part
+/// Trees, rocks and flowers stand in many places and are one batch each. All else would cost a whole
+/// draw call for each form, so it is baked: its corners go into one shared mesh for each part
 /// of the island. Lands at rest are joined in the same way, and part again when something changes
 /// them. That is how 136 finds fit into 120 draw calls.
 namespace draw
+
+/// On a phone, buildings within this many units of the middle of the picture are drawn in detail.
+const CLOSE_PHONE: f32 = 6.0
 
 /// A form is baked when it has fewer copies than this, or when all of them together are fewer
 /// triangles than that: lamps, cactuses, what homes hang out.
@@ -21,6 +24,10 @@ const BATCH_JOINED: u32 = 3110
 
 /// Which part each plate of `content` belongs to: middle, left, back, right, far right.
 const PART_OF: [u8; 19] = [0, 2, 1, 1, 3, 3, 0, 2, 1, 2, 1, 3, 4, 0, 4, 2, 2, 4, 4]
+/// What grows everywhere has a batch of its own. Every building is baked, however many there are, so
+/// a town may have as many kinds as it likes: they cost triangles, not draw calls.
+priv fn is_scattered(form: u16) -> bool { form >= forms.FORM_TREE && form <= forms.FORM_LAMP }
+
 priv fn part_of_plate(plate: u8) -> u64 { if plate.to_u64() < PART_OF.len() { PART_OF[plate.to_u64()].to_u64() } else { 0 } }
 
 /// Everything `draw` works out about the still things of one island.
@@ -197,7 +204,7 @@ fn Scene.sort_things(mut s: Scene) {
         let copies = s.stills.first[f + 1]
         if copies > 0 && s.stills.weights[f] == 0 { s.stills.weights[f] = s.mesh.build(f.to_u16(), .Near).triangles }
         let was_few = s.stills.few[f]
-        s.stills.few[f] = copies < BAKED_BELOW || copies * s.stills.weights[f] < BAKED_TRIANGLES
+        s.stills.few[f] = !is_scattered(f.to_u16()) || copies < BAKED_BELOW || copies * s.stills.weights[f] < BAKED_TRIANGLES
         s.stills.newly_few[f] = s.stills.few[f] && !was_few
         s.stills.first[f + 1] += s.stills.first[f]
     }
@@ -468,6 +475,8 @@ fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, detail: forms.Det
     for k in 0..s.stills.order.len() {
         let i = s.stills.order[k].to_u64()
         if !s.is_baked(i) || part_of_plate(s.kept.things[i].plate) != part { continue }
+        // What homes hang out is too small to see from afar, and throws no shadow.
+        if detail == .Far && s.kept.things[i].fine { continue }
         let t = s.kept.things[i].thing
         // Things come sorted by form, so each mesh is built once.
         if built != t.form {
@@ -501,11 +510,26 @@ priv fn bake_thing(mut out: wire.Out, m: forms.Mesh, t: stage.Thing) {
     }
 }
 
-/// Draws the baked parts: into the shadow map all of them, on the screen those in view.
-fn Scene.draw_baked(mut s: Scene, mut out: wire.Out, program: u32, seen: u32, far: bool) {
+/// Draws the baked parts: into the shadow map all of them in their simple shapes, on the screen those
+/// in view, and in detail only the ones near enough to where the player looks.
+fn Scene.draw_baked(mut s: Scene, mut out: wire.Out, program: u32, seen: u32, close: [bool; 5]) {
     let visible = s.parts_in(seen)
     for part in 0..PARTS {
+        let far = !close[part]
         let n = s.stills.baked_triangles[part + (if far { PARTS } else { 0 })]
         if n > 0 && visible[part] { s.one(mut out, program, (if far { BATCH_BAKED_FAR } else { BATCH_BAKED }) + part.to_u32(), n) }
     }
+}
+
+/// The parts of the island whose buildings are drawn in detail: on a phone those the player looks at.
+fn Scene.close_parts(s: Scene) -> [bool; 5] {
+    let close: [bool; 5] = [false; 5]
+    if s.distant { return close }
+    if s.flags & wire.FLAG_TOUCH == 0 { return [true; 5] }
+    let aim = s.camera.aim()
+    for l in s.kept.lands {
+        let away = math.Vec3 { x: l.middle.x - aim.x, y: 0.0, z: l.middle.z - aim.z }
+        if away.length() < l.reach + CLOSE_PHONE { close[part_of_plate(l.plate)] = true }
+    }
+    close
 }
