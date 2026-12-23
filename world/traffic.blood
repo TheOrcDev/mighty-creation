@@ -12,8 +12,51 @@ pub const LAPTOP_TRAFFIC_CAP: u32 = 34
 // ---- Tunable feel constants (world units, seconds) -----------------------------------------
 const TRAFFIC_MAX_STEP_S: f32 = 0.05
 const TRAFFIC_TAP_REACH: f32 = 2.6
-/// Clearance from street corners for parked vehicles (matching G689o's town plan rule).
-const PARK_CORNER_CLEAR: f32 = 1.05
+/// Clearance from street corners for the middle of a parked vehicle, so that it stands on no crossing.
+const PARK_CORNER_CLEAR: f32 = 1.55
+
+/// How quickly a vehicle follows its lane round a corner, per second.
+const SWINGS: f32 = 7.0
+/// So far after a corner a tram stops, in units.
+const TRAM_STOPS_AT: f32 = 2.4
+/// After so many seconds a vehicle asks whoever is in front to move on, or no longer waits for other
+/// vehicles on the crossing.
+const HONKS_AFTER: f32 = 2.0
+const PUSHES_AFTER: f32 = 7.0
+
+/// From the middle of a vehicle to its front, in units.
+priv fn length_of(kind: VehicleKind) -> f32 {
+    match kind {
+        .Cart => 0.5
+        .Wagon => 1.05
+        .Rider => 0.45
+        .Tram => 0.95
+        .Car => 0.5
+    }
+}
+
+/// Whether somebody stands or walks right in front, in the way of its wheels and not on the pavement.
+fn in_front(v: Vehicle, street: content.StreetKind, w: Walker) -> bool {
+    if w.indoors { return false }
+    let dx = w.x - v.x
+    let dz = w.z - v.z
+    let reach = length_of(v.kind) + 0.55
+    if dx * dx + dz * dz > (reach + 0.4) * (reach + 0.4) { return false }
+    let ahead = dx * std.f32.sin(v.facing) + dz * std.f32.cos(v.facing)
+    let aside = std.f32.abs(dx * std.f32.cos(v.facing) - dz * std.f32.sin(v.facing))
+    ahead > 0.1 && ahead < reach && aside < walks_at(street) - street_right_lane_offset(street) - 0.03
+}
+
+/// It swings round a corner instead of jumping from one lane to the next.
+fn Vehicle.swung(old: Vehicle, dt: f32) -> Vehicle {
+    let v = old
+    let pose = compute_vehicle_pose(v.street, v.forward, v.parked, v.t)
+    let follow = 1.0 - std.f32.exp(-SWINGS * dt)
+    v.x += (pose.0 - v.x) * follow
+    v.z += (pose.1 - v.z) * follow
+    v.facing += (std.f32.rem_euclid(pose.2 - v.facing + std.f32.PI, std.f32.TAU) - std.f32.PI) * follow
+    v
+}
 
 /// Vehicle archetype driven on the town street graph.
 @derive(Copy, Eq)
@@ -50,6 +93,10 @@ pub struct Vehicle {
     pub phase: f32
     /// Tap surprise bounce timer (>0 while reacting).
     pub react: f32
+    /// Seconds it has been standing for somebody or something.
+    pub held: f32 = 0.0
+    /// A tram that has not made its stop on this street yet.
+    pub stop_due: bool = false
     /// Tint index (0..5) for varied cheerful vehicle paint without extra meshes/draw calls.
     pub paint: u8
     /// Cached world position & heading updated every step for zero-alloc push_things & tap.
@@ -66,6 +113,8 @@ pub struct TrafficWorld {
     /// Room for every number a street can have. Open flag per street in `content.STREETS` (`true` when people exist and both plates rose).
     pub open: [bool; 256]
     open_count: u64
+    /// Streets with nothing standing on them, as `Pavements` found. Set it before `apply`.
+    pub clear: [bool; 256]
     /// Cached item foot heights for cart, horse, and tram/car base forms.
     cart_foot: f32
     horse_foot: f32
@@ -90,6 +139,7 @@ pub fn TrafficWorld.new(seed: u32, cap: u32) -> TrafficWorld {
         seed
         open: [false; 256]
         open_count: 0
+        clear: [true; 256]
         cart_foot
         horse_foot
         sig: 0u64
@@ -164,6 +214,7 @@ pub fn TrafficWorld.apply(mut tw: TrafficWorld, plan: game.Plan, t: Terrain) {
         | ((if u.cars { 1u64 } else { 0u64 }) << 29u64)
         | ((if u.buses { 1u64 } else { 0u64 }) << 30u64)
         | ((plan.seed.to_u64() & 0xFFFFu64) << 32u64)
+    for i in 0..tw.clear.len() { next_sig = mix_open(next_sig, tw.clear[i]) }
     if next_sig == tw.sig { return }
     tw.sig = next_sig
     tw.has_horse = u.riders
@@ -175,6 +226,7 @@ pub fn TrafficWorld.apply(mut tw: TrafficWorld, plan: game.Plan, t: Terrain) {
         let is_open = has_people
             && plate_is_open(plan.plates, st.plate)
             && plate_is_open(plan.plates, st.also)
+            && tw.clear[i]
         tw.open[i] = is_open
         if is_open { tw.open_count += 1 }
     }
@@ -238,12 +290,13 @@ pub fn TrafficWorld.tap(mut tw: TrafficWorld, place: math.Vec3) -> bool {
 
 /// Steps all street vehicles along `content.STREETS` in the right-hand lane with intersection
 /// transitions, tram stops, and following-distance yielding. Takes zero heap memory.
-pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32) {
+pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32, walkers: [Walker], at_kerb: [bool; 256], mut crossings: Crossings) {
     if !std.f32.is_finite(seconds) || seconds <= 0.0 || tw.vehicles.len() == 0 { return }
     let dt = std.f32.clamp(seconds, 0.0, TRAFFIC_MAX_STEP_S)
     tw.is_night = sky.hour >= 0.74 || sky.hour <= 0.22
 
     let n = tw.vehicles.len()
+    for i in 0..n { crossings.stands(tw.vehicles[i].x, tw.vehicles[i].z, tw.vehicles[i].facing, length_of(tw.vehicles[i].kind), tw.vehicles[i].parked || tw.vehicles[i].held > 0.5 || tw.vehicles[i].wait > 0.0, i == 0) }
     for i in 0..n {
         let v = tw.vehicles[i]
         if v.react > 0.0 { v.react = std.f32.max(0.0, v.react - dt) }
@@ -281,38 +334,60 @@ pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32) {
                 }
             }
         }
-        if blocked {
-            tw.vehicles[i] = v
-            continue
-        }
-
         let len = street_length(v.street)
+        let st = content.STREETS[v.street.to_u64()]
+        let ahead_corner = if v.forward { st.to } else { st.from }
+        let last_corner = if v.forward { st.from } else { st.to }
+        let left = (1.0 - v.t) * len
+        let done = v.t * len
+        // Its front stops there, as far as so short a street allows.
+        let line = std.f32.min(STOPS_AT + length_of(v.kind), len * 0.45)
         let boost: f32 = if v.react > 0.0 { 1.35 } else { 1.0 }
         let dist_step = v.speed * boost * dt
+
+        // Whoever is right in front goes first, wherever that is.
+        let person = false
+        for k in 0..walkers.len() { if !at_kerb[k] && in_front(v, st.kind, walkers[k]) { person = true; break } }
+        if left < line {
+            crossings.occupy(ahead_corner)
+        } else {
+            if left < COMES_WITHIN { crossings.approach(ahead_corner) }
+            if left - dist_step < line && !crossings.may_enter(ahead_corner, v.held > PUSHES_AFTER) { blocked = true }
+        }
+        if done < std.f32.min(INSIDE + length_of(v.kind) * 0.5, len * 0.45) { crossings.occupy(last_corner) }
+        if blocked || person {
+            v.held += dt
+            if person && v.held > HONKS_AFTER { crossings.honk(v.x + std.f32.sin(v.facing) * length_of(v.kind), v.z + std.f32.cos(v.facing) * length_of(v.kind)) }
+            tw.vehicles[i] = v.swung(dt)
+            continue
+        }
+        v.held = 0.0
         v.phase += dt * (4.0 + v.speed * 2.2)
         v.t += dist_step / std.f32.max(0.8, len)
 
+        if v.stop_due && v.t * len > TRAM_STOPS_AT {
+            v.stop_due = false
+            v.wait = 1.4
+        }
         if v.t >= 1.0 {
             // Reached the end corner: choose a connected open street of a valid kind!
-            let cur = content.STREETS[v.street.to_u64()]
-            let arrived_corner = if v.forward { cur.to } else { cur.from }
-            let next = pick_next_street(tw.open, arrived_corner, v.street, v.kind, mut tw.rng)
+            // Not into a narrow lane that somebody is coming out of, if there is another way.
+            let free = tw.open
+            for j in 0..n {
+                let o = tw.vehicles[j]
+                if j == i || o.parked || o.street == v.street { continue }
+                let os = content.STREETS[o.street.to_u64()]
+                if os.kind == .Lane && (if o.forward { os.to } else { os.from }) == ahead_corner { free[o.street.to_u64()] = false }
+            }
+            let next = pick_next_street(free, ahead_corner, v.street, v.kind, mut tw.rng)
+            if next.0 == v.street { next = pick_next_street(tw.open, ahead_corner, v.street, v.kind, mut tw.rng) }
             v.street = next.0
             v.forward = next.1
             v.t = 0.02
-            // Trams pause briefly at stops; cars/wagons pause briefly at busy intersections.
-            if v.kind == .Tram {
-                v.wait = 1.4
-            } else if next_traffic_f32(mut tw.rng) < 0.18 {
-                v.wait = 0.45
-            }
+            v.stop_due = v.kind == .Tram && street_length(v.street) > TRAM_STOPS_AT + STOPS_AT + 1.5
         }
 
-        let pose = compute_vehicle_pose(v.street, v.forward, v.parked, v.t)
-        v.x = pose.0
-        v.z = pose.1
-        v.facing = pose.2
-        tw.vehicles[i] = v
+        tw.vehicles[i] = v.swung(dt)
     }
 }
 
@@ -486,7 +561,8 @@ priv fn spawn_vehicles_of_kind(
         if !tw.open[i] { continue }
         let st = content.STREETS[i]
         if !street_allows_kind(st.kind, kind) { continue }
-        if parked && street_length(i.to_u16()) < PARK_CORNER_CLEAR * 2.0 + 0.6 { continue }
+        // On a lane there is no room beside the wheels, and people would walk into it.
+        if parked && (st.kind == .Lane || street_length(i.to_u16()) < PARK_CORNER_CLEAR * 2.0 + 0.3) { continue }
         pool[pool_n] = i.to_u16()
         pool_n += 1
     }
@@ -499,7 +575,7 @@ priv fn spawn_vehicles_of_kind(
         let forward = (next_traffic_u32(mut rng) & 1u32) == 0u32
         let len = std.f32.max(1.0, street_length(street))
         let pos_t: f32 = if parked {
-            let margin = std.f32.clamp(PARK_CORNER_CLEAR / len, 0.25, 0.45)
+            let margin = std.f32.min(PARK_CORNER_CLEAR / len, 0.48)
             margin + next_traffic_f32(mut rng) * (1.0 - 2.0 * margin)
         } else {
             0.12 + next_traffic_f32(mut rng) * 0.76
