@@ -1,0 +1,112 @@
+/// The wheel comes to the island by itself: it rolls down the slope to the workbench, faster and faster,
+/// leans into the last turn, wobbles like a coin and stands. A tap sets it wobbling again.
+namespace world
+
+/// How far away it starts at most and at least, in units. Between two houses it may be less.
+const ROLLS_FROM: f32 = 15.0
+const ROLLS_LEAST: f32 = 4.0
+/// Seconds it rolls, and seconds it wobbles after that.
+const ROLLS_S: f32 = 3.4
+const WOBBLES_S: f32 = 2.6
+/// How far it leans over as the wobble begins, in radians, and how often it goes round until it stands.
+const LEANS: f32 = 0.84
+const WOBBLE_ROUNDS: f32 = 5.0
+/// Room beside the wheel on its way, in units.
+const WHEEL_ROOM: f32 = 0.35
+
+/// The way of the wheel: from here to its place, in a bow past the third point.
+@derive(Copy, Eq)
+struct Slope { x: f32, z: f32, by_x: f32, by_z: f32, to_x: f32, to_z: f32, long: f32 }
+
+/// Where the way is after this share of it.
+fn Slope.at(l: Slope, s: f32) -> (f32, f32) {
+    let r = 1.0 - s
+    (l.x * r * r + 2.0 * l.by_x * r * s + l.to_x * s * s, l.z * r * r + 2.0 * l.by_z * r * s + l.to_z * s * s)
+}
+
+/// Looks for a way to its place, down from higher ground, with nothing in it. `.None` when the town leaves none.
+fn slope_to(grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32) -> Option<Slope> {
+    let best: Option<Slope> = .None
+    let best_worth: f32 = 0.0
+    for k in 0..24u32 {
+        let a = k.to_f32() / 24.0 * std.f32.TAU
+        let far = ROLLS_FROM
+        while far >= ROLLS_LEAST {
+            for side in -1i32..=1i32 {
+                let off = side.to_f32() * far * 0.35
+                let across = (std.f32.cos(a), std.f32.sin(a))
+                let l = Slope { x: x + across.0 * far, z: z + across.1 * far, by_x: x + across.0 * far * 0.5 - across.1 * off, by_z: z + across.1 * far * 0.5 + across.0 * off, to_x: x, to_z: z, long: far * (1.0 + 0.05 * std.f32.abs(side.to_f32())) }
+                // A long way is worth something, a high start much more.
+                let worth = far * 0.5 + 14.0 * (grid.height(l.x, l.z) - grid.height(x, z))
+                if worth > best_worth && is_free_roll(grid, obs, l) {
+                    best_worth = worth
+                    best = .Some(l)
+                }
+            }
+            far -= 1.0
+        }
+    }
+    best
+}
+
+/// Free of walls and water until just before the wheel's own place, where it stands itself.
+fn is_free_roll(grid: HeightGrid, obs: ObstacleGrid, l: Slope) -> bool {
+    let steps = (l.long / 0.4).to_u32() + 1
+    for i in 0..steps {
+        let at = l.at(i.to_f32() / steps.to_f32())
+        if std.f32.hypot(at.0 - l.to_x, at.1 - l.to_z) < 1.9 { break }
+        if obs.hits(at.0, at.1, WHEEL_ROOM) || !grid.walkable_ground(at.0, at.1) { return false }
+    }
+    true
+}
+
+/// The wheel was found just now: off it goes.
+fn MotionWorld.roll_wheel(mut mw: MotionWorld, grid: HeightGrid, obs: ObstacleGrid) {
+    let .Some(home) = mw.wheel_home else { return }
+    mw.wheel_from = slope_to(grid, obs, home.place.x, home.place.z)
+    mw.wheel_wobble_timer = WOBBLES_S + (if mw.wheel_from.is_some() { ROLLS_S } else { 0.0 })
+}
+
+/// The wheel while it rolls or wobbles.
+fn MotionWorld.push_wheel(mw: MotionWorld, t: Terrain, grid: HeightGrid, mut things: Vec<stage.Thing>) {
+    if !mw.has_wheel || mw.wheel_wobble_timer <= 0.0 { return }
+    let .Some(home) = mw.wheel_home else { return }
+    let round = home.place.y - sample_motion_y(t, grid, home.place.x, home.place.z)
+    let w = home
+    if mw.wheel_wobble_timer > WOBBLES_S {
+        let .Some(from) = mw.wheel_from else { return }
+        let u = std.f32.clamp(1.0 - (mw.wheel_wobble_timer - WOBBLES_S) / ROLLS_S, 0.0, 1.0)
+        // Slow at first, fast down the slope, and out of breath at the end.
+        let s = u * u * (3.0 - 2.0 * u)
+        let now = from.at(s)
+        let next = from.at(s + 0.01)
+        w.place.x = now.0
+        w.place.z = now.1
+        // It runs over bumps, and hops a little where it is fastest.
+        let hop = std.f32.abs(std.f32.sin(s * from.long * 0.9)) * 0.22 * std.f32.sin(u * std.f32.PI)
+        w.place.y = sample_motion_y(t, grid, w.place.x, w.place.z) + round + hop
+        let way = std.f32.atan2(-(next.1 - now.1), next.0 - now.0)
+        let turned = turned_home(home)
+        // Towards the end it swings round to the way it will stand.
+        let yaw = way + angle_between(way, turned) * smooth01((u - 0.7) / 0.3)
+        let lean = 0.12 * std.f32.sin(u * 9.0) + LEANS * 0.5 * smooth01((u - 0.8) / 0.2)
+        w.turn = math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(lean)).mul(math.Quat.from_rotation_z((1.0 - s) * from.long / std.f32.max(0.3, round)))
+    } else {
+        // Like a coin: it leans over, the lean runs round it, quicker and lower, until it stands.
+        let left = mw.wheel_wobble_timer / WOBBLES_S
+        let lean = LEANS * 0.5 * left * (0.4 + 0.6 * left) * std.f32.cos((1.0 - left) * (1.0 + 0.6 * (1.0 - left)) * WOBBLE_ROUNDS * std.f32.TAU / 1.6)
+        w.place.y -= round * (1.0 - std.f32.cos(lean))
+        w.turn = home.turn.mul(math.Quat.from_rotation_x(lean))
+    }
+    w.shadow = true
+    things.push(w)
+}
+
+/// Which way the wheel stands, turned about the upright axis.
+fn turned_home(home: stage.Thing) -> f32 {
+    let along = home.turn.mul_vec3(math.Vec3.X)
+    std.f32.atan2(-along.z, along.x)
+}
+
+/// The shorter way round from one angle to another.
+fn angle_between(a: f32, b: f32) -> f32 { std.f32.rem_euclid(b - a + std.f32.PI, std.f32.TAU) - std.f32.PI }
