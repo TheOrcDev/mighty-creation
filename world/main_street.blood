@@ -1,5 +1,5 @@
-/// What the finds of the first batch do on the island ("Main street", items 140 to 155 of
-/// docs/MORE.md): lights and letter boxes at the corners, a letter carrier, a band that plays, a
+/// What the finds of docs/MORE.md do on the island: "Main street" (items 140 to 155) and
+/// "Rails, roads and power" (156 to 171). Lights, letter boxes and phones stand at the corners; there are a letter carrier, a band that plays, a
 /// queue of children at the museum, cars that call at the garage, and a fire engine for a storm.
 ///
 /// Where a find stands is in `content.SITE_SPOTS`; its house is put there by `build_living_layout`.
@@ -22,6 +22,28 @@ const CALL_EVERY: f32 = 21.0
 const ENGINE_OUT: f32 = 11.0
 const DRILLS_EVERY: f32 = 95.0
 const PEG_ID: u32 = 7400
+/// One of the phones rings this often, for so long, and somebody who came running talks for so long.
+const RINGS_EVERY: f32 = 17.0
+const RINGS_FOR: f32 = 2.6
+const TALKS_UNTIL: f32 = 11.0
+const RUNS_FROM: f32 = 1.5
+/// The big ferry: seconds there and back, half the length of its way, and so much water round it.
+const FERRY_TRIP: f32 = 46.0
+const FERRY_HALF_WAY: f32 = 5.0
+const FERRY_WATER: f32 = 2.2
+const FERRY_SIZE: f32 = 1.35
+/// The crane's arm turns round this spot of its lot, so far to each side, and so slowly.
+const ARM_RIGHT: f32 = 0.58
+const ARM_AHEAD: f32 = -0.52
+const ARM_HIGH: f32 = 2.98
+const ARM_SWINGS: f32 = 0.9
+const ARM_PACE: f32 = 0.22
+/// The satellite crosses high above the island in the first part of each round, in seconds.
+const ORBIT: f32 = 70.0
+const PASSES: f32 = 44.0
+const PASS_HIGH: f32 = 11.0
+const PASS_WIDE: f32 = 60.0
+const SATELLITE_SIZE: f32 = 0.95
 
 /// A find that belongs everywhere still has one place of its own: the first of them stands in the
 /// valley, also when nobody lives here yet. Centi-units; `size` is of the shape on the Ring.
@@ -33,10 +55,11 @@ struct FirstOne {
     yaw: f32
     size: f32
 }
-const FIRST_ONES: [FirstOne; 4] = [
+const FIRST_ONES: [FirstOne; 5] = [
     FirstOne { item: content.ITEM_LETTER, x_centi: -495, z_centi: 614, yaw: 0.35, size: 0.52 }
     FirstOne { item: content.ITEM_BIKE, x_centi: 450, z_centi: 789, yaw: -0.4, size: 0.50 }
     FirstOne { item: content.ITEM_CAR, x_centi: 134, z_centi: 825, yaw: 0.6, size: 0.62 }
+    FirstOne { item: content.ITEM_PHONE, x_centi: 854, z_centi: 335, yaw: -0.3, size: 0.62 }
     FirstOne { item: content.ITEM_TRAFFIC_LIGHT, x_centi: 404, z_centi: -155, yaw: 0.1, size: 0.72 }
 ]
 /// So much is kept free around them.
@@ -136,6 +159,10 @@ pub struct MainStreet {
     lights: Vec<Post>
     boxes: Vec<Post>
     bins: Vec<Post>
+    phones: Vec<Post>
+    /// Where the big ferry sails: the middle of its way, and which way that leads.
+    ferry: Place = Place {}
+    ferry_foot: f32 = 0.5
     open: [bool; 256]
     carrier: Carrier = Carrier {}
     rng: u32 = 1
@@ -156,10 +183,18 @@ pub struct MainStreet {
     fire: Place = Place {}
     toy: Place = Place {}
     playground: Place = Place {}
+    crane: Place = Place {}
+    power: Place = Place {}
+    dam: Place = Place {}
+    science: Place = Place {}
+    quarry: Place = Place {}
+    cinema: Place = Place {}
+    bus: Place = Place {}
+    satellite: bool = false
 }
 
 pub fn MainStreet.new() -> MainStreet {
-    MainStreet { lights: Vec.with_capacity(LAPTOP_CORNERS), boxes: Vec.with_capacity(LAPTOP_CORNERS), bins: Vec.with_capacity(LAPTOP_CORNERS), open: [false; 256] }
+    MainStreet { lights: Vec.with_capacity(LAPTOP_CORNERS), boxes: Vec.with_capacity(LAPTOP_CORNERS), bins: Vec.with_capacity(LAPTOP_CORNERS), phones: Vec.with_capacity(LAPTOP_CORNERS), open: [false; 256] }
 }
 
 /// Takes over what stands now. `open` are the streets in use, by their number.
@@ -176,17 +211,28 @@ pub fn MainStreet.apply(mut m: MainStreet, plan: game.Plan, t: Terrain, grid: He
     m.fire = place_of(plan, t, content.ITEM_FIRE_STATION)
     m.toy = place_of(plan, t, content.ITEM_TOY)
     m.playground = place_of(plan, t, content.ITEM_PLAYGROUND)
+    m.crane = place_of(plan, t, content.ITEM_CRANE)
+    m.power = place_of(plan, t, content.ITEM_POWER_PLANT)
+    m.dam = place_of(plan, t, content.ITEM_DAM)
+    m.science = place_of(plan, t, content.ITEM_SCIENCE)
+    m.quarry = place_of(plan, t, content.ITEM_QUARRY)
+    m.cinema = place_of(plan, t, content.ITEM_CINEMA)
+    m.bus = place_of(plan, t, content.ITEM_BUS)
+    m.satellite = has_find(plan, content.ITEM_SATELLITE)
     m.open = open
     if m.rng == 1 { m.rng = plan.seed | 1u32 }
 
     m.lights.clear()
     m.boxes.clear()
     m.bins.clear()
+    m.phones.clear()
+    m.ferry = if plan.has_life(ACTOR_FERRY) { open_water(t) } else { Place {} }
+    let calls = has_bit(plan.dresses, DRESS_PHONE)
     let lit = has_bit(plan.dresses, DRESS_TRAFFIC_LIGHT)
     let post = has_bit(plan.dresses, DRESS_LETTER)
     let sorts = has_find(plan, content.ITEM_RECYCLING)
     let most = if phone { PHONE_CORNERS } else { LAPTOP_CORNERS }
-    if plan.people > 0 && (lit || post || sorts) {
+    if plan.people > 0 && (lit || post || sorts || calls) {
         // Every other corner first gets a box or bins, so that they do not all stand in one place.
         for c in 0..content.CORNERS.len() {
             let ways = ways_from(c.to_u8(), open)
@@ -194,7 +240,8 @@ pub fn MainStreet.apply(mut m: MainStreet, plan: game.Plan, t: Terrain, grid: He
             let nth: u32 = 0
             if lit && m.lights.len() < most { if ways.post(t, grid, obs, c.to_u8(), nth) is .Some(p) { m.lights.push(p); nth += 1 } }
             if post && m.boxes.len() < most && (!sorts || c % 2 == 0) { if ways.post(t, grid, obs, c.to_u8(), nth) is .Some(p) { m.boxes.push(p); nth += 1 } }
-            if sorts && m.bins.len() < most && (!post || c % 2 == 1) { if ways.post(t, grid, obs, c.to_u8(), nth) is .Some(p) { m.bins.push(p) } }
+            if sorts && m.bins.len() < most && (!post || c % 2 == 1) { if ways.post(t, grid, obs, c.to_u8(), nth) is .Some(p) { m.bins.push(p); nth += 1 } }
+            if calls && m.phones.len() < most && c % 3 != 0 { if ways.post(t, grid, obs, c.to_u8(), nth) is .Some(p) { m.phones.push(p) } }
         }
     }
     let had = m.carrier
@@ -267,6 +314,30 @@ fn Ways.post(w: Ways, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, corner: u
     .None
 }
 
+/// The nearest stretch of open water, in front of the island and then further round it. Land that rises
+/// later pushes it out to sea.
+fn open_water(t: Terrain) -> Place {
+    for ring in 0..60u32 {
+        let far = 12.0 + ring.to_f32() * 1.0
+        for k in 0..13u32 {
+            let side: f32 = if k % 2 == 0 { 1.0 } else { -1.0 }
+            let a = side * ((k + 1) / 2).to_f32() * 0.16
+            let p = Place { on: true, x: std.f32.sin(a) * far, y: SEA_LEVEL, z: std.f32.cos(a) * far, yaw: a + std.f32.HALF_PI, reach: FERRY_HALF_WAY }
+            let free = true
+            for i in 0..15i32 {
+                let along = (i - 7).to_f32() / 7.0 * (FERRY_HALF_WAY + 1.0)
+                for off in [-FERRY_WATER, 0.0f32, FERRY_WATER] {
+                    let q = p.at(off, along, 0.0)
+                    if t.height(q.x, q.z) > SEA_LEVEL { free = false; break }
+                }
+                if !free { break }
+            }
+            if free { return p }
+        }
+    }
+    Place {}
+}
+
 /// Tells the crossings which corners have a light now, so that everybody goes by it.
 pub fn MainStreet.set_lights(m: MainStreet, mut c: Crossings) {
     c.lit = [false; 256]
@@ -278,6 +349,7 @@ pub fn MainStreet.push_stills(m: MainStreet, grid: HeightGrid, obs: ObstacleGrid
     for p in m.lights { still.push(corner_piece(p, forms.FORM_CORNER_LIGHTS)) }
     for p in m.boxes { still.push(corner_piece(p, forms.FORM_CORNER_LETTER_BOX)) }
     for p in m.bins { still.push(corner_piece(p, forms.FORM_CORNER_BINS)) }
+    for p in m.phones { still.push(corner_piece(p, forms.FORM_PHONE_BOX)) }
     if m.cafe.on {
         for side in [-1.0f32, 1.0] {
             let p = m.cafe.table(side)
@@ -286,6 +358,10 @@ pub fn MainStreet.push_stills(m: MainStreet, grid: HeightGrid, obs: ObstacleGrid
         }
         signs.push(stage.Sign { kind: .Steam, place: m.cafe.at(0.0, 0.0, 2.4), size: 0.5 })
     }
+    if m.power.on { for side in [-0.6f32, 0.6] { signs.push(stage.Sign { kind: .Steam, place: m.power.at(side, 0.0, 2.7), size: 1.1 }) } }
+    if m.dam.on { signs.push(stage.Sign { kind: .Spray, place: m.dam.at(0.0, m.dam.reach * 0.8, 0.3), size: 1.0 }) }
+    if m.science.on { signs.push(stage.Sign { kind: .Bubbles, place: m.science.at(0.0, 0.0, 1.7), size: 0.9 }) }
+    if m.cinema.on { signs.push(stage.Sign { kind: .Light, place: m.cinema.at(0.0, 0.5, 1.2), size: 1.4 }) }
     if m.fountain.on { signs.push(stage.Sign { kind: .Spray, place: m.fountain.at(0.0, 0.0, 1.0), size: 0.6 }) }
     if m.band.on { signs.push(stage.Sign { kind: .Notes, place: m.band.at(0.0, 0.0, 1.7), size: 1.0 }) }
     if m.garage.on { signs.push(stage.Sign { kind: .Glitter, place: m.garage.at(0.0, m.garage.reach * 0.8, 0.7), size: 0.8 }) }
@@ -367,6 +443,10 @@ pub fn MainStreet.desired_pegs(m: MainStreet) -> u64 {
     if m.hall.on { n += 4 }
     if m.mall.on { n += 2 }
     if m.bank.on { n += 1 }
+    if m.phones.len() > 0 { n += 1 }
+    if m.quarry.on { n += 1 }
+    if m.cinema.on { n += 4 }
+    if m.bus.on { n += 3 }
     n
 }
 
@@ -405,7 +485,43 @@ pub fn MainStreet.push_things(m: MainStreet, grid: HeightGrid, crossings: Crossi
     }
     if m.recycling.on { m.call(m.recycling, 0.0, (112, 196, 96), 0.92, mut things) }
     if m.garage.on { m.call(m.garage, 9.0, (120, 178, 244), 0.76, mut things) }
+    if m.ferry.on { m.push_ferry(mut things) }
+    if m.crane.on {
+        let turn = math.Quat.from_rotation_y(m.crane.yaw + std.f32.sin(m.time * ARM_PACE) * ARM_SWINGS)
+        things.push(stage.Thing { form: forms.FORM_CRANE_ARM, place: m.crane.at(ARM_RIGHT, ARM_AHEAD, ARM_HIGH), turn })
+    }
+    if m.satellite { m.push_satellite(mut things) }
     m.push_pegs(grid, era, pegs, mut things)
+}
+
+/// There and back, slowly round at both ends, with a cart and a car aboard.
+fn MainStreet.push_ferry(m: MainStreet, mut things: Vec<stage.Thing>) {
+    let u = m.time / FERRY_TRIP * std.f32.TAU
+    let along = std.f32.sin(u) * FERRY_HALF_WAY
+    let out = std.f32.cos(u)
+    let p = m.ferry.at(out * 0.8, along, std.f32.sin(m.time * 1.3) * 0.05)
+    // Its nose is where it goes: along the way, and round at the ends.
+    let heading = m.ferry.yaw + std.f32.atan2(-std.f32.sin(u) * 0.8, out * FERRY_HALF_WAY)
+    let turn = math.Quat.from_rotation_y(heading).mul(math.Quat.from_rotation_z(std.f32.sin(m.time * 0.9) * 0.03))
+    things.push(stage.Thing { form: content.shape(content.ITEM_FERRY), place: math.Vec3 { x: p.x, y: p.y + m.ferry_foot * FERRY_SIZE - 0.12, z: p.z }, turn, wide: FERRY_SIZE, tall: FERRY_SIZE })
+}
+
+/// From one side of the sky to the other, turning slowly, with a red point that blinks in the dark.
+fn MainStreet.push_satellite(m: MainStreet, mut things: Vec<stage.Thing>) {
+    let u = std.f32.rem_euclid(m.time, ORBIT) / PASSES
+    if u > 1.0 { return }
+    let place = math.Vec3 { x: (u - 0.5) * PASS_WIDE, y: PASS_HIGH + 2.0 * std.f32.sin(u * std.f32.PI), z: 6.0 - 10.0 * u }
+    things.push(stage.Thing { form: content.shape(content.ITEM_SATELLITE), place, turn: math.Quat.from_rotation_y(m.time * 0.3), wide: SATELLITE_SIZE, tall: SATELLITE_SIZE })
+    let dark = m.hour < 0.25 || m.hour > 0.75
+    if dark && std.f32.rem_euclid(m.time, 1.2) < 0.6 {
+        things.push(stage.Thing { form: forms.FORM_SATELLITE_POINT, place: math.Vec3 { x: place.x, y: place.y + SATELLITE_SIZE, z: place.z }, wide: 1.6, tall: 1.6, glow: 255 })
+    }
+}
+
+/// Which phone rings now, and for how long it has.
+fn MainStreet.ringing(m: MainStreet) -> (u64, f32) {
+    let calls = (m.time / RINGS_EVERY).to_u64()
+    ((calls * 7) % std.num.max(1, m.phones.len()), std.f32.rem_euclid(m.time, RINGS_EVERY))
 }
 
 fn push_truck(place: math.Vec3, yaw: f32, size: f32, color: (u8, u8, u8), glow: u8, mut things: Vec<stage.Thing>) {
@@ -527,6 +643,38 @@ fn MainStreet.push_pegs(m: MainStreet, grid: HeightGrid, era: u8, pegs: u64, mut
                 things.push(stage.Thing { form: forms.FORM_SCENE_BLOCK, place: math.Vec3 { x: p.x + lean, y: y + 0.66 + b.to_f32() * 0.17, z: p.z }, wide: 0.24, tall: 0.17, r: if b == 0 { 232 } else { 112 }, g: if b == 0 { 120 } else { 176 }, b: if b == 0 { 160 } else { 238 } })
                 most += 1
             }
+        }
+    }
+    if m.phones.len() > 0 && things.len() < most {
+        let call = m.ringing()
+        let p = m.phones[call.0]
+        let here = Place { on: true, x: p.x, y: p.y, z: p.z, yaw: p.yaw }
+        if call.1 < RINGS_FOR {
+            // It rings and jumps, and somebody comes running.
+            let left = 1.0 - call.1 / RINGS_FOR
+            stand(grid, 26, era, false, here.at(0.0, 0.32 + RUNS_FROM * left, 0.0), p.yaw + std.f32.PI, stage.pose(stage.HANG, stage.RUN), t * 11.0, 0.0, mut things)
+        } else {
+            stand(grid, 26, era, false, here.at(0.0, 0.32, 0.0), p.yaw + std.f32.PI, stage.pose(if call.1 < TALKS_UNTIL { stage.CHAT } else { stage.WAVE }, stage.STAND), t * 3.0, 0.0, mut things)
+        }
+        if call.1 < TALKS_UNTIL {
+            let up = 1.45 + std.f32.abs(std.f32.sin(t * (if call.1 < RINGS_FOR { 12.0 } else { 2.0 }))) * 0.12
+            things.push(stage.Thing { form: forms.FORM_SCENE_PUFF, place: here.at(0.0, 0.05, up), wide: 0.34, tall: 0.26, glow: 120 })
+            most += 1
+        }
+    }
+    if m.quarry.on && things.len() < most {
+        stand(grid, 27, era, false, m.quarry.at(0.5, m.quarry.reach + 0.15, 0.0), m.quarry.yaw + std.f32.PI, stage.pose(stage.WORK, stage.STAND), t * 2.6, 0.0, mut things)
+    }
+    if m.cinema.on {
+        for k in 0..4u32 {
+            if things.len() >= most { return }
+            stand(grid, 28 + k, era, k == 1, m.cinema.at(k.to_f32() * 0.42 - 0.63, m.cinema.reach + 0.35, 0.0), m.cinema.yaw + std.f32.PI, stage.pose(if k == 2 { stage.EAT } else { stage.HANG }, stage.SIT), t * 2.0 + k.to_f32(), 0.0, mut things)
+        }
+    }
+    if m.bus.on {
+        for k in 0..3u32 {
+            if things.len() >= most { return }
+            stand(grid, 32 + k, era, k == 0, m.bus.at(k.to_f32() * 0.4 - 0.2, m.bus.reach + 0.2, 0.0), m.bus.yaw - std.f32.HALF_PI, stage.pose(if k == 1 { stage.WAVE } else { stage.HANG }, stage.STAND), t * 3.0 + k.to_f32(), 0.0, mut things)
         }
     }
     if m.bank.on && things.len() < most {

@@ -1,0 +1,168 @@
+/// The sounds of the new finds (docs/MORE.md): how each announces itself, and what is heard where it
+/// stands. It is all in one table, `sound/finds_table.blood`, which travels in the second file.
+/// Until that has come they are only struck, like any other thing of their material.
+namespace sound
+
+/// The first find that is told of here.
+const FIRST_FIND: u8 = 140
+const MOST_FINDS: u64 = 100
+
+/// When a cue is heard, one bit each. As it is found; when it has its turn in the town, by day or
+/// after dark; when it is called: tapped, or its moment has come.
+const BORN_NOW: u8 = 1
+const BY_DAY: u8 = 2
+const BY_NIGHT: u8 = 4
+const CALLED: u8 = 8
+/// It keeps to the chords and the beat of the music: `low` is then half tones above the root of the
+/// bar, plus `ROOT`, and `start` and `gap` are eighths.
+const IN_TUNE: u8 = 16
+/// The one cue of a find that gives it a turn in the town.
+const LEADS: u8 = 32
+const ROOT: i32 = 64
+const BARS_IN_TUNE: u32 = 2
+
+/// One sample, played once or a few times. All cues of a find that fit the moment are heard at once.
+@derive(Copy, Eq)
+pub struct Cue {
+    item: u8
+    sample: u32
+    /// How fast, in fiftieths: anywhere between the two, or always `low`.
+    low: u8
+    high: u8 = 0
+    /// In hundredths, like the times.
+    loud: u8 = 40
+    times: u8 = 1
+    gap: u8 = 0
+    start: u8 = 0
+    /// Each repeat is so many hundredths as high as the one before.
+    bend: u8 = 100
+    when: u8 = BORN_NOW
+}
+
+const CUE_BYTES: u64 = 10
+/// The last two bytes, so that an older file is not mistaken for one with sounds.
+const TABLE_MARK: [u8; 2] = [83, 78]
+
+pub struct Finds {
+    cues: Vec<Cue>
+    /// How near each find is, and on which side.
+    near: [f32; 100] = [0.0; 100]
+    side: [f32; 100] = [0.0; 100]
+    /// The hour a moment ago.
+    hour: f32 = 0.0
+}
+
+/// Writes the table for the second file: the cues, how many there are, and the mark. It comes last.
+pub fn write_finds(mut out: Vec<u8>) {
+    for l in CUES { for b in [l.item, l.sample.to_u8(), l.low, l.high, l.loud, l.times, l.gap, l.start, l.bend, l.when] { out.push(b) } }
+    out.push(CUES.len().to_u8())
+    for b in TABLE_MARK { out.push(b) }
+}
+
+/// Reads the table from the end of the second file's payload. Anything else is left alone.
+pub fn Sound.load_finds(mut s: Sound, payload: [u8]) -> bool {
+    let n = payload.len()
+    if n < 3 || payload[n - 1] != TABLE_MARK[1] || payload[n - 2] != TABLE_MARK[0] { return false }
+    let count = payload[n - 3].to_u64()
+    if n < 3 + count * CUE_BYTES { return false }
+    let cues: Vec<Cue> = Vec.with_capacity(count)
+    for i in 0..count {
+        let p = n - 3 - (count - i) * CUE_BYTES
+        let l = Cue {
+            item: payload[p], sample: payload[p + 1].to_u32(), low: payload[p + 2], high: payload[p + 3], loud: payload[p + 4]
+            times: payload[p + 5], gap: payload[p + 6], start: payload[p + 7], bend: payload[p + 8], when: payload[p + 9]
+        }
+        if l.sample >= SAMPLES || l.item < FIRST_FIND || l.item >= FIRST_FIND + MOST_FINDS.to_u8() { return false }
+        cues.push(l)
+    }
+    s.finds.cues = move cues
+    true
+}
+
+fn find_index(item: u8) -> u64 { (item - FIRST_FIND).to_u64() }
+
+/// Whether something that is found plays this sample.
+fn Sound.finds_need(s: Sound, id: u32) -> bool {
+    for l in s.finds.cues { if l.sample == id && s.found.has(l.item) { return true } }
+    false
+}
+
+/// Where the finds are, seen from here. What moves about was listed by the world.
+fn Sound.place_finds(mut s: Sound, ear: Ear, view: stage.View) {
+    for i in 0..s.finds.cues.len() {
+        let item = s.finds.cues[i].item
+        if s.finds.cues[i].when & (LEADS | CALLED) == 0 || item.to_u64() >= content.ITEM_COUNT { continue }
+        let k = find_index(item)
+        if !s.found.has(item) {
+            s.finds.near[k] = 0.0
+        } else if item == content.ITEM_BIKE {
+            s.finds.near[k] = s.town.near[BIKE]
+            s.finds.side[k] = s.town.side[BIKE]
+        } else {
+            let place = at(spot_of(item))
+            s.finds.near[k] = ear.near_in_town(place)
+            s.finds.side[k] = side_of(view, place)
+        }
+    }
+}
+
+/// How near this cue's find is while it may have its turn, or 0.
+fn Sound.find_is_out(s: Sound, l: Cue) -> f32 {
+    if l.when & LEADS == 0 || l.when & s.time_of_day() == 0 { return 0.0 }
+    let near = s.finds.near[find_index(l.item)]
+    if near > FAR_OFF { near } else { 0.0 }
+}
+
+fn Sound.time_of_day(s: Sound) -> u8 { if s.day.dark < 0.5 { BY_DAY } else { BY_NIGHT } }
+
+/// The town hall strikes when noon goes by.
+fn Sound.strike_noon(mut s: Sound, level: f32, mut out: wire.Out) {
+    let before = s.finds.hour
+    s.finds.hour = s.day.hour
+    if before < 0.5 && s.day.hour >= 0.5 && s.day.hour - before < 0.1 { s.calls_find(content.ITEM_TOWN_HALL, level, mut out) }
+}
+
+/// Its moment has come. Whoever is next in the town waits until it is over.
+fn Sound.calls_find(mut s: Sound, item: u8, level: f32, mut out: wire.Out) {
+    let k = find_index(item)
+    let near = s.finds.near[k]
+    if near <= FAR_OFF { return }
+    let ends = s.plays_find(item, CALLED, PASSING_LOUDNESS * near * level, s.finds.side[k], mut out)
+    s.town.rest = std.f32.max(s.town.rest, ends + 1.0)
+}
+
+/// Plays all cues of a find that fit this moment. Returns for how many seconds they are heard, 0
+/// when there are none.
+fn Sound.plays_find(mut s: Sound, item: u8, when: u8, loud: f32, side: f32, mut out: wire.Out) -> f32 {
+    let ends: f32 = 0.0
+    for i in 0..s.finds.cues.len() {
+        let l = s.finds.cues[i]
+        if l.item != item || l.when & when == 0 { continue }
+        let tuned = l.when & IN_TUNE != 0
+        let unit: f32 = if tuned { s.score.eighth() } else { 0.01 }
+        for bar in 0..(if tuned { BARS_IN_TUNE } else { 1u32 }) {
+            let next = s.score.bar_ahead(bar)
+            let start = l.start.to_f32() * unit + (if tuned { next.0 } else { 0.0 })
+            let pitch = if tuned { instrument_pitch(l.sample, next.1 + l.low.to_i32() - ROOT) } else { s.dice.between(l.low.to_f32(), std.num.max(l.low, l.high).to_f32()) / 50.0 }
+            for _ in 0..l.times {
+                let force = loud * l.loud.to_f32() * 0.01 * s.dice.between(0.8, 1.0)
+                s.play_behind(l.sample, pitch, force, side, start, mut out)
+                pitch *= l.bend.to_f32() * 0.01
+                // Only what keeps the beat is even.
+                start += l.gap.to_f32() * unit * (if tuned || when == BORN_NOW { 1.0 } else { s.dice.between(0.85, 1.25) })
+            }
+            ends = std.f32.max(ends, start)
+        }
+    }
+    ends
+}
+
+/// In how many seconds the next bar of the music begins, or one so many bars after it, and the root of
+/// its chord in half tones from D.
+fn Score.bar_ahead(c: Score, more: u32) -> (f32, i32) {
+    let bar = (c.step + STEPS_IN_BAR - 1) / STEPS_IN_BAR + more
+    let steps = bar * STEPS_IN_BAR - c.step
+    // The phrase is counted as its first step is played.
+    let place = ((c.phrase * 4 + bar + (if c.step == 0 { 4 } else { 0 })) % 8).to_u64()
+    (std.f32.max(0.0, c.left) + steps.to_f32() * c.eighth(), CHORDS[if MOODS[c.mood].dark { DARK_CHORDS[place] } else { place }][0])
+}
