@@ -38,6 +38,8 @@ pub struct Walker {
     pub outfit: u8
     /// True when heading to a civic place, false when heading back home.
     pub going_out: bool
+    /// True for half-size children unlocked by Family.
+    pub child: bool = false
 }
 
 /// One offshore boat gently bobbing in open sea.
@@ -95,6 +97,88 @@ pub fn Crowd.empty() -> Crowd {
 /// Fast O(1) walkability check using the pre-baked height grid + spatial obstacle grid.
 pub fn is_walkable_fast(grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32) -> bool {
     grid.walkable_ground(x, z) && !obs.hits(x, z, WALKER_RADIUS)
+}
+
+/// Builds a deterministic living-island crowd of `people` walkers (with no bench clouds or
+/// bench boats) standing on risen plates around `home_spots` and `visit_spots`.
+pub fn Crowd.new_living(
+    t: Terrain,
+    obs: ObstacleGrid,
+    home_spots: [(u8, f32, f32)],
+    visit_spots: [(u8, f32, f32)],
+    seed: u32,
+    people: u32,
+    has_family: bool,
+) -> Crowd {
+    let count = if people > LAPTOP_PEOPLE_CAP { LAPTOP_PEOPLE_CAP } else { people }
+    if count == 0 {
+        return Crowd.empty()
+    }
+    let rng: u32 = if seed == 0u32 { 0x6d2b79f5u32 } else { seed }
+
+    let home_doors: Vec<Waypoint> = Vec.with_capacity<Waypoint>(home_spots.len() + 4)
+    for hs in home_spots {
+        if find_walkable_near(t, obs, hs.1, hs.2, 1.5, 4.2, mut rng) is .Some(pt) {
+            home_doors.push(Waypoint { plate: hs.0, x: pt.0, z: pt.1 })
+        }
+    }
+    // Before the first House is built, folk gather beside the lake on Home plate.
+    if home_doors.len() == 0 {
+        let lake_ring: [(f32, f32); 4] = [(3.8, 2.2), (-3.8, 1.6), (1.8, 4.4), (-2.2, -3.2)]
+        for p in lake_ring {
+            if find_walkable_near(t, obs, p.0, p.1, 0.2, 2.5, mut rng) is .Some(pt) {
+                home_doors.push(Waypoint { plate: content.PLATE_HOME, x: pt.0, z: pt.1 })
+            }
+        }
+    }
+
+    let waypoints: Vec<Waypoint> = Vec.with_capacity<Waypoint>(visit_spots.len() + home_doors.len())
+    for vs in visit_spots {
+        if find_walkable_near(t, obs, vs.1, vs.2, 1.8, 4.8, mut rng) is .Some(pt) {
+            waypoints.push(Waypoint { plate: vs.0, x: pt.0, z: pt.1 })
+        }
+    }
+    for hd in home_doors {
+        waypoints.push(hd)
+    }
+
+    let walkers: Vec<Walker> = Vec.with_capacity<Walker>(count.to_u64())
+    let n_homes = home_doors.len()
+    for i in 0..count.to_u64() {
+        let door = if n_homes > 0 {
+            home_doors[i % n_homes]
+        } else {
+            Waypoint { plate: 0, x: 3.5, z: 2.5 }
+        }
+        let start = find_walkable_near(t, obs, door.x, door.z, 0.2, 2.8, mut rng) ?? (door.x, door.z)
+        let goal = pick_goal(waypoints, door.plate, door.x, door.z, true, mut rng)
+        let is_child = has_family && (i % 4 == 3)
+        walkers.push(Walker {
+            x: start.0
+            z: start.1
+            tx: goal.0
+            tz: goal.1
+            home_x: door.x
+            home_z: door.z
+            home_plate: door.plate
+            facing: next_f32(mut rng) * std.f32.TAU
+            speed: (if is_child { 1.85 } else { 1.5 }) + next_f32(mut rng) * 1.0
+            phase: next_f32(mut rng) * std.f32.TAU
+            wait: next_f32(mut rng) * 1.2
+            outfit: (i % PERSON_OUTFIT_COUNT.to_u64()).to_u8()
+            going_out: true
+            child: is_child
+        })
+    }
+
+    Crowd {
+        walkers: move walkers
+        boats: []
+        clouds: []
+        waypoints: move waypoints
+        rng
+        time: 0.0
+    }
 }
 
 /// Builds a deterministic crowd of `people` walkers (clamped to `LAPTOP_PEOPLE_CAP`),
@@ -259,10 +343,13 @@ pub fn Crowd.push_things(c: Crowd, grid: HeightGrid, mut things: Vec<stage.Thing
     for w in c.walkers {
         let hop = if w.wait > 0.0 { 0.0 } else { std.f32.abs(std.f32.sin(w.phase)) * WALKER_HOP }
         let y = grid.height(w.x, w.z) + hop
+        let scale: f32 = if w.child { 0.62 } else { 1.0 }
         things.push(stage.Thing {
             form: FORM_PERSON_0 + w.outfit.to_u16()
             place: math.Vec3 { x: w.x, y, z: w.z }
             turn: math.Quat.from_rotation_y(w.facing)
+            wide: scale
+            tall: scale
             shadow: false
         })
     }
