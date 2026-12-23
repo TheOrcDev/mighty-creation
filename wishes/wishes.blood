@@ -1,6 +1,7 @@
 /// Wishes belong to the land. Up to three spots show the faint shape of something missing that the
 /// player can make right now, standing where it will one day stand. A tap tells one line, a second
-/// makes one ingredient hop on the Ring, a third the other. Whoever is stuck for a while is called.
+/// makes one ingredient hop on the Ring. That is all the help there is: the partner is for the player to
+/// find. Whoever is stuck for a while is called.
 ///
 /// `game` knows what can be made and what leads somewhere big. This keeps a wish in its place until
 /// it comes true, so that nothing vanishes because the player did something else.
@@ -34,8 +35,6 @@ const HOP_HIGH: f32 = 0.9
 const TOUCH_REACH: f32 = 34.0
 const TOUCH_SLIP: f32 = 14.0
 const LONGEST_TAP: f32 = 0.7
-/// The second ingredient hops this long after the first, when both are shown at once.
-const SECOND_HOPS: f32 = 1.3
 
 /// The look: a cool tint, how solid it is at its faintest and strongest, and one breath in seconds.
 const TINT: [u8; 3] = [132, 168, 255]
@@ -84,6 +83,10 @@ pub struct Wishes {
     breath: f32 = 0.0
     /// The Keystone has everyone's attention.
     away: bool = false
+    /// Nothing shows on the land; the plain list still has them.
+    pub hidden: bool = false
+    /// A place became free since the last step.
+    freed: bool = false
     /// Less movement, for players who asked for it.
     pub calm: bool = false
     /// The finger on a wish: its id, which wish, where and when it came down.
@@ -97,10 +100,8 @@ pub struct Wishes {
     /// People act out what is short, and the player is stuck: they should call, not a wish.
     pub people_should_call: bool = false
     acted: bool = false
-    /// Things to tell with the next step, and one that waits a little longer.
+    /// Things to tell with the next step.
     tells: Vec<stage.Happening>
-    later: u8 = 255
-    later_in: f32 = 0.0
 }
 
 pub fn Wishes.new() -> Wishes { Wishes { found: game.Found.empty(), line: "", tells: Vec.with_capacity<stage.Happening>(12) } }
@@ -167,23 +168,10 @@ fn Wishes.lead(mut w: Wishes, state: game.SaveData, acted: bool) {
     }
     if old is .Some(o) { w.now.wishes[o].big = false }
     let at = w.empty_place()
-    if at == stage.MOST_WISHES {
-        // Full: the old leader goes, or else any.
-        let i = old ?? 0
-        w.shapes[i].leaving = true
-        return w.next_leader(goal)
-    }
-    w.put(at, goal.item, goal.first_ingredient, goal.second_ingredient, true)
-}
-
-/// The leader takes a place that is just being left.
-fn Wishes.next_leader(mut w: Wishes, goal: game.Wish) {
-    for i in 0..stage.MOST_WISHES {
-        if w.shapes[i].leaving {
-            w.put(i, goal.item, goal.first_ingredient, goal.second_ingredient, true)
-            return
-        }
-    }
+    if at < stage.MOST_WISHES { return w.put(at, goal.item, goal.first_ingredient, goal.second_ingredient, true) }
+    // Full. A place whose wish just came true is free in a moment, and this is asked again then.
+    for s in w.shapes { if s.granted > 0.0 || s.leaving { return } }
+    w.shapes[old ?? 0].leaving = true
 }
 
 /// A place nothing stands in, or MOST_WISHES.
@@ -194,7 +182,7 @@ fn Wishes.empty_place(w: Wishes) -> u64 {
 
 fn Wishes.put(mut w: Wishes, i: u64, item: u8, first: u8, second: u8, big: bool) {
     let wait = w.shapes[i].wait
-    w.now.wishes[i] = stage.Wish { item, first, second, big }
+    w.now.wishes[i] = stage.Wish { item, hint: telling(w.found, first, second), big }
     w.shapes[i] = Shape { wait, on: OWN_SPOT }
 }
 
@@ -233,7 +221,7 @@ fn Wishes.fill(mut w: Wishes, most: u64) {
             for i in 0..stage.MOST_WISHES {
                 if !w.is_wish(i) { continue }
                 let other = w.now.wishes[i]
-                if r.first != other.first && r.first != other.second && r.second != other.first && r.second != other.second { score += 64 }
+                if r.first != other.hint && r.second != other.hint { score += 64 }
                 if content.family(item) != content.family(other.item) { score += 32 }
             }
             if score > best_score {
@@ -246,6 +234,19 @@ fn Wishes.fill(mut w: Wishes, most: u64) {
         w.put(at, best, r.first, r.second, false)
     }
 }
+
+/// Of two ingredients the one that says more: that has fewer other things left to make.
+fn telling(found: game.Found, first: u8, second: u8) -> u8 { if opens(found, second) < opens(found, first) { second } else { first } }
+
+/// How many things an item can still help to make.
+fn opens(found: game.Found, item: u8) -> u32 {
+    let n: u32 = 0
+    for r in content.RECIPES { if (r.first == item || r.second == item) && !found.has(r.result) { n += 1 } }
+    n
+}
+
+/// The one ingredient in words. Never the other.
+fn hint_line(item: u8) -> str { "Try something with ${content.name(item)}." }
 
 @overflow(wrap)
 fn stir(x: u32) -> u32 {
@@ -327,31 +328,17 @@ pub fn Wishes.touched(mut w: Wishes, e: wire.Event, view: stage.View) -> bool {
     true
 }
 
-/// Asks one wish: the line first, then one ingredient, then both. After that it says them again.
+/// Asks one wish: the line first, then one ingredient. After that it says the ingredient again.
 pub fn Wishes.ask(mut w: Wishes, i: u64) {
     if i >= stage.MOST_WISHES || !w.is_wish(i) { return }
-    let again = w.now.wishes[i].taps == 3
-    if !again { w.now.wishes[i].taps += 1 }
-    let wish = w.now.wishes[i]
+    w.now.wishes[i].taps = std.num.min(2, w.now.wishes[i].taps + 1)
     w.shapes[i].hop = HOP_TIME
-    let first = content.name(wish.first)
-    let second = content.name(wish.second)
+    let wish = w.now.wishes[i]
     if wish.taps == 1 {
         w.line = content.ITEMS[wish.item.to_u64()].wish.clone()
-        return
-    }
-    if wish.taps == 2 {
-        w.line = "$first, and what?"
-        w.tells.push(.Hinted { item: wish.first })
-        return
-    }
-    w.line = if wish.first == wish.second { "Two $first." } else { "$first and $second." }
-    if again && wish.first != wish.second {
-        w.tells.push(.Hinted { item: wish.first })
-        w.later = wish.second
-        w.later_in = SECOND_HOPS
     } else {
-        w.tells.push(.Hinted { item: wish.second })
+        w.line = hint_line(wish.hint)
+        w.tells.push(.Hinted { item: wish.hint })
     }
 }
 
@@ -392,6 +379,7 @@ fn Wishes.clear(mut w: Wishes, i: u64, rest: f32) {
     if w.finger.is_some() && w.finger_on == i { w.finger = .None }
     w.now.wishes[i] = stage.Wish {}
     w.shapes[i] = Shape { wait: rest }
+    w.freed = true
 }
 
 /// Moves the wishes on and tells what they did. Answers true when a place became free, so that the
@@ -400,15 +388,7 @@ pub fn Wishes.step(mut w: Wishes, seconds: f32, mut told: Vec<stage.Happening>) 
     for h in w.tells { told.push(h) }
     w.tells.clear()
     if !std.f32.is_finite(seconds) || seconds <= 0.0 { return false }
-    if w.later != stage.NO_ITEM {
-        w.later_in -= seconds
-        if w.later_in <= 0.0 {
-            told.push(.Hinted { item: w.later })
-            w.later = stage.NO_ITEM
-        }
-    }
     w.breath = std.f32.rem_euclid(w.breath + seconds / BREATH, 1.0)
-    let freed = false
     let share = 1.0 - std.f32.exp(-EASE * seconds)
     for i in 0..stage.MOST_WISHES {
         let s = w.shapes[i]
@@ -416,15 +396,14 @@ pub fn Wishes.step(mut w: Wishes, seconds: f32, mut told: Vec<stage.Happening>) 
             w.shapes[i].granted = s.granted - seconds
             if s.granted <= seconds {
                 w.grant(i)
-                freed = true
                 continue
             }
         }
         if s.hop > 0.0 { w.shapes[i].hop = std.f32.max(0.0, s.hop - seconds) }
-        let there = w.now.wishes[i].item != stage.NO_ITEM && !s.leaving && !w.away
+        let there = w.now.wishes[i].item != stage.NO_ITEM && !s.leaving && !w.away && !w.hidden
         if s.wait > 0.0 {
             // A place that rests does not hurry while the Keystone is up.
-            if !w.away { w.shapes[i].wait = s.wait - seconds }
+            if !w.away && !w.hidden { w.shapes[i].wait = s.wait - seconds }
         } else if there && !s.told && s.place != math.Vec3.ZERO {
             w.shapes[i].told = true
             told.push(.WishShows { item: w.now.wishes[i].item, place: s.place })
@@ -433,17 +412,18 @@ pub fn Wishes.step(mut w: Wishes, seconds: f32, mut told: Vec<stage.Happening>) 
         w.shapes[i].shown = s.shown + (goal - s.shown) * share
         if s.leaving && w.shapes[i].shown < 0.02 {
             w.clear(i, 0.3)
-            freed = true
         }
     }
     w.grow_impatient(seconds, mut told)
+    let freed = w.freed
+    w.freed = false
     freed
 }
 
 /// Whoever is stuck is called: by the people, when they act something out, or by the wish that
 /// leads somewhere big.
 fn Wishes.grow_impatient(mut w: Wishes, seconds: f32, mut told: Vec<stage.Happening>) {
-    if w.away { return }
+    if w.away || w.hidden { return }
     w.stuck += seconds
     if w.duds < DUDS_TO_CALL && w.stuck < STUCK_FOR { return }
     if w.acted {
