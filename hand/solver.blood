@@ -30,6 +30,18 @@ pub const HOLD_SPRING: f32 = 260.0
 pub const HOLD_DAMPING: f32 = 24.0
 /// Gentle rotational swing from finger acceleration while dragging.
 pub const HOLD_SWING: f32 = 0.25
+/// Forward pitch tilting held and hovering objects toward the player so their sunlit top shows,
+/// in radians (~23 degrees).
+pub const HELD_TILT_RADIANS: f32 = 0.40
+/// Soft settle rate bringing a held object's turn back toward `HELD_TILT_RADIANS` after a swing,
+/// in 1/s.
+pub const HELD_ORIENT_RATE: f32 = 4.5
+/// Gentle settle rate bringing a hovering object back toward `HELD_TILT_RADIANS` after a tumble,
+/// in 1/s.
+pub const HOVER_ORIENT_RATE: f32 = 2.2
+/// Angular speed below which a tumbling hovering body begins settling back to its best side,
+/// in radians a second.
+const HOVER_SETTLE_SPIN: f32 = 3.0
 /// Spring pulling hovering bodies back onto the z = 0 crafting plane, in 1/s^2.
 pub const HOVER_PLANE_SPRING: f32 = 42.0
 /// Linear damping while hovering in the crafting air, in 1/s.
@@ -157,6 +169,11 @@ pub struct MetPair {
 /// Creates an inactive default body slot for pre-allocation.
 pub fn empty_body() -> Body { Body {} }
 
+/// Presentation orientation for held and hovering bodies in hand space.
+pub fn held_rest_turn() -> math.Quat {
+    math.Quat.from_rotation_x(HELD_TILT_RADIANS)
+}
+
 /// Resets a body slot to a fresh active rigid body.
 pub fn init_body(
     mut bodies: Vec<Body>,
@@ -176,7 +193,7 @@ pub fn init_body(
     bodies[slot].mode = mode
     bodies[slot].place = place
     bodies[slot].velocity = velocity
-    bodies[slot].turn = math.Quat.IDENTITY
+    bodies[slot].turn = if mode == BodyMode.Free { math.Quat.IDENTITY } else { held_rest_turn() }
     bodies[slot].spin = math.Vec3.ZERO
     bodies[slot].pvel = math.Vec3.ZERO
     bodies[slot].pspin = math.Vec3.ZERO
@@ -415,6 +432,7 @@ priv fn step_sub(
     }
 
     // 4. Integrate positions & rotations with (vel + pvel), enforce hard wall safety, update sleep.
+    let rest_turn = held_rest_turn()
     for i in 0..n {
         if !bodies[i].active { continue }
         if bodies[i].sleeping && bodies[i].mode == BodyMode.Free { continue }
@@ -422,7 +440,23 @@ priv fn step_sub(
         let step_spin = bodies[i].spin.add(bodies[i].pspin)
         let next_place = bodies[i].place.add(step_vel.scale(dt))
         bodies[i].place = next_place
-        bodies[i].turn = bodies[i].turn.integrate(step_spin, dt).normalize_or_identity()
+        let integrated = bodies[i].turn.integrate(step_spin, dt).normalize_or_identity()
+        // Softly return held and hovering objects to their presentation tilt after a swing or tumble.
+        if bodies[i].mode == BodyMode.Held {
+            let blend = 1.0 - std.f32.exp(-HELD_ORIENT_RATE * dt)
+            bodies[i].turn = integrated.slerp(rest_turn, blend)
+        } else if bodies[i].mode == BodyMode.Hovering {
+            let spin_mag = bodies[i].spin.length()
+            if spin_mag < HOVER_SETTLE_SPIN {
+                let weight = std.f32.clamp(1.0 - spin_mag / HOVER_SETTLE_SPIN, 0.0, 1.0)
+                let blend = 1.0 - std.f32.exp(-HOVER_ORIENT_RATE * weight * dt)
+                bodies[i].turn = integrated.slerp(rest_turn, blend)
+            } else {
+                bodies[i].turn = integrated
+            }
+        } else {
+            bodies[i].turn = integrated
+        }
 
         // Hard containment safety clamp so extreme corner impacts can never tunnel through a wall.
         clamp_inside_walls(mut bodies, i, ground, hand_half_x, hand_min_y, hand_max_y, world_wall_half)
