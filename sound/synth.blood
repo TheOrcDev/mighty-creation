@@ -1,5 +1,5 @@
 /// The few ways a sound is made here: ringing tones, bending tones, breathing noise and grit.
-/// Each adds itself to a buffer of samples; `finish` makes the result safe to play.
+/// Each adds a layer to a `Recipe`; `Work` carries it out, a little at a time.
 namespace sound
 
 /// Samples a second, for everything we make.
@@ -44,89 +44,54 @@ pub fn samples_in(seconds: f32) -> u64 { std.f32.round(std.f32.max(0.0, seconds)
 fn fall(seconds: f32) -> f32 { std.f32.exp(-6.9078 / (std.f32.max(0.002, seconds) * RATE_F)) }
 
 /// One steady tone that is struck at `start` and dies away over `seconds`.
-pub fn ring(mut to: [f32], start: f32, hz: f32, loud: f32, seconds: f32) { swell(mut to, start, hz, loud, 0.0, seconds) }
+pub fn ring(mut to: Recipe, start: f32, hz: f32, loud: f32, seconds: f32) { swell(mut to, start, hz, loud, 0.0, seconds) }
 
 /// One steady tone that takes `rise` seconds to open, dying away over `seconds`. Cheap, so
 /// anything that does not bend is made with this.
-pub fn swell(mut to: [f32], start: f32, hz: f32, loud: f32, rise: f32, seconds: f32) {
+pub fn swell(mut to: Recipe, start: f32, hz: f32, loud: f32, rise: f32, seconds: f32) {
     if hz >= RATE_F * 0.45 { return }
     let first = samples_in(start)
-    let last = std.num.min(to.len(), first + samples_in(seconds))
     // Turning a point round a circle is a sine, and shrinking the circle is its decay.
     let shrink = fall(seconds)
     let turn = std.f32.sin_cos(hz / RATE_F * std.f32.TAU)
-    let step_sin = turn.0 * shrink
-    let step_cos = turn.1 * shrink
-    let x: f32 = 0.0
-    let y: f32 = loud
     let rising = 1.0 / std.f32.max(1.0, rise * RATE_F)
-    let opening: f32 = rising
-    for i in first..last {
-        to[i] += x * opening
-        opening = std.f32.min(1.0, opening + rising)
-        let next = x * step_cos + y * step_sin
-        y = y * step_cos - x * step_sin
-        x = next
-    }
+    to.add(.Swell(Swell {
+        at: first, last: std.num.min(to.length, first + samples_in(seconds))
+        step_sin: turn.0 * shrink, step_cos: turn.1 * shrink, x: 0.0, y: loud, rising, opening: rising
+    }))
 }
 
 /// One tone that slides from `from_hz` to `to_hz`: a drop of water, a drum skin, a pop.
 /// `rise` is how long it takes to reach full loudness.
-pub fn slide(mut to: [f32], start: f32, from_hz: f32, to_hz: f32, loud: f32, rise: f32, seconds: f32) {
+pub fn slide(mut to: Recipe, start: f32, from_hz: f32, to_hz: f32, loud: f32, rise: f32, seconds: f32) {
     let first = samples_in(start)
     let count = samples_in(seconds)
-    let last = std.num.min(to.len(), first + count)
-    let shrink = fall(seconds)
-    let per_sample = std.f32.pow(to_hz / from_hz, 1.0 / count.to_f32())
-    let rising = 1.0 / std.f32.max(1.0, rise * RATE_F)
-    let turn: f32 = 0.0
-    let speed: f32 = from_hz / RATE_F
-    let level: f32 = loud
-    let opening: f32 = 0.0
-    for i in first..last {
-        to[i] += std.f32.sin(turn * std.f32.TAU) * level * opening
-        turn += speed
-        if turn >= 1.0 { turn -= 1.0 }
-        speed *= per_sample
-        level *= shrink
-        opening = std.f32.min(1.0, opening + rising)
-    }
+    to.add(.Slide(Slide {
+        at: first, last: std.num.min(to.length, first + count)
+        shrink: fall(seconds), per_sample: std.f32.pow(to_hz / from_hz, 1.0 / count.to_f32())
+        rising: 1.0 / std.f32.max(1.0, rise * RATE_F), turn: 0.0, speed: from_hz / RATE_F, level: loud, opening: 0.0
+    }))
 }
 
 /// Noise as if blown through a gap: only pitches near a middle that glides from `from_hz` to
 /// `to_hz` get through. `narrow` is 0.5 for a wide hiss and 8 for a whistle.
-pub fn breath(mut to: [f32], mut dice: Dice, start: f32, from_hz: f32, to_hz: f32, narrow: f32, loud: f32, rise: f32, seconds: f32) {
+pub fn breath(mut to: Recipe, mut dice: Dice, start: f32, from_hz: f32, to_hz: f32, narrow: f32, loud: f32, rise: f32, seconds: f32) {
     let first = samples_in(start)
     let count = samples_in(seconds)
-    let last = std.num.min(to.len(), first + count)
-    let shrink = fall(std.f32.max(0.004, seconds - rise))
-    let rising = 1.0 / std.f32.max(1.0, rise * RATE_F)
-    let per_block = std.f32.pow(to_hz / from_hz, 32.0 / count.to_f32())
-    let damp = 1.0 / narrow
-    let hz: f32 = from_hz
-    let g: f32 = 0.0
-    let scale: f32 = 0.0
-    let low: f32 = 0.0
-    let band: f32 = 0.0
-    let opening: f32 = 0.0
-    let level: f32 = loud * 2.0
-    for i in first..last {
-        if (i - first) % 32 == 0 {
-            g = std.f32.tan(std.f32.PI * std.f32.min(hz, RATE_F * 0.45) / RATE_F)
-            scale = 1.0 / (1.0 + g * (g + damp))
-            hz *= per_block
-        }
-        let high = (dice.between(-1.0, 1.0) - low - (g + damp) * band) * scale
-        let middle = band + g * high
-        low += g * (band + middle)
-        band = middle + g * high
-        to[i] += middle * damp * level * opening
-        if opening < 1.0 { opening = std.f32.min(1.0, opening + rising) } else { level *= shrink }
-    }
+    let last = std.num.min(to.length, first + count)
+    let own = dice
+    to.add(.Breath(Breath {
+        at: first, last, first, dice: own
+        shrink: fall(std.f32.max(0.004, seconds - rise)), rising: 1.0 / std.f32.max(1.0, rise * RATE_F)
+        per_block: std.f32.pow(to_hz / from_hz, 32.0 / count.to_f32()), damp: 1.0 / narrow
+        hz: from_hz, g: 0.0, scale: 0.0, low: 0.0, band: 0.0, opening: 0.0, level: loud * 2.0
+    }))
+    // It throws these later, when it is its turn. Whoever comes next must not get the same ones.
+    for _ in first..last { let _ = dice.next() }
 }
 
 /// Little separate snaps at uneven times, thinning out: a fire crackling, chips falling.
-pub fn grit(mut to: [f32], mut dice: Dice, start: f32, snaps: u32, low_hz: f32, high_hz: f32, loud: f32, seconds: f32) {
+pub fn grit(mut to: Recipe, mut dice: Dice, start: f32, snaps: u32, low_hz: f32, high_hz: f32, loud: f32, seconds: f32) {
     for _ in 0..snaps {
         let place = dice.between(0.0, 1.0)
         let at = start + place * place * seconds
@@ -135,28 +100,6 @@ pub fn grit(mut to: [f32], mut dice: Dice, start: f32, snaps: u32, low_hz: f32, 
         ring(mut to, at, hz, size, dice.between(0.006, 0.018))
         ring(mut to, at, hz * 1.71, size * 0.6, dice.between(0.003, 0.009))
     }
-}
-
-/// Takes out any standing offset, evens the loudness, and closes both ends.
-pub fn finish(mut to: [f32], level: f32) {
-    let count = to.len()
-    // A gentle high-pass at about 25 Hz: phones cannot play less, and it wastes room.
-    let before: f32 = 0.0
-    let kept: f32 = 0.0
-    for i in 0..count {
-        let now = to[i]
-        kept = 0.9965 * (kept + now - before)
-        before = now
-        to[i] = kept
-    }
-    for i in 0..std.num.min(FADE_IN, count) { to[i] *= i.to_f32() / FADE_IN.to_f32() }
-    for i in 0..std.num.min(FADE_OUT, count) { to[count - 1 - i] *= i.to_f32() / FADE_OUT.to_f32() }
-    let loudness = loudest_stretch(to)
-    let peak: f32 = 0.0
-    for i in 0..count { peak = std.f32.max(peak, std.f32.abs(to[i])) }
-    if peak <= 0.0 || loudness <= 0.0 { return }
-    let gain = std.f32.min(EVEN_LOUDNESS * level / loudness, HIGHEST_PEAK / peak)
-    for i in 0..count { to[i] *= gain }
 }
 
 /// The root of the mean square over the loudest 30 ms.
@@ -180,46 +123,20 @@ pub fn loudest_stretch(of: [f32]) -> f32 {
 // The sea has nothing above 10 kHz and a great bell nothing above 5, so they are made with half
 // or a quarter of the numbers a second. `slow` is that divisor; everything else is as heard.
 
-pub fn slow_swell(mut to: [f32], slow: f32, start: f32, hz: f32, loud: f32, rise: f32, seconds: f32) {
+pub fn slow_swell(mut to: Recipe, slow: f32, start: f32, hz: f32, loud: f32, rise: f32, seconds: f32) {
     swell(mut to, start / slow, hz * slow, loud, rise / slow, seconds / slow)
 }
 
-pub fn slow_slide(mut to: [f32], slow: f32, start: f32, from_hz: f32, to_hz: f32, loud: f32, rise: f32, seconds: f32) {
+pub fn slow_slide(mut to: Recipe, slow: f32, start: f32, from_hz: f32, to_hz: f32, loud: f32, rise: f32, seconds: f32) {
     slide(mut to, start / slow, from_hz * slow, to_hz * slow, loud, rise / slow, seconds / slow)
 }
 
-pub fn slow_breath(mut to: [f32], mut dice: Dice, slow: f32, start: f32, from_hz: f32, to_hz: f32, narrow: f32, loud: f32, rise: f32, seconds: f32) {
+pub fn slow_breath(mut to: Recipe, mut dice: Dice, slow: f32, start: f32, from_hz: f32, to_hz: f32, narrow: f32, loud: f32, rise: f32, seconds: f32) {
     breath(mut to, mut dice, start / slow, from_hz * slow, to_hz * slow, narrow, loud, rise / slow, seconds / slow)
 }
 
-/// Opens the first `rise` numbers and closes the last `sink`, both as smooth curves.
-pub fn shape(mut to: [f32], rise: u64, sink: u64) {
-    let count = to.len()
-    for i in 0..std.num.min(rise, count) {
-        let x = i.to_f32() / rise.to_f32()
-        to[i] *= x * x * (3.0 - 2.0 * x)
-    }
-    for i in 0..std.num.min(sink, count) {
-        let x = i.to_f32() / sink.to_f32()
-        to[count - 1 - i] *= x * x * (3.0 - 2.0 * x)
-    }
-}
-
-/// Makes the first `length` numbers go round without a seam: what comes after them is faded into
-/// their beginning, where the ear expects it. Then evens the loudness.
-pub fn finish_loop(mut to: [f32], length: u64, level: f32) {
-    let extra = to.len() - length
-    for i in 0..extra {
-        let x = i.to_f32() / extra.to_f32()
-        to[i] = to[i] * std.f32.sqrt(x) + to[length + i] * std.f32.sqrt(1.0 - x)
-    }
-    let peak: f32 = 0.0
-    let sum: f32 = 0.0
-    for i in 0..length {
-        peak = std.f32.max(peak, std.f32.abs(to[i]))
-        sum += to[i] * to[i]
-    }
-    if peak <= 0.0 { return }
-    let gain = std.f32.min(EVEN_LOUDNESS * level / std.f32.sqrt(sum / length.to_f32()), HIGHEST_PEAK / peak)
-    for i in 0..length { to[i] *= gain }
+/// Opens the first `rise` numbers and closes the last `sink`, both as smooth curves. Comes last.
+pub fn shape(mut to: Recipe, rise: u64, sink: u64) {
+    to.add(.Open(Bend { at: 0, last: std.num.min(rise, to.length), over: rise.to_f32() }))
+    to.add(.Close(Bend { at: 0, last: std.num.min(sink, to.length), over: sink.to_f32() }))
 }
