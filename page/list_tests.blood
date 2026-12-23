@@ -404,7 +404,7 @@ test "the list says who lives here, what is short, and helps with it one step at
     let d = settled(FIRST_VILLAGE)?
     let text = list_text(d)
     assert text.contains("people live here")
-    assert text.contains("Food is short. Berries again.")
+    assert text.contains("Not enough food. Berries again!")
     assert text.contains("Keystone")
     assert !d.has_button(BUTTON_SMASH)
     d.press(BUTTON_NEED_HINT)?
@@ -527,7 +527,8 @@ test "newcomers, new land and a shortage are news, in the list and aloud" {
     d.page.know(d.state)
     d.page.asking(stage.Asking { people: before.people + 3, need: content.NEED_HOMES, acted: true, ..before })
     d.frame([])?
-    for what in ["New land rises from the sea: Meadow.", "3 newcomers jump ashore.", "Homes are short."] {
+    let short = game.shortage_words(d.state.found, content.NEED_HOMES, before.serves)
+    for what in ["New land rises from the sea: Meadow.", "3 newcomers jump ashore.", move short] {
         assert list_text(d).contains(what)
         assert spoken_text(d).contains(what)
     }
@@ -664,7 +665,7 @@ test "one line that is always in sight says how the island is, and leads there a
     let now = d.page.list.asking
     d.page.asking(stage.Asking { room: 0.0, ..now })
     d.frame([])?
-    assert list_text(d).contains("Food is short<svg")
+    assert list_text(d).contains("Not enough food<svg")
     d.press(BUTTON_TO_ISLAND)?
     assert d.focus == "b$BUTTON_TO_THINGS" && d.has_button(BUTTON_TO_THINGS)
     d.press(BUTTON_TO_THINGS)?
@@ -726,4 +727,127 @@ test "in the plain list the counter is there from the start and nothing steps ba
         let corner = d.regions[wire.REGION_SETTINGS.to_u64()]
         assert corner.contains("class=\"count") && corner.contains("<div class=\"corner\">")
     }
+}
+
+test "the counter steps aside for the Charm, once, and never in the plain list" {
+    let d = desk(0)?
+    assert !corner_text(d).contains("beside")
+    d.page.beside_charm(true)
+    d.frame([])?
+    assert corner_text(d).contains("count beside")
+    d.page.beside_charm(true)
+    d.frame([])?
+    assert wire.count_op(d.out.words, wire.OUT_REGION) == 0
+    d.page.beside_charm(false)
+    d.frame([])?
+    assert !corner_text(d).contains("beside")
+    let list = desk(wire.FLAG_NO_GRAPHICS)?
+    list.page.beside_charm(true)
+    list.frame([])?
+    assert !corner_text(list).contains("beside")
+}
+
+test "a find is said before the island's news, and shown in the list no sooner than it is made" {
+    let d = settled([content.ITEM_MUD, content.ITEM_LAKE, content.ITEM_SUN, content.ITEM_LIFE])?
+    d.frame([.Clash { a: content.ITEM_LIFE, b: content.ITEM_MUD, speed: 5.0, place: NOWHERE }])?
+    d.state.found.insert(content.ITEM_FOLK)
+    d.page.know(d.state)
+    d.page.asking(stage.Asking { era: content.ERA_EMBERS, people: 3, full_at: 15 })
+    let before = spoken_text(d)
+    for _ in 0..20 { d.frame([])? }
+    assert spoken_text(d) == before
+    assert !list_text(d).contains(">Folk")
+    d.page.asking(stage.Asking { era: content.ERA_EMBERS, people: 5, full_at: 15 })
+    d.frame([.Made { item: content.ITEM_FOLK, first: true, place: NOWHERE }])?
+    let said = spoken_text(d)
+    let parts = said.split("New: Folk.")
+    assert parts.len() == 2 && !parts[0].contains("people") && parts[1].contains("5 people live here now.")
+    assert list_text(d).contains(">Folk")
+}
+
+test "a clash that nobody answers does not stop the list" {
+    let d = settled([])?
+    d.frame([.Clash { a: 0, b: 1, speed: 5.0, place: NOWHERE }])?
+    d.page.asking(stage.Asking { era: content.ERA_EMBERS, people: 3, full_at: 15 })
+    for _ in 0..(1.5 / FRAME).to_u64() { d.frame([])? }
+    assert list_text(d).contains("3 people")
+}
+
+test "what the island answers is said, and two of the same are told apart" {
+    let d = settled(FIRST_VILLAGE)?
+    d.frame([.WishGranted { item: content.ITEM_TREE, place: NOWHERE }])?
+    assert spoken_text(d).contains("A wish came true: Tree.")
+    // An answer comes as the sentence at the top, and still after the find.
+    d.page.line("Room for 6 now.")
+    d.frame([.Made { item: content.ITEM_TREE, first: true, place: NOWHERE }])?
+    assert spoken_text(d).split("Room for 6 now.")[0].contains("New: Tree.")
+    d.frame([.Taken { item: content.ITEM_FIRE, place: NOWHERE }, .Taken { item: content.ITEM_FIRE, place: NOWHERE }])?
+    assert spoken_text(d).contains("Fire in hand. Another Fire in hand.")
+}
+
+test "a wish that came true is said after the find that did it" {
+    let d = settled(FIRST_VILLAGE)?
+    d.frame([.WishGranted { item: content.ITEM_TREE, place: NOWHERE }, .Made { item: content.ITEM_TREE, first: true, place: NOWHERE }])?
+    assert spoken_text(d).split("A wish came true: Tree.")[0].contains("New: Tree.")
+}
+
+test "a hint asked for in the list is said by its button, and not a second time" {
+    let d = settled(FIRST_VILLAGE)?
+    let id = BUTTON_WISH
+    while !d.has_button(id) { id += 1 }
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id }, mut d.asked)
+    d.page.line("Try something with Fire.")
+    d.frame([])?
+    assert !spoken_text(d).contains("Try something with Fire.")
+    d.page.line("Try something with Water.")
+    d.frame([])?
+    assert spoken_text(d).contains("Try something with Water.")
+}
+
+test "wishes are counted from one, and what is short is not wished for as well" {
+    let d = settled(FIRST_VILLAGE)?
+    let goal = d.page.list.need_goal
+    assert goal != stage.NO_ITEM && d.page.list.shows_need_hint()
+    let now = stage.Wishing {}
+    now.wishes[0] = stage.Wish { item: goal, hint: content.ITEM_FIRE }
+    now.wishes[2] = stage.Wish { item: content.ITEM_TREE, hint: content.ITEM_FIRE }
+    d.page.wishing(now)
+    d.frame([])?
+    assert !d.has_button(BUTTON_WISH) && d.has_button(BUTTON_WISH + 2)
+    assert list_text(d).contains(" for wish 1") && !list_text(d).contains(" for wish 2")
+}
+
+test "the first thing a keyboard finds is the way to the plain list, and it goes with the game" {
+    let d = desk(0)?
+    assert corner_text(d).split("<button")[1].contains("id=\"b$BUTTON_SKIP\"")
+    d.press(BUTTON_SKIP)?
+    d.frame([])?
+    assert d.page.corner.list && d.focus == "b${BUTTON_FAMILY + d.page.list.family.to_u32()}"
+    assert spoken_text(d).contains("plain list") && !d.has_button(BUTTON_SKIP)
+}
+
+test "an Oddity is said and shown as one, kept in a place of its own, and counts for nothing" {
+    let d = settled(FIRST_VILLAGE)?
+    assert !d.has_button(BUTTON_FAMILY + ODDITIES.to_u32())
+    let finds = d.page.list.found.count()
+    let p = content.ODDITY_PAIRS[0]
+    d.frame([.Clash { a: p.first, b: p.second, speed: 5.0, place: NOWHERE }])?
+    d.state.oddities.push(p.oddity)
+    let _ = d.state.tried.mark(p.first, p.second)
+    d.page.know(d.state)
+    d.frame([])?
+    assert !list_text(d).contains(content.oddity_name(p.oddity)) && !d.has_button(BUTTON_FAMILY + ODDITIES.to_u32())
+    d.frame([.Odd { id: p.oddity, a: p.first, b: p.second, first: true, place: NOWHERE }])?
+    assert spoken_text(d).contains("An Oddity: ${content.oddity_name(p.oddity)}.") && !spoken_text(d).contains("New:")
+    assert list_text(d).contains("make an Oddity: <b>${content.oddity_name(p.oddity)}</b>")
+    assert d.page.list.found.count() == finds
+    d.press(BUTTON_FAMILY + ODDITIES.to_u32())?
+    d.frame([])?
+    assert list_text(d).contains("1 of ${content.ODDITY_COUNT}.") && count(list_text(d), content.oddity_name(p.oddity)) == 2
+    d.frame([.Odd { id: p.oddity, a: p.first, b: p.second, first: false, place: NOWHERE }])?
+    assert spoken_text(d).contains("${content.oddity_name(p.oddity)} again.")
+    // Tried, but not a pair that makes nothing.
+    d.press(BUTTON_FAMILY + ALL.to_u32())?
+    d.frame([.Taken { item: p.first, place: NOWHERE }])?
+    assert !list_text(d).contains("makes nothing")
 }

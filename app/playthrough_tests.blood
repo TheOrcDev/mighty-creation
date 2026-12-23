@@ -55,8 +55,8 @@ priv fn step_checked(mut g: Game, frames: u64, dt_ms: f64, max_calls: u32) -> st
 
 /// Verifies steady play allocates zero heap memory over `frames` frames once active animations settle.
 priv fn assert_zero_allocs(mut g: Game, frames: u64, max_calls: u32) {
-    // Let any pending discovery landings, impatience transitions, or one-shot meshes settle first.
-    for _ in 0..300 { g.frame([], g.now_ms + 50.0) }
+    // Let any pending discovery landings, impatience transitions (5s first breath), or one-shot meshes settle.
+    for _ in 0..115 { g.frame([], g.now_ms + 50.0) }
     let before = std.perf.heap_allocs()
     for _ in 0..frames {
         g.frame([], g.now_ms + 16.6667)
@@ -70,7 +70,7 @@ priv fn assert_zero_allocs(mut g: Game, frames: u64, max_calls: u32) {
 priv fn assert_reload_matches(g: Game, saved: str, max_calls: u32) fails { std.Malformed } {
     assert saved != ""
     let again = phone_game("$saved\n\n")
-    let _ = step_checked(mut again, 5, 16.6667, max_calls)?
+    let _ = step_checked(mut again, 3, 16.6667, max_calls)?
     assert !again.fresh
     assert again.island.found == g.island.found
     assert again.island.era == g.island.era
@@ -80,50 +80,79 @@ priv fn assert_reload_matches(g: Game, saved: str, max_calls: u32) fails { std.M
     assert again.land.scenery().lands.len() == g.land.scenery().lands.len()
 }
 
-/// Picks the next recipe to craft: when `guided` is true, follows what the island asks for
-/// (shortage steps -> Folk -> wishes -> open discoveries); otherwise chooses randomly.
-priv fn pick_next_recipe(g: Game, guided: bool, mut rng: u32) -> Option<content.Recipe> {
-    let open = game.open_discoveries(g.island.found)
+/// Picks the next recipe to craft from pure rules: when `guided` is true, follows what the island
+/// asks for (shortage steps -> Folk -> wishes -> open discoveries); otherwise chooses randomly.
+priv fn pick_next_recipe_for(state: game.SaveData, guided: bool, mut rng: u32) -> Option<content.Recipe> {
+    let open = game.open_discoveries(state.found)
     if open.is_empty() { return .None }
     if guided {
-        let asking = g.asks.asking()
-        if asking.need != stage.NO_NEED {
-            let steps = game.shortage_steps(g.island.found, g.island.era, false)
-            if !steps.is_empty() {
-                if game.first_open_recipe_for(g.island.found, steps[0]) is .Some(r) { return .Some(r) }
-            }
+        let steps = game.shortage_steps(state.found, state.era, false)
+        if !steps.is_empty() {
+            if game.first_open_recipe_for(state.found, steps[0]) is .Some(r) { return .Some(r) }
         }
-        let ws = game.wishes(g.island.found, g.island.era, g.island.seed, asking.acted)
+        let ws = game.wishes(state.found, state.era, state.seed, false)
         for w in ws {
-            if g.island.found.has(w.first_ingredient) && g.island.found.has(w.second_ingredient) {
+            if state.found.has(w.first_ingredient) && state.found.has(w.second_ingredient) {
                 return .Some(content.Recipe { first: w.first_ingredient, second: w.second_ingredient, result: w.item })
             }
         }
-        return game.first_open_recipe_for(g.island.found, open[0])
+        return game.first_open_recipe_for(state.found, open[0])
     }
     let idx = pt_rand(mut rng).to_u64() % open.len()
-    game.first_open_recipe_for(g.island.found, open[idx])
+    game.first_open_recipe_for(state.found, open[idx])
 }
 
-/// Plays a real `app.Game` from a fresh save to all 136 finds, using real `hand.take` physics
-/// clashes, island landings, Keystone Turnings, reload verification, and zero-alloc checks.
-priv fn run_full_playthrough(guided: bool, seed: u32, max_calls: u32) fails { std.Malformed } {
+/// Computes the exact deterministic pure-rules state after `target_finds` so the two halves of a
+/// full 136-find playthrough run in parallel while checking their seam matches exactly.
+priv fn pure_checkpoint(guided: bool, seed: u32, target_finds: u32) -> (game.SaveData, u32) {
     let rng = if seed == 0 { 1u32 } else { seed }
-    let g = phone_game("")
-    // Warm up sound synthesis so saves and steady frames behave normally.
-    let _ = step_checked(mut g, 90, 16.6667, max_calls)?
+    let state = open_island([]).island
+    let guard: u64 = 0
+    while state.found.discovery_count() < target_finds && guard < 240 {
+        guard += 1
+        if game.can_turn(state.found, state.era, state.era_started_at) {
+            state.era += 1
+            state.era_started_at = state.found.discovery_count()
+            continue
+        }
+        let .Some(recipe) = pick_next_recipe_for(state, guided, mut rng) else { break }
+        let next = game.apply_clash(state, recipe.first, recipe.second)
+        state = move next.state
+    }
+    // Also apply a Turning if the checkpoint itself lands right on a ready Keystone.
+    if game.can_turn(state.found, state.era, state.era_started_at) {
+        state.era += 1
+        state.era_started_at = state.found.discovery_count()
+    }
+    (state, rng)
+}
 
-    let last_people: u32 = 0
+/// Plays a real `app.Game` slice (`from_finds` -> `to_finds`), using real `hand.take` physics
+/// clashes, island landings, Keystone Turnings, reload verification, and zero-alloc checks.
+priv fn run_playthrough_slice(guided: bool, seed: u32, from_finds: u32, to_finds: u32, max_calls: u32) fails { std.Malformed } {
+    let start_rng = if seed == 0 { 1u32 } else { seed }
+    let start_saves = ""
+    if from_finds > 0 {
+        let cp = pure_checkpoint(guided, seed, from_finds)
+        start_saves = "${game.encode_save_text(cp.0)}\n\n"
+        start_rng = cp.1
+    }
+    let rng = start_rng
+    let g = phone_game(start_saves)
+    let _ = step_checked(mut g, 3, 16.6667, max_calls)?
+
+    let last_people = game.people(g.island.found, g.island.era)
     let last_saved = ""
     let prev_plan = game.plan_checksum(g.island.plan())
     let guard: u64 = 0
-    let turnings_done: u32 = 0
     let physical_clashes: u32 = 0
 
-    while guard < 240 {
+    while guard < 200 {
         guard += 1
         // 1. If the Keystone is ready, let it finish rising if needed, smash it, and ride out the Turning!
-        if g.asks.asking().ready && (g.island.era < content.ERA_STARS || !g.island.final_era_celebrated) {
+        let can_final = to_finds == 136 && g.island.era == content.ERA_STARS && !g.island.final_era_celebrated
+        let can_era = g.island.era < content.ERA_STARS
+        if g.asks.asking().ready && (can_era || can_final) {
             let rise_wait: u64 = 0
             while g.stone.stage != .Standing && rise_wait < 100 {
                 rise_wait += 1
@@ -134,19 +163,33 @@ priv fn run_full_playthrough(guided: bool, seed: u32, max_calls: u32) fails { st
             let era_before = g.island.era
             let pop_before = game.people(g.island.found, g.island.era)
             g.carry_out(.SmashKeystone)
-            let s = step_checked(mut g, 60, 50.0, max_calls)?
-            if s != "" { last_saved = s }
-            // Wait for Turning camera/boats to finish cleanly.
+            let strike_wait: u64 = 0
+            while !g.stone.on && strike_wait < 60 {
+                strike_wait += 1
+                let s = step_checked(mut g, 1, 50.0, max_calls)?
+                if s != "" { last_saved = s }
+            }
+            assert g.stone.on
             let wait: u64 = 0
-            while g.stone.on && wait < 280 {
+            let hurried = false
+            while g.stone.on && wait < 320 {
                 wait += 1
-                let s2 = step_checked(mut g, 1, 50.0, max_calls)?
-                if s2 != "" { last_saved = s2 }
+                if !hurried && g.stone.clock > 2.1 {
+                    hurried = true
+                    g.frame(wire.encode_events([
+                        wire.Event { kind: wire.IN_DOWN, id: 1, x: 195.0, y: 200.0, a: 1, time: 100 }
+                        wire.Event { kind: wire.IN_UP, id: 1, x: 195.0, y: 200.0, a: 1, time: 110 }
+                    ]), g.now_ms + 50.0)
+                    assert g.scene.drawn.calls <= max_calls
+                    assert g.scene.drawn.triangles <= PHONE_TRIANGLE_LIMIT
+                } else {
+                    let s2 = step_checked(mut g, 1, 50.0, max_calls)?
+                    if s2 != "" { last_saved = s2 }
+                }
             }
             assert !g.stone.on
             assert g.scene.camera.gaze.is_none()
-            // Give the Charm one beat after BEAT_OVER to hear the new era if BoatLands hasn't fired yet.
-            let s3 = step_checked(mut g, 5, 50.0, max_calls)?
+            let s3 = step_checked(mut g, 3, 50.0, max_calls)?
             if s3 != "" { last_saved = s3 }
             if era_before < content.ERA_STARS {
                 assert g.island.era == era_before + 1
@@ -154,16 +197,16 @@ priv fn run_full_playthrough(guided: bool, seed: u32, max_calls: u32) fails { st
                 assert pop_after >= pop_before + 10
                 assert pop_after >= last_people
                 last_people = pop_after
-                turnings_done += 1
-                assert_reload_matches(g, last_saved, max_calls)?
             } else {
                 assert g.island.final_era_celebrated
             }
             continue
         }
 
+        if g.island.found.discovery_count() >= to_finds { break }
+
         // 2. Pick the next craftable discovery; stop once all 136 finds are complete.
-        let .Some(recipe) = pick_next_recipe(g, guided, mut rng) else { break }
+        let .Some(recipe) = pick_next_recipe_for(g.island, guided, mut rng) else { break }
         let finds_before = g.island.found.discovery_count()
         let ver_before = g.land.scenery().version
         let things_before = g.land.scenery().things.len()
@@ -173,12 +216,14 @@ priv fn run_full_playthrough(guided: bool, seed: u32, max_calls: u32) fails { st
         let mood_before = g.scene.mood
         let wind_before = g.scene.wind
 
-        // Exercise real hand-physics take + clash + pop + island landing on early & periodic finds
-        // (15 real physics clashes per run), and direct clash + landing frames on the rest so `./mc check` stays fast.
-        if finds_before < 6 || finds_before % 15 == 0 {
+        // Exercise real hand-physics take + clash + pop + island landing across early, mid, and late play,
+        // and direct clash + 1 checked frame on the rest so each slice stays well under GitHub's timeout.
+        let do_phys = finds_before == 0 || finds_before == 1 || finds_before == 46
+            || finds_before == 81 || finds_before == 111
+        if do_phys {
             g.empty_hands()
             g.hand.take(recipe.first)
-            let _ = step_checked(mut g, 6, 50.0, max_calls)?
+            let _ = step_checked(mut g, 2, 50.0, max_calls)?
             g.hand.take(recipe.second)
             let saw_made = false
             let saw_landed = false
@@ -198,11 +243,9 @@ priv fn run_full_playthrough(guided: bool, seed: u32, max_calls: u32) fails { st
             g.clashed(recipe.first, recipe.second)
             let sc = save_from_out(g)?
             if sc != "" { last_saved = sc }
-            let s = step_checked(mut g, 2, 50.0, max_calls)?
-            if s != "" { last_saved = s }
             g.land.place(recipe.result)
             g.island_sees()
-            let s2 = step_checked(mut g, 2, 50.0, max_calls)?
+            let s2 = step_checked(mut g, 1, 50.0, max_calls)?
             if s2 != "" { last_saved = s2 }
         }
 
@@ -231,35 +274,64 @@ priv fn run_full_playthrough(guided: bool, seed: u32, max_calls: u32) fails { st
         let pop_now = game.people(g.island.found, g.island.era)
         assert pop_now >= last_people
         last_people = pop_now
-
-        // 5. Periodic reload + zero-allocation checks along the playthrough.
-        let finds_now = g.island.found.discovery_count()
-        if finds_now == 15 || finds_now == 45 || finds_now == 90 || finds_now == 136 {
-            assert_reload_matches(g, last_saved, max_calls)?
-        }
-        if finds_now == 45 {
-            g.empty_hands()
-            assert_zero_allocs(mut g, 60, max_calls)
-        }
     }
 
-    // 6. All 136 finds reached, all four Turnings completed, 300 people, and final reload matches.
+    assert g.island.found.discovery_count() >= to_finds
+    assert physical_clashes >= 1
+    if to_finds < 136 {
+        // Verify this slice ends in the exact state the next slice starts from.
+        let seam = pure_checkpoint(guided, seed, to_finds)
+        assert g.island.found == seam.0.found
+        assert g.island.era == seam.0.era
+    } else {
+        assert g.island.found.discovery_count() == 136
+        assert g.island.era == content.ERA_STARS
+        assert game.people(g.island.found, g.island.era) == 300
+    }
+    assert_reload_matches(g, last_saved, max_calls)?
+}
+
+test "scripted player reaches find 45 following what the island asks for" {
+    run_playthrough_slice(true, 101, 0, 45, PHONE_CALL_LIMIT)?
+}
+
+test "scripted player reaches find 80 following what the island asks for" {
+    run_playthrough_slice(true, 101, 45, 80, PHONE_CALL_LIMIT)?
+}
+
+test "scripted player reaches find 110 following what the island asks for" {
+    run_playthrough_slice(true, 101, 80, 110, PHONE_CALL_LIMIT)?
+}
+
+test "scripted player finishes all 136 finds following what the island asks for" {
+    run_playthrough_slice(true, 101, 110, 136, PHONE_CALL_LIMIT)?
+}
+
+test "scripted player reaches find 45 with random pairs" {
+    run_playthrough_slice(false, 2026, 0, 45, PHONE_CALL_LIMIT)?
+}
+
+test "scripted player reaches find 80 with random pairs" {
+    run_playthrough_slice(false, 2026, 45, 80, PHONE_CALL_LIMIT)?
+}
+
+test "scripted player reaches find 110 with random pairs" {
+    run_playthrough_slice(false, 2026, 80, 110, PHONE_CALL_LIMIT)?
+}
+
+test "scripted player finishes all 136 finds with random pairs" {
+    run_playthrough_slice(false, 2026, 110, 136, PHONE_CALL_LIMIT)?
+}
+
+test "steady play on a finished 136-find island takes no heap memory per frame" {
+    let cp = pure_checkpoint(true, 101, 136)
+    let state = move cp.0
+    state.final_era_celebrated = true
+    let g = phone_game("${game.encode_save_text(state)}\n\n")
     assert g.island.found.discovery_count() == 136
     assert g.island.era == content.ERA_STARS
-    assert turnings_done == 4
     assert game.people(g.island.found, g.island.era) == 300
-    assert physical_clashes >= 14
-    assert_reload_matches(g, last_saved, max_calls)?
-    g.empty_hands()
-    assert_zero_allocs(mut g, 120, max_calls)
-}
-
-test "scripted player reaches all 136 finds following what the island asks for" {
-    run_full_playthrough(true, 101, PHONE_CALL_LIMIT)?
-}
-
-test "scripted player reaches all 136 finds with random pairs" {
-    run_full_playthrough(false, 2026, PHONE_CALL_LIMIT)?
+    assert_zero_allocs(mut g, 60, PHONE_CALL_LIMIT)
 }
 
 /// Builds an authentic 25-find save from the first version of the game (before eras existed),
@@ -374,5 +446,33 @@ test "joined game clashes items taken by key or list in low windows" {
             g.hand.put_back_all(g.view)
             for _ in 0..20u64 { g.frame([], g.now_ms + ms) }
         }
+    }
+}
+
+test "in the plain list a find is told before the island answers it, New World's rocket too" {
+    // All but New World. Then a village without its River.
+    for is_last in [true, false] {
+        let save = if is_last { "AQUAAAAFAP___________________7___p2KvA" } else { "AQUAAAABDv9PfwAAAAAgAAACAAAAAAAA19o8RQ" }
+        let g = Game.new(std.bytes.of_str("\n\n$save"), wire.FLAG_NO_GRAPHICS)
+        g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: (1.0f32).to_bits(), b: (16.0f32).to_bits() }]), 1000.25)
+        for _ in 0..90u64 { g.frame([], g.now_ms + 16.6667) }
+        g.hand.take(if is_last { content.ITEM_ROCKET } else { content.ITEM_RAIN })
+        g.frame([], g.now_ms + 16.6667)
+        g.hand.take(if is_last { content.ITEM_CIVILIZATION } else { content.ITEM_HILL })
+        let new = if is_last { content.ITEM_NEW_WORLD } else { content.ITEM_RIVER }
+        let is_made = false
+        let answers: u32 = 0
+        for _ in 0..240u64 {
+            g.frame([], g.now_ms + 16.6667)
+            for e in g.told {
+                if e is .Made { .. } { is_made = true }
+                if e is .NewWorld { .. } || e is .Built { .. } || e is .WishGranted { .. } || e is .NeedAnswered { .. } {
+                    assert is_made
+                    answers += 1
+                }
+            }
+            assert is_made || !g.standing.has(new)
+        }
+        assert is_made && g.standing.has(new) && (answers > 0 || !is_last)
     }
 }

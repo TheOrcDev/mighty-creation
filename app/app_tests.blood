@@ -701,7 +701,7 @@ test "a tap on the Charm says how it is, and takes nothing from the Ring" {
     tap(mut g, at.0, at.1, mut told)
     for t in told { assert !(t is .Taken { .. }) }
     let _ = play(mut g, 5)?
-    assert g.page.line.starts_with("3 people. Food\u{a0}for\u{a0}3.")
+    assert g.page.line.starts_with("Not enough food.")
 }
 
 test "playing with people and the Charm takes no memory, even while they ask" {
@@ -1016,4 +1016,72 @@ test "New World found last stays inside a phone's draw calls and triangles, thro
     assert g.island.found.has(content.ITEM_NEW_WORLD)
     assert calls <= 120
     assert triangles <= 350_000
+}
+
+test "a phone turned on its side keeps the stones and the Charm out from under its notch" {
+    let g = past_opening()
+    g.frame(wire.encode_events([
+        wire.Event { kind: wire.IN_SIZE, x: 844.0, y: 390.0, a: (3.0f32).to_bits(), b: (16.0f32).to_bits() }
+        wire.Event { kind: wire.IN_EDGES, x: 59.0, a: (59.0f32).to_bits(), b: (21.0f32).to_bits() }
+    ]), g.now_ms + 16.6667)
+    assert g.view.edges == stage.Edges { left: 59.0, right: 59.0, bottom: 21.0 }
+    assert hand.RingLayout.shoulder(g.view).0 >= 59.0 + 28.0
+    // Back upright, with nothing covered.
+    g.frame(wire.encode_events([
+        wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: (3.0f32).to_bits(), b: (16.0f32).to_bits() }
+        wire.Event { kind: wire.IN_EDGES }
+    ]), g.now_ms + 16.6667)
+    assert g.view.edges == stage.Edges {}
+}
+
+/// An island in Clay where only water is short, and a Well can be made.
+fn thirsty() -> game.SaveData {
+    let state = game.SaveData.new_replacing(7, 1)
+    for item in [content.ITEM_FOLK, content.ITEM_LAKE, content.ITEM_FARM, content.ITEM_GRAIN, content.ITEM_BREAD, content.ITEM_HOUSE,
+        content.ITEM_HEARTH, content.ITEM_COAL, content.ITEM_CLOTH, content.ITEM_SOAP, content.ITEM_BATH] { state.found.insert(item) }
+    state.era = content.ERA_CLAY
+    state.era_started_at = state.found.discovery_count()
+    state
+}
+
+/// No wish and no clue is ever about something that is found already.
+fn nobody_wishes_for(state: game.SaveData, item: u8) -> bool {
+    for w in game.wishes(state.found, state.era, state.seed, false) { if w.item == item { return false } }
+    for step in state.plan().steps { if step == item { return false } }
+    for open in game.open_discoveries(state.found) { if open == item { return false } }
+    true
+}
+
+test "a Well counts at once, is celebrated, and is never asked for again: played, reloaded, or found before its time" {
+    let g = started("${game.encode_save_text(thirsty())}\n\n")
+    let _ = play(mut g, 420)?
+    assert g.asks.asking().need == content.NEED_WATER
+    let before = g.asks.asking().serves
+    g.hand.take(content.ITEM_FOLK)
+    let _ = play(mut g, 30)?
+    g.hand.take(content.ITEM_LAKE)
+    let answered: u32 = 0
+    let said_so = false
+    for _ in 0..900 {
+        let _ = play(mut g, 1)?
+        for t in g.told { if t is .NeedAnswered { need, .. } { if need == content.NEED_WATER { answered += 1 } } }
+        if g.page.line == "The Well brings water for\u{a0}21 more." { said_so = true }
+    }
+    assert g.island.found.has(content.ITEM_WELL)
+    assert answered == 1
+    assert said_so
+    assert before == 25 && game.supply(g.island.found, g.island.era, content.NEED_WATER) == 46
+    assert nobody_wishes_for(g.island, content.ITEM_WELL)
+    // The same island opened again.
+    let again = started("${game.encode_save_text(g.island)}\n\n")
+    assert again.island.found.has(content.ITEM_WELL)
+    assert game.supply(again.island.found, again.island.era, content.NEED_WATER) == 46
+    // Found in the first era, before anybody missed water, it counts when Clay begins and in every later era.
+    let early = thirsty()
+    early.found.insert(content.ITEM_WELL)
+    for era in [content.ERA_EMBERS, content.ERA_CLAY, content.ERA_BELLS, content.ERA_BRASS, content.ERA_STARS] {
+        early.era = era
+        assert nobody_wishes_for(early, content.ITEM_WELL)
+        assert game.supply(early.found, era, content.NEED_WATER) >= 46
+    }
 }
