@@ -1,15 +1,17 @@
 /// Nothing small stands on wheels, on rails or in a doorway: measured on the real models.
 namespace world
 
+/// No model has a number from here on.
+const FORMS_END: u16 = 580
 /// Lower than this a wheel rolls over it, and higher than this it hangs over everybody's head, in units.
 const TRIPS_FROM: f32 = 0.1
 const TRIPS_TO: f32 = 0.9
 /// The last twig may hang this far over the edge, in units.
 const TWIG: f32 = 0.08
 
-/// Whether it is there because of the street or the rails, is as big as a house, or is a find, which has its lasting place.
+/// Whether it is there because of the street or the rails, or is as big as a house. The Bridge carries its lane, and carts wait beside the road.
 fn may_be_there(form: u16) -> bool {
-    form < 200 || form >= forms.FORM_FINDS || forms.is_house(form) || (form >= forms.FORM_BUILDINGS && form <= forms.FORM_AWNING) || (form >= forms.FORM_TRACK_SEG && form <= forms.FORM_BUFFER_STOP) || form == forms.FORM_SCAFFOLD
+    form == content.shape(content.ITEM_BRIDGE) || form == content.shape(content.ITEM_CART) || forms.is_house(form) || (form >= forms.FORM_BUILDINGS && form <= forms.FORM_AWNING) || (form >= forms.FORM_TRACK_SEG && form <= forms.FORM_BUFFER_STOP) || form == forms.FORM_SCAFFOLD
 }
 
 /// The corners of a model and the middles of its edges, near enough together to find every overlap.
@@ -38,7 +40,7 @@ fn nothing_in_the_way(count: u64, era: u8, seed: u32, cap: u32) {
     assert w.roads.roads.len() > 20 && ways.list.len() > ways.doors + 10
     let points: Vec<math.Vec3> = []
     let seen: u32 = 0
-    for form in 200..forms.FORM_FINDS {
+    for form in 1..FORMS_END {
         if may_be_there(form) { continue }
         let known = false
         // Floors and what hangs beside a door belong to it.
@@ -95,3 +97,86 @@ test "a pot on the kerb steps aside, rocks in the middle of the crossing go, and
         } else { assert s.thing.wide < 0.2 }
     }
 }
+
+/// The usual camera looks down this steeply: how much of the way to it goes sideways, and how much up.
+const TO_CAMERA: (f32, f32) = (0.808, 0.589)
+
+/// Whether a line from `from` along `way` meets this triangle within 9 units.
+fn meets(from: math.Vec3, way: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> bool {
+    let e = b.sub(a)
+    let f = c.sub(a)
+    let p = way.cross(f)
+    let det = e.dot(p)
+    if std.f32.abs(det) < 0.00001 { return false }
+    let s = from.sub(a)
+    let u = s.dot(p) / det
+    if u < 0.0 || u > 1.0 { return false }
+    let q = s.cross(e)
+    let v = way.dot(q) / det
+    if v < 0.0 || u + v > 1.0 { return false }
+    let far = f.dot(q) / det
+    far > 0.02 && far < 9.0
+}
+
+fn stands_out_at(t: stage.Thing, p: wire.Vertex) -> math.Vec3 { t.place.add(t.turn.mul_vec3(math.Vec3 { x: p.x * t.wide, y: p.y * t.tall, z: p.z * t.wide })) }
+
+/// How much of a thing the camera sees when the player has turned it this far, from 0 to 1: every other thing on the island may be in front.
+fn seen_of(still: [stage.Still], nth: u64, turn: f32, mut m: forms.Mesh) -> f32 {
+    let t = still[nth].thing
+    let way = math.Vec3 { x: std.f32.sin(turn) * TO_CAMERA.0, y: TO_CAMERA.1, z: std.f32.cos(turn) * TO_CAMERA.0 }
+    m.build(t.form, .Near)
+    let all: Vec<math.Vec3> = []
+    let step = m.corners.len() / 48 + 1
+    for k in 0..m.corners.len() { if k % step == 0 { all.push(stands_out_at(t, m.corners[k])) } }
+    let hidden: Vec<bool> = []
+    for _ in 0..all.len() { hidden.push(false) }
+    for k in 0..still.len() {
+        let o = still[k].thing
+        let dx = o.place.x - t.place.x
+        let dz = o.place.z - t.place.z
+        // Only what stands on the way to the camera can hide it.
+        let along = dx * std.f32.sin(turn) + dz * std.f32.cos(turn)
+        if k == nth || along < -2.5 || along > 7.0 || std.f32.abs(dx * std.f32.cos(turn) - dz * std.f32.sin(turn)) > 3.5 { continue }
+        m.build(o.form, .Near)
+        for c in 0..m.corners.len() / 3 {
+            let a = stands_out_at(o, m.corners[c * 3])
+            let b = stands_out_at(o, m.corners[c * 3 + 1])
+            let d = stands_out_at(o, m.corners[c * 3 + 2])
+            for i in 0..all.len() { if !hidden[i] && meets(all[i], way, a, b, d) { hidden[i] = true } }
+        }
+    }
+    let seen: f32 = 0.0
+    for h in hidden { if !h { seen += 1.0 } }
+    seen / all.len().to_f32()
+}
+
+/// Every find of `FIRST_ONES` is seen at least this much from the usual camera, a laptop's or a phone's, and this much once the player has turned it a little.
+const SEEN_AT_LEAST: f32 = 0.6
+const SEEN_FROM_A_SIDE: f32 = 0.75
+
+/// The places of the finds that have no house: in sight, and clear of the Keystone.
+fn finds_are_in_sight(count: u64, era: u8, seed: u32, cap: u32) {
+    let w = World.living(seed, cap)
+    w.apply(game.plan(game.Found.first_items(count), era, seed))
+    let m = forms.Mesh.new()
+    assert m.pack.load(extra.build_pack())
+    let still = w.scenery().things
+    for f in FIRST_ONES {
+        if !is_there(w.plan, f.item) || !has_bit(w.plan.plates, f.plate.to_u32()) { continue }
+        let at = w.spot(f.item)
+        assert std.f32.hypot(at.x - KEYSTONE_X, at.z - KEYSTONE_Z) > 1.2 + f.room - 0.2
+        for i in 0..still.len() {
+            let t = still[i].thing
+            if t.form != content.shape(f.item) || std.f32.hypot(t.place.x - at.x, t.place.z - at.z) > 0.01 { continue }
+            let ahead = seen_of(still, i, 0.0, mut m)
+            let side = std.f32.max(ahead, std.f32.max(seen_of(still, i, -0.5, mut m), seen_of(still, i, 0.5, mut m)))
+            if ahead < SEEN_AT_LEAST || side < SEEN_FROM_A_SIDE { let _ = dbg("find ${f.item} with $count found is seen $ahead from the front, $side at best") }
+            assert ahead >= SEEN_AT_LEAST && side >= SEEN_FROM_A_SIDE
+        }
+    }
+}
+
+test "a find without a house is in sight in a young village" { finds_are_in_sight(75, content.ERA_CLAY, 5, 240) }
+test "a find without a house is in sight in a town" { finds_are_in_sight(140, content.ERA_BRASS, 777, 240) }
+test "a find without a house is in sight with everything found" { finds_are_in_sight(content.item_count(), content.ERA_STARS, 5, 240) }
+test "a find without a house is in sight on a phone" { finds_are_in_sight(content.item_count(), content.ERA_STARS, 777, PHONE_PEOPLE_CAP) }
