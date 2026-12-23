@@ -82,13 +82,26 @@ test "an already-known discovery pops under 0.5 s and does not emit Landed" {
     assert !saw_landed
 }
 
-test "a dud clash tells Dud and holding one item afterwards dims its dud partner" {
+test "a dud clash tells Dud and holding one item afterwards dims its dud partner via Ring.know" {
     let v = clash_view()
     let g = stage.Ground { height: 0.0 }
     let h = Hand.new(103)
-    h.set_ring(0, [0, 1, 2])
+    // Pick a real non-recipe pair from content (item 0 = Water, item 10 = a non-partner)
+    // Check item 0 + item 0 or a known dud pair: Water (0) + Steam (4) or find one cleanly:
+    let dud_b: u8 = for cand in 0..20u8 {
+        if game.resolve(0, cand).is_none() { break cand }
+    } else {
+        19u8
+    }
+    let found = game.Found.empty()
+    found.insert(0)
+    found.insert(1)
+    found.insert(dud_b)
+    let tried = game.TriedPairs.empty()
+    h.know(found, tried)
+    h.set_ring(0, [0, 1, dud_b])
     h.rest(0, math.Vec3 { x: -0.45, y: 0.2, z: 0.0 })
-    h.rest(2, math.Vec3 { x: 0.45, y: 0.2, z: 0.0 })
+    h.rest(dud_b, math.Vec3 { x: 0.45, y: 0.2, z: 0.0 })
     h.bodies[0].velocity = math.Vec3 { x: 4.0, y: 0.0, z: 0.0 }
     h.bodies[1].velocity = math.Vec3 { x: -4.0, y: 0.0, z: 0.0 }
 
@@ -104,19 +117,19 @@ test "a dud clash tells Dud and holding one item afterwards dims its dud partner
     }
     assert saw_dud
 
-    // Now pick up item 0; item 2 (its dud partner) should be dimmed in `things()`, while item 1 is bright.
+    // Pick up item 0; dud_b should now be dimmed on both Ring and hovering body, while item 1 stays bright.
     let s = v.on_screen(v.hand_to_world(h.bodies[0].place)) ?? (195.0, 400.0)
     h.touched(wire.Event { kind: wire.IN_DOWN, id: 1, x: s.0, y: s.1 + TOUCH_LIFT_PIXELS, a: 1, time: 0 }, v)
-    let things: Vec<stage.Thing> = Vec.with_capacity(32)
+    let things: Vec<stage.Thing> = Vec.with_capacity(64)
     h.things(v, mut things)
-    let shelf_item1_bright = false
-    let shelf_item2_dim = false
+    let item1_bright = false
+    let dud_dim = false
     for t in things {
-        if t.form == 1 && t.alpha == 255 { shelf_item1_bright = true }
-        if t.form == 2 && t.alpha < 200 { shelf_item2_dim = true }
+        if t.form == 1 && t.r == 255 { item1_bright = true }
+        if t.form == dud_b.to_u16() && (t.r < 220 || t.alpha < 220) { dud_dim = true }
     }
-    assert shelf_item1_bright
-    assert shelf_item2_dim
+    assert item1_bright
+    assert dud_dim
 }
 
 test "a body let go within 1.2 units is pulled together by the magnet and clashes" {
@@ -236,4 +249,31 @@ test "1,000 scripted clashes never let speed or angle change the outcome" {
 
     assert total_clashes == 1000
     assert mismatches == 0
+}
+
+test "Hand.aim throws a discovery in an arc so it lands upright on the exact spot" {
+    let v = clash_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(106)
+    let aim_spot = math.Vec3 { x: 4.5, y: 0.6, z: -3.2 }
+    h.take(0)
+    h.take(1)
+
+    let told: Vec<stage.Happening> = Vec.with_capacity(32)
+    let landed_place: Option<math.Vec3> = .None
+    for _ in 0..240u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+        for ev in told {
+            if ev is .Clash { a, b, .. } {
+                h.answer(game.resolve(a, b), true)
+                h.aim(aim_spot)
+            }
+            if ev is .Landed { place, .. } {
+                landed_place = .Some(place)
+            }
+        }
+    }
+    let .Some(got) = landed_place else { assert false; return }
+    assert got.distance(aim_spot) < 0.001
 }

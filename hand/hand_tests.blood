@@ -11,41 +11,45 @@ fn finger(kind: u32, id: u32, x: f32, y: f32, time: u32) -> wire.Event {
     wire.Event { kind, id, x, y, a: 1, time }
 }
 
-/// Screen coordinates of shelf slot `slot` when `shown` items rest along the bottom.
-fn shelf_screen(slot: u64, shown: u64, v: stage.View) -> (f32, f32) {
-    let span = std.f32.min(v.plane_width * 0.78, (shown.to_f32() - 1.0) * 0.85)
-    let x: f32 = if shown <= 1 { 0.0 } else { -span * 0.5 + span * (slot.to_f32() / (shown - 1).to_f32()) }
-    let p = math.Vec3 { x, y: -v.plane_height * SHELF_Y_FRACTION, z: 0.0 }
-    v.on_screen(v.hand_to_world(p)) ?? (195.0, 700.0)
+/// Screen coordinates of a token sitting on the real Ring.
+fn ring_token_screen(h: Hand, item: u8, v: stage.View) -> (f32, f32) {
+    let p = h.ring.place_of(item, v)
+    let lay = RingLayout.of(v)
+    let s = v.on_screen(v.hand_to_world(p)) ?? (195.0, lay.token_y)
+    (s.0, lay.token_y)
 }
 
-test "two thumbs pick up two resting items, drag them together, clash, burst chips and make the result" {
+test "two thumbs pull two tokens off the Ring, drag them together, clash, burst chips and make the result" {
     let v = phone_view()
     let g = stage.Ground { height: 0.0 }
     let h = Hand.new(42)
     h.set_ring(0, [0, 1])
 
-    let left = shelf_screen(0, 2, v)
-    let right = shelf_screen(1, 2, v)
+    let told: Vec<stage.Happening> = Vec.with_capacity(64)
+    // Let the Ring tokens grow in briefly.
+    for _ in 0..10u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+    }
 
-    // Both thumbs touch down on the two resting shelf items.
+    let left = ring_token_screen(h, 0, v)
+    let right = ring_token_screen(h, 1, v)
+
+    // Both thumbs touch down on the two Ring tokens and pull straight upward to lift them out.
     h.touched(finger(wire.IN_DOWN, 1, left.0, left.1, 0), v)
     h.touched(finger(wire.IN_DOWN, 2, right.0, right.1, 50), v)
-    assert h.active_body_count() == 2
-
-    let told: Vec<stage.Happening> = Vec.with_capacity(64)
     let saw_taken: u64 = 0
     let saw_clash = false
     let saw_made = false
     let max_shake: f32 = 0.0
     let max_chips: u64 = 0
 
-    // Drag both thumbs up and toward the middle over 24 frames.
-    for f in 1..=24u32 {
-        let t = f.to_f32() / 24.0
-        let lx = left.0 + (195.0 - left.0) * t
-        let rx = right.0 + (195.0 - right.0) * t
-        let y = left.1 + (420.0 - left.1) * t
+    // Pull straight up first (beyond SLOP with upward ratio > 0.8 so Ring emits Lift), then bring together.
+    for f in 1..=28u32 {
+        let t = f.to_f32() / 28.0
+        let lx = if f <= 4 { left.0 } else { left.0 + (195.0 - left.0) * ((f - 4).to_f32() / 24.0) }
+        let rx = if f <= 4 { right.0 } else { right.0 + (195.0 - right.0) * ((f - 4).to_f32() / 24.0) }
+        let y = left.1 - 30.0 * std.f32.min(1.0, f.to_f32() / 4.0) - (left.1 - 420.0) * t
         h.touched(finger(wire.IN_MOVE, 1, lx, y, f * 167), v)
         h.touched(finger(wire.IN_MOVE, 2, rx, y, f * 167 + 10), v)
         told.clear()
@@ -176,23 +180,27 @@ fn run_tape(seed: u32) -> (math.Vec3, math.Quat, f32) {
     let g = stage.Ground { height: 0.0 }
     let h = Hand.new(seed)
     h.set_ring(0, [0, 1, 2])
-    let left = shelf_screen(0, 3, v)
-    let right = shelf_screen(2, 3, v)
+    let told: Vec<stage.Happening> = Vec.with_capacity(32)
+    for _ in 0..6u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+    }
+    let left = ring_token_screen(h, 0, v)
+    let right = ring_token_screen(h, 2, v)
     h.touched(finger(wire.IN_DOWN, 1, left.0, left.1, 0), v)
     h.touched(finger(wire.IN_DOWN, 2, right.0, right.1, 40), v)
-    let told: Vec<stage.Happening> = Vec.with_capacity(32)
     for i in 1..=20u32 {
         let t = i.to_f32() / 20.0
-        h.touched(finger(wire.IN_MOVE, 1, left.0 + t * 90.0, left.1 - t * 240.0, i * 167), v)
-        h.touched(finger(wire.IN_MOVE, 2, right.0 - t * 90.0, right.1 - t * 220.0, i * 167 + 20), v)
+        h.touched(finger(wire.IN_MOVE, 1, left.0 + t * 50.0, left.1 - t * 240.0, i * 167), v)
+        h.touched(finger(wire.IN_MOVE, 2, right.0 - t * 50.0, right.1 - t * 220.0, i * 167 + 20), v)
         told.clear()
         h.step(1.0 / 60.0, v, g, mut told)
         for ev in told {
             if ev is .Clash { .. } { h.answer(.Some(5), true) }
         }
     }
-    h.touched(finger(wire.IN_UP, 1, left.0 + 90.0, left.1 - 240.0, 3500), v)
-    h.touched(finger(wire.IN_CANCEL, 2, right.0 - 90.0, right.1 - 220.0, 3550), v)
+    h.touched(finger(wire.IN_UP, 1, left.0 + 50.0, left.1 - 240.0, 3500), v)
+    h.touched(finger(wire.IN_CANCEL, 2, right.0 - 50.0, right.1 - 220.0, 3550), v)
     for _ in 0..30u64 {
         told.clear()
         h.step(1.0 / 60.0, v, g, mut told)
@@ -296,19 +304,84 @@ test "reduced motion disables clash shake and freeze" {
     assert saw_made
 }
 
-test "things and labels follow stage conventions with room and on_ring set" {
+test "things and labels follow stage conventions with Ring tokens and hovering items" {
     let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
     let h = Hand.new(21)
     h.set_ring(0, [0, 1, 2])
+    let told: Vec<stage.Happening> = Vec.with_capacity(16)
+    for _ in 0..10u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+    }
     h.rest(5, math.Vec3 { x: 0.0, y: 0.4, z: 0.0 })
-    let things: Vec<stage.Thing> = Vec.with_capacity(32)
-    let labels: Vec<stage.Label> = Vec.with_capacity(16)
+    let things: Vec<stage.Thing> = Vec.with_capacity(64)
+    let labels: Vec<stage.Label> = Vec.with_capacity(40)
     h.things(v, mut things)
     h.labels(v, mut labels)
-    assert things.len() == 4
-    assert labels.len() == 4
-    assert labels[0].on_ring && labels[0].room >= 48.0
-    assert !labels[3].on_ring && labels[3].item == 5
+    let saw_ring_label = false
+    let saw_air_label = false
+    for l in labels {
+        if l.on_ring { saw_ring_label = true }
+        if !l.on_ring && l.item == 5 { saw_air_label = true }
+    }
+    assert things.len() > 4
+    assert saw_ring_label
+    assert saw_air_label
+}
+
+test "swiping the Ring spins it without turning the camera, and letting go over the Ring puts the body back" {
+    let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(33)
+    h.set_ring(0, [0, 1, 2, 3, 4, 5])
+    let told: Vec<stage.Happening> = Vec.with_capacity(32)
+    for _ in 0..10u64 { told.clear(); h.step(1.0 / 60.0, v, g, mut told) }
+
+    // Horizontal swipe on the Ring must NOT turn the camera (`looked().turn == 0`).
+    let lay = RingLayout.of(v)
+    h.touched(finger(wire.IN_DOWN, 1, 260.0, lay.token_y, 0), v)
+    h.touched(finger(wire.IN_MOVE, 1, 140.0, lay.token_y, 160), v)
+    assert h.looked().turn == 0.0
+    h.touched(finger(wire.IN_UP, 1, 140.0, lay.token_y, 320), v)
+
+    // Drag a hovering body down and release over the Ring -> PutBack!
+    h.rest(0, math.Vec3 { x: 0.0, y: 0.2, z: 0.0 })
+    let s = v.on_screen(v.hand_to_world(math.Vec3 { x: 0.0, y: 0.2, z: 0.0 })) ?? (195.0, 400.0)
+    h.touched(finger(wire.IN_DOWN, 2, s.0, s.1 + TOUCH_LIFT_PIXELS, 1000), v)
+    h.touched(finger(wire.IN_MOVE, 2, 195.0, lay.token_y + 10.0, 1200), v)
+    h.touched(finger(wire.IN_UP, 2, 195.0, lay.token_y + 10.0, 1400), v)
+    told.clear()
+    h.step(1.0 / 60.0, v, g, mut told)
+    let saw_put_back = false
+    for ev in told {
+        if ev is .PutBack { item: 0 } { saw_put_back = true }
+    }
+    assert saw_put_back
+    assert h.active_body_count() == 0
+}
+
+test "a tapped Ring token rises to the middle of the crafting plane and stays above the Ring floor" {
+    let v = phone_view()
+    let g = stage.Ground { height: 0.0 }
+    let h = Hand.new(37)
+    h.set_ring(0, [0, 1, 2, 3])
+    let told: Vec<stage.Happening> = Vec.with_capacity(16)
+    for _ in 0..10u64 { told.clear(); h.step(1.0 / 60.0, v, g, mut told) }
+
+    let tok = ring_token_screen(h, 0, v)
+    h.touched(finger(wire.IN_DOWN, 1, tok.0, tok.1, 0), v)
+    h.touched(finger(wire.IN_UP, 1, tok.0, tok.1, 800), v)
+    for _ in 0..90u64 {
+        told.clear()
+        h.step(1.0 / 60.0, v, g, mut told)
+    }
+    assert h.active_body_count() == 1
+    let .Some(screen) = v.on_screen(v.hand_to_world(h.bodies[0].place)) else { assert false; return }
+    let lay = RingLayout.of(v)
+    // Risen well into the crafting plane (above y = 480 of 844) and clear of Ring tokens + names.
+    assert screen.1 < 480.0
+    assert screen.1 < lay.token_y - HOVER_CLEARANCE_PIXELS + 20.0
 }
 
 test "playing takes no heap memory per frame" {

@@ -213,7 +213,8 @@ pub fn step_bodies(
     mut knocks: Vec<KnockReport>,
     ground: stage.Ground,
     hand_half_x: f32,
-    hand_half_y: f32,
+    hand_min_y: f32,
+    hand_max_y: f32,
     world_wall_half: f32,
     detect_clashes: bool,
 ) -> Option<MetPair> {
@@ -233,7 +234,7 @@ pub fn step_bodies(
     let dt = FIXED_STEP / substeps.to_f32()
     let met: Option<MetPair> = .None
     for _ in 0..substeps {
-        let hit = step_sub(mut bodies, mut contacts, mut knocks, dt, ground, hand_half_x, hand_half_y, world_wall_half, detect_clashes)
+        let hit = step_sub(mut bodies, mut contacts, mut knocks, dt, ground, hand_half_x, hand_min_y, hand_max_y, world_wall_half, detect_clashes)
         if met.is_none() && hit.is_some() {
             met = hit
         }
@@ -248,7 +249,8 @@ priv fn step_sub(
     dt: f32,
     ground: stage.Ground,
     hand_half_x: f32,
-    hand_half_y: f32,
+    hand_min_y: f32,
+    hand_max_y: f32,
     world_wall_half: f32,
     detect_clashes: bool,
 ) -> Option<MetPair> {
@@ -343,7 +345,7 @@ priv fn step_sub(
 
     for i in 0..n {
         if !bodies[i].active || bodies[i].sleeping { continue }
-        add_boundary_contacts(mut contacts, i, bodies[i].mode, bodies[i].shape, bodies[i].place, bodies[i].turn, ground, hand_half_x, hand_half_y, world_wall_half)
+        add_boundary_contacts(mut contacts, i, bodies[i].mode, bodies[i].shape, bodies[i].place, bodies[i].turn, bodies[i].velocity.y, ground, hand_half_x, hand_min_y, hand_max_y, world_wall_half)
     }
 
     for i in 0..n {
@@ -423,7 +425,7 @@ priv fn step_sub(
         bodies[i].turn = bodies[i].turn.integrate(step_spin, dt).normalize_or_identity()
 
         // Hard containment safety clamp so extreme corner impacts can never tunnel through a wall.
-        clamp_inside_walls(mut bodies, i, ground, hand_half_x, hand_half_y, world_wall_half)
+        clamp_inside_walls(mut bodies, i, ground, hand_half_x, hand_min_y, hand_max_y, world_wall_half)
 
         if bodies[i].mode == BodyMode.Free {
             let lin_sq = bodies[i].velocity.length_sq()
@@ -456,9 +458,11 @@ priv fn add_boundary_contacts(
     shape: Shape,
     place: math.Vec3,
     turn: math.Quat,
+    bodies_vel_y: f32,
     ground: stage.Ground,
     hand_half_x: f32,
-    hand_half_y: f32,
+    hand_min_y: f32,
+    hand_max_y: f32,
     world_wall_half: f32,
 ) {
     let count = shape.ball_count()
@@ -530,21 +534,21 @@ priv fn add_boundary_contacts(
                     })
                 }
             }
-            if hand_half_y > 0.0 {
-                if wp.y + r > hand_half_y {
+            if hand_max_y > hand_min_y {
+                if wp.y + r > hand_max_y {
                     push_contact(mut contacts, Contact {
                         a: idx, b: STATIC_BODY
-                        point: math.Vec3 { x: wp.x, y: hand_half_y, z: wp.z }
+                        point: math.Vec3 { x: wp.x, y: hand_max_y, z: wp.z }
                         normal: math.Vec3.NEG_Y
-                        penetration: wp.y + r - hand_half_y
+                        penetration: wp.y + r - hand_max_y
                     })
                 }
-                if wp.y - r < -hand_half_y {
+                if wp.y - r < hand_min_y && (place.y >= hand_min_y || bodies_vel_y <= 0.0) {
                     push_contact(mut contacts, Contact {
                         a: idx, b: STATIC_BODY
-                        point: math.Vec3 { x: wp.x, y: -hand_half_y, z: wp.z }
+                        point: math.Vec3 { x: wp.x, y: hand_min_y, z: wp.z }
                         normal: math.Vec3.Y
-                        penetration: -hand_half_y - (wp.y - r)
+                        penetration: hand_min_y - (wp.y - r)
                     })
                 }
             }
@@ -715,7 +719,8 @@ priv fn clamp_inside_walls(
     i: u64,
     ground: stage.Ground,
     hand_half_x: f32,
-    hand_half_y: f32,
+    hand_min_y: f32,
+    hand_max_y: f32,
     world_wall_half: f32,
 ) {
     let r = bodies[i].shape.ball_radius()
@@ -753,13 +758,14 @@ priv fn clamp_inside_walls(
                 if bodies[i].velocity.x < 0.0 { bodies[i].velocity.x = -bodies[i].velocity.x * RESTITUTION }
             }
         }
-        if hand_half_y > 0.0 {
-            let ly = std.f32.max(0.1, hand_half_y - r)
-            if bodies[i].place.y > ly {
-                bodies[i].place.y = ly
+        if hand_max_y > hand_min_y {
+            let hi_y = std.f32.max(hand_min_y + 0.1, hand_max_y - r)
+            let lo_y = std.f32.min(hi_y, hand_min_y + r)
+            if bodies[i].place.y > hi_y {
+                bodies[i].place.y = hi_y
                 if bodies[i].velocity.y > 0.0 { bodies[i].velocity.y = -bodies[i].velocity.y * RESTITUTION }
-            } else if bodies[i].place.y < -ly {
-                bodies[i].place.y = -ly
+            } else if bodies[i].place.y < lo_y && bodies[i].velocity.y <= 0.0 {
+                bodies[i].place.y = lo_y
                 if bodies[i].velocity.y < 0.0 { bodies[i].velocity.y = -bodies[i].velocity.y * RESTITUTION }
             }
         }
