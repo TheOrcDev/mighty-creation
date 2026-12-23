@@ -1,0 +1,165 @@
+/// GLSL is the one language a browser's graphics chip accepts, so it lives here as text.
+/// Normals are flat, so all light is worked out per corner; only shadows are per pixel.
+namespace draw
+
+/// The uniform block: the floats sent with OUT_UNIFORMS, in the same order. `Scene.uniforms` writes it.
+const FRAME: str = """
+    #version 300 es
+    precision highp float;
+    precision highp sampler2DShadow;
+    layout(std140) uniform Frame {
+      mat4 camera; mat4 light; mat4 hand_light;
+      vec4 sun;       // toward the sun; w: how far to step off a surface before looking for shadow
+      vec4 sun_color;
+      vec4 sky;
+      vec4 ground;
+      vec4 haze;      // w: most
+      vec4 eye;       // w: seconds
+      vec4 hand_sun;  // the same sun for things in the hand, fixed to the camera
+      vec4 sea;       // w: where haze begins, in units from the eye
+      vec4 shallow;   // w: over how many units it thickens
+      vec4 foam;      // w: wind, 0 to 1
+      vec4 hand_color; // w: the step off a surface in the hand
+      vec4 hand_sky;
+    };
+    """
+
+const PLACE: str = """
+
+    layout(location=0) in vec3 a_place;
+    layout(location=1) in vec3 a_normal;
+    layout(location=2) in float a_sway;
+    layout(location=3) in vec4 a_color;
+    layout(location=4) in vec3 i_place;
+    layout(location=5) in vec4 i_turn;
+    layout(location=6) in vec2 i_size;
+    layout(location=7) in vec4 i_tint;
+    layout(location=8) in vec4 i_extra;
+    vec3 turn(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+    // Turn first, then squash, so a spinning thing squashes toward the ground. Flames flicker in
+    // any weather; everything else waits for wind.
+    vec3 world(float wind) {
+      vec3 p = turn(normalize(i_turn), a_place / 256.0) * (i_size.xyx / 4096.0);
+      float seed = i_extra.x * 40.0 + i_place.x * 0.7 + i_place.z * 0.4;
+      float hot = step(0.01, a_color.a);
+      float move = mix(sin(eye.w * 1.7 + seed) * wind, sin(eye.w * 9.0 + a_place.y * 0.03 + seed), hot);
+      p.x += a_sway * move * 0.09 * i_size.x / 4096.0;
+      return p + i_place;
+    }
+    vec3 linear(vec3 c) { return c * c * (0.75 + 0.25 * c); }
+    """
+
+/// Things on the island and in the hand. The hand has its own sun and no haze.
+fn solid_vertex(hand: bool) -> str {
+    let sun = if hand { "hand_sun.xyz" } else { "sun.xyz" }
+    let wind = if hand { "0.5" } else { "foam.w" }
+    let color = if hand { "hand_color.rgb" } else { "sun_color.rgb" }
+    let above = if hand { "hand_sky.rgb" } else { "sky.rgb" }
+    let below = if hand { "hand_sky.rgb * 0.62" } else { "ground.rgb" }
+    let light = if hand { "hand_light" } else { "light" }
+    let step_off = if hand { "hand_color.w" } else { "sun.w" }
+    let haze = if hand { "0.0" } else { "haze.w * clamp((gl_Position.w - sea.w) / shallow.w, 0.0, 1.0)" }
+    """
+    $FRAME$PLACE
+    out vec3 v_shade;
+    out vec3 v_sun;
+    out vec4 v_glow;
+    out vec4 v_shadow;
+    void main() {
+      vec3 p = world($wind);
+      vec3 n = turn(normalize(i_turn), a_normal);
+      vec3 base = linear(a_color.rgb * i_tint.rgb);
+      float up = n.y * 0.5 + 0.5;
+      v_shade = base * mix($below, $above, up);
+      v_sun = base * $color * max(dot(n, $sun), 0.0);
+      v_glow = vec4(base * (a_color.a * 1.5 + i_extra.y), i_tint.a);
+      gl_Position = camera * vec4(p, 1.0);
+      vec4 s = $light * vec4(p + n * $step_off, 1.0);
+      v_shadow = vec4(s.xyz * 0.5 + 0.5, $haze);
+    }
+    """
+}
+
+fn solid_fragment(hand: bool) -> str {
+    let map = if hand { "u_shadow_hand" } else { "u_shadow" }
+    """
+    $FRAME
+    in vec3 v_shade;
+    in vec3 v_sun;
+    in vec4 v_glow;
+    in vec4 v_shadow;
+    uniform sampler2DShadow $map;
+    out vec4 color;
+    float tap(vec2 off) { return texture($map, vec3(v_shadow.xy + off, v_shadow.z - 0.0008)); }
+    float lit() {
+      vec2 e = 1.0 / vec2(textureSize($map, 0));
+      return (tap(vec2(-0.5, -1.4) * e) + tap(vec2(1.4, -0.5) * e) + tap(vec2(0.5, 1.4) * e) + tap(vec2(-1.4, 0.5) * e)) * 0.25;
+    }
+    void main() {
+      vec3 l = v_shade + v_sun * lit() + v_glow.rgb;
+      l = mix(l, haze.rgb, v_shadow.w);
+      color = vec4(pow(min(l, vec3(1.0)), vec3(1.0 / 2.2)), v_glow.a);
+    }
+    """
+}
+
+fn shadow_vertex(hand: bool) -> str {
+    let place = if hand { "hand_light * vec4(world(0.5), 1.0)" } else { "light * vec4(world(foam.w), 1.0)" }
+    """
+    $FRAME$PLACE
+    void main() { gl_Position = $place; }
+    """
+}
+
+fn shadow_fragment() -> str {
+    """
+    #version 300 es
+    precision mediump float;
+    void main() {}
+    """
+}
+
+/// One flat sheet. Each corner carries how far it is from the shore in its red byte (see `build_sea`);
+/// the bands of shallow water and foam are cut out of that per pixel, so they stay crisp.
+fn sea_vertex() -> str {
+    """
+    $FRAME$PLACE
+    out vec3 v_place;
+    out vec4 v_shadow;
+    out float v_shore;
+    void main() {
+      vec3 p = a_place / 256.0 * (i_size.xyx / 4096.0) + i_place;
+      v_shore = a_color.r * 255.0 / ${SHORE_STEPS.to_u32()}.0 - ${SHORE_BELOW.to_u32()}.0;
+      gl_Position = camera * vec4(p, 1.0);
+      v_place = vec3(p.x, p.z, gl_Position.w);
+      v_shadow = vec4((light * vec4(p, 1.0)).xyz * 0.5 + 0.5, 1.0);
+    }
+    """
+}
+
+fn sea_fragment() -> str {
+    """
+    $FRAME
+    in vec3 v_place;
+    in vec4 v_shadow;
+    in float v_shore;
+    uniform sampler2DShadow u_shadow;
+    out vec4 color;
+    void main() {
+      float t = eye.w;
+      vec2 p = v_place.xy;
+      float swell = sin(p.x * 0.35 + t * 0.5 + sin(p.y * 0.23 - t * 0.3) * 1.6) * sin(p.y * 0.31 + t * 0.4);
+      float lap = 0.22 * sin(t * 0.9 + p.x * 0.5 + p.y * 0.4) + 0.12 * sin(p.x * 1.3 - p.y * 1.1);
+      float edge = max(fwidth(v_shore), 0.001);
+      vec3 l = sea.rgb * (1.0 + 0.05 * swell);
+      l = mix(l, shallow.rgb, 1.0 - smoothstep(2.6 - edge, 2.6 + edge, v_shore + lap));
+      l = mix(l, foam.rgb, 1.0 - smoothstep(0.3 - edge, 0.3 + edge, v_shore + lap * 0.6));
+      // Beyond the sun camera's box there is nothing to cast a shadow.
+      vec3 off = abs(v_shadow.xyz - 0.5);
+      float inside = step(max(off.x, max(off.y, off.z)), 0.5);
+      l *= 1.0 - 0.28 * inside * (1.0 - texture(u_shadow, vec3(v_shadow.xy, v_shadow.z - 0.0008)));
+      float far = haze.w * smoothstep(0.0, 1.0, (v_place.z - sea.w) / shallow.w);
+      color = vec4(pow(mix(l, haze.rgb, far), vec3(1.0 / 2.2)), 1.0);
+    }
+    """
+}
