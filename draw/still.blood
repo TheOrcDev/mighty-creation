@@ -8,6 +8,9 @@ namespace draw
 
 /// On a phone, buildings within this many units of the middle of the picture are drawn in detail.
 const CLOSE_PHONE: f32 = 6.0
+/// And never more triangles than this in detail, the nearest part first: a full town may not cost a phone
+/// more because the player took a step to the side. The part they look at is always in detail.
+const CLOSE_TRIANGLES_MOST: u32 = 105000
 
 /// A form is baked when it has fewer copies than this, or when all of them together are fewer
 /// triangles than that: lamps, cactuses, what homes hang out.
@@ -23,6 +26,9 @@ const MESH_JOINED: u32 = 650
 const BATCH_BAKED: u32 = 4100
 const BATCH_BAKED_FAR: u32 = 4105
 const BATCH_JOINED: u32 = 4110
+/// The open country that is not joined yet, all of it in one.
+const MESH_COUNTRY: u32 = 655
+const BATCH_COUNTRY: u32 = 4115
 const BATCH_BAKED_SHADE: u32 = 4120
 /// What is on its way and has no batch of its own: on the screen, and in the shadow map.
 const MESH_STIRRING: u32 = 660
@@ -33,7 +39,7 @@ const BATCH_STIRRING: u32 = 4116
 const OWN_BATCHES: u64 = 6
 
 /// Which part each plate of `content` belongs to: middle, left, back, right, far right.
-const PART_OF: [u8; 19] = [0, 2, 1, 1, 3, 3, 0, 2, 1, 2, 1, 3, 4, 0, 4, 2, 2, 4, 4]
+const PART_OF: [u8; 32] = [0, 2, 1, 1, 3, 3, 0, 2, 1, 2, 1, 3, 4, 0, 4, 2, 2, 4, 4, 1, 1, 1, 2, 2, 4, 4, 4, 4, 4, 2, 1, 0]
 /// What grows everywhere has a batch of its own. Every building is baked, however many there are, so
 /// a town may have as many kinds as it likes: they cost triangles, not draw calls.
 priv fn is_scattered(form: u16) -> bool { form >= forms.FORM_TREE && form <= forms.FORM_LAMP }
@@ -75,6 +81,11 @@ pub struct Stills {
     /// and which plates those are, one bit each.
     joined: [u32; 5] = [0, 0, 0, 0, 0]
     members: [u32; 5] = [0, 0, 0, 0, 0]
+    /// Triangles of the country that is drawn together because it is on its way, which plates those are, one
+    /// bit each, and whether one of them changed since that mesh was sent.
+    country: u32 = 0
+    country_members: u32 = 0
+    country_changed: bool = false
     /// How many corners of each plate's land are on the chip. The last one is the pools.
     corners: [u64; 33] = [0; 33]
 }
@@ -167,7 +178,7 @@ fn Scene.measure_island(mut s: Scene) {
             }
         }
         // A small island can afford the shadow of its own shore on the sea.
-        if peak > FLAT_LAND || s.kept.lands.len() <= FEW_LANDS { s.tall_lands = s.tall_lands | (1u32 << i.to_u32()) }
+        if (peak > FLAT_LAND && !is_country(s.kept.lands[i].plate)) || s.kept.lands.len() <= FEW_LANDS { s.tall_lands = s.tall_lands | (1u32 << i.to_u32()) }
     }
     if high.x < low.x { return }
     s.air.peak = top
@@ -242,6 +253,8 @@ fn Scene.sort_things(mut s: Scene) {
 }
 
 priv fn land_slot(plate: u8) -> u64 { std.num.min(plate.to_u64(), 31u64) }
+/// Open country is bare and flat: it throws no shadow and never has a batch of its own.
+priv fn is_country(plate: u8) -> bool { plate.to_u64() >= content.FIRST_COUNTRY_PLATE && plate.to_u64() < content.PLATE_COUNT }
 priv fn land_mesh(plate: u8) -> u32 { MESH_LAND + land_slot(plate).to_u32() }
 priv fn land_batch(plate: u8) -> u32 { BATCH_LAND + land_slot(plate).to_u32() }
 
@@ -276,6 +289,7 @@ fn Scene.send_island(mut s: Scene, mut out: wire.Out, seconds: f32) {
         }
         s.due = 0
     }
+    s.send_country(mut out)
     if s.pools_due || (grew && s.growth.touches(s.kept.lands.len())) { s.send_pools(mut out) }
     if grew && !grows {
         // The last picture of the growth was just sent. From here on everything stands.
@@ -289,11 +303,41 @@ fn Scene.send_island(mut s: Scene, mut out: wire.Out, seconds: f32) {
 
 fn Scene.send_land(mut s: Scene, mut out: wire.Out, i: u64) {
     let plate = s.kept.lands[i].plate
+    if is_country(plate) {
+        s.stills.corners[land_slot(plate)] = s.kept.lands[i].corners.len()
+        s.stills.country_changed = true
+        return
+    }
     out.begin_mesh(land_mesh(plate))
     write_surface(mut out, s.growth, s.kept.lands[i].corners, i)
     out.end()
     s.stills.corners[land_slot(plate)] = s.kept.lands[i].corners.len()
     once(mut out, land_batch(plate), land_mesh(plate), 1.0)
+}
+
+/// Sends the country that no part has joined yet as one mesh, when any of it changed. A Turning raises
+/// several such plates at once, and each would cost a draw call.
+fn Scene.send_country(mut s: Scene, mut out: wire.Out) {
+    let members: u32 = 0
+    for land in s.kept.lands {
+        let bit = 1u32 << land_slot(land.plate).to_u32()
+        if is_country(land.plate) && s.stills.members[part_of_plate(land.plate)] & bit == 0 { members = members | bit }
+    }
+    if members == s.stills.country_members && !s.stills.country_changed { return }
+    s.stills.country_members = members
+    s.stills.country_changed = false
+    s.stills.country = 0
+    if members == 0 { return }
+    let corners: u64 = 0
+    out.begin_mesh(MESH_COUNTRY)
+    for i in 0..s.kept.lands.len() {
+        if (members >> land_slot(s.kept.lands[i].plate).to_u32()) & 1 == 0 { continue }
+        write_surface(mut out, s.growth, s.kept.lands[i].corners, i)
+        corners += s.kept.lands[i].corners.len()
+    }
+    out.end()
+    once(mut out, BATCH_COUNTRY, MESH_COUNTRY, 1.0)
+    s.stills.country = (corners / 3).to_u32()
 }
 
 /// Joins the lands of one part that rest, one part a frame, so no frame pays for all.
@@ -331,10 +375,16 @@ fn Scene.draw_ground(mut s: Scene, mut out: wire.Out, seen: u32) {
         if n > 0 && visible[part] { s.one(mut out, PROGRAM_SOLID, BATCH_JOINED + part.to_u32(), n) }
     }
     let apart: u32 = 0
+    let sees_country = false
     for i in 0..s.kept.lands.len() {
+        if is_country(s.kept.lands[i].plate) {
+            if (seen >> i.to_u32()) & 1 == 1 && (s.stills.country_members >> land_slot(s.kept.lands[i].plate).to_u32()) & 1 == 1 { sees_country = true }
+            continue
+        }
         if (s.stills.members[part_of_plate(s.kept.lands[i].plate)] >> land_slot(s.kept.lands[i].plate).to_u32()) & 1 == 0 { apart = apart | (1u32 << i.to_u32()) }
     }
     s.draw_lands(mut out, PROGRAM_SOLID, seen & apart)
+    if sees_country && s.stills.country > 0 { s.one(mut out, PROGRAM_SOLID, BATCH_COUNTRY, s.stills.country) }
 }
 
 /// Which parts have a land in view.
@@ -587,7 +637,7 @@ fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, detail: forms.Det
 
 /// Homes, shops, offices, barns: what has four walls and a roof. Domes and clay huts are round, and few.
 fn is_house(form: u16) -> bool {
-    (form >= forms.FORM_LEAN_TO && form <= forms.FORM_CITY_TOWER) || form == forms.FORM_BARN || form == forms.FORM_WAREHOUSE || (form >= forms.FORM_BUILDINGS && form < forms.HOUSES_END) || (form >= forms.FORM_SHOPS && form < forms.FORM_DETAILS)
+    (form >= forms.FORM_LEAN_TO && form <= forms.FORM_CITY_TOWER) || form == forms.FORM_BARN || form == forms.FORM_WAREHOUSE || (form >= forms.FORM_BUILDINGS && form < forms.HOUSES_END) || form == forms.FORM_ROW_COTTAGE || form == forms.FORM_ROW_STALL || (form >= forms.FORM_SHOPS && form < forms.FORM_DETAILS)
 }
 
 /// Turns a house into what its shadow needs: four walls where its walls are, and over them a roof as
@@ -720,9 +770,20 @@ fn Scene.close_parts(s: Scene) -> [bool; 5] {
     if s.flags & wire.FLAG_TOUCH == 0 { return [true; 5] }
     if s.distant { return close }
     let aim = s.camera.aim()
+    let off: [f32; 5] = [1.0e6; 5]
     for l in s.kept.lands {
-        let away = math.Vec3 { x: l.middle.x - aim.x, y: 0.0, z: l.middle.z - aim.z }
-        if away.length() < l.reach + CLOSE_PHONE { close[part_of_plate(l.plate)] = true }
+        let part = part_of_plate(l.plate)
+        off[part] = std.f32.min(off[part], std.f32.hypot(l.middle.x - aim.x, l.middle.z - aim.z) - l.reach)
+    }
+    let spent: u32 = 0
+    for _ in 0..PARTS {
+        let nearest: u64 = 0
+        for p in 1..PARTS { if off[p] < off[nearest] { nearest = p } }
+        if off[nearest] >= CLOSE_PHONE { break }
+        spent += s.stills.baked_triangles[nearest]
+        if spent > CLOSE_TRIANGLES_MOST && close != [false; 5] { break }
+        close[nearest] = true
+        off[nearest] = 1.0e6
     }
     close
 }

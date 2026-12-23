@@ -9,6 +9,11 @@ const THINK_FIRST: f32 = 20.0
 const REST_AFTER_HELP: f32 = 60.0
 /// So many clues pass before one comes again, when there are others.
 const REMEMBERED: u64 = 3
+/// Stuck: this many pairs in a row that make nothing, or so long without a discovery, in seconds.
+/// Then somebody calls, and after that it is quiet for a while.
+const DUDS_TO_CALL: u32 = 5
+const STUCK_FOR: f32 = 90.0
+const CALL_AGAIN: f32 = 45.0
 const RESTING_LINE: str = "Give it a try first. The next clue comes in a while."
 
 @derive(Copy, Eq)
@@ -34,6 +39,13 @@ pub struct Help {
     /// What the last press said, for the page. Empty when there is nothing new.
     pub line: str
     tells: Vec<stage.Happening>
+    /// Seconds since the last discovery or call, and pairs in a row that made nothing.
+    stuck: f32 = 0.0
+    duds: u32 = 0
+    /// The Keystone has everyone's attention.
+    away: bool = false
+    /// The player is stuck: the people should call, or else the button. Whoever hears it clears it.
+    pub calls: bool = false
 }
 
 pub fn Help.new() -> Help { Help { found: game.Found.empty(), line: "", tells: Vec.with_capacity<stage.Happening>(4) } }
@@ -80,7 +92,7 @@ pub fn Help.press(mut h: Help) {
 
 fn Help.was_given(h: Help, item: u8) -> bool { h.last[0] == item || h.last[1] == item || h.last[2] == item }
 
-/// What the island needs most comes first, as for the wishes and the Charm; then what opens up
+/// What the island needs most comes first, as for the Charm; then what opens up
 /// the most.
 fn Help.choose(mut h: Help) -> bool {
     let best: Option<content.Recipe> = .None
@@ -115,9 +127,45 @@ fn Help.choose(mut h: Help) -> bool {
 
 /// Follows what happened, and tells what a press began.
 pub fn Help.step(mut h: Help, seconds: f32, mut told: Vec<stage.Happening>) {
-    for t in told { if t is .Clash { .. } { h.tried = true } }
+    for t in told {
+        match t {
+            .Clash { .. } => { h.tried = true }
+            .Dud { .. } => { h.duds += 1 }
+            .Made { first, .. } => {
+                if first {
+                    h.duds = 0
+                    h.stuck = 0.0
+                }
+            }
+            .StoneLifted { .. } => { h.away = true }
+            .StoneSmashed { .. } => { h.away = true }
+            .StoneLowered { .. } => { h.away = false }
+            .StoneReturned { .. } => { h.away = false }
+            _ => {}
+        }
+    }
     for t in h.tells { told.push(t) }
     h.tells.clear()
     h.since += std.f32.max(0.0, seconds)
     if h.part == .Resting && h.since >= REST_AFTER_HELP { h.part = .Ready }
+    if h.away || !h.is_there() { return }
+    h.stuck += std.f32.max(0.0, seconds)
+    if h.duds < DUDS_TO_CALL && h.stuck < STUCK_FOR { return }
+    h.calls = true
+    h.duds = 0
+    h.stuck = STUCK_FOR - CALL_AGAIN
+}
+
+/// How many things an item can still help to make.
+fn opens(found: game.Found, item: u8) -> u32 {
+    let n: u32 = 0
+    for r in content.RECIPES { if (r.first == item || r.second == item) && !found.has(r.result) { n += 1 } }
+    n
+}
+
+@overflow(wrap)
+fn stir(x: u32) -> u32 {
+    let h = (x ^ (x >> 16)) * 0x45D9F3B + 0x9E3779B9
+    h = (h ^ (h >> 15)) * 0x2C1B3C6D
+    h ^ (h >> 14)
 }
