@@ -12,6 +12,10 @@ const PUFF_LOUDNESS: f32 = 0.15
 const WHISTLE_LOUDNESS: f32 = 0.05
 const SHIP_LOUDNESS: f32 = 0.13
 const STROKE_LOUDNESS: f32 = 0.24
+const COUNT_LOUDNESS: f32 = 0.16
+const ROCKET_LOUDNESS: f32 = 0.3
+/// At this height a rocket is heard half as loud as on the ground, in units.
+const ROCKET_THINS: f32 = 16.0
 /// How fast the one horn is played: the ship's is deep, the ferry's a sixth above it.
 const SHIP_HORN: f32 = 0.55
 const FERRY_HORN: f32 = 0.92
@@ -42,8 +46,8 @@ const OARS_FIRST: f32 = 4.5
 const BOATS_LAST: f32 = 0.6
 
 /// After the noises of `stage.Noise`: a market and a school yard.
-const MARKET: u64 = 31
-const SCHOOL: u64 = 32
+const MARKET: u64 = 33
+const SCHOOL: u64 = 34
 const TRAIN: u64 = 4
 const SHIP: u64 = 5
 const BELL: u64 = 6
@@ -71,17 +75,19 @@ const BOATS: u64 = 27
 const CHEER: u64 = 28
 const PARADE: u64 = 29
 const RUNNERS: u64 = 30
+const COUNTDOWN: u64 = 31
+const ROCKET: u64 = 32
 /// Those that take turns.
 const TURNS: [u64; 18] = [0, 1, 2, 3, WORKSHOP, INN, CRANE, FERRY, BEACH, BATHERS, COMPANY, ANGLER, GULLS, DANCE, OARS, BOATS, MARKET, SCHOOL]
 
 @derive(Copy, Eq)
 pub struct Town {
     /// How near the nearest of each is, and on which side.
-    near: [f32; 33] = [0.0; 33]
-    side: [f32; 33] = [0.0; 33]
+    near: [f32; 35] = [0.0; 35]
+    side: [f32; 35] = [0.0; 35]
     /// Who is being called, one bit each, and whose call was not answered yet.
-    called: u32 = 0
-    calls: u32 = 0
+    called: u64 = 0
+    calls: u64 = 0
     /// Seconds until the next one passes, puffs, whistles, and until a horn may be heard again.
     rest: f32 = 3.0
     puff: f32 = 1.0
@@ -92,6 +98,9 @@ pub struct Town {
     /// Seconds until the marching band plays its next bar, and until more feet are heard.
     march: f32 = 0.0
     feet: f32 = 0.0
+    /// How high a rocket is, in units, and seconds until its engine is heard again.
+    high: f32 = 0.0
+    burn: f32 = 0.0
 }
 
 /// How near a place in the town is to whoever looks from here: 1 in the middle, about 0.6 at the edge
@@ -110,11 +119,12 @@ fn Ear.near_in_town(e: Ear, place: math.Vec3) -> f32 {
 /// What makes a noise in the town now, and where. Call it before `step`, once a frame.
 pub fn Sound.town(mut s: Sound, heard: [stage.Heard], view: stage.View) {
     let ear = ear_of(view)
-    s.town.near = [0.0; 33]
-    let called: u32 = 0
+    s.town.near = [0.0; 35]
+    let called: u64 = 0
     for h in heard {
         let i = h.noise.index()
-        let bit = 1u32 << i.to_u32()
+        let bit = 1u64 << i.to_u32()
+        if i == ROCKET { s.town.high = std.f32.max(0.0, h.place.y) }
         let before = s.town.near[i]
         s.comes_from(i, h.place, ear, view)
         // Of all who row, only the nearest is heard, and in time.
@@ -149,6 +159,7 @@ fn Sound.step_town(mut s: Sound, seconds: f32, mut out: wire.Out) {
         s.town.puff = PUFF_GAP * 4.0 + (if s.dice.next() % 3 == 0 { s.dice.between(1.5, 4.5) } else { 0.0 })
     }
     s.goes_by(seconds, level, mut out)
+    s.burns(seconds, level, mut out)
     s.town.horn -= seconds
     s.town.rest -= seconds
     if s.town.rest > 0.0 { return }
@@ -200,6 +211,20 @@ fn Sound.goes_by(mut s: Sound, seconds: f32, level: f32, mut out: wire.Out) {
         }
     }
 }
+
+/// The engine of a rocket, a rush that climbs and thins out with it. New World has a softer one of its own.
+fn Sound.burns(mut s: Sound, seconds: f32, level: f32, mut out: wire.Out) {
+    s.town.burn -= seconds
+    if s.town.near[ROCKET] == 0.0 || s.town.burn > 0.0 || s.moments.ending > 0.0 { return }
+    s.town.burn = 0.5
+    s.town.rest = std.f32.max(s.town.rest, 1.5)
+    let up = s.town.high / ROCKET_THINS
+    let pitch = (1.1 + 0.35 * std.f32.min(up, 3.0)) * s.dice.between(0.95, 1.05)
+    s.play_behind(SAMPLE_GUST, pitch, s.rocket_loud(level) * 0.6 / (1.0 + up * up), s.town.side[ROCKET], 0.0, mut out)
+}
+
+/// Somebody tapped it and waits for it, so it is heard from everywhere.
+fn Sound.rocket_loud(s: Sound, level: f32) -> f32 { ROCKET_LOUDNESS * std.f32.max(s.town.near[ROCKET], 0.35) * level }
 
 /// How near it is when it may be heard now, or 0. Work, markets and school are done when it gets
 /// dark. That is when the inns fill, until midnight.
@@ -442,7 +467,7 @@ fn Sound.moors(mut s: Sound, loud: f32, side: f32, mut out: wire.Out) {
 /// Whoever was tapped answers, the bell rings as it begins to swing, and boats come and go.
 fn Sound.answer_calls(mut s: Sound, level: f32, mut out: wire.Out) {
     for i in 0..stage.NOISE_COUNT {
-        if s.town.calls & 1u32 << i.to_u32() == 0 { continue }
+        if s.town.calls & 1u64 << i.to_u32() == 0 { continue }
         let side = s.town.side[i]
         match i {
             0 | 1 => { let _ = s.passes(i, ANSWERED * 1.6 / PASSING_LOUDNESS, side, mut out) }
@@ -467,6 +492,18 @@ fn Sound.answer_calls(mut s: Sound, level: f32, mut out: wire.Out) {
             CHEER => {
                 s.cheers(7, 1.3 * s.town.near[i] * level, side, 0.0, 0.7, mut out)
                 s.town.rest = std.f32.max(s.town.rest, 2.5)
+            }
+            // The same note each time: only the lift-off after it is something else.
+            COUNTDOWN => {
+                let loud = COUNT_LOUDNESS * std.f32.max(s.town.near[i], 0.5) * level
+                s.play_behind(SAMPLE_OCARINA, instrument_pitch(SAMPLE_OCARINA, 7), loud, side, 0.0, mut out)
+                s.play_behind(strike_id(.Wood, 1), 1.5, loud * 0.7, side, 0.0, mut out)
+                s.town.rest = std.f32.max(s.town.rest, 1.5)
+            }
+            ROCKET => if s.moments.ending <= 0.0 {
+                let loud = s.rocket_loud(level)
+                s.play_behind(SAMPLE_RUMBLE, 1.6, loud, side, 0.0, mut out)
+                s.play_behind(thump_id(1), 0.8, loud * 0.8, side, 0.0, mut out)
             }
             BOATS => s.dings(ANSWERED * 0.8, side, 0.0, mut out)
             BIKE => { let _ = s.plays_find(content.ITEM_BIKE, CALLED, ANSWERED * 1.6, side, mut out) }
