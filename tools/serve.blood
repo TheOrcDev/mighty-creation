@@ -1,0 +1,68 @@
+/// A tiny web server for trying the game on this machine, or on a phone on the same network.
+///   ./mc serve [port] [--lan]
+namespace tools
+
+pub fn serve(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Clock, std.sys.Process } fails { std.sys.IoError, Problem } {
+    let port: u16 = 8080
+    let lan = false
+    for a in args {
+        if a == "--lan" { lan = true }
+        if a.len() > 0 && a.byte(0) >= '0' && a.byte(0) <= '9' {
+            port = (std.num.parse_u64(a) catch { _ => fail Problem { why: "not a port: $a" } }).to_u16()
+        }
+    }
+    let local = std.sys.SocketAddr.localhost(port)
+    let everywhere = std.sys.SocketAddr.parse("0.0.0.0:$port") catch { std.Malformed { .. } => local }
+    let door = std.sys.Net.listen(if lan { everywhere } else { local }, std.sys.ListenOptions {})?
+    defer hang_up(move door)
+    std.sys.Process.ignore_sigpipe()
+    say("http://localhost:$port")
+    if lan { for a in std.sys.Net.local_addrs()? { say("http://$a:$port") } }
+    while true {
+        let visitor = std.sys.Net.accept(door)?
+        answer(visitor) catch { std.sys.IoError { .. } => say("  (a visitor left early)") }
+        hang_up(move visitor)
+    }
+}
+
+fn hang_up(move line: std.os.Fd) needs { std.sys.Net, std.sys.Stdio } {
+    std.sys.Net.close(move line) catch { std.sys.IoError { path, .. } => say("  (closing failed: $path)") }
+}
+
+/// Browsers open spare connections and say nothing on them; those are let go after a moment.
+const PATIENCE_MS: u64 = 300
+
+fn answer(visitor: std.os.Fd) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let heard = std.bytes.Bytes.new()
+    for _ in 0..PATIENCE_MS / 5 {
+        if std.sys.Net.readable(visitor)? > 0 { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    if std.sys.Net.readable(visitor)? == 0 { return }
+    std.sys.Net.recv(visitor, mut heard)?
+    let path = requested(heard.to_str() ?? "")
+    let reply = std.bytes.Bytes.new()
+    if path == "" || !std.sys.Fs.exists("dist/$path")? {
+        reply.push_str("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    } else {
+        let body = std.sys.Fs.read("dist/$path")?
+        reply.push_str("HTTP/1.1 200 OK\r\nContent-Type: ${kind_of(path)}\r\nContent-Length: ${body.len()}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n")
+        reply.push_bytes(body)
+    }
+    std.sys.Net.send(visitor, reply)?
+}
+
+/// The file a request asks for, or "" for anything that is not a plain name in dist/.
+pub fn requested(head: str) -> str {
+    if !head.starts_with("GET /") { return "" }
+    let line = head.lines()[0].clone()
+    let target = line.split(" ")[1].clone()
+    let path = target.split("?")[0].replace("/", "")
+    if path == "" { return "index.html" }
+    if path.starts_with(".") || path.contains("..") { return "" }
+    path
+}
+
+pub fn kind_of(path: str) -> str {
+    if path.ends_with(".html") { "text/html; charset=utf-8" } else if path.ends_with(".js") { "text/javascript; charset=utf-8" } else if path.ends_with(".css") { "text/css; charset=utf-8" } else if path.ends_with(".wasm") { "application/wasm" } else { "application/octet-stream" }
+}

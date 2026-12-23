@@ -1,0 +1,84 @@
+/// Builds dist/: the game, the loader with its numbers, and names that change with their contents.
+namespace tools
+
+const LOADER: str = "web/loader.js"
+const OPS: str = "wire/ops.blood"
+const OPEN: str = "/* wire:begin (written by ./mc pack, do not edit) */"
+const CLOSE: str = "/* wire:end */"
+
+/// The loader's copy of every whole number in wire/ops.blood, as one line of JavaScript.
+pub fn wire_numbers(ops: str) -> str {
+    let js = "const W = {"
+    for line in ops.lines() {
+        if !line.starts_with("pub const ") || !line.contains(": u32 = ") { continue }
+        let rest = line.replace("pub const ", "")
+        let parts = rest.split(": u32 = ")
+        js.push(" ")
+        js.push(parts[0])
+        js.push(": ")
+        js.push(parts[1].trim())
+        js.push(",")
+    }
+    js.push(" };")
+    js
+}
+
+/// The loader's text with fresh numbers between its two marks.
+pub fn with_numbers(loader: str, ops: str) -> str fails { Problem } {
+    let open = loader.find(OPEN) catch { NotFound => fail Problem { why: "web/loader.js lost its wire:begin mark" } }
+    let close = loader.find(CLOSE) catch { NotFound => fail Problem { why: "web/loader.js lost its wire:end mark" } }
+    let numbers = wire_numbers(ops)
+    let before: view str = loader[0..open]
+    let after: view str = loader[close..loader.len()]
+    "$before$OPEN\n$numbers\n$after"
+}
+
+pub fn pack_loader() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed, Problem } {
+    let old = std.sys.Fs.read_text(LOADER)?
+    let new = with_numbers(old, std.sys.Fs.read_text(OPS)?)?
+    if new != old {
+        std.sys.write_text(LOADER, new)?
+        say("wrote the wire numbers into $LOADER")
+    }
+}
+
+/// `name-1a2b3c4d5e.ext`, so a browser never mixes an old file with a new one.
+pub fn named(stem: str, ext: str, bytes: [u8]) -> str {
+    let sum = std.crypto.sha256(bytes)
+    let hex = std.text.to_hex(sum[0..5].to_vec())
+    "$stem-$hex.$ext"
+}
+
+/// Builds the game into dist/ and returns the three file names it wrote.
+pub fn build_web() needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, Problem } {
+    pack_loader()?
+    std.sys.Fs.make_dir_all("dist")?
+    for old in std.sys.Fs.list("dist")? { std.sys.Fs.remove("dist/${old.name}")? }
+    build_game("dist/game.wasm", ["--opt", "z"])?
+
+    let game = std.sys.Fs.read("dist/game.wasm")?
+    let game_name = named("game", "wasm", game)
+    std.sys.Fs.write("dist/$game_name", game)?
+    std.sys.Fs.remove("dist/game.wasm")?
+    let loader = std.sys.Fs.read("web/loader.js")?
+    let loader_name = named("loader", "js", loader)
+    std.sys.Fs.write("dist/$loader_name", loader)?
+    let style = std.sys.Fs.read("web/style.css")?
+    let style_name = named("style", "css", style)
+    std.sys.Fs.write("dist/$style_name", style)?
+
+    let build = game_name.replace("game-", "").replace(".wasm", "")
+    let page = std.sys.Fs.read_text("web/index.html")?
+        .replace("<html lang=\"en\">", "<html lang=\"en\" data-build=\"$build\">")
+        .replace("href=\"style.css\"", "href=\"$style_name\"")
+        .replace("src=\"loader.js\" data-game=\"game.wasm\"", "src=\"$loader_name\" data-game=\"$game_name\"")
+        .replace("</head>", "<link rel=\"preload\" href=\"$game_name\" as=\"fetch\" crossorigin>\n</head>")
+    std.sys.write_text("dist/index.html", page)?
+    say("built dist/ ($game_name)")
+}
+
+pub fn build_game(to: str, more: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, Problem } {
+    let args: Vec<str> = ["build", "app", "--target", "wasm32-unknown-unknown", "--emit", "cdylib", "-o", to.clone()]
+    for m in more { args.push(m.clone()) }
+    run("blood", args, "the web build failed")?
+}

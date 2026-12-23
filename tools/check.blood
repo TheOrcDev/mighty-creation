@@ -1,0 +1,90 @@
+/// Everything a pull request must pass. GitHub runs exactly this.
+namespace tools
+
+/// Limits from section 10 of docs/PLAN.md. Gzip is a little larger than what players download.
+const LOADER_LIMIT: u64 = 24 * 1024
+const FIRST_DOWNLOAD_LIMIT: u64 = 150 * 1024
+
+/// Words that would mean the loader knows about the game.
+const GAME_WORDS: [str; 22] = [
+    "recipe", "island", "era", "clash", "water", "earth", "fire", "stone", "mud", "folk", "people", "farm",
+    "house", "keystone", "charm", "turning", "plate", "ring", "discovery", "oddity", "shortage", "score",
+]
+
+pub fn check_everything() needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, Problem } {
+    check_loader(std.sys.Fs.read_text(LOADER)?, std.sys.Fs.read_text(OPS)?)?
+    run("blood", ["check"], "blood check found problems")?
+    run("blood", ["lint"], "blood lint found problems")?
+    run("blood", ["test"], "tests failed")?
+    run("blood", ["test", "--release"], "tests failed in the optimised build")?
+    build_web()?
+    check_sizes()?
+    say("✓ everything passed")
+}
+
+/// The loader is small, current, and knows nothing about the game.
+pub fn check_loader(loader: str, ops: str) fails { Problem } {
+    if loader.len() > LOADER_LIMIT { fail Problem { why: "web/loader.js is ${loader.len()} bytes; the limit is $LOADER_LIMIT" } }
+    if with_numbers(loader, ops)? != loader { fail Problem { why: "web/loader.js has old wire numbers; run ./mc pack" } }
+    for banned in ["import ", "eval(", "Function(", "http:", "https:"] {
+        if loader.contains(banned) { fail Problem { why: "web/loader.js must not contain `$banned`" } }
+    }
+    for word in words_of(loader) {
+        for game_word in GAME_WORDS {
+            if word == game_word { fail Problem { why: "web/loader.js mentions `$word`; game knowledge belongs in Blood" } }
+        }
+    }
+}
+
+/// Lower-case words, split at anything that is not a letter.
+fn words_of(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let word = std.bytes.Bytes.new()
+    let raw: [u8] = text
+    for b in raw {
+        let lower = if b >= 'A' && b <= 'Z' { b + 32 } else { b }
+        if lower >= 'a' && lower <= 'z' {
+            word.push_byte(lower)
+        } else if word.len() > 0 {
+            found.push(word.to_str() ?? "")
+            word.clear()
+        }
+    }
+    found
+}
+
+/// The game asks JavaScript for nothing: a WebAssembly file with no import section.
+pub fn imports_nothing(wasm: [u8]) -> bool {
+    let at: u64 = 8
+    while at < wasm.len() {
+        let id = wasm[at]
+        at += 1
+        let size: u64 = 0
+        let shift: u32 = 0
+        loop {
+            let b = wasm[at]
+            at += 1
+            size = size | ((b & 0x7F).to_u64() << shift)
+            shift += 7
+            if b < 0x80 { break }
+        }
+        if id == 2 { return false }
+        at += size
+    }
+    true
+}
+
+fn check_sizes() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Problem } {
+    let total: u64 = 0
+    for file in std.sys.Fs.list("dist")? {
+        let bytes = std.sys.Fs.read("dist/${file.name}")?
+        if file.name.ends_with(".wasm") && !imports_nothing(bytes) {
+            fail Problem { why: "the game imports something from JavaScript" }
+        }
+        let small = std.compress.deflate.deflate_level(bytes, 9).len()
+        say("  ${file.name}: ${bytes.len()} bytes, $small compressed")
+        total += small
+    }
+    say("  first download: $total of $FIRST_DOWNLOAD_LIMIT bytes")
+    if total > FIRST_DOWNLOAD_LIMIT { fail Problem { why: "the first download is too big" } }
+}

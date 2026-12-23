@@ -400,7 +400,7 @@ Rejected: voxels (they read as another famous game, and small outlines blur toge
 | `web/loader.js` | Only JavaScript can start WebAssembly and reach the screen, sound, touch and storage | One hand-written file, 24 KB at most before compression, no libraries, no game words in it. A check fails the build otherwise. Blood cannot generate it (it writes C headers for its exports, not JavaScript). The proof engine's is 23 KB with its shaders and test hooks, both of which move out |
 | `web/index.html`, `web/style.css` | The page and its text styles | Small and static |
 | Shaders (GLSL text inside Blood files) | The only language WebGL accepts | About eight short programs |
-| `tools/get-tools.sh` | Something has to fetch the Blood compiler before any Blood can run | One short shell script |
+| `./mc` | Something has to fetch the Blood compiler before any Blood can run | One short shell script |
 | CI and hosting settings | GitHub and Vercel read YAML and JSON | - |
 
 ### The browser is a printer
@@ -416,25 +416,24 @@ touch, keys, time, size  ->  mc_frame()  ->  draw list      -> WebGL 2
 
 This gives three things. The whole game runs in an ordinary test on a desktop with no browser: feed it touches, read the lists. A crash can be cured by starting a fresh copy. And the loader stays small enough to read in one sitting.
 
-**The exact contract** (the package `wire` owns it; the loader's copy of the numbers is written by a tool, so the two cannot drift):
+**The exact contract** is the package `wire`; `wire/ops.blood` is the whole of it. `./mc pack` copies its numbers into the loader, so the two cannot drift.
 
 | Export | Does |
 | --- | --- |
-| `mc_boot(save, width, height, dpr, flags) -> state` | Starts from saved bytes, or fresh. Flags: reduced motion, no WebGL, high contrast, bench |
-| `mc_frame(state, events, now_ms) -> header` | One frame. Events are fixed 24-byte records, oldest first |
-| `mc_sample(state, index) -> header` | Renders one sound during idle time |
-| `mc_reset_gl(state)` | The graphics context was lost: send everything again |
+| `mc_boot(saves, flags) -> state` | Starts from saved text, or fresh. Flags: reduced motion, no graphics, high contrast, self-test, bench, recovered from a crash |
+| `mc_frame(state, events, now_ms, out) -> length` | One frame. Events are fixed 32-byte records, oldest first. The answer is one list of records, copied into the buffer the loader lends |
+| `mc_take(state, out) -> length` | The same list again, when the lent buffer was too small |
 
-The header is a fixed block of numbers: where each list starts and how long it is. Lists are 32-bit words: an operation number, then its arguments. The memory the header points to belongs to the game and is valid until the next call. The loader makes a new view whenever memory has grown.
+Each record is one header word (operation and length) and its values. A loader skips what it does not know. No address ever crosses, so the game needs no unsafe code. When the graphics context is lost, the loader says so with an event and the game sends everything again. After a crash the loader starts a fresh copy, which sends everything too, so there is only one way to begin.
 
 **Why a list and not direct calls:** Blood can also call JavaScript directly, and in a test that was just as cheap (110 calls took about half a millionth of a second). The list wins because the game then needs nothing from JavaScript, so every test can read exactly what would have been drawn, played or saved. The first proof engine works this way: 110 draw calls replay in 0.025 ms.
 
-| List | Operations |
+| Part | Operations |
 | --- | --- |
-| Draw | make or free a mesh; fill instances; make a program from shader text; begin shadow pass; begin main pass; draw mesh; draw instances; draw particles |
-| Sound | define a sample; play a sample (pitch, loudness, side, delay); stop all; set volume |
-| Page | set a region's HTML; place a label at x, y; focus; announce; copy text; share |
-| Save | store slot 0 or 1; forget |
+| Draw | mesh, free mesh, batch (many places for one mesh), free batch, program, uniforms, begin pass, state, draw batch, sharpness |
+| Sound | sample, play, stop, loudness |
+| Page | region, label text, label place, focus, copy, share, vibrate, canvas on or off |
+| Save | save, forget, report |
 
 Shader text lives in `draw` and crosses once at start-up, so the loader holds no shaders.
 
@@ -452,7 +451,8 @@ draw/       camera, visibility, shadows, particles, water, the draw list, shader
 sound/      materials, notes, the score, the sound list
 page/       names, settings, list mode, wish text: builds HTML text, never touches a browser
 app/        the four exports, the frame, saves, recovery. The only package allowed to talk to JavaScript
-tools/      native programs: check, sheet, serve, pack, golden, bench
+tools/      native programs: check, serve, pack; later sheet, self-test and bench
+faults/     the compiler's known silent faults, kept as tests
 web/        loader.js, index.html, style.css
 ```
 
@@ -623,8 +623,8 @@ Checked on 2026-12-23 at release 0.0.19. All come from Blood's own repository, a
 
 | Where | How |
 | --- | --- |
-| Any machine | `tools/get-tools.sh` downloads Blood and checks it against the checksum **written in our repo**, not only the one beside the download. It then checks for Clang 19 or newer and the matching `lld`. After that: `blood test`, `blood run tools.serve` |
-| Warchief | Has Clang 23 but not `lld`. One `sudo pacman -S lld` is needed. Without it, native tests fail to link in 0.0.19 and web builds cannot link at all |
+| Any machine | `./mc` downloads Blood and, where there is none, the linker, and checks both against the checksums **written in our repo**, not only the ones beside the downloads. It needs Clang 19 or newer. Then: `./mc test`, `./mc check`, `./mc serve` |
+| Warchief | Has Clang 23 but not `lld`, so `./mc` keeps a pinned `lld` 23.1.5 beside the compiler in `~/.local/share/mighty-creation/toolchain/`. Nothing is installed on the system. Every thread shares it |
 | GitHub Actions | `ubuntu-26.04` with `clang-22` and `lld-22`, versions pinned. The toolchain is cached. Every push: check, lint, tests on three engines, content and layout checks, web build, size check, one real run in Chrome |
 | Vercel, without its CLI | Actions puts the finished files on a branch called `site`, and Vercel serves that branch as it is: framework "Other", no build step. Production tracks `site`; each pull request gets `site-pr-<number>` as a preview |
 

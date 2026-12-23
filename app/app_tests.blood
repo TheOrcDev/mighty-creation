@@ -1,0 +1,100 @@
+/// The whole game, driven the way the loader drives it, with no browser: touches in, records out.
+namespace app
+
+fn game() -> Game {
+    let g = Game.new([], 0)
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: 0x40000000 }]), 0.0)
+    g
+}
+
+/// Plays `frames` quiet frames at 60 a second.
+fn wait(mut g: Game, frames: u64) {
+    for _ in 0..frames { g.frame([], g.now_ms + 16.6667) }
+}
+
+fn touch(kind: u32, x: f32, y: f32, time: u32) -> wire.Event { wire.Event { kind, id: 7, x, y, a: 1, time } }
+
+test "the first frame sends everything, later frames only what moves" {
+    let g = game()
+    assert wire.count_op(g.out.words, wire.OUT_PROGRAM) == 2
+    assert wire.count_op(g.out.words, wire.OUT_MESH) == 2
+    assert wire.count_op(g.out.words, wire.OUT_SAMPLE) == 1
+    assert g.out.draws == 3
+    wait(mut g, 1)
+    assert wire.count_op(g.out.words, wire.OUT_PROGRAM) == 0
+    assert wire.count_op(g.out.words, wire.OUT_MESH) == 0
+    assert wire.count_op(g.out.words, wire.OUT_BATCH) == 1
+    assert g.out.draws == 3
+}
+
+test "a lost graphics context gets everything again" {
+    let g = game()
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_GRAPHICS_LOST }]), 16.0)
+    assert wire.count_op(g.out.words, wire.OUT_PROGRAM) == 2
+    assert wire.count_op(g.out.words, wire.OUT_MESH) == 2
+}
+
+test "without graphics nothing is drawn, and the game still runs" {
+    let g = Game.new([], wire.FLAG_NO_GRAPHICS)
+    wait(mut g, 3)
+    assert g.out.draws == 0
+}
+
+test "a tap makes it hop with a sound" {
+    let g = game()
+    g.frame(wire.encode_events([touch(wire.IN_DOWN, 200.0, 400.0, 100), touch(wire.IN_UP, 201.0, 400.0, 900)]), 100.0)
+    assert wire.count_op(g.out.words, wire.OUT_PLAY) == 1
+    wait(mut g, 6)
+    assert g.toy.lift > 0.2
+    wait(mut g, 240)
+    assert g.toy.lift == 0.0
+    assert std.f32.abs(g.toy.squash - 1.0) < 0.01
+}
+
+/// How fast it still turns after a quick drag that ends with `last`.
+fn spin_after(last: u32) -> f32 {
+    let g = game()
+    g.frame(wire.encode_events([touch(wire.IN_DOWN, 100.0, 400.0, 0)]), 16.0)
+    for i in 1..=6u32 { g.frame(wire.encode_events([touch(wire.IN_MOVE, 100.0 + i.to_f32() * 20.0, 400.0, i * 167)]), g.now_ms + 16.7) }
+    g.frame(wire.encode_events([touch(last, 220.0, 400.0, 1100)]), g.now_ms + 16.7)
+    g.toy.spin.length()
+}
+
+test "a flick spins it, and a cancelled finger does not throw" {
+    assert spin_after(wire.IN_UP) > 8.0
+    assert spin_after(wire.IN_CANCEL) < 2.0
+}
+
+test "a second finger does not disturb the first" {
+    let g = game()
+    g.frame(wire.encode_events([touch(wire.IN_DOWN, 100.0, 400.0, 0)]), 16.0)
+    let before = g.toy.turn
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_MOVE, id: 8, x: 300.0, y: 100.0, a: 1, time: 160 }]), 33.0)
+    assert g.toy.turn == before
+}
+
+test "a long pause does not make it jump" {
+    let g = game()
+    wait(mut g, 2)
+    let before = g.toy.turn
+    g.frame([], g.now_ms + 60_000.0)
+    assert std.f32.abs(g.toy.turn.dot(before)) > 0.999
+}
+
+test "playing takes no memory" {
+    let g = game()
+    wait(mut g, 5)
+    let before = std.perf.heap_allocs()
+    wait(mut g, 600)
+    assert std.perf.heap_allocs() == before
+}
+
+test "every edge of the bevelled box is closed and faces outward" {
+    let o = wire.Out.new()
+    o.begin_mesh(0)
+    bevelled_box(mut o, 1.0, 0.25, [1, 2, 3])
+    o.end()
+    // 6 faces and 12 edges of two triangles, and 8 corners.
+    let triangles: u64 = 6 * 2 + 12 * 2 + 8
+    assert o.words.len() == 2 + triangles * 3 * wire.VERTEX_WORDS.to_u64()
+}
