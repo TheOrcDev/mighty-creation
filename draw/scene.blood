@@ -141,6 +141,7 @@ pub struct Scene {
     cast: u32 = 0
     /// The hand's shadow map has been drawn, and it is the hand's turn.
     hand_shadow: bool = false
+    hand_cast: u32 = 0
     hand_first: bool = false
 }
 
@@ -245,8 +246,10 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     let sun = s.mood.sun.normalize_or_zero()
     if sun.dot(s.shadow_sun) < SUN_MOVED { s.shadow_fresh = false }
     // The island's shadows and the hand's take turns, so no frame pays for both but the first.
-    let hand_waits = held && s.hand_shadow && !s.shadow_fresh && !s.hand_first
-    let island_waits = held && s.hand_shadow && !s.shadow_fresh && s.hand_first
+    let hand_cast = hand_casting(s.all, view)
+    let hand_due = held && (!s.hand_shadow || hand_cast != s.hand_cast)
+    let hand_waits = hand_due && s.hand_shadow && !s.shadow_fresh && !s.hand_first
+    let island_waits = hand_due && s.hand_shadow && !s.shadow_fresh && s.hand_first
     s.hand_first = hand_waits
     if !s.shadow_fresh && !island_waits { s.shadow_sun = sun }
     s.uniforms(mut out, view)
@@ -260,11 +263,17 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         if cast != 0 { s.draw_casters(mut out) }
         s.shadow_fresh = true
     }
-    if held && !hand_waits {
+    if hand_due && !hand_waits {
         s.hand_shadow = true
+        s.hand_cast = hand_cast
         out.pass(wire.PASS_SHADOW_HAND, SHADOW_HAND, wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
         out.state(wire.DRAW_SOLID)
-        s.draw_layer(mut out, LAYER_HAND, PROGRAM_SHADOW_HAND)
+        // The Ring's own stones lie flat side by side: what they would shade nobody sees.
+        for f in 0..FORMS {
+            let form = f.to_u16()
+            let n = s.counts[slot(LAYER_HAND, form)]
+            if n > 0 && form != forms.FORM_RING && form != forms.FORM_FAMILY_STONE { s.one(mut out, PROGRAM_SHADOW_HAND, slot(LAYER_HAND, form).to_u32(), s.shapes[f.to_u64()].triangles * n) }
+        }
     }
 
     let haze = shown(s.mood.haze.scale(s.brightness()))
@@ -302,6 +311,20 @@ pub fn Scene.tell(mut s: Scene, mut told: Vec<stage.Happening>) {
     for h in s.growth.news { told.push(h) }
     s.growth.news.clear()
     s.air.shown = 0
+}
+
+/// The same for what is in the hand and on the Ring, seen from the player, so that a Ring at rest
+/// keeps its shadows.
+fn hand_casting(things: Vec<stage.Thing>, view: stage.View) -> u32 {
+    let h: u32 = 1
+    for t in things {
+        if !t.in_hand || t.alpha < 255 { continue }
+        let p = view.world_to_hand(t.place)
+        let ways: [f32; 3] = [view.right.dot(t.turn.mul_vec3(math.Vec3.X)), view.up.dot(t.turn.mul_vec3(math.Vec3.Y)), view.right.dot(t.turn.mul_vec3(math.Vec3.Z))]
+        for n in [p.x * 64.0, p.y * 64.0, p.z * 64.0, ways[0] * 40.0, ways[1] * 40.0, ways[2] * 40.0, t.wide * 64.0, t.tall * 64.0] { h = stirred(h, std.f32.round(n).to_bits()) }
+        h = stirred(h, t.form.to_u32())
+    }
+    h
 }
 
 /// Everything on the island that moves and throws a shadow, as one number. 0 is nothing.
@@ -376,7 +399,7 @@ fn Scene.draw_sprites(mut s: Scene, mut out: wire.Out, first: u32) {
 fn Scene.shadow_size(s: Scene) -> u32 { if s.flags & wire.FLAG_TOUCH != 0 { SHADOW_PHONE } else { SHADOW_LAPTOP } }
 
 /// Beyond this many units across, grass, flowers and small props are left out.
-priv fn distant_span(aspect: f32) -> f32 { 1.25 * (if aspect < 1.0 { SPAN_PHONE } else { SPAN_LAPTOP }) }
+priv fn distant_span(aspect: f32) -> f32 { if aspect < 1.0 { 1.25 * SPAN_PHONE } else { 1.5 * SPAN_LAPTOP } }
 
 // ---- Sending ------------------------------------------------------------------------------------
 
