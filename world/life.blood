@@ -30,6 +30,9 @@ pub const LAW_BIT_CIVILIZATION: u8 = 22
 
 // ---- Tunable feel constants (world units, seconds, radians) --------------------------------
 const LIFE_MAX_STEP_S: f32 = 0.05
+/// Where the back of the dog is, as a part of half its height, and how far from the cat it lies.
+const DOG_BACK: f32 = 0.42
+const DOG_BESIDE: f32 = 0.55
 /// Seconds a newly risen plate settles before ground creatures step onto it.
 const PLATE_SETTLE_S: f32 = 4.2
 const CREATURE_MIN_SLOPE: f32 = 0.64
@@ -224,6 +227,8 @@ pub struct LifeWorld {
     era: u8
     peace: bool
     civilization: bool
+    /// The cat rides on the dog, and at night both sleep at the hearth.
+    friends: bool
     has_lake: bool
     has_statue: bool
     has_cactus: bool
@@ -304,6 +309,7 @@ pub fn LifeWorld.new(seed: u32, cap: u32) -> LifeWorld {
         era: 0u8
         peace: false
         civilization: false
+        friends: false
         has_lake: false
         has_statue: false
         has_cactus: false
@@ -582,7 +588,18 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
             .Bee => step_bee(mut c, t, grid, sky.rain, lw.time, dt, mut lw.rng)
             .Dragon => step_dragon(mut c, t, lw.peace, lw.civilization, sky.hour, lw.time, dt)
             .Whale => step_whale(mut c, t, lw.time, dt)
-            .Wolf => step_wolf(mut c, t, grid, obs, lw.peace, is_moonrise, sheep_cx, sheep_cz, sheep_n > 0.0, dt, mut lw.rng)
+            .Wolf => {
+                // To the nearest sheep itself: the middle of a flock on two meadows may be inside a house.
+                let sheep_x = sheep_cx
+                let sheep_z = sheep_cz
+                let nearest: f32 = 1.0e9
+                for other in lw.creatures {
+                    if other.species != .Sheep { continue }
+                    let far = std.f32.hypot(other.x - c.x, other.z - c.z)
+                    if far < nearest { nearest = far; sheep_x = other.x; sheep_z = other.z }
+                }
+                step_wolf(mut c, t, grid, obs, lw.peace, is_moonrise, sheep_x, sheep_z, sheep_n > 0.0, dt, mut lw.rng)
+            }
             .Sheep => {
                 // Cross-species surprise: a galloping Horse racing past makes nearby Sheep do a cute woolly hop!
                 if has_galloping_horse && c.react <= 0.0 && std.f32.hypot(c.x - horse_x, c.z - horse_z) < 2.6 {
@@ -591,7 +608,12 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
                 step_sheep(mut c, t, grid, obs, sheep_cx, sheep_cz, dt, mut lw.rng)
             }
             .Horse => step_horse(mut c, t, grid, obs, sky.wind, dt, mut lw.rng)
-            .Dog => step_dog(mut c, t, grid, obs, walkers, lw.dog_target, lw.dog_chase_timer > 0.0, dt, mut lw.rng)
+            .Dog => {
+                // Friends sleep side by side.
+                let to_bed = lw.friends && lw.has_hearth && is_night_or_dusk && lw.dog_chase_timer <= 0.0
+                let target = if to_bed { math.Vec3 { x: lw.cat_hearth.x - DOG_BESIDE, y: lw.cat_hearth.y, z: lw.cat_hearth.z + 0.1 } } else { lw.dog_target }
+                step_dog(mut c, t, grid, obs, walkers, target, to_bed || lw.dog_chase_timer > 0.0, dt, mut lw.rng)
+            }
             .Cat => step_cat(mut c, lw.cat_roof, lw.cat_hearth, lw.has_hearth && is_night_or_dusk, dt)
             .Robot => step_robot(mut c, t, grid, obs, dt, mut lw.rng)
             .Dove => step_dove(mut c, lw.time, dt)
@@ -605,6 +627,9 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
 /// Appends every active creature as a `stage.Thing` (`shadow: false`; draw places a soft blob
 /// under ground creatures). Allocates zero heap memory.
 pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut things: Vec<stage.Thing>) {
+    // The dog comes before the cat in the list, so its back is known by then.
+    let back: Option<math.Vec3> = .None
+    let dog_faces: f32 = 0.0
     for i in 0..lw.creatures.len() {
         let c = lw.creatures[i]
         if c.species.is_ground() && c.plate < PLATE_COUNT.to_u8() && lw.plate_wait[c.plate.to_u64()] > 0.0 {
@@ -931,7 +956,22 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
             }
         }
 
-        let turn = creature_turn(c.facing, pitch, roll, faces_z)
+        let px = c.x
+        let pz = c.z
+        let faces = c.facing
+        if lw.friends && c.species == .Dog {
+            dog_faces = c.facing
+            back = .Some(math.Vec3 { x: c.x - std.f32.sin(c.facing) * 0.06, y: y + foot * tall * DOG_BACK, z: c.z - std.f32.cos(c.facing) * 0.06 })
+        }
+        // It holds on with all its claws and sways a little.
+        if c.species == .Cat && c.state != 2u8 && back is .Some(b) {
+            px = b.x
+            pz = b.z
+            y = b.y + foot * tall
+            faces = dog_faces
+            roll = std.f32.sin(c.phase * 5.0) * 0.08
+        }
+        let turn = creature_turn(faces, pitch, roll, faces_z)
         let tint = if c.species == .Bird {
             bird_flock_tint(c.tag)
         } else if c.species == .Horse {
@@ -942,7 +982,7 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
         let final_glow = if c.species == .Horse && glow == 0 { 16u8 } else { glow }
         things.push(stage.Thing {
             form
-            place: math.Vec3 { x: c.x, y, z: c.z }
+            place: math.Vec3 { x: px, y, z: pz }
             turn
             wide
             tall
@@ -1003,6 +1043,7 @@ pub fn LifeWorld.push_signs(_lw: LifeWorld, mut _signs: Vec<stage.Sign>) {}
 
 priv fn LifeWorld.rebuild_from_plan(mut lw: LifeWorld, plan: game.Plan, t: Terrain, obs: ObstacleGrid) {
     lw.peace = ((plan.laws >> LAW_BIT_PEACE.to_u32()) & 1u32) != 0u32
+    lw.friends = has_bit(plan.laws, LAW_FRIENDS)
     lw.civilization = ((plan.laws >> LAW_BIT_CIVILIZATION.to_u32()) & 1u32) != 0u32
     lw.has_lake = ((plan.terrains >> 4u32) & 1u32) != 0u32
     lw.has_cactus = ((plan.scatters >> 5u32) & 1u32) != 0u32

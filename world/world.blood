@@ -37,6 +37,8 @@ pub struct World {
     /// Land that has just risen, and in how many seconds people run to it.
     risen: Option<u8> = .None
     risen_in: f32 = 0.0
+    /// How far the lights are on for the parade, 0 to 1.
+    lit: f32 = 0.0
     height_grid: HeightGrid
     pub obstacles: ObstacleGrid
     pub crowd: Crowd
@@ -56,6 +58,10 @@ pub struct World {
     pub traffic: TrafficWorld
     /// What the finds of the first batch do: lights at the corners, the band, the fire engine.
     pub street_life: MainStreet
+    /// What the finds of "Fun and free time" do: the wheel, the race, the wedding, rabbits and hens.
+    pub free_time: FreeTime
+    /// What the finds of "Wild corners and big skies" do: crabs, butterflies, owl, seals, unicorn, dinosaur, sunflowers, lilies, oasis, canyon, waves, snowman, seasons, treasure.
+    pub wild_skies: WildSkies
     /// Sky, weather, day/night clock, and world laws from `world/laws.blood`.
     pub laws: LawsWorld
     /// Quiet New World ending sequence and permanent horizon rock (`world/new_world.blood`).
@@ -115,6 +121,8 @@ pub fn World.living(seed: u32, people_cap: u32) -> World {
         motion: MotionWorld.new(seed)
         traffic: TrafficWorld.new(seed, traffic_cap)
         street_life: MainStreet.new()
+        free_time: FreeTime.new()
+        wild_skies: WildSkies.new()
         laws: LawsWorld.new(seed)
         new_world: NewWorld.new()
         home_anchors: []
@@ -212,6 +220,8 @@ pub fn World.dark_island(seed: u32) -> World {
         motion: MotionWorld.new(seed)
         traffic: TrafficWorld.new(seed, 0)
         street_life: MainStreet.new()
+        free_time: FreeTime.new()
+        wild_skies: WildSkies.new()
         laws: LawsWorld.new(seed)
         new_world: NewWorld.new()
         home_anchors: []
@@ -272,6 +282,8 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
         motion: MotionWorld.new(seed)
         traffic: TrafficWorld.new(seed, 0)
         street_life: MainStreet.new()
+        free_time: FreeTime.new()
+        wild_skies: WildSkies.new()
         laws: LawsWorld.new(seed)
         new_world: NewWorld.new()
         home_anchors: []
@@ -357,6 +369,12 @@ pub fn World.step(mut w: World, seconds: f32) {
         w.railway.step(dt)
         w.motion.step(sky, dt)
         w.street_life.step(sky, dt, mut w.crowd.crossings)
+        w.free_time.step(sky, w.height_grid, w.obstacles, dt)
+        w.wild_skies.step(sky, dt)
+        w.laws.winter_season = w.wild_skies.seasons_on() && w.wild_skies.season == SEASON_WINTER
+        if w.wild_skies.still_dirty {
+            w.refresh_wild_stills()
+        }
         w.traffic.step(sky, dt, w.crowd.walkers, w.crowd.at_kerb, mut w.crowd.crossings)
         w.oddities.step(dt, w.terrain)
         if w.oddities.dirty { w.refresh_oddity_stills() }
@@ -368,8 +386,25 @@ pub fn World.step(mut w: World, seconds: f32) {
 /// How often the bell rings and a ship answers while the parade goes by, in seconds.
 const PARADE_RINGS: f32 = 6.0
 
+/// How long the lights take to come on for the parade, and to go out again, in seconds, and how they swell and
+/// sink with the march: once for two steps.
+const LIGHTS_TAKE: f32 = 2.5
+const LIGHTS_SWELL: f32 = 0.84
+/// They are never quite as bright as at night.
+const LIGHTS_MOST: f32 = 0.85
+
+/// What windows and lamps give to the parade now.
+fn World.parade_lights(w: World) -> f32 {
+    if w.lit <= 0.0 { return 0.0 }
+    w.lit * LIGHTS_MOST * (0.82 + 0.18 * std.f32.cos(w.crowd.time * std.f32.TAU / LIGHTS_SWELL))
+}
+
 /// Every light, bell, ship and creature joins Civilization's parade.
 fn World.step_parade(mut w: World, seconds: f32) {
+    let on = w.crowd.parade.is_on()
+    w.fleet.joins = on
+    w.harbour.joins = on
+    w.lit = std.f32.clamp(w.lit + (if on { seconds } else { -seconds }) / LIGHTS_TAKE, 0.0, 1.0)
     if w.laws.parade_due && w.needs.hush() == 0.0 {
         w.laws.parade_due = false
         let stood_on: [bool; 256] = [false; 256]
@@ -401,7 +436,12 @@ fn World.step_parade(mut w: World, seconds: f32) {
 
 /// Current sky, weather, day/night hour, and law intensities for `draw.Scene.sky`.
 pub fn World.sky(w: World) -> stage.Sky {
-    w.laws.sky()
+    let sky = w.laws.sky()
+    if w.kind != .Living { return sky }
+    sky.launch = w.motion.launch()
+    sky.lights = w.parade_lights()
+    if sky.launch == (stage.Launch {}) { sky.launch = w.new_world.launch(w.terrain) }
+    sky
 }
 
 /// The satellite was tapped just now, so the player wants to see the whole island. Asked once.
@@ -424,7 +464,9 @@ pub fn World.tap_spot(mut w: World, place: math.Vec3) -> bool {
     // The clock stands next to the bell: whichever is nearer is meant, before busy street traffic.
     if w.laws.tap_clock(place) { return true }
     if w.motion.tap_bell(place) { return true }
+    if w.wild_skies.tap(place) { return true }
     if w.crowd.tap_pastime(place) { return true }
+    if w.free_time.tap(place) { return true }
     if w.life.tap(place) { return true }
     if w.harbour.tap(place, w.terrain) { return true }
     if w.fleet.tap(place) { return true }
@@ -501,6 +543,8 @@ pub fn World.step_asking(mut w: World, seconds: f32, view: stage.View, mut told:
     if ray.1.y < -0.05 {
         let far = (1.0 - ray.0.y) / ray.1.y
         w.crowd.fun.look = .Some((ray.0.x + ray.1.x * far, ray.0.z + ray.1.z * far))
+        // Somebody acts out a wish most of the time, so that is no reason to stand still. A held breath and a Turning are.
+        if w.kind == .Living && !w.needs.turning && w.needs.hush() == 0.0 { w.crowd.step_looked_at(w.height_grid, w.obstacles, view, w.pegs().walkers, seconds) }
     }
     if w.crowd.met is .Some(spot) {
         w.crowd.met = .None
@@ -521,6 +565,9 @@ pub fn World.tapped(w: World, from: math.Vec3, direction: math.Vec3) -> bool {
 
 /// Tells the island how many finds there are, so that every tenth of them all starts a party, and not every tenth
 /// since the game was opened.
+/// The cart carries this from now on.
+pub fn World.carry(mut w: World, item: u8) { w.motion.cargo_item = item }
+
 pub fn World.counts(mut w: World, finds: u32) { w.laws.discovery_count = finds }
 
 /// Loads post-start text data (Oddity one-liners) into the world.
@@ -572,6 +619,25 @@ priv fn World.refresh_oddity_stills(mut w: World) {
     w.scenery_data.version += 1
 }
 
+/// Refreshes Batch 4 static angles and seasonal tree tints in place with zero heap allocations
+/// and without resetting walkers, boats, or harbour clocks.
+priv fn World.refresh_wild_stills(mut w: World) {
+    w.wild_skies.still_dirty = false
+    if w.kind != .Living { return }
+    let base = std.num.min(w.base_still_len, w.scenery_data.things.len())
+    let snow_turn = math.Quat.from_rotation_y(w.wild_skies.snowman_goal_yaw)
+    for i in 0..base {
+        if w.scenery_data.things[i].thing.form == forms.FORM_SNOWMAN {
+            w.scenery_data.things[i].thing.turn = snow_turn
+        }
+    }
+    if w.wild_skies.seasons_on() {
+        apply_season_to_trees(w.wild_skies.season, mut w.scenery_data.things)
+    }
+    w.scenery_data.grown = .None
+    w.scenery_data.version += 1
+}
+
 /// Read-only view of the land plates, pools, signs, laws, and stationary objects for `draw.Scene.scenery`.
 pub fn World.scenery(w: World) -> view stage.Scenery { w.scenery_data }
 
@@ -588,37 +654,51 @@ pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
 
     if !w.dark {
         if w.kind == .Living {
-            let max_pegs = std.num.min(w.plan.people, w.people_cap).to_u64()
-            // Whoever acts, gathers, tends the quay, or waits at a station is one of them.
-            let need_pegs = w.needs.peg_count()
-            let after_needs = if max_pegs > need_pegs { max_pegs - need_pegs } else { 0u64 }
-            let harbour_pegs = std.num.min(w.harbour.desired_pegs(), after_needs)
-            let after_harbour = after_needs - harbour_pegs
-            let rail_pegs = std.num.min(w.railway.desired_pegs(), after_harbour)
-            let after_rail = after_harbour - rail_pegs
-            let fleet_pegs = std.num.min(w.fleet.desired_pegs(), after_rail)
-            let after_fleet = after_rail - fleet_pegs
-            let street_pegs = std.num.min(w.street_life.desired_pegs(), after_fleet)
-            let bike_pegs = std.num.min(w.traffic.cyclists(), after_fleet - street_pegs)
-            let walkers_left = after_fleet - street_pegs - bike_pegs
-            if walkers_left > 0 && w.crowd.walkers.len() > 0 {
-                w.crowd.push_things_limited(w.height_grid, walkers_left, w.needs.hush(), w.needs.joy(), mut things)
+            let pegs = w.pegs()
+            if pegs.walkers > 0 && w.crowd.walkers.len() > 0 {
+                w.crowd.push_things_limited(w.height_grid, pegs.walkers, w.needs.hush(), w.needs.joy(), mut things)
             }
             let sky = w.laws.sky()
             w.life.push_things(w.terrain, w.height_grid, mut things)
-            w.harbour.push_things(w.terrain, sky, w.crowd.era, harbour_pegs, mut things)
-            w.fleet.push_things(sky, w.crowd.era, fleet_pegs, w.needs.turning, mut things)
-            w.railway.push_things(sky, w.crowd.era, rail_pegs, mut things)
+            w.harbour.push_things(w.terrain, sky, w.crowd.era, pegs.harbour, mut things)
+            w.fleet.push_things(sky, w.crowd.era, pegs.fleet, w.needs.turning, mut things)
+            w.railway.push_things(sky, w.crowd.era, pegs.rail, mut things)
             w.motion.push_things(w.terrain, w.height_grid, sky, mut things)
             w.traffic.push_things(w.terrain, w.height_grid, mut things)
-            w.traffic.push_cyclists(w.terrain, w.height_grid, w.crowd.era, bike_pegs, mut things)
-            w.street_life.push_things(w.height_grid, w.crowd.crossings, w.crowd.era, street_pegs, mut things)
+            w.traffic.push_cyclists(w.terrain, w.height_grid, w.crowd.era, pegs.bikes, mut things)
+            w.street_life.push_things(w.height_grid, w.crowd.crossings, w.crowd.era, pegs.street, mut things)
+            w.free_time.push_things(w.height_grid, w.crowd.era, pegs.free, mut things)
+            w.wild_skies.push_things(w.height_grid, w.crowd.era, pegs.wild, mut things)
             w.new_world.push_things(w.terrain, mut things)
             w.oddities.push_things(mut things)
         } else if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
             w.crowd.push_things(w.height_grid, mut things)
         }
     }
+}
+
+/// How many of the island's people are where: whoever is not needed elsewhere walks about.
+@derive(Copy)
+struct Pegs { harbour: u64, rail: u64, fleet: u64, street: u64, free: u64, wild: u64, bikes: u64, walkers: u64 }
+
+/// Whoever acts, gathers, tends the quay, or waits at a station is one of the people.
+fn World.pegs(w: World) -> Pegs {
+    let left = std.num.min(w.plan.people, w.people_cap).to_u64()
+    left -= std.num.min(w.needs.peg_count(), left)
+    let harbour = std.num.min(w.harbour.desired_pegs(), left)
+    left -= harbour
+    let rail = std.num.min(w.railway.desired_pegs(), left)
+    left -= rail
+    let fleet = std.num.min(w.fleet.desired_pegs(), left)
+    left -= fleet
+    let street = std.num.min(w.street_life.desired_pegs(), left)
+    left -= street
+    let free = std.num.min(w.free_time.desired_pegs(), left)
+    left -= free
+    let wild = std.num.min(w.wild_skies.desired_pegs(), left)
+    left -= wild
+    let bikes = std.num.min(w.traffic.cyclists(), left)
+    Pegs { harbour, rail, fleet, street, free, wild, bikes, walkers: left - bikes }
 }
 
 /// Flat `stage.Ground` height snapshot for `hand`.
@@ -838,11 +918,18 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     w.street_life.apply(plan, terrain, w.height_grid, layout.obstacles, w.traffic.open, w.people_cap <= PHONE_PEOPLE_CAP)
     w.fleet.ferry_foot = w.item_feet.foot(content.ITEM_FERRY)
     w.street_life.set_lights(mut w.crowd.crossings)
+    w.free_time.apply(plan, terrain, w.height_grid, layout.obstacles, roads, layout.home_anchors, mut w.item_feet)
+    w.crowd.friendly = has_bit(plan.laws, LAW_FRIENDS)
 
     let LivingLayout { still, signs, obstacles, home_anchors, town, .. } = move layout
     push_pastime_stills(terrain, w.height_grid, plan, mut still)
     push_pastime_signs(terrain, plan, mut signs)
     w.street_life.push_stills(w.height_grid, obstacles, mut still, mut signs)
+    w.free_time.push_stills(w.height_grid, mut still, mut signs)
+    w.wild_skies.apply(plan, terrain, w.height_grid, obstacles, roads, still, mut w.item_feet)
+    w.laws.winter_season = w.wild_skies.seasons_on() && w.wild_skies.season == SEASON_WINTER
+    if w.wild_skies.seasons_on() { apply_season_to_trees(w.wild_skies.season, mut still) }
+    w.wild_skies.push_stills(mut still, mut signs)
     let base_still_len = still.len()
     w.oddities.plates = plan.plates
     w.oddities.dirty = false
@@ -864,6 +951,9 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
         stone: living_site_spot(terrain, content.SITE_KEYSTONE)
         grown
     }
+    w.motion.know_stills(w.scenery_data.things)
+    if w.motion.rocket_home is .Some(home) { w.new_world.home_wide = home.wide }
+    if grown is .Some(g) && g.item == content.ITEM_WHEEL { w.motion.roll_wheel(w.height_grid, obstacles) }
     w.base_still_len = base_still_len
     w.terrain = terrain
     w.roads = move roads
