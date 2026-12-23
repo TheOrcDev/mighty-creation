@@ -1,0 +1,295 @@
+/// Yards behind the houses, cars beside them, parking bays, and what stands at the kerb: a shelter for
+/// the bus, bikes, a kiosk, flowers, tables of a cafe.
+///
+/// They come after everything else and only where the ground is free, also of every house, home,
+/// street and find that may still come. So nothing makes way for them, and they need not make way.
+namespace world
+
+/// From the wall of a house to the middle of the car beside it, in units.
+const DRIVE_BESIDE: f32 = 0.42
+/// From the edge of the pavement to the middle of parking bays, and of what stands at the kerb.
+const BAYS_OFF: f32 = 0.84
+const SINGLE_OFF: f32 = 0.70
+const KERB_OFF: f32 = 0.36
+/// How much smaller than its model a parked car is: as large as those that drive.
+const PARKED_SIZE: f32 = 0.76
+/// How many of the spots along a street try to become parking bays, a single car's place, a thing at the kerb,
+/// and one of the two that need more room.
+const BAYS_SHARE: f32 = 0.9
+const SINGLES_SHARE: f32 = 0.25
+const KERB_SHARE: f32 = 0.62
+const ROOMY_SHARE: f32 = 0.5
+
+/// How much the ground may fall across such a place: their floors reach this far down.
+const FALLS_MOST: f32 = 0.21
+
+/// A flat place that something wants: its middle, how it is turned, and half its size.
+@derive(Copy)
+struct Patch {
+    plate: u8
+    x: f32
+    z: f32
+    yaw: f32
+    wide: f32
+    deep: f32
+    sin: f32
+    cos: f32
+}
+
+fn Patch.new(plate: u8, x: f32, z: f32, yaw: f32, wide: f32, deep: f32) -> Patch {
+    Patch { plate, x, z, yaw, wide, deep, sin: std.f32.sin(yaw), cos: std.f32.cos(yaw) }
+}
+
+/// A spot on it, `right` and `forward` from -1 to 1.
+fn Patch.at(p: Patch, right: f32, forward: f32) -> (f32, f32) {
+    let a = right * p.wide
+    let b = forward * p.deep
+    (p.x + a * p.cos + b * p.sin, p.z - a * p.sin + b * p.cos)
+}
+
+/// One of nine spots spread over it; the last is its middle.
+fn Patch.spot(p: Patch, i: u32) -> (f32, f32) {
+    let k = (i + 5) % 9
+    p.at((k % 3).to_f32() - 1.0, (k / 3).to_f32() - 1.0)
+}
+
+/// Whether a circle reaches onto it.
+fn Patch.touches(p: Patch, x: f32, z: f32, reach: f32) -> bool {
+    let dx = x - p.x
+    let dz = z - p.z
+    let right = std.f32.max(0.0, std.f32.abs(dx * p.cos - dz * p.sin) - p.wide)
+    let forward = std.f32.max(0.0, std.f32.abs(dx * p.sin + dz * p.cos) - p.deep)
+    right * right + forward * forward < reach * reach
+}
+
+/// Whether another one lies on it, or nearly.
+fn Patch.meets(p: Patch, other: Patch) -> bool {
+    let far = p.wide + p.deep + other.wide + other.deep
+    if std.f32.abs(p.x - other.x) > far || std.f32.abs(p.z - other.z) > far { return false }
+    for i in 0..9u32 {
+        let mine = p.spot(i)
+        let theirs = other.spot(i)
+        if other.touches(mine.0, mine.1, 0.05) || p.touches(theirs.0, theirs.1, 0.05) { return true }
+    }
+    false
+}
+
+/// The highest ground under it, and the lowest.
+fn Patch.heights(p: Patch, hgrid: HeightGrid) -> (f32, f32) {
+    let high: f32 = -1.0e9
+    let low: f32 = 1.0e9
+    for i in 0..9u32 {
+        let q = p.spot(i)
+        let y = hgrid.height(q.0, q.1)
+        high = std.f32.max(high, y)
+        low = std.f32.min(low, y)
+    }
+    (high, low)
+}
+
+/// All that is in the way or ever will be: every house, home and find with its place, all that stands,
+/// every street, and what this file has put down so far.
+struct Taken {
+    circles: ObstacleGrid
+    streets: Vec<(f32, f32, f32, f32, f32)>
+    patches: Vec<Patch>
+}
+
+fn Taken.new(grid: ObstacleGrid, still: Vec<stage.Still>) -> Taken {
+    let circles: Vec<Obstacle> = Vec.with_capacity<Obstacle>(still.len() + 512)
+    for o in grid.list { circles.push(Obstacle { radius: o.radius * 0.94, ..o }) }
+    for l in content.LOTS { circles.push(Obstacle { x: l.x_centi.to_f32() / 100.0, z: l.z_centi.to_f32() / 100.0, radius: l.wide_centi.to_f32() / 200.0, plate: l.plate }) }
+    for h in content.HOME_SLOTS { circles.push(Obstacle { x: h.x_centi.to_f32() / 100.0, z: h.z_centi.to_f32() / 100.0, radius: h.radius_centi.to_f32() / 100.0, plate: 0 }) }
+    for s in content.SITE_SPOTS { circles.push(Obstacle { x: s.x_centi.to_f32() / 100.0, z: s.z_centi.to_f32() / 100.0, radius: s.radius_centi.to_f32() / 100.0, plate: 0 }) }
+    for s in still {
+        // Grass and flowers may stand in a yard.
+        if s.thing.form == FORM_TUFT || (s.thing.form >= FORM_FLOWER_0 && s.thing.form < FORM_LAMP) || is_house_form(s.thing.form) { continue }
+        circles.push(Obstacle { x: s.thing.place.x, z: s.thing.place.z, radius: 0.24, plate: s.plate })
+    }
+    let streets: Vec<(f32, f32, f32, f32, f32)> = Vec.with_capacity<(f32, f32, f32, f32, f32)>(content.STREETS.len())
+    for i in 0..content.STREETS.len() {
+        let e = street_ends(i.to_u16())
+        streets.push((e.0, e.1, e.2, e.3, half_street(content.STREETS[i].kind)))
+    }
+    Taken { circles: ObstacleGrid.build(move circles), streets: move streets, patches: Vec.with_capacity<Patch>(256) }
+}
+
+/// Whether nothing is there and nothing ever comes. `own` is the lot it belongs to, or 255.
+fn Taken.is_free(taken: Taken, p: Patch, own: u8, t: Terrain, hgrid: HeightGrid) -> bool {
+    if !hgrid.walkable_ground(p.x, p.z) { return false }
+    for other in taken.patches { if p.meets(other) { return false } }
+    let half = std.f32.hypot(p.wide, p.deep)
+    for s in taken.streets {
+        let near = point_seg_dist2(p.x, p.z, s.0, s.1, s.2, s.3)
+        if near >= (s.4 + half) * (s.4 + half) { continue }
+        for i in 0..9u32 {
+            let q = p.spot(i)
+            if point_seg_dist2(q.0, q.1, s.0, s.1, s.2, s.3) < s.4 * s.4 { return false }
+        }
+    }
+    // Every circle is listed one unit further than it reaches; the rest of the way is 0.6.
+    let mine: (f32, f32) = if own < 255 { (content.LOTS[own.to_u64()].x_centi.to_f32() / 100.0, content.LOTS[own.to_u64()].z_centi.to_f32() / 100.0) } else { (1.0e6, 1.0e6) }
+    let span = obs_cell_bounds(p.x, p.z, 0.6)
+    for row in span.2..=span.3 {
+        for col in span.0..=span.1 {
+            let cell = taken.circles.cells[row * OBS_COLS + col]
+            for k in cell.start..cell.start + cell.len {
+                let o = taken.circles.list[taken.circles.refs[k.to_u64()].to_u64()]
+                if p.touches(o.x, o.z, o.radius) && std.f32.abs(o.x - mine.0) + std.f32.abs(o.z - mine.1) > 0.05 { return false }
+            }
+        }
+    }
+    let y = p.heights(hgrid)
+    if y.0 - y.1 > FALLS_MOST || y.1 < DRY_LAND_Y { return false }
+    for i in 0..9u32 {
+        let q = p.spot(i)
+        if !hgrid.walkable_ground(q.0, q.1) || content.from_rails(q.0, q.1) < HALF_RAILS + 0.25 { return false }
+    }
+    for i in 0..9u32 {
+        let q = p.spot(i)
+        if t.nearest_plate(q.0, q.1) != p.plate { return false }
+        let ground = t.ground_at(q.0, q.1)
+        if ground == .Pond || ground == .Path || ground == .WetSand || ground == .Beach || ground == .Water { return false }
+    }
+    true
+}
+
+/// Houses are among the obstacles already.
+fn is_house_form(form: u16) -> bool { (form >= forms.FORM_BUILDINGS && form < forms.FORM_DETAILS) || (form >= forms.FORM_LEAN_TO && form <= forms.FORM_CITY_TOWER) }
+
+fn Patch.put(p: Patch, form: u16, size: f32, tint: (u8, u8, u8), fine: bool, hgrid: HeightGrid, mut still: Vec<stage.Still>) {
+    still.push(stage.Still {
+        plate: p.plate, fine
+        thing: stage.Thing {
+            form, place: math.Vec3 { x: p.x, y: p.heights(hgrid).0, z: p.z }
+            turn: math.Quat.from_rotation_y(p.yaw), wide: size, tall: size, r: tint.0, g: tint.1, b: tint.2, shadow: false
+        }
+    })
+}
+
+/// A car or a van on a patch, `right` of its middle, now and then backed in.
+fn Patch.park(p: Patch, right: f32, luck: u32, hgrid: HeightGrid, mut still: Vec<stage.Still>) {
+    let at = p.at(right, 0.0)
+    let turned: f32 = if hash_f32(luck, 5) < 0.3 { std.f32.PI } else { 0.0 }
+    let spot = Patch.new(p.plate, at.0, at.1, p.yaw + turned, p.wide, p.deep)
+    let first = still.len()
+    spot.put(if hash_f32(luck, 6) < 0.22 { forms.FORM_VAN } else { forms.FORM_TRAFFIC_CAR }, PARKED_SIZE, car_tint(((luck >> 7u32) % 6u32).to_u8()), true, hgrid, mut still)
+    still[first].thing.place.y = p.heights(hgrid).0 + 0.035
+}
+
+/// Fills the free ground of the town.
+pub fn push_town_yards(t: Terrain, hgrid: HeightGrid, plan: game.Plan, town: Vec<TownHouse>, grid: ObstacleGrid, roads: RoadNet, mut still: Vec<stage.Still>) {
+    if t.bare || plan.people == 0 { return }
+    let unlocks = traffic_unlocks(plan)
+    let first = still.len()
+    let taken = Taken.new(grid, still)
+    let plain: (u8, u8, u8) = (255, 255, 255)
+    for h in town {
+        if h.kind == .Garden || h.kind == .Office { continue }
+        let goods = h.kind == .Workshop || h.kind == .Warehouse
+        if !goods {
+            // As large as there is room for, straight behind it or a little to one side.
+            for k in 0..9u32 {
+                let size: f32 = [0.97f32, 0.84, 0.70][(k / 3).to_u64()]
+                let aside: f32 = [0.0f32, 0.3, -0.3][(k % 3).to_u64()]
+                let at = h.at(aside, -h.deep * 0.5 - 0.06 - 0.6 * size, 0.0)
+                let yard = Patch.new(h.plate, at.x, at.z, h.yaw, 0.82 * size, 0.60 * size)
+                if !taken.is_free(yard, h.lot, t, hgrid) { continue }
+                yard.put(forms.FORM_YARD_FAMILY + (h.lot % 3).to_u16(), size, plain, false, hgrid, mut still)
+                taken.patches.push(yard)
+                break
+            }
+        }
+    }
+    push_kerb(t, hgrid, roads, mut taken, mut still)
+    for h in town {
+        if h.kind == .Garden || h.kind == .Office { continue }
+        let luck = hash_u32(0x594152, 500u32 + h.lot.to_u32())
+        for side in 0..2u32 {
+            let right: f32 = (h.wide * 0.5 + DRIVE_BESIDE) * (if (h.lot.to_u32() + side) % 2 == 0 { 1.0 } else { -1.0 })
+            let at = h.at(right, 0.1, 0.0)
+            let drive = Patch.new(h.plate, at.x, at.z, h.yaw, 0.33, 0.62)
+            if !taken.is_free(drive, h.lot, t, hgrid) { continue }
+            drive.put(forms.FORM_DRIVEWAY, 0.94, plain, false, hgrid, mut still)
+            taken.patches.push(drive)
+            drive.park(0.0, luck, hgrid, mut still)
+            break
+        }
+    }
+    // All of it is laid out before there are cars, so that nothing makes way when they come.
+    if unlocks.cars || unlocks.many_cars { return }
+    let kept = first
+    for i in first..still.len() {
+        let form = still[i].thing.form
+        if form == forms.FORM_VAN || form == forms.FORM_TRAFFIC_CAR || form == forms.FORM_DRIVEWAY || form == forms.FORM_PARKING || form == forms.FORM_BUS_SHELTER { continue }
+        still[kept] = still[i]
+        kept += 1
+    }
+    still.truncate(kept)
+}
+
+/// Parking bays and small things behind the pavements of the town's streets.
+fn push_kerb(t: Terrain, hgrid: HeightGrid, roads: RoadNet, mut taken: Taken, mut still: Vec<stage.Still>) {
+    let kinds: [(u16, f32, f32); 5] = [
+        (forms.FORM_KIOSK, 0.46, 0.46), (forms.FORM_CAFE_TABLES, 0.68, 0.34)
+        (forms.FORM_BUS_SHELTER, 0.74, 0.25), (forms.FORM_BIKE_RACK, 0.46, 0.29), (forms.FORM_FLOWER_STAND, 0.44, 0.24)
+    ]
+    for road in roads.roads {
+        let plate = content.STREETS[road.street.to_u64()].plate
+        if road.kind == .Lane || content.PLATES[plate.to_u64()].is_country() && plate < content.PLATE_STATION_SIDE { continue }
+        let dx = road.bx - road.ax
+        let dz = road.bz - road.az
+        let long = std.f32.hypot(dx, dz)
+        let steps = std.f32.max(0.0, std.f32.floor((long - 3.0) / 0.8)).to_u32()
+        for k in 0..steps {
+            let along = 1.5 + k.to_f32() * 0.8
+            for side in 0..2u32 {
+                let way: f32 = if side == 0 { 1.0 } else { -1.0 }
+                let nx = -dz / long * way
+                let nz = dx / long * way
+                // Its front looks to the street.
+                let yaw = std.f32.atan2(-nx, -nz)
+                let x = road.ax + dx * along / long
+                let z = road.az + dz * along / long
+                // The spot decides what comes there, never how many there are: one more find shifts nothing.
+                let luck = hash_u32(0x424159, road.street.to_u32() * 64u32 + k * 8u32 + side * 4u32)
+                if hash_f32(luck, 1) < BAYS_SHARE {
+                    let off = road.half + BAYS_OFF
+                    let lot = Patch.new(plate, x + nx * off, z + nz * off, yaw, 1.38, 0.74)
+                    if taken.is_free(lot, 255, t, hgrid) {
+                        lot.put(forms.FORM_PARKING, 1.0, (255, 255, 255), false, hgrid, mut still)
+                        taken.patches.push(lot)
+                        for bay in 0..3u32 {
+                            let one = hash_u32(luck, 11u32 + bay)
+                            if hash_f32(one, 3) < 0.75 { lot.park((bay.to_f32() - 1.0) * 0.61, one, hgrid, mut still) }
+                        }
+                        continue
+                    }
+                }
+                // Where three do not fit, one does.
+                if hash_f32(luck, 2) < SINGLES_SHARE {
+                    let off = road.half + SINGLE_OFF
+                    let lot = Patch.new(plate, x + nx * off, z + nz * off, yaw, 0.33, 0.62)
+                    if taken.is_free(lot, 255, t, hgrid) {
+                        lot.put(forms.FORM_DRIVEWAY, 0.94, (255, 255, 255), false, hgrid, mut still)
+                        taken.patches.push(lot)
+                        lot.park(0.0, luck, hgrid, mut still)
+                        continue
+                    }
+                }
+                // The two that need most room are tried at some spots, the small ones at others.
+                let least: u64 = if hash_f32(luck, 5) < ROOMY_SHARE { 0 } else { 2 }
+                let most: u64 = if hash_f32(luck, 4) < KERB_SHARE { 5 } else { 2 }
+                for turn in least..most {
+                    let kind = if turn < 2 { kinds[((luck >> 9u32).to_u64() + turn) % 2] } else { kinds[2 + ((luck >> 12u32).to_u64() + turn) % 3] }
+                    let off = road.half + KERB_OFF + kind.2 - 0.25
+                    let spot = Patch.new(plate, x + nx * off, z + nz * off, yaw, kind.1, kind.2)
+                    if !taken.is_free(spot, 255, t, hgrid) { continue }
+                    spot.put(kind.0, 1.0, (255, 255, 255), false, hgrid, mut still)
+                    taken.patches.push(spot)
+                    break
+                }
+            }
+        }
+    }
+}
