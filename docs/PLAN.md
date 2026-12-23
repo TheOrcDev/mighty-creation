@@ -258,7 +258,7 @@ Each number is how many more people that discovery serves. "Alone" is how many m
 
 **One at a time.** Only the scarcest thing is ever acted out. After each arrival the island takes a breath: nobody asks for anything until you have made two more discoveries or a minute has passed. If a shortage is ignored for eight discoveries, the acting stops and only the Charm and the boats remain.
 
-**It points without telling.** Hungry people hop around an empty bowl beside rows scratched in bare ground. Tap them for a line of text ("Berries again. If only something grew where we wanted it"). Tap again and one ingredient hops on the Ring; a third tap makes the second hop. When the answer is more than one step away, the help is always for a step you can make right now.
+**It points without telling.** Hungry people hop around an empty bowl beside rows scratched in bare ground. Tap them for a line of text ("Berries again. If only something grew where we wanted it"). Tap again and one ingredient hops on the Ring. When the answer is more than one step away, the help is always for a step you can make right now.
 
 **Answering one is a small celebration (about 3 s, crafting never stops).** The new thing is carried from door to door on somebody's head, and each home brightens as it passes. The boats race in and people jump off. The Charm fills. Newcomers bring news, so the next wish starts with its first ingredient already showing. Once in a while two things are equally short; then the boat stays and simply changes its flag.
 
@@ -332,7 +332,8 @@ Shortages belong to people. Wishes belong to the land, and carry the game before
 
 - Up to three spots on the island show something missing: a dry hollow, an empty jetty, a bare patch of sky. When a shortage is being acted out it takes one of the three places. Each wish is for something you can make right now.
 - **One wish always leads somewhere big:** towards the first people, then towards whatever is scarcest, then towards New World. The others are picked from anything open.
-- **Tap a wish** for one line of text. Tap again and one ingredient hops on the Ring. Tap a third time and the second hops too.
+- **Tap a wish** for one line of text. Tap again and one ingredient hops on the Ring. **That is the most help there is, anywhere in the game:** wishes, the Hint button, the Charm, the people and the plain list give a clue and at most one ingredient, never the second. Finding the partner is the game. No clue names what it is about, or both things that make it, and a test checks every line.
+- **The Hint button** sits beside sound and settings while anything is left to find. The first press gives a clue: what the island needs most, or else what opens up the most. A second press gives one ingredient, but only after the player has tried a pair or thought for 20 seconds; until then it repeats the clue. Then it rests for a minute, or until the next discovery, so that pressing it again and again leads nowhere.
 - **A gentle nudge.** After five duds in a row, or 90 seconds without a discovery, the nearest shortage or wish calls out by itself. Once you hold something, tokens in a family that still has a partner for it glimmer.
 - **Common sense counts.** 86 results have more than one recipe, and everything that gates a large part of the tree has several or is a pair of basic things. Playtests from milestone 2 log every dud pair and every hint used. A pair three testers try should become a recipe; an item most testers needed a hint for gets another one.
 
