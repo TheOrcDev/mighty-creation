@@ -18,6 +18,10 @@ const REACHED: f32 = 0.12
 /// The next pavement is this near, in units, when it is only round the corner.
 const SAME_SIDE: f32 = 0.85
 
+/// Room between a carriageway and whoever stands beside it, and the same at a corner, in units.
+const WHEELS_NEED: f32 = 0.1
+const CORNERS_NEED: f32 = 0.3
+
 /// Where somebody is on their way. It is worked out anew when their goal changes.
 @derive(Copy, Eq)
 pub struct Way {
@@ -36,6 +40,26 @@ pub struct Way {
     /// They have to cross a road to get to the next pavement, and have stepped off the kerb.
     crosses: bool = false
     off_kerb: bool = false
+    /// For how many seconds they have been on the road.
+    over: f32 = 0.0
+    /// Seconds in which another honk means that stepping aside did not help, for how long they have
+    /// been honked at, and seconds in which they go on to where they want to be, whoever honks.
+    bothered: f32 = 0.0
+    asked: f32 = 0.0
+    insists: f32 = 0.0
+    /// The point they last got nearer to, how near, and for how many seconds they have not since.
+    by_x: f32 = 1.0e9
+    by_z: f32 = 0.0
+    best: f32 = 1.0e9
+    slow: f32 = 0.0
+    /// Going round something with one hand on it: which hand (1 or -1, 0 when the way is free), the
+    /// direction now, the seconds left, the room to the wall, and how often they have tried.
+    hand: f32 = 0.0
+    was: f32 = 0.0
+    bear: f32 = 0.0
+    hold: f32 = 0.0
+    room: f32 = 0.0
+    tries: u8 = 0
 }
 
 pub struct Pavements {
@@ -266,11 +290,11 @@ fn Pavements.lead(v: Pavements, mut way: Way, x: f32, z: f32, gx: f32, gz: f32) 
     way.off_kerb = false
 }
 
-/// A spot on a carriageway, or so near it that wheels would touch whoever stands there, moved over
-/// to the pavement beside it. Any other spot stays where it is.
-fn Pavements.off_road(v: Pavements, grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32) -> (f32, f32) {
+/// Whether wheels pass so near a spot that they would touch whoever stands there: on a carriageway
+/// or at a corner, where vehicles swing round.
+fn Pavements.near_wheels(v: Pavements, x: f32, z: f32) -> bool {
     for i in 0..content.STREETS.len() {
-        if !v.open[i] { continue }
+        if !v.open[i] && !v.clear[i] { continue }
         let s = content.STREETS[i]
         let a = corner_at(s.from)
         let b = corner_at(s.to)
@@ -278,23 +302,120 @@ fn Pavements.off_road(v: Pavements, grid: HeightGrid, obs: ObstacleGrid, x: f32,
         let ux = (b.0 - a.0) / long
         let uz = (b.1 - a.1) / long
         let along = std.f32.clamp((x - a.0) * ux + (z - a.1) * uz, 0.0, long)
-        // Beside the middle line, positive to the right.
-        let aside = (z - a.1) * ux - (x - a.0) * uz
         let far = std.f32.hypot(x - a.0 - ux * along, z - a.1 - uz * along)
-        if far > street_carriageway(s.kind) * 0.5 + 0.1 { continue }
-        // Not in the middle of a corner either.
-        let at = std.f32.clamp(along, std.f32.min(CROSSES_AT, long * 0.4), std.f32.max(long * 0.6, long - CROSSES_AT))
-        for turn in 0..2u32 {
-            let side = walks_at(s.kind) * (if (aside >= 0.0) == (turn == 0) { 1.0 } else { -1.0 })
-            let px = a.0 + ux * at - uz * side
-            let pz = a.1 + uz * at + ux * side
-            if grid.walkable_ground(px, pz) && !obs.hits(px, pz, PAVEMENT_ROOM) { return (px, pz) }
+        if far < street_carriageway(s.kind) * 0.5 + WHEELS_NEED { return true }
+        let corner = std.f32.min(std.f32.hypot(x - a.0, z - a.1), std.f32.hypot(x - b.0, z - b.1))
+        if corner < street_carriageway(s.kind) * 0.5 + CORNERS_NEED { return true }
+    }
+    false
+}
+
+/// Such a spot moved to the nearest place where somebody can stand. Any other spot stays.
+fn Pavements.off_road(v: Pavements, grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32) -> (f32, f32) {
+    if !v.near_wheels(x, z) { return (x, z) }
+    for ring in 1..18u32 {
+        let r = ring.to_f32() * 0.14
+        for k in 0..12u32 {
+            let turn = (k.to_f32() + ring.to_f32() * 0.5) / 12.0 * std.f32.TAU
+            let px = x + std.f32.sin(turn) * r
+            let pz = z + std.f32.cos(turn) * r
+            if grid.walkable_ground(px, pz) && !obs.hits(px, pz, PAVEMENT_ROOM) && !v.near_wheels(px, pz) { return (px, pz) }
         }
     }
     (x, z)
 }
 
-fn Pavements.on_carriageway(v: Pavements, grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32) -> bool {
-    let p = v.off_road(grid, obs, x, z)
-    p.0 != x || p.1 != z
+fn Pavements.on_carriageway(v: Pavements, x: f32, z: f32) -> bool { v.near_wheels(x, z) }
+
+/// Without getting nearer for so long, in seconds, somebody goes round whatever is in their way,
+/// and turns back after so long.
+const STUCK_AFTER: f32 = 0.7
+const FEELS_FOR: f32 = 7.0
+/// How far ahead they look, and how closely they pass a wall when there is no wider way, in units.
+const LOOKS_AHEAD: f32 = 0.42
+const HAND_ROOM: f32 = 0.102
+/// How fast they turn back toward a wall that ends, in radians a second.
+const TURNS: f32 = 3.2
+
+/// Whether there is room to walk from (x, z) toward `bear`.
+fn is_open(grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32, bear: f32, far: f32, room: f32) -> bool {
+    let sx = std.f32.sin(bear)
+    let sz = std.f32.cos(bear)
+    for k in 1..4u32 {
+        let d = far * k.to_f32() / 3.0
+        if !grid.walkable_ground(x + sx * d, z + sz * d) || obs.hits(x + sx * d, z + sz * d, room) { return false }
+    }
+    true
+}
+
+/// Puts one hand on what stands in the way: the side on which there is a way sooner.
+fn Way.begin_round(mut w: Way, grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32) {
+    let ahead = std.f32.atan2(w.x - x, w.z - z)
+    w.bear = ahead
+    w.room = if w.tries == 0 && !obs.hits(x, z, WALKER_RADIUS) { WALKER_RADIUS } else { HAND_ROOM }
+    w.hold = FEELS_FOR
+    if w.tries > 0 {
+        w.hand = if w.hand != 0.0 { -w.hand } else { -w.was }
+    } else {
+        w.hand = 1.0
+        for k in 0..12u32 {
+            let off = k.to_f32() * 0.25
+            if is_open(grid, obs, x, z, ahead + off, LOOKS_AHEAD, w.room) { break }
+            if is_open(grid, obs, x, z, ahead - off, LOOKS_AHEAD, w.room) { w.hand = -1.0; break }
+        }
+    }
+    // Whoever never gets past keeps trying; the count must not run over.
+    if w.tries < 200 { w.tries += 1 }
+}
+
+/// The next step along it, or nothing when there is no way at all.
+fn Way.feel(mut w: Way, grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32, dt: f32) -> bool {
+    let back = TURNS * dt
+    for k in 0..30u32 {
+        let bear = w.bear + w.hand * (k.to_f32() * 0.2 - back)
+        if is_open(grid, obs, x, z, bear, LOOKS_AHEAD, w.room) { w.bear = bear; return true }
+    }
+    false
+}
+
+/// After a step: whether it brought them nearer. Whoever is past the thing goes straight on.
+fn Way.stepped(mut w: Way, grid: HeightGrid, obs: ObstacleGrid, x: f32, z: f32, dt: f32) {
+    let far = std.f32.hypot(w.x - x, w.z - z)
+    if w.by_x != w.x || w.by_z != w.z {
+        w.by_x = w.x
+        w.by_z = w.z
+        w.best = far
+        w.slow = 0.0
+        w.hand = 0.0
+        w.tries = 0
+        return
+    }
+    if w.hand != 0.0 {
+        w.hold -= dt
+        let ahead = std.f32.atan2(w.x - x, w.z - z)
+        let nearer = far < w.best - 0.05
+        // Past it, or at least out in the open.
+        if (nearer && is_open(grid, obs, x, z, ahead, std.f32.min(far, LOOKS_AHEAD * 1.5), w.room)) || (w.hold < FEELS_FOR - 1.2 && is_open(grid, obs, x, z, ahead, std.f32.min(far, LOOKS_AHEAD * 3.5), w.room)) {
+            w.was = w.hand
+            w.hand = 0.0
+            w.best = far
+            w.slow = 0.0
+            if nearer { w.tries = 0 }
+        }
+        return
+    }
+    if far < w.best - 0.02 {
+        w.best = far
+        w.slow = 0.0
+        return
+    }
+    w.slow += dt
+    if w.slow <= STUCK_AFTER { return }
+    if w.tries < TRIES {
+        w.begin_round(grid, obs, x, z)
+    } else {
+        // No way past it on either side: `Crowd.step` sends them elsewhere.
+        w.hand = 1.0
+        w.hold = 0.0
+    }
 }
