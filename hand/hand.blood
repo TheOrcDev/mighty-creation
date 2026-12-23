@@ -16,6 +16,14 @@ const LABEL_DROP_PIXELS: f32 = 16.0
 pub const HOVER_CLEARANCE_PIXELS: f32 = 130.0
 /// Top screen clearance kept free of the sound and settings buttons for hovering objects, in CSS pixels.
 pub const TOP_CLEARANCE_PIXELS: f32 = 72.0
+/// Vertical band from the bottom of the screen kept clear of the right-edge Reset button, in CSS pixels.
+const RESET_KEEP_OUT_TOP_PIXELS: f32 = 420.0
+/// Horizontal clearance from the right edge for hovering bodies next to the Reset button on phones, in CSS pixels.
+const RESET_KEEP_OUT_RIGHT_PHONE: f32 = 104.0
+/// Horizontal clearance from the right edge for hovering bodies next to the Reset pill on wide screens, in CSS pixels.
+const RESET_KEEP_OUT_RIGHT_WIDE: f32 = 160.0
+/// Window width at or above which the Reset button shows its text label alongside the icon, in CSS pixels.
+const RESET_WIDE_WIDTH: f32 = 720.0
 /// Target height in hand space where a tapped token rises to hover (above centre of crafting plane).
 const TAKE_HOVER_Y: f32 = 0.30
 /// Radians of camera orbit per CSS pixel dragged on empty space.
@@ -353,9 +361,16 @@ pub fn Hand.take(mut h: Hand, item: u8) {
         if spawned.is_some() {
             let .Some(bi) = spawned else { return }
             h.bodies[bi].magnet_seeking = true
+            h.queue_happening(stage.Happening.Taken { item, place: start })
+            h.sync_ring_know()
         }
     } else {
-        let _ = h.spawn_crafting_body(item, math.Vec3 { x: -0.45, y: 0.15, z: 0.0 }, math.Vec3.ZERO, BodyMode.Hovering)
+        let start = math.Vec3 { x: -0.45, y: 0.15, z: 0.0 }
+        let spawned = h.spawn_crafting_body(item, start, math.Vec3.ZERO, BodyMode.Hovering)
+        if spawned.is_some() {
+            h.queue_happening(stage.Happening.Taken { item, place: start })
+            h.sync_ring_know()
+        }
     }
 }
 
@@ -488,6 +503,9 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
     if h.accumulator > FIXED_STEP * 2.0 {
         h.accumulator = 0.0
     }
+
+    // Keep hovering items and their names clear of the right-edge Reset button zone.
+    h.keep_clear_of_reset_button(view)
 
     // Emit physical knocks to `told`.
     for k in h.knocks {
@@ -696,6 +714,33 @@ pub fn Hand.active_body_count(h: Hand) -> u64 {
         if h.bodies[i].active { count += 1 }
     }
     count
+}
+
+/// Appends the item id of every currently held or hovering item that can be returned to the Ring
+/// (excludes free-falling props, active clash ingredients, and newly made results waiting to land).
+pub fn Hand.selected(h: Hand, mut out: Vec<u8>) {
+    for i in 0..h.bodies.len() {
+        if h.is_puttable_body(i) { out.push(h.bodies[i].item) }
+    }
+}
+
+/// Sends every held or hovering crafting item back to its place in the Ring with the usual flight.
+/// Leaves active clashes, waiting or falling discoveries, and island props untouched.
+pub fn Hand.put_back_all(mut h: Hand, view: stage.View) {
+    let returned = false
+    for i in 0..h.bodies.len() {
+        if !h.is_puttable_body(i) { continue }
+        let item = h.bodies[i].item
+        let place = h.bodies[i].place
+        let vel = h.bodies[i].velocity
+        let sc = h.bodies[i].scale
+        h.detach_body_finger(i)
+        h.bodies[i].active = false
+        h.ring.back(item, place, vel, sc)
+        h.queue_happening(stage.Happening.PutBack { item })
+        returned = true
+    }
+    if returned { h.sync_ring_know() }
 }
 
 /// Counts active clash chips currently flying.
@@ -970,16 +1015,47 @@ priv fn Hand.release_all_fingers(mut h: Hand, gentle: bool, view: stage.View) {
     }
 }
 
+/// Whether body `bi` is a player-held or hovering crafting item that can be returned to the Ring
+/// (not free-falling, not mid-clash, and not a popped result waiting to launch onto the island).
+priv fn Hand.is_puttable_body(h: Hand, bi: u64) -> bool {
+    if bi >= h.bodies.len() || !h.bodies[bi].active { return false }
+    if h.bodies[bi].mode == BodyMode.Free { return false }
+    if h.clash.active && (bi == h.clash.index_a || bi == h.clash.index_b) { return false }
+    for slot in h.landings {
+        if slot.phase != LandingPhase.Empty && slot.body_index == bi { return false }
+    }
+    true
+}
+
+/// Keeps ungrabbed hovering bodies (and their floating names) left of the right-edge Reset button.
+priv fn Hand.keep_clear_of_reset_button(mut h: Hand, view: stage.View) {
+    let keep_right: f32 = if view.width >= RESET_WIDE_WIDTH { RESET_KEEP_OUT_RIGHT_WIDE } else { RESET_KEEP_OUT_RIGHT_PHONE }
+    let limit_px = std.f32.max(view.width * 0.5, view.width - keep_right)
+    let band_top = view.height - RESET_KEEP_OUT_TOP_PIXELS
+    for i in 0..h.bodies.len() {
+        if !h.is_puttable_body(i) || h.bodies[i].mode != BodyMode.Hovering { continue }
+        let .Some(screen) = view.on_screen(view.hand_to_world(h.bodies[i].place)) else { continue }
+        if screen.1 < band_top || screen.0 <= limit_px { continue }
+        let limit_x = view.on_plane(limit_px, screen.1).x
+        if h.bodies[i].place.x > limit_x {
+            h.bodies[i].place.x = limit_x
+            if h.bodies[i].velocity.x > 0.0 {
+                h.bodies[i].velocity.x = -h.bodies[i].velocity.x * 0.35
+            }
+        }
+    }
+}
+
 priv fn Hand.find_any_crafting_body(h: Hand) -> Option<u64> {
     for i in 0..h.bodies.len() {
-        if h.bodies[i].active && h.bodies[i].mode != BodyMode.Free { return .Some(i) }
+        if h.is_puttable_body(i) { return .Some(i) }
     }
     .None
 }
 
 priv fn Hand.find_other_crafting_body(h: Hand, except: u64) -> Option<u64> {
     for i in 0..h.bodies.len() {
-        if i != except && h.bodies[i].active && h.bodies[i].mode != BodyMode.Free { return .Some(i) }
+        if i != except && h.is_puttable_body(i) { return .Some(i) }
     }
     .None
 }
