@@ -330,7 +330,7 @@ A person combining purely at random therefore meets people after 16 discoveries,
 
 Shortages belong to people. Wishes belong to the land, and carry the game before people arrive and between shortages.
 
-- Up to three spots on the island show something missing: a dry hollow, an empty jetty, a bare patch of sky. When a shortage is being acted out it takes one of the three places. Each wish is for something you can make right now.
+- Up to three spots on the island show something missing, as its own faint shape in pale light, breathing where the real thing will stand one day. What has no place near the middle of the home ground yet waits on one of three spots that are kept free for this. A wish stays until it comes true, and makes room for scenes of the people and for the Keystone. When a shortage is being acted out it takes one of the three places. Each wish is for something you can make right now.
 - **One wish always leads somewhere big:** towards the first people, then towards whatever is scarcest, then towards New World. The others are picked from anything open.
 - **Tap a wish** for one line of text. Tap again and one ingredient hops on the Ring. **That is the most help there is, anywhere in the game:** wishes, the Hint button, the Charm, the people and the plain list give a clue and at most one ingredient, never the second. Finding the partner is the game. No clue names what it is about, or both things that make it, and a test checks every line.
 - **The Hint button** sits beside sound and settings while anything is left to find. The first press gives a clue: what the island needs most, or else what opens up the most. A second press gives one ingredient, but only after the player has tried a pair or thought for 20 seconds; until then it repeats the clue. Then it rests for a minute, or until the next discovery, so that pressing it again and again leads nowhere.
@@ -450,6 +450,7 @@ content/    tables: items, recipes, needs, plates, sites, words, forms, Oddities
 game/       pure rules: resolve, plan, needs, eras, wishes, save code. No floats, no clock
 forms/      parts kit: a part list becomes a mesh; palette; two levels of detail
 world/      terrain, scatter, laws, crowd, animals, and the director that animates plan changes
+wishes/     the wishes on the land and the Hint button
 hand/       gestures, the Ring, held objects, the solver, the clash timeline
 draw/       camera, visibility, shadows, particles, water, the draw list, shaders
 sound/      materials, notes, the score, the sound list
