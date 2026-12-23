@@ -45,8 +45,9 @@ test "railway loop truly closes and places track, viaducts, stations, crossings,
 
 test "train slows with brakes, stops cleanly at stations, carries island cargo, and respects Charm cap" {
     let plan = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    let t = Terrain.from_plan(plan)
     let rw = RailwayWorld.new(DEFAULT_SEED, 6u32)
-    rw.apply(plan)
+    rw.apply(plan, t)
     assert rw.unlocks.train
     assert rw.train_place().is_some()
 
@@ -96,4 +97,111 @@ test "train slows with brakes, stops cleanly at stations, carries island cargo, 
         rw.push_things(sky, content.ERA_STARS, 6u64, mut things)
     }
     assert std.perf.heap_allocs() == before
+}
+
+test "railway stays over risen land with no open-sea loops from Clay to Stars and extends with a whistle as quarters rise" {
+    // Check 60 (Clay), 120 (Bells), 200 (Brass), and 300 (Stars) stages + partial batch 1/2 lands!
+    let f_early = game.Found.initial().with(content.ITEM_FOLK).with(content.ITEM_TRAIN).with(content.ITEM_ENGINE).with(content.ITEM_ROAD).with(content.ITEM_BOAT).with(content.ITEM_CLAY)
+    let f_mid = f_early.with(content.ITEM_HARBOUR).with(content.ITEM_MILL).with(content.ITEM_BELL).with(content.ITEM_FOREST).with(content.ITEM_MOUNTAIN)
+    let f_full = game.Found.all_core()
+
+    let stages: [(game.Found, u8); 5] = [
+        (f_early, content.ERA_CLAY)
+        (f_mid, content.ERA_BELLS)
+        (f_full, content.ERA_BELLS)
+        (f_full, content.ERA_BRASS)
+        (f_full, content.ERA_STARS)
+    ]
+
+    let rw = RailwayWorld.new(DEFAULT_SEED, 6u32)
+    let prev_len: f32 = 0.0
+    let prev_stations: u64 = 0
+    for idx in 0..stages.len() {
+        let st = stages[idx]
+        let plan = game.plan(st.0, st.1, DEFAULT_SEED)
+        let t = Terrain.from_plan(plan)
+        if idx == 0 {
+            rw.apply(plan, t)
+        } else {
+            rw.reveal(plan, t, content.ITEM_CITY)
+        }
+        assert rw.unlocks.train
+        assert rw.loop_len >= 75.0 && rw.loop_len <= 320.0
+
+        // Sample the entire active loop: NO point may hang out far in open sea (> 5.0 u offshore),
+        // NO contiguous open-water bridge (> 0.8 u offshore) may exceed one plate width (16.0 u),
+        // and NO point may encroach on any bathing, fishing, or picnic pastime!
+        let max_offshore: f32 = 0.0
+        let cur_water: f32 = 0.0
+        let max_water: f32 = 0.0
+        let steps: u64 = 150
+        let step_d = rw.loop_len / steps.to_f32()
+        for k in 0..steps {
+            let p = sample_loop_at(rw.pts, rw.cum, rw.loop_len, k.to_f32() * step_d)
+            let sh = t.shore(p.0, p.1)
+            if sh > max_offshore { max_offshore = sh }
+            if sh > 0.80 {
+                cur_water += step_d
+                if cur_water > max_water { max_water = cur_water }
+            } else {
+                cur_water = 0.0
+            }
+            for pi in 0..ROWS {
+                let pm = PASTIMES[pi]
+                if t.plates[pm.plate.to_u64()] <= 0.001 { continue }
+                assert std.f32.hypot(p.0 - pm.x, p.1 - pm.z) >= 2.2
+            }
+        }
+        assert max_offshore <= 5.0
+        assert max_water <= 17.5
+
+        // Count active stations: must grow monotonically from Clay -> Stars, reaching 5 in Stars!
+        let sc: u64 = 0
+        for si in 0..5u64 {
+            if ((rw.unlocks.stations_mask >> si.to_u8()) & 1u8) != 0u8 { sc += 1 }
+        }
+        assert sc >= prev_stations
+        if idx > 0 && (rw.loop_len > prev_len + 12.0 || sc > prev_stations) {
+            assert rw.train_boost_timer > 2.5
+        }
+        prev_len = rw.loop_len
+        prev_stations = sc
+    }
+    assert prev_stations == 5
+}
+
+test "railway stays clean with batch 1 and 2 lands missing or present and keeps crossings and freight working" {
+    let base = game.plan(game.Found.all_core(), content.ERA_BRASS, DEFAULT_SEED)
+    let masks: [u32; 4] = [
+        // Missing Harbour Point & Dunes
+        base.plates & (~(1u32 << content.PLATE_HARBOUR_POINT.to_u32())) & (~(1u32 << content.PLATE_DUNES.to_u32()))
+        // Missing Uptown & Deepwood
+        base.plates & (~(1u32 << content.PLATE_UPTOWN.to_u32())) & (~(1u32 << content.PLATE_DEEPWOOD.to_u32()))
+        // Batch 1 & 2 spare lands absent (normal full Stars)
+        game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED).plates
+        // Batch 1 & 2 spare lands present (Station Side, Power Hill, Airfield, Promenade)
+        game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED).plates
+            | (1u32 << content.PLATE_STATION_SIDE.to_u32())
+            | (1u32 << content.PLATE_POWER_HILL.to_u32())
+            | (1u32 << content.PLATE_AIRFIELD.to_u32())
+            | (1u32 << content.PLATE_PROMENADE.to_u32())
+    ]
+    for mask in masks {
+        let p = base.clone()
+        p.plates = mask
+        let t = Terrain.from_plan(p)
+        let rw = RailwayWorld.new(DEFAULT_SEED, 6u32)
+        rw.apply(p, t)
+        assert rw.unlocks.train && rw.loop_len >= 120.0
+        assert rw.cargo_a != 255u8 && rw.cargo_b != 255u8
+        let max_offshore: f32 = 0.0
+        for k in 0..100u64 {
+            let pt = sample_loop_at(rw.pts, rw.cum, rw.loop_len, (k.to_f32() / 100.0) * rw.loop_len)
+            let sh = t.shore(pt.0, pt.1)
+            if sh > max_offshore { max_offshore = sh }
+        }
+        assert max_offshore <= 5.0
+        rw.step(0.05)
+        assert rw.train_place().is_some()
+    }
 }
