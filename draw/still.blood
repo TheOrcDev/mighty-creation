@@ -12,6 +12,10 @@ const CLOSE_PHONE: f32 = 6.0
 /// more because the player took a step to the side. The part they look at is always in detail.
 const CLOSE_TRIANGLES_MOST: u32 = 90000
 
+/// Open country counts as this much farther away than it is: whoever stands on the grass in front of a
+/// town looks at the town.
+const COUNTRY_WAITS: f32 = 3.0
+
 /// A form is baked when it has fewer copies than this, or when all of them together are fewer
 /// triangles than that: lamps, cactuses, what homes hang out.
 const BAKED_BELOW: u32 = 6
@@ -188,6 +192,10 @@ fn Scene.measure_island(mut s: Scene) {
     s.reach = std.f32.max(8.0, std.f32.hypot(high.x - low.x, high.z - low.z) * 0.5 + 1.0)
     s.camera.peak = top
     s.find_coast()
+    s.camera.heart = s.kept.heart
+    s.camera.people = s.kept.people
+    s.camera.stone = s.kept.stone
+    if s.kept.grown is .Some(g) { s.camera.newest = .Some(g.place) }
     s.camera.grown(math.Vec2 { x: high.x - low.x + 2.0, y: high.z - low.z + 2.0 }, s.middle)
 }
 
@@ -443,6 +451,7 @@ fn Scene.need_everything(mut s: Scene, mut out: wire.Out) {
         if s.stills.few[f.to_u64()] && !s.stills.stirs[f.to_u64()] { continue }
         s.need(mut out, f.to_u16(), .Near)
         s.need(mut out, f.to_u16(), .Far)
+        if s.is_tree_shade(f.to_u16(), LAYER_STILL_SHADOW) { s.need_tree_shade(mut out, f.to_u16()) }
     }
 }
 
@@ -482,8 +491,8 @@ fn Scene.send_still_things(mut s: Scene, mut out: wire.Out, layer: u32, all: boo
             if !s.wanted(i, layer) || (s.stills.few[at] && !s.stills.loose[i] && !s.growth.unsettled(i)) { continue }
             let .Some(now) = s.growth.thing(s.kept.things[i].thing, i) else { continue }
             if !open {
-                s.need(mut out, f.to_u16(), detail)
-                out.begin_batch(batch.to_u32(), mesh_of(f.to_u16(), detail))
+                if s.is_tree_shade(f.to_u16(), layer) { s.need_tree_shade(mut out, f.to_u16()) } else { s.need(mut out, f.to_u16(), detail) }
+                out.begin_batch(batch.to_u32(), s.mesh_in(layer, f.to_u16()))
                 open = true
             }
             write(mut out, now)
@@ -631,6 +640,7 @@ fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, detail: forms.Det
         if built != t.form {
             let _ = s.mesh.build(t.form, detail)
             if shade && s.flags & wire.FLAG_TOUCH != 0 && is_house(t.form) { simplify(mut s.mesh) }
+            if shade && s.flags & wire.FLAG_TOUCH != 0 && forms.is_tree(t.form) { simplify_tree(mut s.mesh) }
             built = t.form
         }
         bake_thing(mut out, s.mesh, t)
@@ -770,14 +780,20 @@ fn Scene.draw_baked_shade(mut s: Scene, mut out: wire.Out) {
 /// The parts of the island whose buildings are drawn in detail: all on a laptop, on a phone those the
 /// player looks at.
 fn Scene.close_parts(s: Scene) -> [bool; 5] {
-    let close: [bool; 5] = [false; 5]
     if s.flags & wire.FLAG_TOUCH == 0 { return [true; 5] }
-    if s.distant { return close }
+    if s.distant { return [false; 5] }
     let aim = s.camera.aim()
+    s.close_to(aim.x, aim.z)
+}
+
+/// The parts a phone draws in detail when the player looks at this spot of the ground.
+pub fn Scene.close_to(s: Scene, x: f32, z: f32) -> [bool; 5] {
+    let close: [bool; 5] = [false; 5]
     let off: [f32; 5] = [1.0e6; 5]
     for l in s.kept.lands {
         let part = part_of_plate(l.plate)
-        off[part] = std.f32.min(off[part], std.f32.hypot(l.middle.x - aim.x, l.middle.z - aim.z) - l.reach)
+        let away = std.f32.hypot(l.middle.x - x, l.middle.z - z) - l.reach
+        off[part] = std.f32.min(off[part], if is_country(l.plate) { std.f32.max(0.0, away) + COUNTRY_WAITS } else { away })
     }
     let spent: u32 = 0
     for _ in 0..PARTS {

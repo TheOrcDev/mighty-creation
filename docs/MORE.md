@@ -605,7 +605,7 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 3 | Pool | Promenade | -0.6, 41.2 | 1.6 | 0 | |
 | 3 | Funfair | Promenade | 6.2, 40.4 | 2.0 | 0 | |
 | 3 | Race | Dunes | 33.1, -12.8 | 2.2 | 0 | |
-| 3 | Stadium | Airfield | -35.7, 20.6 | 2.6 | 0 | |
+| 3 | Stadium | Airfield | -35.3, 16.1 | 2.4 | 0 | |
 | 3 | Fishing | Harbour point | -28.9, 22.3 | 1.0 | 0 | |
 | 3 | Pier | Promenade | 1.6, 48.0 | 1.8 | 0 | |
 | 3 | Sandcastle | Long beach | -9.3, 16.9 | 0.8 | 0 | |
@@ -621,7 +621,7 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 5 | Shipyard | Harbour point | -20.5, 10.5 | 1.8 | 0 | |
 | 5 | Barbecue | Green shore | 15.7, 43.3 | 0.9 | 0 | |
 | 5 | Sushi | Harbour point | -26.7, 22.3 | 0.8 | 0 | |
-| 6 | Skiing | High meadow | -9.6, -34.1 | 2.2 | 67 | |
+| 6 | Skiing | High meadow | -9.3, -33.9 | 2.2 | 67 | |
 | 6 | Climbing | High meadow | -17.4, -39.1 | 1.0 | 7 | |
 | 6 | Cable car | High meadow | -18.6, -37.5 | 0.8 | 86 | |
 | 6 | Tent | Quiet lake | -52.4, -4.2 | 1.2 | 45 | |

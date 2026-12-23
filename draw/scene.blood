@@ -27,6 +27,8 @@ const LANDS: u32 = 32
 const MESH_LAND: u32 = 600
 /// The simpler mesh of a form, for the whole-island view, is this much further on.
 const MESH_FAR: u32 = 1024
+/// And the shadow of a tree on a phone.
+const MESH_TREE_SHADE: u32 = 1664
 const MESH_SEA: u32 = 640
 const MESH_RIM: u32 = 641
 /// A square from -1 to 1, for every sprite.
@@ -35,6 +37,13 @@ const MESH_POOLS: u32 = 643
 /// The lightest moving things of a phone's frame.
 const MESH_LIGHT: u32 = 662
 const BATCH_LIGHT: u32 = 4118
+/// Opaque tokens in the hand and on the Ring, joined in hand space so they draw (and cast shadows) in one call.
+const MESH_HAND_TOKENS: u32 = 663
+const BATCH_HAND_TOKENS: u32 = 4119
+/// Fewer than this many distinct opaque Ring token forms keep their own instanced batches.
+const HAND_OWN_KINDS: u32 = 6
+/// Hand-space tokens below this share of the crafting plane height sit on the Ring and join into one mesh.
+const HAND_RING_TOP: f32 = -0.08
 /// Batches for people (and their gear) close enough to show their finer mesh.
 const PERSON_SLOTS: u32 = forms.PERSON_OUTFITS.to_u32() + 1
 const BATCH_PERSON_NEAR: u32 = 4130
@@ -113,6 +122,9 @@ pub struct Scene {
     /// Moving kinds that share one mesh this frame, and how many triangles that has.
     light: Vec<bool>
     light_triangles: u32 = 0
+    /// Opaque hand/Ring tokens joined into one hand-space mesh, cached until a token changes.
+    hand_tokens_triangles: u32 = 0
+    hand_tokens_key: u32 = 0
     sea_triangles: u32 = 0
     /// Real dots per CSS pixel.
     pixel_ratio: f32 = 1.0
@@ -171,8 +183,8 @@ pub fn Scene.new(flags: u32) -> Scene {
         mesh: forms.Mesh.new()
         sprites: Sprites.new()
         hot_spots: []
-        shapes: Vec.filled((MESH_FAR + FORMS).to_u64(), forms.Shape {})
-        built: Vec.filled((MESH_FAR + FORMS).to_u64(), false)
+        shapes: Vec.filled((MESH_TREE_SHADE + FORMS).to_u64(), forms.Shape {})
+        built: Vec.filled((MESH_TREE_SHADE + FORMS).to_u64(), false)
         counts: Vec.filled((FORMS * LAYERS).to_u64(), 0u32)
         light: Vec.filled(FORMS.to_u64(), false)
         air: Air.new()
@@ -209,6 +221,7 @@ pub fn Scene.lost(mut s: Scene) {
     s.still_sent = false
     s.shadow_fresh = false
     s.hand_shadow = false
+    s.hand_tokens_key = 0
     for b in mut s.built { b = false }
 }
 
@@ -236,6 +249,7 @@ pub fn Scene.load_pack(mut s: Scene, pack: [u8]) -> bool {
         s.shadow_fresh = false
         s.hand_shadow = false
     }
+    s.hand_tokens_key = 0
     true
 }
 
@@ -288,14 +302,14 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     let face_dist = view.width / std.f32.max(0.001, view.plane_width) * view.eye.sub(view.middle).length() / FACES_FROM
     s.face_dist_sq = face_dist * face_dist
     s.face_eye = view.eye
-    s.gather(mut out)
+    s.gather(mut out, view)
     let cast = casting(s.all)
     if cast != s.cast { s.shadow_fresh = false }
     s.cast = cast
     s.embers(seconds)
     s.sprites.step(seconds)
     for group in 0..4u32 { s.send_sprites(mut out, view, group) }
-    let held = s.has_layer(LAYER_HAND) || s.has_layer(LAYER_HAND_CLEAR)
+    let held = s.has_layer(LAYER_HAND) || s.has_layer(LAYER_HAND_CLEAR) || s.hand_tokens_triangles > 0
     let sun = s.mood.sun.normalize_or_zero()
     if sun.dot(s.shadow_sun) < SUN_MOVED { s.shadow_fresh = false }
     // The island's shadows and the hand's take turns, so no frame pays for both but the first.
@@ -303,7 +317,8 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     let hand_due = held && (!s.hand_shadow || hand_cast != s.hand_cast)
     let hand_waits = hand_due && s.hand_shadow && !s.shadow_fresh && !s.hand_first
     // On a phone the hand's shadow also waits while the picture alone needs almost every draw call.
-    let crowded = s.flags & wire.FLAG_TOUCH != 0 && s.hand_shadow && s.other_calls + s.batches() + s.layer_calls(LAYER_HAND) > PHONE_CALLS
+    let hand_shadow_calls = s.layer_calls(LAYER_HAND) + (if s.hand_tokens_triangles > 0 { 1u32 } else { 0u32 })
+    let crowded = s.flags & wire.FLAG_TOUCH != 0 && s.hand_shadow && s.other_calls + s.batches() + hand_shadow_calls > PHONE_CALLS
     let island_waits = hand_due && s.hand_shadow && !s.shadow_fresh && s.hand_first
     s.hand_first = hand_waits
     if !s.shadow_fresh && !island_waits { s.shadow_sun = sun }
@@ -325,6 +340,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         out.pass(wire.PASS_SHADOW_HAND, SHADOW_HAND, wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
         out.state(wire.DRAW_SOLID)
         // The Ring's own stones lie flat side by side: what they would shade nobody sees.
+        if s.hand_tokens_triangles > 0 { s.one(mut out, PROGRAM_SHADOW_HAND, BATCH_HAND_TOKENS, s.hand_tokens_triangles) }
         for f in 0..FORMS {
             let form = f.to_u16()
             let n = s.counts[slot(LAYER_HAND, form)]
@@ -358,6 +374,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         out.pass(wire.PASS_SCREEN, 0, wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
         out.state(wire.DRAW_SOLID)
         s.draw_layer(mut out, LAYER_HAND, PROGRAM_HAND)
+        if s.hand_tokens_triangles > 0 { s.one(mut out, PROGRAM_HAND, BATCH_HAND_TOKENS, s.hand_tokens_triangles) }
         if s.has_layer(LAYER_HAND_CLEAR) {
             out.state(wire.DRAW_SOLID | wire.DRAW_BLEND)
             s.draw_layer(mut out, LAYER_HAND_CLEAR, PROGRAM_HAND)
@@ -531,6 +548,24 @@ fn Scene.need(mut s: Scene, mut out: wire.Out, form: u16, detail: forms.Detail) 
     s.built[at] = true
 }
 
+/// Trees throw a simple shadow on a phone.
+fn Scene.is_tree_shade(s: Scene, form: u16, layer: u32) -> bool { layer == LAYER_STILL_SHADOW && s.flags & wire.FLAG_TOUCH != 0 && forms.is_tree(form) }
+
+/// The mesh of a form in a layer.
+fn Scene.mesh_in(s: Scene, layer: u32, form: u16) -> u32 {
+    if s.is_tree_shade(form, layer) { MESH_TREE_SHADE + form.to_u32() } else { mesh_of(form, s.detail_of(layer, form)) }
+}
+
+fn Scene.need_tree_shade(mut s: Scene, mut out: wire.Out, form: u16) {
+    let at = MESH_TREE_SHADE + form.to_u32()
+    if s.built[at.to_u64()] { return }
+    let _ = s.mesh.build(form, .Far)
+    simplify_tree(mut s.mesh)
+    s.shapes[at.to_u64()].triangles = s.mesh.triangles().to_u32()
+    s.mesh.send(mut out, at)
+    s.built[at.to_u64()] = true
+}
+
 priv fn mesh_of(form: u16, detail: forms.Detail) -> u32 { form.to_u32() + (if detail == .Far { MESH_FAR } else { 0 }) }
 
 /// How finely the things in a layer are drawn. Shadows never need the fine mesh, and on a phone a tree is
@@ -614,8 +649,16 @@ priv fn layer_of(t: stage.Thing) -> u32 {
     (if t.in_hand { LAYER_HAND } else { LAYER_WORLD }) + (if t.alpha < 255 { LAYER_WORLD_CLEAR } else { 0 })
 }
 
+priv fn is_hand_token_form(form: u16) -> bool {
+    form != forms.FORM_RING && form != forms.FORM_FAMILY_STONE && (form < forms.FORM_CAPITAL || form > forms.FORM_CAPITAL_FIR)
+}
+
+priv fn is_ring_token(t: stage.Thing, view: stage.View) -> bool {
+    t.in_hand && t.alpha == 255 && is_hand_token_form(known(t.form)) && view.world_to_hand(t.place).y < HAND_RING_TOP * view.plane_height
+}
+
 /// Sorts this frame's things into one batch for each form and layer, and sends them.
-fn Scene.gather(mut s: Scene, mut out: wire.Out) {
+fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
     for layer in LAYER_WORLD..=LAYER_HAND_CLEAR { s.clear_layer(layer) }
     for p in 0..PERSON_SLOTS.to_u64() { s.near_people[p] = 0 }
     for i in 0..s.all.len() {
@@ -625,19 +668,22 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out) {
             s.need(mut out, form, .Near)
             s.near_people[person_slot(form)] += 1
         } else {
-            s.need(mut out, form, s.detail_of(layer, form))
+            if layer != LAYER_HAND || !is_hand_token_form(form) { s.need(mut out, form, s.detail_of(layer, form)) }
             s.counts[slot(layer, form)] += 1
         }
     }
+    s.send_hand_tokens(mut out, view)
     s.send_light(mut out)
     for layer in LAYER_WORLD..=LAYER_HAND_CLEAR {
         for f in 0..FORMS {
             let form = f.to_u16()
             if s.counts[slot(layer, form)] == 0 { continue }
+            if layer == LAYER_HAND && is_hand_token_form(form) { s.need(mut out, form, .Near) }
             out.begin_batch(slot(layer, form).to_u32(), mesh_of(form, s.detail_of(layer, form)))
             for t in s.all {
                 if known(t.form) == form && layer_of(t) == layer {
                     if layer == LAYER_WORLD && has_limbs(form) && s.person_near(t.place) { continue }
+                    if layer == LAYER_HAND && s.hand_tokens_triangles > 0 && is_ring_token(t, view) { continue }
                     write(mut out, t)
                 }
             }
@@ -655,13 +701,115 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out) {
     }
 }
 
+/// On phones, joins many opaque Ring tokens into one hand-space mesh so they draw and cast shadows
+/// in a single call. Anchored to the first token's y so a smoothly sinking Ring needs no rebuild.
+fn Scene.send_hand_tokens(mut s: Scene, mut out: wire.Out, view: stage.View) {
+    if s.flags & wire.FLAG_TOUCH == 0 {
+        s.hand_tokens_triangles = 0
+        s.hand_tokens_key = 0
+        return
+    }
+    let kinds: u32 = 0
+    let base_y: f32 = 0.0
+    let have_base = false
+    for f in 0..FORMS.to_u64() { s.light[f] = false }
+    for t in s.all {
+        if !is_ring_token(t, view) { continue }
+        let f = known(t.form).to_u64()
+        if !s.light[f] {
+            s.light[f] = true
+            kinds += 1
+        }
+        if !have_base {
+            base_y = view.world_to_hand(t.place).y
+            have_base = true
+        }
+    }
+    if kinds <= HAND_OWN_KINDS {
+        s.hand_tokens_triangles = 0
+        s.hand_tokens_key = 0
+        return
+    }
+    let ht = view.hand_turn()
+    let inv = ht.conjugate()
+    let key = hand_tokens_hash(s.all, view, inv, base_y)
+    if key != s.hand_tokens_key {
+        let tris: u32 = 0
+        out.begin_mesh(MESH_HAND_TOKENS)
+        for f in 0..FORMS {
+            if !s.light[f.to_u64()] { continue }
+            let form = f.to_u16()
+            let shape = s.mesh.build(form, .Near)
+            s.shapes[f.to_u64()] = shape
+            for t in s.all {
+                if known(t.form) == form && is_ring_token(t, view) {
+                    bake_hand_thing(mut out, s.mesh, t, view, inv, base_y)
+                    tris += shape.triangles
+                }
+            }
+        }
+        out.end()
+        s.hand_tokens_triangles = tris
+        s.hand_tokens_key = key
+    }
+    for t in s.all {
+        if is_ring_token(t, view) { s.counts[slot(LAYER_HAND, known(t.form))] -= 1 }
+    }
+    let anchor = view.middle.add(view.up.scale(base_y))
+    out.begin_batch(BATCH_HAND_TOKENS, MESH_HAND_TOKENS)
+    out.instance(wire.Instance {
+        x: anchor.x, y: anchor.y, z: anchor.z
+        qx: ht.x, qy: ht.y, qz: ht.z, qw: ht.w
+        wide: 1.0, tall: 1.0, r: 255, g: 255, b: 255, alpha: 255
+    })
+    out.end()
+}
+
+/// Hash of all opaque Ring tokens in hand space relative to `base_y`, so a quiet or sinking Ring never rebuilds.
+fn hand_tokens_hash(things: Vec<stage.Thing>, view: stage.View, inv: math.Quat, base_y: f32) -> u32 {
+    let h: u32 = 1
+    for t in things {
+        if !is_ring_token(t, view) { continue }
+        let p = view.world_to_hand(t.place)
+        let q = inv.mul(t.turn).canon()
+        for n in [p.x * 64.0, (p.y - base_y) * 64.0, p.z * 64.0, q.x * 64.0, q.y * 64.0, q.z * 64.0, q.w * 64.0, t.wide * 64.0, t.tall * 64.0] { h = stirred(h, std.f32.round(n).to_i32().to_u32()) }
+        h = stirred(h, t.form.to_u32() | (t.r.to_u32() << 10) | (t.g.to_u32() << 18) | (t.b.to_u32() << 24))
+        h = stirred(h, t.glow.to_u32())
+    }
+    if h == 0 { 1 } else { h }
+}
+
+/// Bakes one Ring token into hand space relative to `base_y` so `BATCH_HAND_TOKENS` carries it with one instance.
+priv fn bake_hand_thing(mut out: wire.Out, m: forms.Mesh, t: stage.Thing, view: stage.View, inv: math.Quat, base_y: f32) {
+    let coated = forms.coats(t.form).is_some()
+    let tint = tint_of(t)
+    let glow = (t.glow.to_f32() / 1.5).to_u8()
+    let local_place = view.world_to_hand(t.place)
+    let anchored = math.Vec3 { x: local_place.x, y: local_place.y - base_y, z: local_place.z }
+    for c in m.corners {
+        let p = t.turn.mul_vec3(corner_place(c))
+        let v = anchored.add(inv.mul_vec3(math.Vec3 { x: p.x * t.wide, y: p.y * t.tall, z: p.z * t.wide }))
+        let n = inv.mul_vec3(t.turn.mul_vec3(math.Vec3 { x: c.nx, y: c.ny, z: c.nz }))
+        let plain = coated && c.glow != forms.COAT
+        out.vertex(wire.Vertex {
+            x: v.x, y: v.y, z: v.z
+            nx: n.x, ny: n.y, nz: n.z
+            r: if plain { c.r } else { shaded(c.r, tint[0]) }
+            g: if plain { c.g } else { shaded(c.g, tint[1]) }
+            b: if plain { c.b } else { shaded(c.b, tint[2]) }
+            sway: std.f32.min(255.0, c.sway.to_f32() * t.wide).to_u8()
+            glow: if c.glow >= forms.PANE && c.glow < forms.PANE + forms.PANES { c.glow } else { std.num.min(255u32, (if c.glow == forms.COAT { 0u32 } else { c.glow.to_u32() }) + glow.to_u32()).to_u8() }
+        })
+    }
+}
+
 /// So many kinds of moving things have a draw call of their own on a phone. Of the others the lightest
 /// share a mesh that is made anew each frame, so more kinds of carts and lanterns cost no calls.
-const OWN_KINDS: u32 = 36
+const OWN_KINDS: u32 = 28
 /// The same on a larger screen, which may draw 200 times in a frame.
 const OWN_KINDS_LAPTOP: u32 = 52
 /// The most triangles that mesh may have: it is sent again each frame.
-const LIGHT_MOST: u32 = 6000
+const LIGHT_MOST: u32 = 9000
 
 fn Scene.send_light(mut s: Scene, mut out: wire.Out) {
     s.light_triangles = 0
@@ -757,7 +905,7 @@ fn Scene.near_person_calls(s: Scene) -> u32 {
 
 /// The draw calls of everything on the screen that comes in copies.
 pub fn Scene.batches(s: Scene) -> u32 {
-    s.layer_calls(LAYER_WORLD) + s.near_person_calls() + s.layer_calls(LAYER_WORLD_CLEAR) + s.layer_calls(LAYER_STILL) + s.layer_calls(LAYER_HAND) + s.layer_calls(LAYER_HAND_CLEAR)
+    s.layer_calls(LAYER_WORLD) + s.near_person_calls() + s.layer_calls(LAYER_WORLD_CLEAR) + s.layer_calls(LAYER_STILL) + s.layer_calls(LAYER_HAND) + (if s.hand_tokens_triangles > 0 { 1u32 } else { 0u32 }) + s.layer_calls(LAYER_HAND_CLEAR)
 }
 
 /// How fine a form is drawn in a layer. People in the world use `.Far` here; close ones go into `BATCH_PERSON_NEAR`.
@@ -769,7 +917,7 @@ fn Scene.draw_layer(mut s: Scene, mut out: wire.Out, layer: u32, program: u32) {
     for f in 0..FORMS {
         let at = slot(layer, f.to_u16())
         let n = s.counts[at]
-        if n > 0 { s.one(mut out, program, at.to_u32(), s.shapes[mesh_of(f.to_u16(), s.detail_of(layer, f.to_u16())).to_u64()].triangles * n) }
+        if n > 0 { s.one(mut out, program, at.to_u32(), s.shapes[s.mesh_in(layer, f.to_u16()).to_u64()].triangles * n) }
     }
 }
 
@@ -848,7 +996,7 @@ fn Scene.uniforms(s: Scene, mut out: wire.Out, view: stage.View) {
     row(mut out, math.Vec3 { x: s.ebbing.place.x, y: s.ebbing.place.z, z: s.ebbing.reach }, s.ebbing.amount)
     let light = s.light_on_water(view)
     row(mut out, light.0, m.lively)
-    row(mut out, light.1.scale(lit), s.evening())
+    row(mut out, light.1.scale(lit), s.evening() * (1.0 + s.bedtime()))
     out.end()
 }
 
