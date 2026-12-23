@@ -674,7 +674,7 @@ The first build thread turns this into `AGENTS.md` in the repo.
 
 **Read first, in this order:** `skills/blood/SKILL.md`, then `blood guide language`, `ownership`, `traps`, `ffi` (the WebAssembly part) and `testing`, all at the pinned version. Then section 8. Before using a function, look it up with `blood map --sig`; do not trust memory, because the language is newer than any model's training.
 
-**Loop:** edit, `blood test`. Before a pull request: `blood check`, `blood lint` with no findings, web build.
+**Loop:** edit, `blood test`. Before a push to `main`: `blood check`, `blood lint` with no findings, web build.
 
 **Style:**
 
