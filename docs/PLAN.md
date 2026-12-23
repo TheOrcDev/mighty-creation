@@ -198,7 +198,7 @@ Low things go in front and tall things at the back, so nothing hides behind anyt
 - **So a growing island always outgrows something.** More homes mean more mouths; a farm that fed the village cannot feed the town.
 - **The number only rises.** Supplies never shrink, and an era can only turn when the island is full. In 2,800 simulated games the number never fell once. The finished island holds 300 people in 74 homes and towers.
 
-**How many are drawn.** Up to 240 on a laptop and 120 on a phone. Until the fourth era that is everyone who lives there. After that a phone draws the people nearest the camera first, and lit windows stand for the rest. Every person is the same simple figure of about 150 triangles, drawn in at most five batches, so 120 people cost about 18,000 triangles and no shadows.
+**How many are drawn.** Up to 240 on a laptop and 120 on a phone. Until the fourth era that is everyone who lives there. After that a phone draws the people nearest the camera first, and lit windows stand for the rest. A person is a small toy figure with a face, hair or a hat, arms, legs and the clothes of the era (OrcDev, 2026-12-23): up to 600 triangles close up and about 300 far away, drawn in four batches, so 120 people cost about 36,000 triangles on a phone. The vertex shader swings the limbs and dyes skin, hair and clothes, so no two look alike. They throw a soft blob, not a real shadow.
 
 **What they do.** Each person has a home and a place they go: the farm, the well, the school, the forge, the bench by the lake. They hop there, stay a while, meet someone, and go home. Farmers wear a basket, children trail behind, somebody always jumps when you look at them. After Time is found they wake at dawn, gather at dusk, and most go indoors at night while windows light up. New places are visited within seconds of appearing.
 
@@ -265,7 +265,7 @@ Each number is how many more people that discovery serves. "Alone" is how many m
 **In the world:**
 
 1. **Boats wait offshore**, one to three of them, flying the missing thing as a flag. They are the people who would live here if they could.
-2. **People act it out.** Two or three small groups play the scene in the table, one of them always in view. People are pegs with no arms, legs or mouths, so every scene uses only what they can do: hop, tilt, lie down, tremble, spin, crowd together, and carry things on their heads.
+2. **People act it out.** Two or three small groups play the scene in the table, one of them always in view. They have arms and legs, so a scene shows what is missing with the whole body: holding out an empty bowl, shivering with arms round themselves, carrying a load on the head; and they hop, tilt, lie down, tremble, spin and crowd together.
 3. **One big floating object** hangs over the nearest group, at least 40 px high, because a person is only about 11 px tall in a phone's working view. It is the same object as the Charm.
 4. **Every home shows it.** Each need gives every home one small thing: a basket, a chimney, a water jar, a washing line. When that need is short, the basket stands empty.
 
@@ -387,7 +387,7 @@ type Oddity = {
 Rejected: voxels (they read as another famous game, and small outlines blur together at phone size); smooth clay (pleasant, but needs denser meshes and softer shading, and small things lose their edges).
 
 - **Every model is built in code from one parts kit** of about 40 pieces: bevelled box, cylinder, cone, blob, roof, ball and so on. A model is a list of parts, positions and palette colours.
-- **Nothing has a skeleton.** People are pegs: a cone body, a ball head, two dots for eyes, a hat. They hop, tilt, lie down, tremble and carry things on their heads. Animals bob. This is a style, and it also removes rigging, animation files and their cost.
+- **Nothing has a skeleton.** People are toy figures of a dozen parts: a big head with a face, hair or a hat, a body, two arms, two legs. Every corner knows its limb, and the vertex shader turns the limb about its joint: walking, waving, sitting, working, holding, dancing. Animals bob. This is a style, and it also removes rigging, animation files and their cost.
 - One 32-colour palette, stored as vertex colours with a slight darkening toward the base. One shared material, no textures.
 - Eyes and other tiny balls use 8 triangles, small balls 20, large ones 80; bevels have one step.
 - Limits for things on the Ring and in the hand: 3 to 12 parts and up to 600 triangles; up to 1,500 for ten hero models (volcano rim, dragon, whale, rocket, city tower and so on).
