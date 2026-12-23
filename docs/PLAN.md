@@ -58,7 +58,7 @@ Rejected: a scrolling side list (the 2D game again), and island-only picking (yo
 | --- | --- | --- |
 | Quick clash | Tap one token, tap another: they fly together | Click, click |
 | Hand clash | Drag a token up, let go and it hovers; drag another into it. Two thumbs work too | Same, with the mouse |
-| Put back | Flick down to the Ring | Flick down, or Esc |
+| Put back | Flick down to the Ring, or tap Reset (shown while items are out) | Flick down, click Reset, or Esc |
 | Look around | One-finger drag on empty space; pinch to zoom | Drag; wheel |
 | See the whole island | Pinch right out, or double-tap the sea | Wheel out, or Home |
 | Begin a new era | Lift the glowing Keystone, then smash it down. Two taps also work | Same, with the mouse |
@@ -379,7 +379,7 @@ Rejected: voxels (they read as another famous game, and small outlines blur toge
 - Same colour, same meaning everywhere: orange is hot, cream is lived in, brass is a machine, violet is strange.
 - **Five home styles**, one per era, plus the first house and the city towers. Each need adds one shared prop to every home, in a full and an empty version, so nine small props make hundreds of looks.
 - Four lighting states: first twilight (violet, lit only by embers), day, dusk, night with lit windows.
-- Almost no interface: a settings gear, names under the Ring's tokens and the name of what you just made, in one rounded open-licence font shipped with the game (one file, cut down to the letters we use, about 20 KB).
+- Almost no interface: a sound button, a settings gear, a Reset button on the right edge that appears only while items are out, names under the Ring's tokens and the name of what you just made, in one rounded open-licence font shipped with the game (one file, cut down to the letters we use, about 20 KB).
 
 **Why not downloaded models.** Free sets (Kenney, Quaternius, KayKit) cover most of the list and their licence (CC0) allows it, but they differ in proportion and bevel, which recolouring does not fix. They also could not build Oddities. A scratch test settled it: 16 models written as part lists produced a full island that already holds together as one style, at about 80,000 triangles once small parts are kept coarse.
 - **What that test did not cover is animals.** So the three hardest, dragon, whale and horse, are built beside milestone 2, long before the rest. If OrcDev turns one down twice, all 13 or so animals come from CC0 packs (Quaternius first), flattened and recoloured to the palette by a Blood tool and credited in `docs/CREDITS.md`. People, buildings, props and Oddities stay code-built either way.
