@@ -1,0 +1,153 @@
+/// Evenings: when the sun goes down people come together at the hearth, at the long table and in
+/// front of the stage. They sit, play and dance until late, and then go home as well.
+namespace world
+
+/// The hours of the day, 0 to 1 with noon at 0.5.
+const EVENING: f32 = 0.69
+const NIGHT: f32 = 0.78
+const LATE: f32 = 0.93
+const MORNING: f32 = 0.22
+/// Nobody comes from farther away than this, in units.
+const COMES_FROM: f32 = 26.0
+/// No seat.
+pub const NO_SEAT: u8 = 255
+/// Seats: eight on the logs round the hearth and up to ten dancing behind them, ten at the table, ten in
+/// front of the stage.
+const SEATS: u8 = 38
+const HEARTH_SITS: u8 = 8
+const HEARTH_ALL: u8 = 18
+const TABLE_ALL: u8 = 28
+
+@derive(Copy, Eq)
+struct Seat {
+    x: f32
+    z: f32
+    facing: f32
+    act: u8
+}
+
+/// Where a seat is and what is done on it, or nothing when that place is not on the island.
+fn seat_at(seat: u8, places: [bool; 3], music: bool, era: u8) -> Option<Seat> {
+    let which: u64 = if seat < HEARTH_ALL { 0 } else if seat < TABLE_ALL { 1 } else { 2 }
+    if seat >= SEATS || !places[which] { return .None }
+    let site: u8 = [content.ITEM_HEARTH, content.ITEM_FEAST, content.ITEM_THEATRE][which]
+    let cx: f32 = 0.0
+    let cz: f32 = 0.0
+    for s in content.SITE_SPOTS { if s.item == site { cx = s.x_centi.to_f32() / 100.0; cz = s.z_centi.to_f32() / 100.0 } }
+    let ang: f32 = 0.0
+    let far: f32 = 0.0
+    let act: u8 = stage.pose(stage.HANG, stage.SIT)
+    if seat < HEARTH_SITS {
+        ang = (seat.to_f32() + 0.5) / HEARTH_SITS.to_f32() * std.f32.TAU
+        far = 1.75
+        // One of them plays, once there is music.
+        if seat == 0u8 && music { act = stage.pose(stage.PLAY, stage.SIT) } else if seat % 3u8 == 1u8 { act = stage.pose(stage.CHAT, stage.SIT) }
+    } else if seat < HEARTH_ALL {
+        ang = (seat - HEARTH_SITS).to_f32() / 10.0 * std.f32.TAU
+        far = 2.95
+        act = if music { stage.pose(if seat % 2u8 == 0u8 { stage.CHEER } else { stage.HANG }, stage.DANCE) } else { stage.pose(stage.CHAT, stage.STAND) }
+    } else if seat < TABLE_ALL {
+        ang = (seat - HEARTH_ALL).to_f32() / 10.0 * std.f32.TAU
+        far = 2.15
+        if seat % 3u8 == 0u8 { act = stage.pose(stage.CHEER, stage.SIT) } else if seat % 3u8 == 1u8 { act = stage.pose(stage.CHAT, stage.SIT) }
+    } else {
+        // Two rows in front of the stage.
+        let k = (seat - TABLE_ALL).to_f32()
+        let row: f32 = if k < 5.0 { 0.0 } else { 1.0 }
+        ang = std.f32.HALF_PI + (k - row * 5.0 - 2.0) * 0.34
+        far = 3.0 + row * 0.95
+    }
+    let x = cx + std.f32.cos(ang) * far
+    let z = cz + std.f32.sin(ang) * far
+    .Some(Seat { x, z, facing: std.f32.atan2(cx - x, cz - z), act })
+}
+
+/// Gives every free seat to whoever is nearest and has none.
+fn Crowd.invite(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, music: bool) {
+    for w in mut c.walkers { w.seat = NO_SEAT }
+    for seat in 0..SEATS {
+        let .Some(s) = seat_at(seat, c.places, music, c.era) else { continue }
+        if !is_walkable_fast(grid, obs, s.x, s.z) { continue }
+        let nearest: f32 = COMES_FROM * COMES_FROM
+        let who: u64 = c.walkers.len()
+        for i in 0..c.walkers.len() {
+            let w = c.walkers[i]
+            if w.seat != NO_SEAT || w.indoors { continue }
+            let dx = w.x - s.x
+            let dz = w.z - s.z
+            if dx * dx + dz * dz < nearest { nearest = dx * dx + dz * dz; who = i }
+        }
+        if who >= c.walkers.len() { continue }
+        let w = c.walkers[who]
+        w.seat = seat
+        w.tx = s.x
+        w.tz = s.z
+        w.wait = 0.0
+        w.tool = false
+        c.walkers[who] = w
+    }
+}
+
+/// Somebody with a seat has come somewhere: at the seat they take it, elsewhere they go on to it.
+/// Answers false for people without one.
+fn Crowd.take_seat(mut c: Crowd, i: u64) -> bool {
+    let w = c.walkers[i]
+    if w.seat == NO_SEAT { return false }
+    let .Some(s) = seat_at(w.seat, c.places, c.music, c.era) else { return false }
+    w.tx = s.x
+    w.tz = s.z
+    w.going_out = true
+    let dx = s.x - w.x
+    let dz = s.z - w.z
+    if dx * dx + dz * dz < 0.36 {
+        w.facing = s.facing
+        w.act = s.act
+        w.tool = (s.act & 15u8) == stage.PLAY && kind_of(i.to_u32(), w.child) == 0u8 && c.era >= 3u8
+        w.wait = 2.0
+    }
+    c.walkers[i] = w
+    true
+}
+
+/// Evening, night and morning. `has_time`: before Time is found there are no days.
+fn Crowd.keep_hours(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, hour: f32, has_time: bool) {
+    let evening = has_time && (hour > EVENING || hour < MORNING)
+    let night = has_time && (hour > NIGHT || hour < MORNING)
+    let late = has_time && (hour > LATE || hour < MORNING)
+    if evening && !c.evening && !late { c.invite(grid, obs, c.music) }
+    c.evening = evening
+    for i in 0..c.walkers.len() {
+        let w = c.walkers[i]
+        if w.seat != NO_SEAT && (late || !evening) {
+            // The fire burns down.
+            w.seat = NO_SEAT
+            w.wait = (i % 9).to_f32() * 0.4
+            c.walkers[i] = w
+        }
+        if !night {
+            if w.indoors {
+                w.indoors = false
+                // Not all doors open at once.
+                w.wait = (i % 23).to_f32() * 0.35
+                w.act = 0u8
+                c.walkers[i] = w
+            }
+            continue
+        }
+        // One in five sits up late.
+        if w.indoors || w.seat != NO_SEAT || i % 5 == 0 { continue }
+        let dx = w.home_x - w.x
+        let dz = w.home_z - w.z
+        if dx * dx + dz * dz < AT_THE_DOOR * AT_THE_DOOR {
+            w.indoors = true
+            w.tool = false
+            w.wait = 1.0
+        } else if w.going_out || w.wait > 0.0 {
+            w.going_out = false
+            w.wait = 0.0
+            w.tx = w.home_x
+            w.tz = w.home_z
+        }
+        c.walkers[i] = w
+    }
+}
