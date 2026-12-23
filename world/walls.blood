@@ -35,10 +35,59 @@ fn measure_walls(form: u16, mut m: forms.Mesh) -> HouseWalls {
     w
 }
 
+/// How far a find reaches in each direction at the height of a hip, seen from its middle, in units: 0 where it
+/// is open, as under a gate. Direction 0 is +z, and they go round toward +x.
+@derive(Copy)
+struct Outline {
+    /// Which find it is and where it stands, so it is measured only once.
+    form: u16
+    x: f32
+    z: f32
+    tall: f32
+    most: f32 = 0.0
+    reach: [f32; 24] = [0.0; 24]
+}
+const WAYS: u64 = 24
+/// Parts of a wall are looked at this closely, in units.
+const LOOKS_EVERY: f32 = 0.08
+
+/// Where in the outline a direction lies, as a number with a rest: from 0 to WAYS.
+fn outline_way(x: f32, z: f32) -> f32 { std.f32.rem_euclid(std.f32.atan2(x, z) / std.f32.TAU * WAYS.to_f32(), WAYS.to_f32()) }
+
+/// Cuts a find as it stands there, `lift` over the ground.
+fn measure_outline(t: stage.Thing, lift: f32, mut m: forms.Mesh) -> Outline {
+    let _ = m.build(t.form, .Near)
+    let o = Outline { form: t.form, x: t.place.x, z: t.place.z, tall: t.tall }
+    let at = (WALLS_AT - lift) / t.tall
+    for k in 0..m.corners.len() / 3 {
+        // The line in which the cut meets this triangle.
+        let ends: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
+        let n: u64 = 0
+        for e in 0..3u64 {
+            let a = m.corners[k * 3 + e]
+            let b = m.corners[k * 3 + (e + 1) % 3]
+            if (a.y < at) == (b.y < at) || n == 2 { continue }
+            let s = (at - a.y) / (b.y - a.y)
+            ends[n] = t.turn.mul_vec3(math.Vec3 { x: (a.x + (b.x - a.x) * s) * t.wide, y: 0.0, z: (a.z + (b.z - a.z) * s) * t.wide })
+            n += 1
+        }
+        if n < 2 { continue }
+        let steps = (ends[0].distance(ends[1]) / LOOKS_EVERY).to_u32() + 1
+        for i in 0..=steps {
+            let p = ends[0].lerp(ends[1], i.to_f32() / steps.to_f32())
+            let far = std.f32.hypot(p.x, p.z)
+            let which = (outline_way(p.x, p.z) + 0.5).to_u64() % WAYS
+            o.reach[which] = std.f32.max(o.reach[which], far)
+            o.most = std.f32.max(o.most, far)
+        }
+    }
+    o
+}
+
 /// Everything in the way of the little person, from what stands on the island and the townsfolk's circles.
-fn build_walls(still: Vec<stage.Still>, round: Vec<Obstacle>, mut known: Vec<HouseWalls>) -> ObstacleGrid {
+/// `finds` says that the models of the finds are there; before that a find keeps its circle.
+fn build_walls(still: Vec<stage.Still>, round: Vec<Obstacle>, t0: Terrain, finds: bool, mut known: Vec<HouseWalls>, mut outlines: Vec<Outline>, mut mesh: forms.Mesh) -> ObstacleGrid {
     let all: Vec<Obstacle> = Vec.with_capacity<Obstacle>(still.len() / 2 + round.len())
-    let mesh = forms.Mesh.new()
     for s in still {
         let t = s.thing
         let radius = if forms.is_tree(t.form) { TRUNK * t.wide } else if t.form == FORM_LAMP { POST } else if t.form == forms.FORM_BENCH { BENCH } else { 0.0 }
@@ -62,13 +111,32 @@ fn build_walls(still: Vec<stage.Still>, round: Vec<Obstacle>, mut known: Vec<Hou
         } else { false }
         // Room kept free for a game or a picnic is no wall for a visitor.
         let is_room = for p in PASTIMES { if p.x == o.x && p.z == o.z { break true } } else { false }
-        if !is_house && !is_room { stage.add(mut all, o) }
+        if is_house || is_room { continue }
+        let one = o
+        if finds {
+            for s in still {
+                let t = s.thing
+                // The find itself stands in the middle of its place; what is small beside it is something else.
+                if std.f32.abs(t.place.x - o.x) > 0.02 || std.f32.abs(t.place.z - o.z) > 0.02 { continue }
+                let which = outlines.len()
+                for i in 0..outlines.len() { if outlines[i].form == t.form && outlines[i].x == t.place.x && outlines[i].z == t.place.z && outlines[i].tall == t.tall { which = i } }
+                if which == outlines.len() { stage.add(mut outlines, measure_outline(t, t.place.y - t0.height(o.x, o.z), mut mesh)) }
+                one.radius = outlines[which].most
+                one.outline = which.to_u16()
+                break
+            }
+        }
+        // The two ends of a wide find belong to its outline.
+        let is_end = one.outline == NO_OUTLINE && (for a in all { if a.outline != NO_OUTLINE && std.f32.hypot(a.x - o.x, a.z - o.z) < a.radius { break true } } else { false })
+        if !is_end && one.radius > 0.0 { stage.add(mut all, one) }
     }
-    ObstacleGrid.build(move all)
+    let grid = ObstacleGrid.build(move all)
+    grid.outlines = outlines.clone()
+    grid
 }
 
 /// How deep a spot is inside an obstacle and the way out of it: `(x, z)` to add, or `.None` outside.
-fn Obstacle.way_out(o: Obstacle, x: f32, z: f32, room: f32) -> Option<(f32, f32)> {
+fn ObstacleGrid.way_out(g: ObstacleGrid, o: Obstacle, x: f32, z: f32, room: f32) -> Option<(f32, f32)> {
     let dx = x - o.x
     let dz = z - o.z
     let reach = o.radius + room
@@ -76,6 +144,14 @@ fn Obstacle.way_out(o: Obstacle, x: f32, z: f32, room: f32) -> Option<(f32, f32)
     if far >= reach * reach { return .None }
     if o.half_x == 0.0 {
         let d = std.f32.sqrt(far)
+        if o.outline != NO_OUTLINE {
+            let at = outline_way(dx, dz)
+            let k = at.to_u64() % WAYS
+            let edge = std.f32.lerp(g.outlines[o.outline.to_u64()].reach[k], g.outlines[o.outline.to_u64()].reach[(k + 1) % WAYS], at - std.f32.floor(at))
+            // An open side, as under a gate.
+            if edge < 0.05 || d >= edge + room { return .None }
+            reach = edge + room
+        }
         if d < 0.001 { return .Some((reach, 0.0)) }
         return .Some((dx / d * (reach - d), dz / d * (reach - d)))
     }
@@ -100,7 +176,7 @@ fn ObstacleGrid.stands(g: ObstacleGrid, x: f32, z: f32, room: f32, least: f32) -
     let span = g.cells[c.1 * OBS_COLS + c.0]
     for k in span.start.to_u64()..(span.start + span.len).to_u64() {
         let o = g.list[g.refs[k].to_u64()]
-        if o.radius >= least && o.way_out(x, z, room).is_some() { return true }
+        if o.radius >= least && g.way_out(o, x, z, room).is_some() { return true }
     }
     false
 }
@@ -113,8 +189,17 @@ fn ObstacleGrid.steps_out(g: ObstacleGrid, x: f32, z: f32, room: f32, least: f32
         let span = g.cells[c.1 * OBS_COLS + c.0]
         for k in span.start.to_u64()..(span.start + span.len).to_u64() {
             let o = g.list[g.refs[k].to_u64()]
-            if o.radius >= least && o.way_out(at.0, at.1, room + 0.004) is .Some(out) { at = (at.0 + out.0, at.1 + out.1) }
+            if o.radius >= least && g.way_out(o, at.0, at.1, room + 0.004) is .Some(out) { at = (at.0 + out.0, at.1 + out.1) }
         }
     }
     at
+}
+
+/// Makes sure that the walls are those of the island as it stands. They are measured only when somebody
+/// goes for a walk, and again when something was built meanwhile. Call it before anything about walking.
+pub fn World.walk_ready(mut w: World) {
+    if w.walls_of == w.scenery_data.version && w.walls_have_finds == w.has_models { return }
+    w.walls_of = w.scenery_data.version
+    w.walls_have_finds = w.has_models
+    w.walls = build_walls(w.scenery_data.things, w.obstacles.list, w.terrain, w.has_models, mut w.house_walls, mut w.outlines, mut w.wall_mesh)
 }
