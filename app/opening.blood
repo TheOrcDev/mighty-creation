@@ -1,0 +1,318 @@
+/// The first minute: the rock before sunrise, the game's name in stone, the four elements dropping
+/// onto the Ring, a wordless invitation to bring two together, and the first find. And what steps
+/// back when nobody has touched anything for a while.
+namespace app
+
+// ---- The opening, in seconds from the first picture ----
+const LIGHT_COMES: f32 = 2.4
+const FLIES_IN: f32 = 3.9
+/// How much more of the sea is seen at first, and how far round it begins, in radians.
+const FROM_AFAR: f32 = 1.75
+const FROM_ASIDE: f32 = -0.55
+const TITLE: [str; 2] = ["MIGHTY", "CREATION"]
+const TITLE_FALLS: [f32; 2] = [0.45, 0.95]
+const TITLE_BREAKS: f32 = 2.75
+/// After it began to break nothing is left of it.
+const TITLE_GONE: f32 = 1.6
+/// The largest block of the title, in units, and the space between its lines, in blocks.
+const TITLE_BLOCK: f32 = 0.36
+const TITLE_GAP: f32 = 1.4
+/// Its middle above the middle of the window, as a share of the height.
+const TITLE_ABOVE: f32 = 0.24
+const TITLE_STONE: [u8; 3] = [236, 214, 178]
+const RING_RISES: f32 = 2.5
+const FIRST_DROPS: f32 = 3.0
+const OPENING_OVER: f32 = 4.7
+/// Coming back, the camera leans in this much and eases away, over so many seconds.
+const COMES_BACK: f32 = 2.2
+const LEANS_IN: f32 = 0.86
+
+// ---- The invitation ----
+/// It comes half a second after the opening, this soon after a touch, and once in so many seconds.
+const INVITES_AGAIN: f32 = 5.0
+const INVITE_BEAT: f32 = 4.6
+/// Within a beat: up from the Ring, together, and gone.
+const INVITE_UP: f32 = 0.8
+const INVITE_MEET: f32 = 1.55
+const INVITE_GONE: f32 = 2.3
+/// How high over the Ring they meet, and how far apart their middles are then, in units.
+const INVITE_HIGH: f32 = 2.3
+const INVITE_NEAR: f32 = 0.42
+
+// ---- The first find ----
+/// How dark it gets while the two melt together.
+const HOLDS_BREATH: f32 = 0.6
+const LOOKS_CLOSER: f32 = 0.74
+const LOOKS_ON: f32 = 1.5
+const NEVER_LANDS: f32 = 8.0
+/// The wave of light that runs over the whole rock, in seconds.
+const FIRST_WAVE: f32 = 1.5
+
+// ---- What waits for the first find, and what rests ----
+/// Whoever finds nothing gets the Hint button after so many seconds, and wishes after more.
+const HINT_WAITS: f32 = 25.0
+const WISHES_WAIT: f32 = 50.0
+/// Without a touch the buttons step back, and later the Ring sinks, in seconds.
+const PAGE_QUIET: f32 = 12.0
+const RING_RESTS: f32 = 40.0
+
+@derive(Copy)
+struct Opening {
+    /// The island was new when the page opened, so there is a first find to come.
+    is_new: bool = false
+    /// Playing now. `clock` runs on after it.
+    on: bool = false
+    clock: f32 = 0.0
+    has_title: bool = false
+    breaks_at: f32 = TITLE_BREAKS
+    /// Where the camera came to while it flew, and the seconds of the look at a known island.
+    back: f32 = -1.0
+    /// Seconds since anything was touched or held, and since the opening ended.
+    idle: f32 = 0.0
+    waited: f32 = 0.0
+    /// Counts the beats of the invitation.
+    beat: f32 = -0.5
+    pair: u64 = 1
+    /// Seconds since the first two that made something met, below 0 before.
+    met: f32 = -1.0
+    /// When it popped out and when it came down, on the same clock.
+    made: f32 = -1.0
+    landed: f32 = -1.0
+    spot: math.Vec3 = math.Vec3.ZERO
+    /// The player looks for themselves, so the camera is theirs.
+    let_go: bool = false
+}
+
+/// How this island came to be opened.
+@derive(Copy, Eq)
+enum Start {
+    /// No save, no link, and nothing went wrong: the opening plays.
+    First
+    /// The player asked for a new island. They know the title.
+    Anew
+    Saved
+}
+
+fn Game.opens(mut g: Game, how: Start) {
+    g.opening = Opening {}
+    if !g.is_played() || g.flags & (wire.FLAG_RECOVERED | wire.FLAG_NO_GRAPHICS) != 0 { return }
+    if g.island.found.discovery_count() > 0 {
+        if !g.is_calm() { g.opening.back = 0.0 }
+        return
+    }
+    g.opening.is_new = true
+    if how == .Saved || g.page.is_list() { return }
+    g.opening.on = true
+    g.opening.has_title = how == .First
+    if g.is_calm() { return }
+    g.hand.ring.hide()
+    g.hand.ring.drop_in(if how == .First { FIRST_DROPS } else { 0.6 })
+    if how == .Anew { g.opening.clock = RING_RISES }
+}
+
+fn Game.is_calm(g: Game) -> bool { g.flags & wire.FLAG_REDUCED_MOTION != 0 || g.hand.reduced_motion }
+
+/// Any touch or key ends the opening at once. The same touch then does what it always does.
+fn Game.opening_touched(mut g: Game, e: wire.Event) {
+    let touches = e.kind == wire.IN_DOWN || e.kind == wire.IN_KEY || e.kind == wire.IN_WHEEL || e.kind == wire.IN_CLICK
+    if touches || e.kind == wire.IN_MOVE || e.kind == wire.IN_UP { g.opening.idle = 0.0 }
+    if !touches { return }
+    g.opening.beat = -INVITES_AGAIN
+    g.opening.back = -1.0
+    g.opening.let_go = true
+    if g.opening.on { g.opening_ends() }
+}
+
+fn Game.opening_ends(mut g: Game) {
+    g.opening.on = false
+    // Stone does not vanish: a title that is touched crumbles right away.
+    g.opening.breaks_at = std.f32.min(g.opening.breaks_at, g.opening.clock)
+    g.hand.ring.be_ready()
+}
+
+fn Game.step_opening(mut g: Game, seconds: f32) {
+    if !g.is_played() { return }
+    g.opening.clock += seconds
+    if g.opening.on {
+        if g.opening.clock >= RING_RISES { g.hand.ring.sinks_to = 0.0 }
+        if g.opening.clock >= OPENING_OVER { g.opening_ends() }
+    } else {
+        g.opening.waited += seconds
+    }
+    if g.opening.back >= 0.0 {
+        g.opening.back += seconds
+        if g.opening.back >= COMES_BACK { g.opening.back = -1.0 }
+    }
+    g.step_invitation(seconds)
+    g.step_first_find(seconds)
+    // What rests, and what stays in reach.
+    if g.hand.active_body_count() > 0 || g.stone.on || g.opening.on { g.opening.idle = 0.0 }
+    for h in g.told { if h is .Hinted { .. } { g.opening.idle = 0.0 } }
+    g.opening.idle += seconds
+    if !g.opening.on { g.hand.ring.sinks_to = if g.ring_rests() { 1.0 } else { 0.0 } }
+    g.page.hush(g.hush())
+}
+
+fn Game.ring_rests(g: Game) -> bool { g.opening.idle > RING_RESTS && g.island.found.discovery_count() > 0 && !g.page.is_list() }
+
+fn Game.hush(g: Game) -> stage.Hush {
+    if g.opening.on { return .Hidden }
+    // The counter comes with the first find, when that is there to see.
+    if g.island.found.discovery_count() == 0 || (g.opening.met >= 0.0 && g.opening.made < 0.0) { return .First }
+    if g.opening.idle > PAGE_QUIET { .Quiet } else { .Full }
+}
+
+/// Before the first find the picture belongs to the four elements.
+fn Game.waits_for_first(g: Game, seconds: f32) -> bool {
+    g.opening.is_new && !g.page.is_list() && g.opening.waited < seconds && (g.island.found.discovery_count() == 0 || (g.opening.met >= 0.0 && g.opening.landed < 0.0))
+}
+
+// ---- The camera and the light ----
+
+priv fn eased(part: f32) -> f32 {
+    let left = 1.0 - std.f32.clamp(part, 0.0, 1.0)
+    1.0 - left * left * left
+}
+
+fn Game.opening_gaze(g: Game) -> Option<stage.Gaze> {
+    if g.is_calm() { return .None }
+    let home = stage.Gaze { target: g.scene.camera.focus_goal, across: g.scene.camera.span_goal, turn: g.scene.camera.turn_goal }
+    if g.opening.on && g.opening.has_title && g.opening.clock < FLIES_IN {
+        let left = 1.0 - eased(g.opening.clock / FLIES_IN)
+        return .Some(stage.Gaze { target: home.target, across: home.across * std.f32.lerp(1.0, FROM_AFAR, left), turn: home.turn + FROM_ASIDE * left })
+    }
+    if g.opening.back >= 0.0 {
+        return .Some(stage.Gaze { target: home.target, across: home.across * std.f32.lerp(LEANS_IN, 1.0, std.f32.smoothstep(0.0, COMES_BACK, g.opening.back)), turn: home.turn })
+    }
+    let o = g.opening
+    if o.met >= 0.0 && !o.let_go && (o.landed < 0.0 || o.met < o.landed + LOOKS_ON) {
+        let close = std.f32.smoothstep(0.15, 1.5, o.met)
+        return .Some(stage.Gaze { target: home.target.lerp(o.spot, close * 0.45), across: home.across * std.f32.lerp(1.0, LOOKS_CLOSER, close), turn: home.turn })
+    }
+    .None
+}
+
+/// How dark the island is for the opening and for the first find: 0 as always, 1 darkest.
+fn Opening.dim(o: Opening) -> f32 {
+    if o.on && o.has_title { return 1.0 - std.f32.smoothstep(0.2, LIGHT_COMES, o.clock) }
+    if o.met < 0.0 { return 0.0 }
+    if o.made < 0.0 { return HOLDS_BREATH * std.f32.smoothstep(0.0, 0.3, o.met) }
+    HOLDS_BREATH * (1.0 - std.f32.smoothstep(0.0, 0.8, o.met - o.made))
+}
+
+// ---- The first find ----
+
+/// Two things met and made the very first discovery.
+fn Game.first_find(mut g: Game, item: u8) {
+    if !g.opening.is_new || g.opening.met >= 0.0 || g.page.is_list() { return }
+    g.opening.met = 0.0
+    g.opening.let_go = false
+    g.opening.spot = g.land.spot(item)
+}
+
+fn Game.step_first_find(mut g: Game, seconds: f32) {
+    if g.opening.met < 0.0 { return }
+    g.opening.met += seconds
+    for i in 0..g.told.len() {
+        if g.opening.made < 0.0 && g.told[i] is .Made { first: true, .. } { g.opening.made = g.opening.met }
+        if g.opening.landed < 0.0 && g.told[i] is .Landed { place, .. } {
+            g.opening.landed = g.opening.met
+            g.scene.wave(place, FIRST_WAVE)
+            g.scene.first_light(place)
+        }
+    }
+    if g.opening.met > NEVER_LANDS {
+        if g.opening.made < 0.0 { g.opening.made = g.opening.met }
+        if g.opening.landed < 0.0 { g.opening.landed = g.opening.met }
+    }
+}
+
+// ---- The invitation ----
+
+/// Whether it may show: a new player with empty hands who has found nothing.
+fn Game.invites(g: Game) -> bool {
+    g.opening.is_new && !g.opening.on && g.island.found.discovery_count() == 0 && !g.page.is_list() && g.hand.active_body_count() == 0
+}
+
+fn Game.step_invitation(mut g: Game, seconds: f32) {
+    if !g.invites() {
+        if !g.opening.on { g.opening.beat = std.f32.min(g.opening.beat, 0.0) }
+        return
+    }
+    let was = g.opening.beat
+    g.opening.beat += seconds
+    if was < 0.0 && g.opening.beat >= 0.0 { g.choose_pair() }
+    if g.opening.beat >= INVITE_BEAT { g.opening.beat = -0.01 }
+}
+
+/// The next two neighbours that make something. Another pair every time: it shows what to do, and
+/// is no hint at what to make.
+fn Game.choose_pair(mut g: Game) {
+    let count = g.hand.ring.tokens.len()
+    if count < 2 { return }
+    for _ in 0..count {
+        g.opening.pair = (g.opening.pair + 1) % (count - 1)
+        if g.pair_of() is .Some(two) {
+            if game.resolve(two.0, two.1).is_none() { continue }
+            g.hand.ring.nudge(two.0)
+            g.hand.ring.nudge(two.1)
+            return
+        }
+    }
+}
+
+fn Game.pair_of(g: Game) -> Option<(u8, u8)> {
+    let .Some(a) = g.hand.ring.item_at(g.opening.pair) else { return .None }
+    let .Some(b) = g.hand.ring.item_at(g.opening.pair + 1) else { return .None }
+    .Some((a, b))
+}
+
+/// The title, and two pale likenesses that rise from the Ring, meet and are gone.
+fn Game.opening_things(mut g: Game) {
+    if !g.is_played() { return }
+    if g.opening.has_title && g.opening.clock < g.opening.breaks_at + TITLE_GONE { g.title_things() }
+    let t = g.opening.beat
+    if t <= 0.0 || t >= INVITE_GONE || !g.invites() { return }
+    let .Some(two) = g.pair_of() else { return }
+    let left = g.hand.ring.place_of(two.0, g.view)
+    let right = g.hand.ring.place_of(two.1, g.view)
+    let calm = g.is_calm()
+    let up = if calm { 1.0 } else { std.f32.smoothstep(0.0, INVITE_UP, t) }
+    // They hurry toward each other, touch, and spring back a little.
+    let rush = std.f32.clamp((t - INVITE_UP * 0.7) / (INVITE_MEET - INVITE_UP * 0.7), 0.0, 1.0)
+    let after = std.f32.max(0.0, t - INVITE_MEET)
+    let near = INVITE_NEAR + (if calm { 0.0 } else { 0.35 * std.f32.sin(std.f32.min(after * 5.0, 1.5)) })
+    let middle = math.Vec3 { x: (left.x + right.x) * 0.5, y: std.f32.max(left.y, right.y) + INVITE_HIGH, z: std.f32.max(left.z, right.z) + 0.4 }
+    let shown = std.f32.smoothstep(0.0, 0.35, t) * (1.0 - std.f32.smoothstep(INVITE_MEET + 0.1, INVITE_GONE, t))
+    for side in 0..2u32 {
+        let from = if side == 0 { left } else { right }
+        let away: f32 = if side == 0 { -near } else { near }
+        let across = if calm { middle.x + away } else { std.f32.lerp(from.x, middle.x + away, rush * rush) }
+        let lean = if calm { 0.0 } else { (if side == 0 { -0.35 } else { 0.35 }) * rush * (1.0 - rush) * 4.0 }
+        g.things.push(stage.Thing {
+            form: (if side == 0 { two.0 } else { two.1 }).to_u16()
+            place: g.view.hand_to_world(math.Vec3 { x: across, y: std.f32.lerp(from.y, middle.y, up), z: std.f32.lerp(from.z, middle.z, up) })
+            turn: g.view.hand_turn().mul(math.Quat.from_rotation_z(lean))
+            wide: INVITE_SIZE, tall: INVITE_SIZE
+            alpha: (shown * 185.0).to_u8(), dream: 255, in_hand: true
+        })
+    }
+}
+const INVITE_SIZE: f32 = 0.5
+
+fn Game.title_things(mut g: Game) {
+    let calm = g.is_calm()
+    // The shorter word gets the bigger stones, so both lines are as wide.
+    let small = turning.block_of(TITLE[1], g.view, TITLE_BLOCK)
+    let large = std.f32.min(turning.block_of(TITLE[0], g.view, TITLE_BLOCK * 1.4), small * 1.4)
+    let high = forms.LETTER_HIGH.to_f32()
+    let middle = g.view.plane_height * TITLE_ABOVE
+    let whole = (small + large) * high + small * TITLE_GAP
+    for line in 0..2u64 {
+        let block = if line == 0 { large } else { small }
+        let above = if line == 0 { middle + whole * 0.5 - large * high * 0.5 } else { middle - whole * 0.5 + small * high * 0.5 }
+        let from = if calm { TITLE_FALLS[0] } else { TITLE_FALLS[line] }
+        let word = turning.StoneWord { block, above, paint: TITLE_STONE, crumbles_at: g.opening.breaks_at - from, calm }
+        word.things(TITLE[line], g.opening.clock - from, g.view, mut g.things)
+    }
+}

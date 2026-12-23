@@ -57,6 +57,7 @@ pub struct Game {
     trial: SelfTest
     bench: Bench
     names: NamesTest
+    opening: Opening
 }
 
 /// Longest step the game takes at once. After a pause it slows down instead of jumping.
@@ -82,7 +83,7 @@ pub fn Game.new(saves: [u8], flags: u32) -> Game {
         told: Vec.with_capacity<stage.Happening>(64), also_told: Vec.with_capacity<stage.Happening>(16), asked: Vec.with_capacity<stage.Command>(16)
         things: Vec.with_capacity<stage.Thing>(256), labels: Vec.with_capacity<stage.Label>(32)
         selected: Vec.with_capacity<u8>(8)
-        trial: SelfTest.new(saves, flags), bench: Bench.new(flags), names: NamesTest.new(flags)
+        trial: SelfTest.new(saves, flags), bench: Bench.new(flags), names: NamesTest.new(flags), opening: Opening {}
     }
     wake_people(mut g.island)
     if flags & wire.FLAG_NAMES_TEST != 0 { g.island.found = game.Found.all_core() }
@@ -92,6 +93,7 @@ pub fn Game.new(saves: [u8], flags: u32) -> Game {
     g.tell_what_is_known()
     g.island_hears()
     g.settle_stone()
+    g.opens(if start.fresh && start.warning.is_none() { .First } else { .Saved })
     g
 }
 
@@ -126,6 +128,7 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     if g.stone.land_now() { g.era_stands() }
     g.step_asking(step, island_step)
     g.step_wishes(step, real_ms / 1000.0)
+    g.step_opening(step)
     // `told` grows no more in this loop: answers are told in a later frame.
     for i in 0..g.told.len() {
         match g.told[i] {
@@ -158,9 +161,10 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
         if !g.bench.on {
             g.asks.things(g.view, mut g.things)
             g.stone.things(g.view, mut g.things)
+            g.opening_things()
         }
         // While an era turns nothing else asks for a look.
-        if g.is_played() && !g.stone.on { g.wishes.things(mut g.things) }
+        if g.is_played() && !g.stone.on && !g.waits_for_first(WISHES_WAIT) { g.wishes.things(mut g.things) }
         if g.bench.on {
             g.bench.island[0].things(mut g.things)
         } else {
@@ -200,6 +204,7 @@ fn Game.happened(mut g: Game, e: wire.Event) {
     } else if e.kind == wire.IN_CRASH {
         assert false
     }
+    g.opening_touched(e)
     // A finger on the Charm or on the stone is nobody else's.
     if !g.asks.touched(e) && !g.stone_touched(e) && !g.wish_touched(e) {
         g.island_touched(e)
@@ -243,6 +248,7 @@ fn Game.carry_out(mut g: Game, c: stage.Command) {
             g.tell_what_is_known()
             g.island_hears()
             g.settle_stone()
+            g.opens(.Anew)
         }
     }
 }
@@ -262,6 +268,7 @@ fn Game.clashed(mut g: Game, a: u8, b: u8) {
     match outcome {
         .New(item) => {
             g.hand.answer(.Some(item), true)
+            if g.island.found.discovery_count() == 1 { g.first_find(item) }
             g.hand.aim(g.land.spot(item))
         }
         .Known(item) => {
