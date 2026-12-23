@@ -296,6 +296,31 @@ Each quarter keeps the character of its time: Low cottages and the country lanes
 - People as drawn above; animals are capped at 30 on a phone and 60 on a laptop.
 - Detail follows distance: grass, flowers and small props fade out in the whole-island view.
 
+### Walk through your city
+
+OrcDev, 2026-12-23: "drop in and go into 3D mode through our city as a person to walk around and look around". Decided the same day: seen **from behind**; you come down by **dragging a little person onto the island, or by a tap**; and it is your own little person, with a red scarf.
+
+- **It is a visit, not a mode with a goal.** Nothing can be made, lost or collected down there, nothing is saved, and it ends with one press (the arrow, or Esc). The view from above is then as it was.
+- **The little person waits on the right shoulder of the Ring**, across from the Charm, as soon as people live on the island, and waves now and then. They are away while something is held, an era turns, land rises, the settings are open, and in the plain list.
+- **Meanwhile** the Ring, the counter, the Hint button and the Charm leave, and nobody asks for anything. Traffic, trains, weather and the hours go on. Somebody else's island can be walked too.
+- **Moving:** arrow keys or W, A, S, D, with Shift to run; on a phone the left thumb is a stick and the right one looks round; a tap on the ground is a way to go. The camera comes round behind by itself, unless the player just looked round.
+- **Nobody gets stuck.** One slides along walls, and cannot go into the sea or up a cliff. Without any way out one hops back onto the street.
+- **The sun and the moon hang where their light comes from** while one is down there; from above they keep their place on the screen.
+- **For less motion** the picture melts instead of flying.
+- **Nothing that is not found yet can be seen from down there either:** the walk shows only what stands on the island.
+- **Cost:** the limits of section 10 hold in every street. `app/walking_tests.blood` walks a sample of them on each push.
+
+| Step | What it adds |
+| --- | --- |
+| 1 | Down, walk, look, back |
+| 2 | Drag the little person over the island; an umbrella on the way down and up |
+| 3 | People greet and step aside, vehicles stop, the bridge can be crossed, and whatever stands before the player is drawn full of holes round them |
+| 4 | Real walls, trunks and posts instead of circles, and the town heard from where one stands |
+| 5 | Benches to sit on, by a tap or a button; and the eye button: a look through one's own eyes and a picture of it, without any buttons in it, which a phone shares and a laptop saves (`OUT_PICTURE`) |
+| 6 | Rides. The balloon comes down to a meadow near the town when one waits there, and takes one round; on the train one sits on the roof of the coach and gets off at any station (`world/rides.blood`). Tram and ferry come later |
+
+It is joined in `app/walking.blood`; `world/walking.blood` knows where one can go and `world/walls.blood` what stands in the way; `stage.Street` is the camera down there.
+
 ### The end
 
 New World sends a rocket over the horizon, and a small bare rock rises there under its own dawn. It takes at least 10 steps in a row to reach. After it the island stays open to finish and wander.

@@ -1,0 +1,162 @@
+/// Walk-through-your-city vehicle rides: hot-air Balloon and island Train (docs/PLAN.md,
+/// "Walk through your city", step 6). Tram and Ferry plug into `Ride` next.
+///
+/// Zero heap allocations per frame; nothing changes for players who never walk except the
+/// balloon's gentle occasional touchdown on its grassy landing meadow near town.
+namespace world
+
+/// Reach in world units from a stopped vehicle's door or basket to board it.
+const RIDE_DOOR_REACH: f32 = 1.65
+/// Minimum clearance in world units from `content.RAILS` for any ride exit spot.
+const RIDE_EXIT_RAIL_CLEAR: f32 = 0.85
+/// Vertical offset in world units from `RAIL_Y` to the passenger seat inside the coach.
+const TRAIN_SEAT_LIFT: f32 = 0.42
+/// Vertical offset in world units from the bottom of the balloon wicker basket to the visitor's feet.
+const BALLOON_BASKET_FLOOR: f32 = 0.12
+
+/// A moving vehicle the walking visitor can step aboard and ride around the island.
+@derive(Copy, Eq)
+pub enum Ride {
+    Balloon
+    Train
+}
+
+/// Where the visitor sits or stands while riding, which way they face (radians, 0 toward +z),
+/// and whether the vehicle is stopped so they can step off now.
+@derive(Copy, Eq)
+pub struct RideSeat {
+    pub place: math.Vec3
+    pub yaw: f32
+    pub stands: bool
+}
+
+/// Returns which ride stands still with its boarding door within reach of `(x, z)`, if any.
+/// Read-only; beckoning the balloon and holding a stopped train read `w.visitor` in `World.step`.
+pub fn World.ride_here(w: World, x: f32, z: f32) -> Option<Ride> {
+    if w.kind != .Living || w.dark || !std.f32.is_finite(x) || !std.f32.is_finite(z) { return .None }
+
+    // 1. Train waiting at a station platform (`active_station >= 0` and `train_wait > 0`).
+    if w.railway.unlocks.train && w.railway.train_wait > 0.0 && w.railway.active_station >= 0i8 {
+        let door = w.railway.coach_door()
+        if std.f32.hypot(x - door.0, z - door.1) <= RIDE_DOOR_REACH {
+            return .Some(.Train)
+        }
+    }
+
+    // 2. Hot-air balloon resting on its grassy landing meadow.
+    if w.motion.has_balloon && w.motion.balloon_has_pad && w.motion.balloon_state == BALLOON_WAIT {
+        let pad = w.motion.balloon_pad
+        if std.f32.hypot(x - pad.0, z - pad.2) <= RIDE_DOOR_REACH {
+            return .Some(.Balloon)
+        }
+    }
+
+    .None
+}
+
+/// Called once when the walking visitor steps aboard `ride`.
+pub fn World.ride_board(mut w: World, ride: Ride) {
+    if w.kind != .Living || w.dark { return }
+    match ride {
+        .Train => {
+            if !w.railway.unlocks.train { return }
+            w.railway.rider_on = true
+            // Depart promptly once seated instead of waiting out the full station pause.
+            if w.railway.train_wait > 0.85 { w.railway.train_wait = 0.85 }
+        }
+        .Balloon => {
+            if !w.motion.has_balloon { return }
+            w.motion.balloon_rider = true
+            w.motion.balloon_round_left = 1.0
+            w.motion.balloon_timer = 0.0
+        }
+    }
+}
+
+/// Called once when the walking visitor steps off `ride`.
+pub fn World.ride_leave(mut w: World, ride: Ride) {
+    match ride {
+        .Train => {
+            w.railway.rider_on = false
+        }
+        .Balloon => {
+            w.motion.balloon_rider = false
+            w.motion.balloon_round_left = 0.0
+            w.motion.balloon_timer = 0.0
+        }
+    }
+}
+
+/// Returns the visitor's seat position, facing yaw (radians), and whether they can get off now,
+/// or `.None` if `ride` is not present on this island.
+pub fn World.ride_seat(w: World, ride: Ride) -> Option<RideSeat> {
+    if w.kind != .Living || w.dark { return .None }
+    match ride {
+        .Train => {
+            if !w.railway.unlocks.train { return .None }
+            let cp = w.railway.coach_pose()
+            let rolling = w.railway.train_speed > 0.25
+            let chug = if rolling { std.f32.abs(std.f32.sin(w.railway.time * 12.0 - 0.9)) * 0.04 } else { 0.0 }
+            .Some(RideSeat {
+                place: math.Vec3 { x: cp.0, y: RAIL_Y + TRAIN_SEAT_LIFT + chug, z: cp.1 }
+                yaw: cp.2
+                stands: w.railway.train_wait > 0.0 && w.railway.train_speed < 0.05
+            })
+        }
+        .Balloon => {
+            if !w.motion.has_balloon { return .None }
+            let bp = w.motion.balloon_place()
+            let floor_y = bp.y - w.motion.balloon_foot() * BALLOON_SCALE + BALLOON_BASKET_FLOOR
+            .Some(RideSeat {
+                place: math.Vec3 { x: bp.x, y: floor_y, z: bp.z }
+                yaw: w.motion.balloon_yaw()
+                stands: w.motion.balloon_state == BALLOON_WAIT
+            })
+        }
+    }
+}
+
+/// Returns free walkable dry ground `(x, z)` right beside `ride` for stepping off safely:
+/// never in water, never inside a wall, never trapped, and never on the railway tracks.
+pub fn World.ride_exit(w: World, ride: Ride) -> (f32, f32) {
+    let want: (f32, f32) = match ride {
+        .Train => {
+            let cp = w.railway.coach_pose()
+            let door = w.railway.coach_door()
+            let dx = door.0 - cp.0
+            let dz = door.1 - cp.1
+            let len = std.f32.hypot(dx, dz)
+            if len > 0.01 {
+                (cp.0 + (dx / len) * 1.55, cp.1 + (dz / len) * 1.55)
+            } else {
+                (cp.0 + 1.55, cp.1)
+            }
+        }
+        .Balloon => {
+            let pad = w.motion.balloon_pad
+            (pad.0 + 1.55, pad.2)
+        }
+    }
+    if ride_ground_free(w, want.0, want.1) { return want }
+    // Scan concentric rings around the preferred exit spot for unobstructed walkable dry land.
+    for ring in 1..7u64 {
+        let r = ring.to_f32() * 0.75
+        for k in 0..12u64 {
+            let a = k.to_f32() * (std.f32.TAU / 12.0)
+            let x = want.0 + std.f32.cos(a) * r
+            let z = want.1 + std.f32.sin(a) * r
+            if ride_ground_free(w, x, z) { return (x, z) }
+        }
+    }
+    if w.walk_spot(want.0, want.1) is .Some(spot) {
+        return (spot.0, spot.1)
+    }
+    want
+}
+
+priv fn ride_ground_free(w: World, x: f32, z: f32) -> bool {
+    w.walk_free(x, z)
+        && w.terrain.is_dry_land(x, z)
+        && !w.walk_trapped(x, z)
+        && (!w.railway.unlocks.train || content.from_rails(x, z) >= RIDE_EXIT_RAIL_CLEAR)
+}
