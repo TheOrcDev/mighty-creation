@@ -1,24 +1,26 @@
 # 100 new things to find
 
-Contents: [1 In short](#1-in-short) · [2 The 64 approved finds](#2-the-64-approved-finds) · [3 The 36 proposed finds](#3-the-36-proposed-finds) · [4 New ways to old finds](#4-new-ways-to-old-finds) · [5 What the island already shows](#5-what-the-island-already-shows) · [6 Balance](#6-balance) · [7 What was checked](#7-what-was-checked) · [8 Pacing, people and the ending](#8-pacing-people-and-the-ending) · [9 What it costs](#9-what-it-costs) · [10 Order of building](#10-order-of-building) · [11 Open choices and weak spots](#11-open-choices-and-weak-spots)
+Contents: [1 In short](#1-in-short) · [2 The first 64 finds](#2-the-first-64-finds) · [3 The other 36 finds](#3-the-other-36-finds) · [4 New ways to old finds](#4-new-ways-to-old-finds) · [5 What the island already shows](#5-what-the-island-already-shows) · [6 Balance](#6-balance) · [7 What was checked](#7-what-was-checked) · [8 Pacing, people and the ending](#8-pacing-people-and-the-ending) · [9 What it costs](#9-what-it-costs) · [10 Order of building](#10-order-of-building) · [11 Decisions and weak spots](#11-decisions-and-weak-spots)
 
 | Part | Finds | Pairs | Status |
 | --- | --- | --- | --- |
 | Batches 1 to 4 | 64 | 100, of them 10 to old finds | **Approved by OrcDev on 2026-12-23, all four batches, with small supplies.** Being built |
-| Batches 5 and 6 | 36 | 70 | **Proposed, not approved.** Asked for by OrcDev on 2026-12-23 ("plan out 100 new items to expand") |
+| Batches 5 and 6 | 36 | 70 | **Approved by OrcDev on 2026-12-23, to be built after batch 4.** With small supplies |
 | Together | 100 | 170 | |
+
+**Names, pairs and item numbers of all 100 are frozen** (140 to 239). Whoever needs a change asks the thread "100 new items" first.
 
 This adds to section 15 of `docs/PLAN.md`. `content/` is the truth for whatever is built.
 
 ## 1. In short
 
-- **100 new finds.** The game grows from 136 to 200 with the approved part and to **236** with all of it; the counter from 140 to 204 to **240**; the pairs from 251 to 351 to **421**.
+- **100 new finds.** The game grows from 136 to 200 with batches 1 to 4 and to **236** with all six; the counter from 140 to 204 to **240**; the pairs from 251 to 351 to **421**.
 - The 36 lean towards what OrcDev asked for on the same day: beach life, boats and ships, sport and free time, food, nature.
 - **No pair is taken**, by a core recipe or by an Oddity. Nothing has to be freed. 35 of the 42 old finds that lead nowhere get a use.
 - **New places help people a little** (approved). Eras begin after almost the same number of finds as today.
-- **Does it all fit?** Item numbers: yes, 240 of 255, and that is the end of this numbering. Download: the approved 64 fit; all 100 fit only together with the second file (section 9). Phone detail: about 41,000 triangles and 5 draw calls are free today, the 64 use most of that, and all 100 need more. Something has to get simpler first (section 9).
+- **Does it all fit?** Item numbers: yes, 240 of 255, and that is the end of this numbering. Download: the first 64 fit; all 100 fit only together with the second file (section 9). Phone detail: about 41,000 triangles and 5 draw calls are free today, the 64 use most of that, and all 100 need more. Something has to get simpler first (section 9).
 
-## 2. The 64 approved finds
+## 2. The first 64 finds
 
 Nothing in this section changed since the approval, except that the map now has names for the new land, and Fishing and Sandcastle stand on Fisher shore and Sandy bay, because Long beach is nearly full.
 
@@ -202,7 +204,7 @@ Each begins with "Wanted: ", has under 80 characters, and never names the find o
 | Satellite | Wanted: an eye high above us that sees the weather coming. |
 | Treasure | Wanted: a chest full of shiny things. An old map has an X on it. |
 
-**Five old clues must be reworded**, because they use a word that is now the name of a find: Geyser, Bridge and Kite with batch 1, Lake with batch 3, Fish with batch 4. Ice and Gold name no find; their new wording is only clearer and may wait. All seven belong to the approved part; the 36 need none.
+**Five old clues must be reworded**, because they use a word that is now the name of a find: Geyser, Bridge and Kite with batch 1, Lake with batch 3, Fish with batch 4. Ice and Gold name no find; their new wording is only clearer and may wait. The other 36 need none.
 
 | Old find | Clue today | New clue |
 | --- | --- | --- |
@@ -214,7 +216,7 @@ Each begins with "Wanted: ", has under 80 characters, and never names the find o
 | Gold | Wanted: something precious that gleams. The mine glints. | Wanted: something precious that gleams. The mine hides it well. |
 | Fish | Wanted: something that swims. It is quiet under the waves. | Wanted: something that swims. It is so quiet down there. |
 
-## 3. The 36 proposed finds
+## 3. The other 36 finds
 
 70 pairs: 36 first ways and 34 more ways to the same finds. The columns mean the same as in section 2.
 
@@ -325,11 +327,11 @@ Each begins with "Wanted: ", has under 80 characters, and never names the find o
 | Aquarium | Wanted: a window to the deep. We want to see without getting wet. |
 | New Year | Wanted: ten, nine, eight ... Everybody up until midnight! |
 
-**Left out on purpose**, because the island already shows them or an approved find covers them: Pine and Blossom (the woods have both), Surfing (the approved Wave brings people on boards), Football (there is a pitch with goals), Picnic (people already spread a cloth), Seagull, Duck, Swan, University (close to Science). Good spares if one of the 36 falls: Melon (Farm + Water), Willow (Tree + Lake), Pelican (Bird + Ocean), Igloo (Ice + House), Meteor (Stars + Stone), Horse + House = Stable.
+**Left out on purpose**, because the island already shows them or another find covers them: Pine and Blossom (the woods have both), Surfing (Wave brings people on boards), Football (there is a pitch with goals), Picnic (people already spread a cloth), Seagull, Duck, Swan, University (close to Science). Ideas for a later update: Melon (Farm + Water), Willow (Tree + Lake), Pelican (Bird + Ocean), Igloo (Ice + House), Meteor (Stars + Stone), Horse + House = Stable.
 
 ## 4. New ways to old finds
 
-Approved, part of the 100 pairs.
+They are part of the first 100 pairs.
 
 | Pair | Makes | Why a player tries it | Batch |
 | --- | --- | --- | --- |
@@ -350,7 +352,7 @@ Folk + Water and Stone + Ocean use only slice items, so `SLICE_RECIPE_COUNT` gro
 
 ## 5. What the island already shows
 
-Since the approval the town, the harbour, the railway and wild life landed, and the bigger island, pastimes and more boats are being built. Some of them show in a simple form what is also a find. **Rule: nothing that runs today is taken away. The find comes on top and must be seen at once.** The threads for boats, animals, plants, pastimes and the map have this list since 2026-12-23. The boats, pastimes and map threads agreed to their parts; animals and plants had not answered to all of it yet.
+Since the first plan the town, the harbour, the railway and wild life landed, and the bigger island, pastimes and more boats are being built. Some of them show in a simple form what is also a find. **Rule: nothing that runs today is taken away. The find comes on top and must be seen at once.** The threads for boats, animals, plants, pastimes and the map have this list since 2026-12-23. The boats, pastimes and map threads agreed to their parts; animals and plants had not answered to all of it yet.
 
 | Find | Shown before the find | What the find adds |
 | --- | --- | --- |
@@ -425,7 +427,7 @@ A script read `content/*.blood` as it is on `main` and this design. It is not in
 
 | Check | Result |
 | --- | --- |
-| New finds | 100: the 64 approved ones, word for word as approved, and 36 more |
+| New finds | 100, word for word as approved |
 | New pairs | 170: 160 to new finds, 10 to old ones |
 | Pairs that are core recipes today, or appear twice | 0 |
 | Pairs taken by an Oddity | 0 of the 200 in use |
@@ -468,7 +470,7 @@ Finds made when each era begins, and when the last one is full:
 - A player who only combines at random reaches the eras clearly later than today, because there is more that answers no shortage. The land's clues are for that player.
 - **More to find at every moment.** After 100 finds about 48 are open (today 23). A blind pair among things that can still make something works in 2.8% of tries at 100 finds (today 3.2%) and in 2.2% at 170. Clues and the glimmering families matter more than before.
 
-**Small supplies.** For the 64 approved, for the 36 proposed in the same size.
+**Small supplies.** Approved for all 100.
 
 | Need | The 64 | The 36 |
 | --- | --- | --- |
@@ -487,7 +489,7 @@ Supplies only grow, so an old save can only gain people.
 
 **The ending.** New World stays the last big thing and no recipe needs it. Nothing makes it easier to reach.
 
-**The weak spot:** for a middling player the last lantern night comes around find 126 of 200 with the 64, and around 133 of 236 with all 100. So about 103 finds follow without a new era (with the 64 about 74, today about 22). Nobody has played that stretch. The wishes of the land have to carry it. If a playtest finds it flat, a sixth era is the answer, not larger supplies. This is the best reason to look at the game after batch 4 before building 5 and 6.
+**The weak spot:** for a middling player the last lantern night comes around find 126 of 200 with the 64, and around 133 of 236 with all 100. So about 103 finds follow without a new era (with the 64 about 74, today about 22). Nobody has played that stretch. The wishes of the land have to carry it. If a playtest finds it flat, a sixth era is the answer, not larger supplies. Look at this stretch after batch 4, before 5 and 6 go in.
 
 ## 9. What it costs
 
@@ -574,20 +576,20 @@ Each batch works by itself, feels like a small update, and leaves the counter ho
 | 2. Rails, roads and power | Numbers 156 to 171: Bus, Tram, Station, Tunnel, Ferry, Airport, Crane, Quarry, Power plant, Water tower, Dam, Phone, Hotel, Science, Satellite, Cinema | 172 | 301 |
 | 3. Free time by the sea | Numbers 172 to 187: Pool, Funfair, Race, Stadium, Fishing, Pier, Sandcastle, Treehouse, Pie, Ice cream, Birthday, Wedding, Friends, Rabbit, Chicken, Palm | 188 | 326 |
 | 4. Wild corners and big skies | Numbers 188 to 203: Crab, Butterfly, Owl, Seal, Unicorn, Dinosaur, Sunflower, Lily, Oasis, Canyon, Wave, Snowman, Seasons, Galaxy, Planet, Treasure | 204 | 351 |
-| 5. Summer on the water (proposed) | Numbers 204 to 221: Swimming, Starfish, Volleyball, Diver, Seaweed, Lagoon, Regatta, Canoe, Marina, Shipyard, Cruise, Pirates, Shipwreck, Buoy, Dolphin, Shark, Barbecue, Sushi | 222 | 385 |
-| 6. Hills, fields and holidays (proposed) | Numbers 222 to 239: Skiing, Climbing, Glider, Cable car, Iceberg, Tent, Popcorn, Circus, Maze, Rose, Rice, Vineyard, Tractor, Camel, Flamingo, Umbrella, Aquarium, New Year | 240 | 421 |
+| 5. Summer on the water | Numbers 204 to 221: Swimming, Starfish, Volleyball, Diver, Seaweed, Lagoon, Regatta, Canoe, Marina, Shipyard, Cruise, Pirates, Shipwreck, Buoy, Dolphin, Shark, Barbecue, Sushi | 222 | 385 |
+| 6. Hills, fields and holidays | Numbers 222 to 239: Skiing, Climbing, Glider, Cable car, Iceberg, Tent, Popcorn, Circus, Maze, Rose, Rice, Vineyard, Tractor, Camel, Flamingo, Umbrella, Aquarium, New Year | 240 | 421 |
 
 - Item numbers are given in this order and never change after that.
 - Land that rises: Station side and Power hill with batch 1, Airfield and Promenade with batch 2. The 36 bring no new land; they stand on the open country of the bigger map (Sandy bay, Fisher shore, Quiet lake, High meadow, East fields, Green shore, South sands). A find whose land has not risen yet raises it.
 - Batch 5 uses Toy, Pool, Race, Hotel and Treasure from the first four batches in some pairs; only Volleyball cannot be made without one of them (Toy, batch 1). Batch 6 does not need batch 5.
 - After each batch: size check, calls and triangles, the simulated games, and a contact sheet of the models for OrcDev.
 
-## 11. Open choices and weak spots
+## 11. Decisions and weak spots
 
-1. **Build the 36 too?** We recommend yes, after a look at the game with the first 64.
+1. Decided by OrcDev on 2026-12-23: all six batches are built, batches 5 and 6 after batch 4, and new places help people a little.
 2. **The long stretch after the last era** (section 8) grows with every batch. It is the real risk of batches 5 and 6.
 3. **Phone detail and draw calls** (section 9). The bigger map, pastimes, boats and 100 finds all want the same room. Whoever comes last must not be the one to find out: measure after each push.
-4. Unicorn and Dinosaur are fairy tale, not city. They are approved and live at the edge of Deepwood, away from every town.
+4. Unicorn and Dinosaur are fairy tale, not city. They live at the edge of Deepwood, away from every town.
 5. Pirates fire confetti, Shark smiles, and Wedding, Birthday and New Year show no religion, as section 5 of the plan asks.
 6. Sushi, Regatta, Lagoon and Marina are the hardest words for a child. Every one of them has a pair that is easier than its name.
 
