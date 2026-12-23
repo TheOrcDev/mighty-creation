@@ -1,0 +1,349 @@
+/// Unit tests for clash resolution, resting items, reachability, slice progression,
+/// Keystone rules, wishes, hints, and "something always stays".
+namespace game
+
+test "clash resolution is order-independent and safe on out-of-range ids" {
+    assert resolve(content.ITEM_WATER, content.ITEM_EARTH) == .Some(content.ITEM_MUD)
+    assert resolve(content.ITEM_EARTH, content.ITEM_WATER) == .Some(content.ITEM_MUD)
+    assert resolve(content.ITEM_MUD, content.ITEM_MUD) == .None
+    assert resolve(200u8, content.ITEM_WATER) == .None
+    assert resolve(content.ITEM_WATER, 255u8) == .None
+
+    let f = Found.initial()
+    assert clash(f, content.ITEM_WATER, content.ITEM_EARTH) == .New(content.ITEM_MUD)
+    let f2 = f.with(content.ITEM_MUD)
+    assert clash(f2, content.ITEM_WATER, content.ITEM_EARTH) == .Known(content.ITEM_MUD)
+    assert clash(f2, content.ITEM_MUD, content.ITEM_MUD) == .Nothing
+}
+
+test "all 10 unordered pairs of the 4 elements produce new discoveries" {
+    let f = Found.initial()
+    let seen: [bool; 140] = [false; 140]
+    let pairs: u64 = 0
+    for a in 0..content.ELEMENT_COUNT {
+        for b in a..content.ELEMENT_COUNT {
+            let out = resolve(a.to_u8(), b.to_u8())
+            assert out is .Some(_)
+            if out is .Some(res) {
+                assert !f.has(res)
+                assert !seen[res.to_u64()]
+                seen[res.to_u64()] = true
+            }
+            pairs += 1
+        }
+    }
+    assert pairs == 10
+}
+
+test "every core item is reachable from the 4 elements with expected depths" {
+    let f = Found.initial()
+    let depth: [u16; 140] = [999u16; 140]
+    for i in 0..content.ELEMENT_COUNT {
+        depth[i] = 0u16
+    }
+    let round: u16 = 0u16
+    let grew = true
+    while grew {
+        grew = false
+        round += 1u16
+        let open = open_discoveries(f)
+        for item in open {
+            f.insert(item)
+            depth[item.to_u64()] = round
+            grew = true
+        }
+    }
+    assert f.count() == content.ITEM_COUNT.to_u32()
+    assert f.discovery_count() == content.DISCOVERY_COUNT.to_u32()
+    // PLAN.md §4: Folk is 3 steps from the elements.
+    // Note: PLAN.md §3 prose says "at least 11 steps", while §15 recipes have DAG depth 10.
+    assert depth[content.ITEM_FOLK.to_u64()] == 3u16
+    assert depth[content.ITEM_NEW_WORLD.to_u64()] == 10u16
+}
+
+test "vertical slice is self-contained and reaches all 27 discoveries in 5 steps" {
+    let f = Found.initial()
+    let rounds: u64 = 0
+    let grew = true
+    while grew {
+        grew = false
+        let open = open_discoveries_slice(f)
+        if !open.is_empty() {
+            rounds += 1
+            for item in open {
+                f.insert(item)
+            }
+            grew = true
+        }
+    }
+    assert f == Found.all_slice()
+    assert f.discovery_count() == content.SLICE_DISCOVERY_COUNT.to_u32()
+    assert rounds == 5
+}
+
+test "nothing built by people or answering Food is reachable before Folk" {
+    let f = Found.initial()
+    let grew = true
+    while grew {
+        grew = false
+        let open = open_discoveries(f)
+        for item in open {
+            if item != content.ITEM_FOLK {
+                f.insert(item)
+                grew = true
+            }
+        }
+    }
+    // PLAN.md §4: exactly 58 nature discoveries are possible before people.
+    assert f.discovery_count() == 58u32
+    assert !f.has(content.ITEM_FOLK)
+    // No Food answer can be made before Folk.
+    let food = content.NEEDS[content.NEED_FOOD.to_u64()]
+    let start = food.serves_start.to_u64()
+    let end = start + food.serves_len.to_u64()
+    for s in start..end {
+        assert !f.has(content.SERVES[s].item)
+    }
+    // Spot-check human-built things listed in PLAN.md §4.
+    assert !f.has(content.ITEM_WELL)
+    assert !f.has(content.ITEM_TOWER)
+    assert !f.has(content.ITEM_LAMP)
+    assert !f.has(content.ITEM_POTTERY)
+    assert !f.has(content.ITEM_BOAT)
+    assert !f.has(content.ITEM_HOUSE)
+    assert !f.has(content.ITEM_FARM)
+}
+
+test "every need has >= 17 percent surplus above a full 300-person island" {
+    let all = Found.all_core()
+    let cap = content.ERAS[content.ERA_STARS.to_u64()].full_at
+    for n in 0..content.NEED_COUNT {
+        let s = supply(all, content.ERA_STARS, n.to_u8())
+        // 300 * 117 / 100 = 351
+        assert s >= (cap * 117u32) / 100u32
+    }
+    assert people(all, content.ERA_STARS) == 300u32
+    assert active_homes(all, content.ERA_STARS).len() == 74
+}
+
+test "vertical slice step-by-step population, shortages, and homes match PLAN.md section 14" {
+    // Everything in slice except Farm, House, Hearth, Well, Grain
+    let base = Found.all_slice()
+        .without(content.ITEM_FARM)
+        .without(content.ITEM_HOUSE)
+        .without(content.ITEM_HEARTH)
+        .without(content.ITEM_WELL)
+        .without(content.ITEM_GRAIN)
+
+    // Step 1: Three people arrive
+    let p1 = plan(base, content.ERA_EMBERS, 1u32)
+    assert p1.people == 3u32
+    assert !p1.full
+    assert p1.supplies[0].need == content.NEED_FOOD
+    assert p1.homes.len() == 0
+
+    // Step 2: +Farm
+    let with_farm = base.with(content.ITEM_FARM)
+    let p2 = plan(with_farm, content.ERA_EMBERS, 1u32)
+    assert p2.people == 6u32
+    assert p2.supplies[0].need == content.NEED_HOMES
+    assert p2.homes.len() == 0
+
+    // Step 3: +House (Home + homesteads on Crag, Grove, Meadow = 4 homes)
+    let with_house = with_farm.with(content.ITEM_HOUSE)
+    let p3 = plan(with_house, content.ERA_EMBERS, 1u32)
+    assert p3.people == 9u32
+    assert p3.supplies[0].need == content.NEED_WARMTH
+    assert p3.homes.len() == 4
+
+    // Step 4: +Hearth -> Embers full at 15
+    let with_hearth = with_house.with(content.ITEM_HEARTH)
+    let p4 = plan(with_hearth, content.ERA_EMBERS, 1u32)
+    assert p4.people == 15u32
+    assert p4.full
+    assert p4.waiting == 0u32
+    assert p4.homes.len() == 4
+
+    // Step 5: The Turning to Clay -> 25 people, short of Water, 11 homes
+    let p5 = plan(with_hearth, content.ERA_CLAY, 1u32)
+    assert p5.people == 25u32
+    assert !p5.full
+    assert p5.supplies[0].need == content.NEED_WATER
+    assert p5.homes.len() == 11
+
+    // Step 6: +Well -> 33 people, short of Food, 12 homes (Village green adds homestead)
+    let with_well = with_hearth.with(content.ITEM_WELL)
+    let p6 = plan(with_well, content.ERA_CLAY, 1u32)
+    assert p6.people == 33u32
+    assert p6.supplies[0].need == content.NEED_FOOD
+    assert p6.homes.len() == 12
+
+    // Step 7: +Grain -> 35 people, short of Warmth, 12 homes
+    let with_grain = with_well.with(content.ITEM_GRAIN)
+    let p7 = plan(with_grain, content.ERA_CLAY, 1u32)
+    assert p7.people == 35u32
+    assert p7.supplies[0].need == content.NEED_WARMTH
+    assert p7.homes.len() == 12
+}
+
+test "resting items, family ordering, and partner glimmers" {
+    let start = Found.initial()
+    assert !is_resting(start, content.ITEM_WATER)
+    assert !is_resting(start, content.ITEM_EARTH)
+    assert family_glimmers(start, content.ITEM_WATER, .Stone)
+
+    // A leaf item (New World) rests immediately once found.
+    let with_leaf = start.with(content.ITEM_NEW_WORLD)
+    assert is_resting(with_leaf, content.ITEM_NEW_WORLD)
+
+    // When all core items are found, every single item is resting and no family glimmers.
+    let all = Found.all_core()
+    for i in 0..content.ITEM_COUNT {
+        assert is_resting(all, i.to_u8())
+    }
+    assert !family_glimmers(all, content.ITEM_WATER, .Stone)
+
+    // Active items precede resting items in family_items_ordered.
+    let ordered = family_items_ordered(
+        start.with(content.ITEM_FOLK).with(content.ITEM_NEW_WORLD),
+        .FolkAndIdeas,
+    )
+    assert ordered.len() == 2
+    assert ordered[0] == content.ITEM_FOLK
+    assert ordered[1] == content.ITEM_NEW_WORLD
+}
+
+test "raft arrives on discovery 15 if Folk is still unfound" {
+    let st = SaveData.new(77u32)
+    // Make 15 non-Folk discoveries via apply_clash
+    let steps_done: u32 = 0u32
+    while steps_done < 15u32 {
+        let open = open_discoveries(st.found)
+        let picked: u8 = 255u8
+        for item in open {
+            if item != content.ITEM_FOLK {
+                picked = item
+                break
+            }
+        }
+        assert picked != 255u8
+        let .Some(r) = first_open_recipe_for(st.found, picked) else {
+            assert false
+            break
+        }
+        let res = apply_clash(st, r.first, r.second)
+        st = res.state
+        steps_done += 1u32
+        if steps_done < 15u32 {
+            assert !res.raft_arrived
+            assert st.era == content.ERA_BEFORE_PEOPLE
+        } else {
+            assert res.raft_arrived
+            assert res.entered_embers
+            assert st.found.has(content.ITEM_FOLK)
+            assert st.era == content.ERA_EMBERS
+            assert st.found.discovery_count() == 16u32
+        }
+    }
+    assert steps_done == 15u32
+}
+
+test "keystone gems, 5-discovery warm-up pause, late waiver, and era 5 celebration" {
+    let f = Found.all_slice()
+    assert keystone_gems(f, content.ERA_EMBERS) == 3u8
+    // Just entered Embers at discovery 25 -> stone is cold until 30 discoveries
+    assert !can_turn(f, content.ERA_EMBERS, 25u32)
+    // Entered Embers at discovery 20 -> 27 >= 25 -> stone is warm!
+    assert can_turn(f, content.ERA_EMBERS, 20u32)
+
+    let st = SaveData {
+        version: CURRENT_SAVE_VERSION
+        generation: 10u32
+        seed: 5u32
+        era: content.ERA_EMBERS
+        era_started_at: 20u32
+        final_era_celebrated: false
+        found: f
+        tried: TriedPairs.empty()
+        oddities: []
+        settings: Settings.default()
+    }
+    let turned = apply_turning(st)
+    assert turned.turned
+    assert !turned.celebrated_final
+    assert turned.state.era == content.ERA_CLAY
+    assert turned.state.era_started_at == f.discovery_count()
+
+    // Late game waiver: with < 10 discoveries remaining, warm-up wait is dropped.
+    let late = Found.all_core().without(content.ITEM_NEW_WORLD)
+    assert late.remaining_core() == 1u32
+    assert can_turn(late, content.ERA_BRASS, late.discovery_count())
+
+    // Era 5 full triggers lantern celebration smash once.
+    let end_st = SaveData {
+        version: CURRENT_SAVE_VERSION
+        generation: 100u32
+        seed: 9u32
+        era: content.ERA_STARS
+        era_started_at: 100u32
+        final_era_celebrated: false
+        found: Found.all_core()
+        tried: TriedPairs.empty()
+        oddities: []
+        settings: Settings.default()
+    }
+    let cel = apply_turning(end_st)
+    assert !cel.turned
+    assert cel.celebrated_final
+    assert cel.state.final_era_celebrated
+    let cel2 = apply_turning(cel.state)
+    assert !cel2.celebrated_final
+}
+
+test "wishes and 3-tap hints always point to craftable steps" {
+    let start = Found.initial()
+    let w0 = wishes(start, content.ERA_BEFORE_PEOPLE, 12345u32, false)
+    assert w0.len() == 3
+    assert w0[0].role == .TowardsFolk
+    for w in w0 {
+        assert start.has(w.first_ingredient)
+        assert start.has(w.second_ingredient)
+        assert resolve(w.first_ingredient, w.second_ingredient) == .Some(w.item)
+    }
+
+    assert hint_for_wish(w0[0], 1u8) == .LineOnly
+    assert hint_for_wish(w0[0], 2u8) == .FirstIngredient(w0[0].first_ingredient)
+    assert hint_for_wish(w0[0], 3u8) == .BothIngredients {
+        first: w0[0].first_ingredient
+        second: w0[0].second_ingredient
+    }
+
+    // With Folk only in Embers, Food is short and Farm (Folk + Earth) is 1 step away.
+    let with_folk = start.with(content.ITEM_FOLK)
+    let h1 = hint_for_shortage(with_folk, content.ERA_EMBERS, 1u8)
+    let h2 = hint_for_shortage(with_folk, content.ERA_EMBERS, 2u8)
+    let h3 = hint_for_shortage(with_folk, content.ERA_EMBERS, 3u8)
+    assert h1 == .Some(.LineOnly)
+    assert h2 is .Some(.FirstIngredient(_))
+    assert h3 is .Some(.BothIngredients { .. })
+
+    // When a shortage is acted out, wishes uses at most 2 spots (1 taken by the shortage).
+    let w_short = wishes(with_folk, content.ERA_EMBERS, 12345u32, true)
+    assert w_short.len() == 2
+    assert w_short[0].role == .TowardsShortage
+}
+
+test "something always stays: removing any of the 136 discoveries changes the Plan" {
+    let all = Found.all_core()
+    let full_plan = plan(all, content.ERA_STARS, 20261223u32)
+    let full_chk = plan_checksum(full_plan)
+    let checked: u64 = 0
+    for i in content.ELEMENT_COUNT..content.ITEM_COUNT {
+        let without_one = all.without(i.to_u8())
+        let sub_plan = plan(without_one, content.ERA_STARS, 20261223u32)
+        assert sub_plan != full_plan
+        assert plan_checksum(sub_plan) != full_chk
+        checked += 1
+    }
+    assert checked == content.DISCOVERY_COUNT
+}
