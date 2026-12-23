@@ -203,6 +203,7 @@ Look at the home (`HOMESTEAD`), the lighthouse and the trees in `forms/scenery.b
 - **Nothing is quite straight or quite the same:** a chimney off the middle, one window without shutters, a lean of one or two degrees. Two neighbours never look alike: other roof colour (`coat`), other height, or another form.
 - **One colour leads, one answers, one small thing shines.** The roof leads. Same colour, same meaning (section 6 of the plan).
 - **The far version keeps the outline and the colours** and has about a third of the triangles. It also throws the shadow.
+- **Homes come in families.** `forms.look_of(form, slot)` gives neighbours different models of the same time. Whatever hangs on a home (a lamp, a sign, flowers) asks `forms.home_fit(form)` where its door, its window and its roof are; a new home model needs a line there, and a test measures it.
 - **Limits:** 900 triangles near, 700 far, a landmark 1,500. All that stands still is baked together, so more kinds cost no draw calls; anything that moves costs one for each kind.
 - **Compare with the old one in the game, at playing distance.** If you cannot see the difference there, spend the triangles elsewhere.
 - The big one on the island and the one on the Ring must be the same thing at a glance.
