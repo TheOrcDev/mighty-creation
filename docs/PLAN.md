@@ -241,7 +241,7 @@ Each quarter keeps the character of its time: Low cottages and the country lanes
 | Street | 1.6 | 1.06 | Two ways |
 | Avenue | 2.0 | 1.32 | Two ways, and trams |
 
-**Lots.** A lot has a kind, a front (`yaw`), a size, the most storeys it may have, and `from_people`: the building goes up when so many people live here. People never leave, so a building never disappears either. Lots fill from the middle of each quarter outward, so every town has a dense heart and thins out into fields. Cottage, row house, shop, inn, workshop, warehouse, office and garden are nobody's home: they change no supply. A new building rises on its lot in a small scaffold, with dust.
+**Lots.** A lot has a kind, a front (`yaw`), a size, the most storeys it may have, and `from_people`: the building goes up when so many people live here. People never leave, so a building never disappears either. Lots fill from the middle of each quarter outward, so every town has a dense heart and thins out into fields. Cottage, row house, shop, inn, workshop, warehouse, office and garden are nobody's home: they change no supply. A new building rises on its lot in a small scaffold, with dust. A phone leaves the 30 lots marked `spare` empty, draws streets without their smallest lines, and gives houses simpler shadows. Ten lots (`KEPT_LOTS`) stay gardens, free for finds that may come (docs/MORE.md).
 
 **What nothing may stand on:** a street over its whole width plus 0.1, the wish spots, the Keystone and the place in front of it, and the three free places in front of the lake. Lots are kept low where something behind them must stay in view.
 
@@ -988,9 +988,9 @@ After Grain nothing in this build can answer the next shortage, so nobody asks. 
 | # | Discovery | Pairs | Exactly what changes on the island | Its wish |
 | --- | --- | --- | --- | --- |
 | 1 | Mud | Water + Earth | Bare rock within 6 units of the centre turns to glossy brown ground. Bubbles pop in it now and then | "Wanted: soft, wet ground. The rock is too hard to dig." |
-| 2 | Magma | Earth + Fire; Stone + Fire | Five glowing cracks open along the back ridge and light the rock around them. Embers rise | "Wanted: rock so hot that it flows. Something under the ridge wants out." |
+| 2 | Magma | Earth + Fire; Stone + Fire | Five glowing cracks open along the back ridge and light the rock around them. Embers rise | "Wanted: rock so hot that it flows. The ridge rumbles." |
 | 3 | Cloud | Air + Water; Steam + Air | Three fat clouds form over the ridge. After Sun they cast shadows; after Wind they drift | "Wanted: something white and fluffy up there. The sky is empty." |
-| 4 | Steam | Fire + Water; Lake + Fire | Four shore vents puff in turn, about every 5 s | "Wanted: hot white puffs. The shore is holding its breath." |
+| 4 | Steam | Fire + Water; Lake + Fire | Four shore vents puff in turn, about every 5 s | "Wanted: hot white puffs in the air. The shore is cold and still." |
 | 5 | Wind | Air + Air | Stillness ends: fog streams, clouds move, and all plants sway from now on | "Wanted: a good breeze. Nothing here ever moves." |
 | 6 | Spark | Fire + Air; Stone + Stone | Twenty small lights wander the island and gather round whatever you hold | "Wanted: a first tiny flash of light. It is very dark over here." |
 | 7 | Sand | Earth + Air; Stone + Wind | A pale beach 2 units wide forms along the front edge, with two dunes | "Wanted: a soft beach. The edge is all sharp corners." |
