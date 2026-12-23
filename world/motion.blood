@@ -1,0 +1,986 @@
+/// Moving things on the island: rotating windmill sails, offshore turbine rotors, sweeping
+/// lighthouse beam, fluttering flags, waterwheel, waterfall cascade, river/canal toy boats,
+/// fishing rowing boats, tall sailing ship, horse-and-cart carrying the last discovery,
+/// looping toy train with cars, meadow kites, hot-air balloon (tap to ride), looping plane,
+/// rocket launch countdown, and continuous smoke/steam/spray signs.
+/// Flat Copy structs, deterministic from seed, zero heap allocations per frame.
+namespace world
+
+// ---- Actor bits in game.Plan.lives (matching content/items.blood) --------------------------
+pub const ACTOR_CART: u8 = 15
+pub const ACTOR_BOAT: u8 = 16
+pub const ACTOR_SHIP: u8 = 17
+pub const ACTOR_KITE: u8 = 18
+pub const ACTOR_TRAIN: u8 = 19
+pub const ACTOR_BALLOON: u8 = 20
+pub const ACTOR_PLANE: u8 = 21
+
+// ---- Terrain / Dress bits referenced by moving water & kinetic details ---------------------
+const TERRAIN_BIT_RIVER: u8 = 9
+const TERRAIN_BIT_WATERFALL: u8 = 10
+const DRESS_BIT_CLOTH: u8 = 3
+const DRESS_BIT_CANAL: u8 = 11
+
+// ---- Dedicated moving-part forms (300..319, matched in forms/moving_forms.blood) -----------
+pub const FORM_WINDMILL_SAILS: u16 = 300
+pub const FORM_TURBINE_BLADES: u16 = 301
+pub const FORM_LIGHTHOUSE_BEAM: u16 = 302
+pub const FORM_FLAG: u16 = 303
+pub const FORM_WATERWHEEL: u16 = 304
+pub const FORM_WATERFALL_SHEET: u16 = 305
+pub const FORM_RIVER_BOAT: u16 = 306
+pub const FORM_TRAIN_CAR: u16 = 308
+
+// ---- Tunable feel constants (world units, seconds, radians) --------------------------------
+const MOTION_MAX_STEP_S: f32 = 0.05
+const MOTION_TAP_REACH: f32 = 4.6
+const WINDMILL_BASE_RAD_S: f32 = 1.15
+const TURBINE_BASE_RAD_S: f32 = 1.35
+const LIGHTHOUSE_RAD_S: f32 = 0.55
+const WATERWHEEL_RAD_S: f32 = 1.45
+const ROCKET_COUNTDOWN_S: f32 = 3.0
+const ROCKET_FLIGHT_S: f32 = 7.5
+const TRAIN_LOOP_S: f32 = 46.0
+const SHIP_LOOP_S: f32 = 64.0
+const BALLOON_LOOP_S: f32 = 58.0
+const PLANE_LOOP_S: f32 = 24.0
+const CART_TRIP_S: f32 = 28.0
+
+/// One waypoint along a dry-land vehicle route (train or cart).
+@derive(Copy, Eq)
+pub struct RoutePoint {
+    pub x: f32
+    pub z: f32
+    pub plate: u8
+}
+
+/// Complete moving-machinery and vehicle state on the island.
+pub struct MotionWorld {
+    pub seed: u32
+    pub time: f32
+    /// Presence flags reconciled from game.Plan.
+    pub has_mill: bool
+    pub has_turbine: bool
+    pub has_lighthouse: bool
+    pub has_tower: bool
+    pub has_cloth: bool
+    pub has_river: bool
+    pub has_waterfall: bool
+    pub has_canal: bool
+    pub has_cart: bool
+    pub has_boat: bool
+    pub has_ship: bool
+    pub has_kite: bool
+    pub has_train: bool
+    pub has_balloon: bool
+    pub has_plane: bool
+    pub has_rocket: bool
+    pub has_engine: bool
+    pub has_factory: bool
+    pub has_kiln: bool
+    pub has_bread: bool
+    pub has_bath: bool
+    pub has_hearth: bool
+    pub has_geyser: bool
+    pub has_harbour: bool
+    pub has_house: bool
+    pub has_volcano: bool
+    pub has_steam: bool
+    pub has_civilization: bool
+    pub has_bell: bool
+    pub has_wheel: bool
+    pub has_book: bool
+    pub has_sunfield: bool
+    /// Active plates bitmask.
+    plates: u32
+    /// Last discovered item carried in the horse-and-cart bed (default: Grain).
+    pub cargo_item: u8
+    /// Pre-measured `forms.Shape.foot` for moving item meshes (cart, boat, ship, kite, train, balloon, plane, rocket).
+    item_feet: [f32; 8]
+
+    // ---- Continuous rotation & loop phases ----
+    pub windmill_angle: f32
+    pub turbine_angle: f32
+    pub lighthouse_angle: f32
+    pub waterwheel_angle: f32
+    pub cart_u: f32
+    pub train_u: f32
+    pub ship_u: f32
+    pub balloon_u: f32
+    pub plane_u: f32
+
+    // ---- Tap surprises & interactive state ----
+    /// True while camera/player chose to ride the hot-air balloon.
+    pub riding_balloon: bool
+    /// Plane celebratory vertical loop timer (>0 while looping!).
+    pub plane_loop_timer: f32
+    /// Train whistle speed boost timer.
+    pub train_boost_timer: f32
+    /// Rocket state: 0 idle on pad, 1 rumble countdown, 2 liftoff & return.
+    pub rocket_state: u8
+    pub rocket_timer: f32
+    /// Bell dawn/discovery ringing timer (>0 while swinging & gleaming).
+    pub bell_ring_timer: f32
+    /// Great Wheel tap wobble timer.
+    pub wheel_wobble_timer: f32
+    /// Previous frame's sky hour to detect dawn crossing (0.25) for Bell!
+    prev_hour: f32
+
+    /// Pre-built dry-land train loop waypoints (rebuilt only on plan sync, zero alloc per frame).
+    train_route: Vec<RoutePoint>
+    /// Pre-built dry-land cart shuttle waypoints.
+    cart_route: Vec<RoutePoint>
+    /// Active home chimney positions for smoke signs (first few houses to stay readable).
+    chimney_spots: Vec<math.Vec3>
+}
+
+const MOTION_ITEM_FORMS: [u16; 8] = [
+    74  // 0: Cart
+    76  // 1: Boat
+    79  // 2: Ship
+    80  // 3: Kite
+    111 // 4: Train
+    118 // 5: Balloon
+    119 // 6: Plane
+    126 // 7: Rocket
+]
+
+/// Creates an empty `MotionWorld` with pre-measured item feet and pre-sized route buffers.
+pub fn MotionWorld.new(seed: u32) -> MotionWorld {
+    MotionWorld {
+        seed
+        time: 0.0
+        has_mill: false, has_turbine: false, has_lighthouse: false, has_tower: false
+        has_cloth: false, has_river: false, has_waterfall: false, has_canal: false
+        has_cart: false, has_boat: false, has_ship: false, has_kite: false
+        has_train: false, has_balloon: false, has_plane: false, has_rocket: false
+        has_engine: false, has_factory: false, has_kiln: false, has_bread: false
+        has_bath: false, has_hearth: false, has_geyser: false, has_harbour: false
+        has_house: false, has_volcano: false, has_steam: false, has_civilization: false
+        has_bell: false, has_wheel: false, has_book: false, has_sunfield: false
+        plates: 1u32
+        cargo_item: content.ITEM_GRAIN
+        item_feet: measure_motion_feet()
+        windmill_angle: 0.0
+        turbine_angle: 0.0
+        lighthouse_angle: 0.4
+        waterwheel_angle: 0.0
+        cart_u: 0.0
+        train_u: 0.0
+        ship_u: 0.15
+        balloon_u: 0.35
+        plane_u: 0.0
+        riding_balloon: false
+        plane_loop_timer: 0.0
+        train_boost_timer: 0.0
+        rocket_state: 0u8
+        rocket_timer: 0.0
+        bell_ring_timer: 0.0
+        wheel_wobble_timer: 0.0
+        prev_hour: DEFAULT_HOUR
+        train_route: Vec.with_capacity<RoutePoint>(16)
+        cart_route: Vec.with_capacity<RoutePoint>(8)
+        chimney_spots: Vec.with_capacity<math.Vec3>(12)
+    }
+}
+
+/// Reconciles active moving structures, vehicles, routes, and chimneys from `plan`.
+pub fn MotionWorld.apply(mut mw: MotionWorld, plan: game.Plan, t: Terrain) {
+    mw.plates = plan.plates
+    mw.has_mill = plan_has_site(plan, 20u8)
+    mw.has_turbine = plan_has_site(plan, 38u8)
+    mw.has_lighthouse = plan_has_site(plan, 23u8)
+    mw.has_tower = plan_has_site(plan, 19u8)
+    mw.has_engine = plan_has_site(plan, 31u8)
+    mw.has_factory = plan_has_site(plan, 32u8)
+    mw.has_kiln = plan_has_site(plan, 18u8)
+    mw.has_bread = plan_has_site(plan, 15u8)
+    mw.has_bath = plan_has_site(plan, 44u8)
+    mw.has_hearth = plan_has_site(plan, 7u8)
+    mw.has_geyser = plan_has_site(plan, 2u8)
+    mw.has_harbour = plan_has_site(plan, 22u8)
+    mw.has_rocket = plan_has_site(plan, 39u8)
+    mw.has_bell = plan_has_site(plan, 26u8)
+    mw.has_wheel = plan_has_site(plan, 10u8)
+    mw.has_book = plan_has_site(plan, 13u8)
+    mw.has_sunfield = plan_has_site(plan, 37u8)
+    mw.has_house = plan.homes.len() > 0
+
+    mw.has_river = ((plan.terrains >> TERRAIN_BIT_RIVER.to_u32()) & 1u32) != 0u32
+    mw.has_waterfall = ((plan.terrains >> TERRAIN_BIT_WATERFALL.to_u32()) & 1u32) != 0u32
+    mw.has_volcano = ((plan.terrains >> 6u32) & 1u32) != 0u32
+    mw.has_cloth = ((plan.dresses >> DRESS_BIT_CLOTH.to_u32()) & 1u32) != 0u32
+    mw.has_canal = ((plan.dresses >> DRESS_BIT_CANAL.to_u32()) & 1u32) != 0u32
+
+    mw.has_cart = ((plan.lives >> ACTOR_CART.to_u32()) & 1u32) != 0u32
+    mw.has_boat = ((plan.lives >> ACTOR_BOAT.to_u32()) & 1u32) != 0u32
+    mw.has_ship = ((plan.lives >> ACTOR_SHIP.to_u32()) & 1u32) != 0u32
+    mw.has_kite = ((plan.lives >> ACTOR_KITE.to_u32()) & 1u32) != 0u32
+    mw.has_train = ((plan.lives >> ACTOR_TRAIN.to_u32()) & 1u32) != 0u32
+    mw.has_balloon = ((plan.lives >> ACTOR_BALLOON.to_u32()) & 1u32) != 0u32
+    mw.has_plane = ((plan.lives >> ACTOR_PLANE.to_u32()) & 1u32) != 0u32
+
+    mw.has_steam = ((plan.laws >> 1u32) & 1u32) != 0u32
+    mw.has_civilization = ((plan.laws >> LAW_BIT_CIVILIZATION.to_u32()) & 1u32) != 0u32
+
+    mw.rebuild_routes(plan, t)
+}
+
+/// Updates cargo carried in the horse-and-cart and rings the Uptown Bell on every new discovery!
+pub fn MotionWorld.reveal(mut mw: MotionWorld, plan: game.Plan, t: Terrain, item: u8) {
+    if item < content.ITEM_COUNT.to_u8() {
+        mw.cargo_item = item
+    }
+    mw.apply(plan, t)
+    if mw.has_bell { mw.bell_ring_timer = 3.2 }
+}
+
+/// Convenience helper for full-island tests / `?bench`.
+pub fn MotionWorld.full_island(seed: u32, t: Terrain) -> MotionWorld {
+    let mw = MotionWorld.new(seed)
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, seed)
+    mw.apply(plan, t)
+    mw
+}
+
+/// Triggers tap surprises on moving machines: rocket countdown, balloon ride toggle,
+/// plane loop-the-loop, train whistle boost, or windmill gust spin!
+pub fn MotionWorld.tap(mut mw: MotionWorld, place: math.Vec3) -> bool {
+    if !std.f32.is_finite(place.x) || !std.f32.is_finite(place.z) { return false }
+
+    // Rocket launch countdown on Far Point!
+    if mw.has_rocket && mw.rocket_state == 0u8 {
+        let rx = content.SITE_SPOTS[39].x_centi.to_f32() / 100.0
+        let rz = content.SITE_SPOTS[39].z_centi.to_f32() / 100.0
+        if std.f32.hypot(place.x - rx, place.z - rz) <= MOTION_TAP_REACH {
+            mw.rocket_state = 1u8
+            mw.rocket_timer = ROCKET_COUNTDOWN_S
+            return true
+        }
+    }
+    // Hot-air balloon: tap to ride along (or dismount)!
+    if mw.has_balloon {
+        let bp = mw.balloon_place()
+        if std.f32.hypot(place.x - bp.x, place.z - bp.z) <= MOTION_TAP_REACH + 2.0 {
+            mw.riding_balloon = !mw.riding_balloon
+            return true
+        }
+    }
+    // Plane: celebratory vertical loop-the-loop!
+    if mw.has_plane {
+        let pp = mw.plane_place()
+        if std.f32.hypot(place.x - pp.x, place.z - pp.z) <= MOTION_TAP_REACH + 2.5 {
+            mw.plane_loop_timer = 2.8
+            return true
+        }
+    }
+    // Train: cheerful speed boost!
+    if mw.has_train && mw.train_route.len() >= 2 {
+        let tp = sample_closed_route(mw.train_route, mw.train_u)
+        if std.f32.hypot(place.x - tp.0, place.z - tp.1) <= MOTION_TAP_REACH {
+            mw.train_boost_timer = 3.5
+            return true
+        }
+    }
+    // Great Wheel beside workbench (site 10): rolls & wobbles playfully when tapped!
+    if mw.has_wheel {
+        let wx = content.SITE_SPOTS[10].x_centi.to_f32() / 100.0
+        let wz = content.SITE_SPOTS[10].z_centi.to_f32() / 100.0
+        if std.f32.hypot(place.x - wx, place.z - wz) <= MOTION_TAP_REACH {
+            mw.wheel_wobble_timer = 2.6
+            return true
+        }
+    }
+    // Uptown Bell (site 26): rings joyfully on tap too!
+    if mw.has_bell {
+        let bx = content.SITE_SPOTS[26].x_centi.to_f32() / 100.0
+        let bz = content.SITE_SPOTS[26].z_centi.to_f32() / 100.0
+        if std.f32.hypot(place.x - bx, place.z - bz) <= MOTION_TAP_REACH {
+            mw.bell_ring_timer = 3.2
+            return true
+        }
+    }
+    false
+}
+
+/// Returns a camera `stage.Gaze` riding along with the hot-air balloon when active.
+pub fn MotionWorld.balloon_gaze(mw: MotionWorld) -> Option<stage.Gaze> {
+    if !mw.has_balloon || !mw.riding_balloon { return .None }
+    let bp = mw.balloon_place()
+    .Some(stage.Gaze {
+        target: math.Vec3 { x: bp.x, y: bp.y * 0.55, z: bp.z }
+        across: 36.0
+        turn: std.f32.sin(mw.balloon_u * std.f32.TAU) * 0.35
+    })
+}
+
+/// Steps all rotating sails/blades/beams, vehicles, boats, train, balloon, plane, and rocket.
+/// Takes zero heap memory.
+pub fn MotionWorld.step(mut mw: MotionWorld, sky: stage.Sky, seconds: f32) {
+    if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
+    let dt = std.f32.clamp(seconds, 0.0, MOTION_MAX_STEP_S)
+    mw.time += dt
+
+    // Windmill & turbines respond directly to sky.wind and spin faster in a storm!
+    let wind_speed = 0.25 + sky.wind * 1.15 + sky.storm * 1.60
+    mw.windmill_angle = wrap_tau(mw.windmill_angle + dt * WINDMILL_BASE_RAD_S * wind_speed)
+    mw.turbine_angle = wrap_tau(mw.turbine_angle + dt * TURBINE_BASE_RAD_S * wind_speed)
+    mw.lighthouse_angle = wrap_tau(mw.lighthouse_angle + dt * LIGHTHOUSE_RAD_S)
+    mw.waterwheel_angle = wrap_tau(mw.waterwheel_angle + dt * WATERWHEEL_RAD_S * (if mw.has_river || mw.has_canal { 1.0 } else { 0.3 }))
+
+    // Horse & cart shuttle between Works and Vale.
+    if mw.has_cart {
+        mw.cart_u = wrap_unit(mw.cart_u + dt / CART_TRIP_S)
+    }
+
+    // Toy train loop (with tap whistle boost!).
+    if mw.has_train {
+        if mw.train_boost_timer > 0.0 { mw.train_boost_timer = std.f32.max(0.0, mw.train_boost_timer - dt) }
+        let boost: f32 = if mw.train_boost_timer > 0.0 { 1.75 } else { 1.0 }
+        mw.train_u = wrap_unit(mw.train_u + (dt * boost) / TRAIN_LOOP_S)
+    }
+
+    // Tall ship circles the island by day and slows to anchor at night (unless Civilization parade!).
+    if mw.has_ship {
+        let is_night = sky.hour < 0.22 || sky.hour > 0.78
+        let ship_speed: f32 = if is_night && !mw.has_civilization { 0.08 } else { 0.75 + sky.wind * 0.45 }
+        mw.ship_u = wrap_unit(mw.ship_u + (dt * ship_speed) / SHIP_LOOP_S)
+    }
+
+    // Hot-air balloon drifts calmly around the island.
+    if mw.has_balloon {
+        let drift = 0.75 + sky.wind * 0.40
+        mw.balloon_u = wrap_unit(mw.balloon_u + (dt * drift) / BALLOON_LOOP_S)
+    }
+
+    // Plane sweeps figure-8s and celebratory loops!
+    if mw.has_plane {
+        if mw.plane_loop_timer > 0.0 { mw.plane_loop_timer = std.f32.max(0.0, mw.plane_loop_timer - dt) }
+        mw.plane_u = wrap_unit(mw.plane_u + dt / PLANE_LOOP_S)
+    }
+
+    // Rocket countdown & launch animation!
+    if mw.rocket_state == 1u8 {
+        mw.rocket_timer -= dt
+        if mw.rocket_timer <= 0.0 {
+            mw.rocket_state = 2u8
+            mw.rocket_timer = 0.0
+        }
+    } else if mw.rocket_state == 2u8 {
+        mw.rocket_timer += dt
+        if mw.rocket_timer >= ROCKET_FLIGHT_S {
+            mw.rocket_state = 0u8
+            mw.rocket_timer = 0.0
+        }
+    }
+
+    // Uptown Bell rings automatically at dawn (hour crossing 0.25) and fades out after ringing!
+    if mw.bell_ring_timer > 0.0 { mw.bell_ring_timer = std.f32.max(0.0, mw.bell_ring_timer - dt) }
+    if mw.has_bell && mw.prev_hour < 0.25 && sky.hour >= 0.25 {
+        mw.bell_ring_timer = 3.2
+    }
+    mw.prev_hour = sky.hour
+    if mw.wheel_wobble_timer > 0.0 { mw.wheel_wobble_timer = std.f32.max(0.0, mw.wheel_wobble_timer - dt) }
+}
+
+/// Appends every moving machine, rotating part, vehicle, and water animation as `stage.Thing`s.
+/// Allocates zero heap memory.
+pub fn MotionWorld.push_things(mw: MotionWorld, t: Terrain, grid: HeightGrid, sky: stage.Sky, mut things: Vec<stage.Thing>) {
+    // 1. Windmill spinning sails (Meadow site 20).
+    if mw.has_mill {
+        let sx = content.SITE_SPOTS[20].x_centi.to_f32() / 100.0
+        let sz = content.SITE_SPOTS[20].z_centi.to_f32() / 100.0
+        let sy = sample_motion_y(t, grid, sx, sz)
+        let h = hash_u32(mw.seed, 2000u32 + 20u32)
+        let base_yaw = facing_plate_center(content.PLATE_MEADOW, sx, sz, h)
+        let hub = math.Vec3 {
+            x: sx + std.f32.sin(base_yaw) * 1.02
+            y: sy + 2.06
+            z: sz + std.f32.cos(base_yaw) * 1.02
+        }
+        things.push(stage.Thing {
+            form: FORM_WINDMILL_SAILS
+            place: hub
+            turn: math.Quat.from_rotation_y(base_yaw).mul(math.Quat.from_rotation_z(mw.windmill_angle))
+            shadow: false
+        })
+    }
+
+    // 2. Three offshore wind turbine spinning rotors.
+    if mw.has_turbine {
+        let turbines: [(f32, f32); 3] = [(54.5, 6.0), (57.5, 1.5), (56.5, 11.5)]
+        for k in 0..3u64 {
+            let tx = turbines[k].0
+            let tz = turbines[k].1
+            let yaw = 0.35 + k.to_f32() * 0.25
+            let hub = math.Vec3 {
+                x: tx + std.f32.sin(yaw) * 0.36
+                y: SEA_LEVEL + 4.20
+                z: tz + std.f32.cos(yaw) * 0.36
+            }
+            things.push(stage.Thing {
+                form: FORM_TURBINE_BLADES
+                place: hub
+                turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_z(mw.turbine_angle + k.to_f32() * 1.05))
+                shadow: false
+            })
+        }
+    }
+
+    // 3. Sweeping golden lighthouse beam (Harbour point site 23)!
+    if mw.has_lighthouse {
+        let lx = content.SITE_SPOTS[23].x_centi.to_f32() / 100.0
+        let lz = content.SITE_SPOTS[23].z_centi.to_f32() / 100.0
+        let ly = sample_motion_y(t, grid, lx, lz) + 3.85
+        let night_boost = if sky.hour < 0.26 || sky.hour > 0.72 || sky.sun < 0.5 { 145u8 } else { 85u8 }
+        things.push(stage.Thing {
+            form: FORM_LIGHTHOUSE_BEAM
+            place: math.Vec3 { x: lx, y: ly, z: lz }
+            turn: math.Quat.from_rotation_y(mw.lighthouse_angle)
+            alpha: night_boost
+            glow: 220
+            shadow: false
+        })
+    }
+
+    // 4. Fluttering flags (High Crag watchtower + Cloth village banner).
+    if mw.has_tower {
+        let fx = content.SITE_SPOTS[19].x_centi.to_f32() / 100.0
+        let fz = content.SITE_SPOTS[19].z_centi.to_f32() / 100.0
+        let fy = sample_motion_y(t, grid, fx, fz) + 3.25
+        let flutter = std.f32.sin(mw.time * (3.2 + sky.wind * 4.5)) * (0.14 + sky.wind * 0.22)
+        things.push(stage.Thing {
+            form: FORM_FLAG
+            place: math.Vec3 { x: fx, y: fy, z: fz }
+            turn: math.Quat.from_rotation_y(0.6 + flutter)
+            shadow: false
+        })
+    }
+    if mw.has_cloth {
+        let cx = content.SITE_SPOTS[8].x_centi.to_f32() / 100.0 + 1.1
+        let cz = content.SITE_SPOTS[8].z_centi.to_f32() / 100.0 + 0.5
+        let cy = sample_motion_y(t, grid, cx, cz) + 0.05
+        let flutter = std.f32.sin(mw.time * (2.8 + sky.wind * 4.0) + 1.1) * (0.16 + sky.wind * 0.24)
+        things.push(stage.Thing {
+            form: FORM_FLAG
+            place: math.Vec3 { x: cx, y: cy, z: cz }
+            turn: math.Quat.from_rotation_y(-0.4 + flutter)
+            r: 255, g: 215, b: 120
+            shadow: false
+        })
+    }
+
+    // 5. Waterwheel turning beside the River / Canal!
+    if mw.has_river && (mw.has_mill || mw.has_canal) {
+        let wx: f32 = 1.65
+        let wz: f32 = 4.20
+        let wy = sample_motion_y(t, grid, wx, wz) + 0.55
+        things.push(stage.Thing {
+            form: FORM_WATERWHEEL
+            place: math.Vec3 { x: wx, y: wy, z: wz }
+            turn: math.Quat.from_rotation_y(0.25).mul(math.Quat.from_rotation_x(mw.waterwheel_angle))
+            shadow: false
+        })
+    }
+
+    // 6. Cascading waterfall foam veil on High Crag!
+    if mw.has_waterfall && plate_active(mw.plates, content.PLATE_HIGH_CRAG) {
+        let wfx: f32 = -13.2
+        let wfz: f32 = -15.4
+        let wfy = sample_motion_y(t, grid, wfx, wfz)
+        let pulse = 1.0 + std.f32.sin(mw.time * 7.5) * 0.06
+        things.push(stage.Thing {
+            form: FORM_WATERFALL_SHEET
+            place: math.Vec3 { x: wfx, y: std.f32.max(0.8, wfy - 1.2), z: wfz }
+            turn: math.Quat.from_rotation_y(0.55)
+            wide: 1.0 + std.f32.sin(mw.time * 5.2) * 0.05
+            tall: pulse
+            alpha: 215
+            glow: 90
+            shadow: false
+        })
+    }
+
+    // 7. River shimmer / canal toy boats gliding downstream!
+    if mw.has_river || mw.has_canal {
+        let count: u64 = if mw.has_canal { 3 } else { 2 }
+        for k in 0..count {
+            let u = wrap_unit(mw.time * 0.075 + k.to_f32() / count.to_f32())
+            // Runs from back ridge through Home lake toward front beach.
+            let rx = std.f32.sin(u * std.f32.PI * 1.4) * 1.15
+            let rz = -5.6 + u * 13.8
+            let ry = std.f32.max(SEA_LEVEL + 0.12, sample_motion_y(t, grid, rx, rz) + 0.08)
+            let bob = std.f32.sin(mw.time * 4.0 + k.to_f32() * 2.0) * 0.04
+            things.push(stage.Thing {
+                form: FORM_RIVER_BOAT
+                place: math.Vec3 { x: rx, y: ry + bob, z: rz }
+                turn: math.Quat.from_rotation_y(std.f32.cos(u * std.f32.PI * 1.4) * 0.35)
+                wide: 0.75, tall: 0.75
+                shadow: false
+            })
+        }
+    }
+
+    // 8. Two fishing rowing boats (Long Beach / Harbour jetty -> fishing by day)!
+    if mw.has_boat {
+        let is_day = sky.hour >= 0.24 && sky.hour <= 0.76
+        let jetty_x: f32 = if mw.has_harbour { -26.5 } else { -15.5 }
+        let jetty_z: f32 = if mw.has_harbour { 23.5 } else { 19.5 }
+        let foot = mw.item_feet[1]
+        for k in 0..2u64 {
+            let kf = k.to_f32()
+            let phase = mw.time * 0.24 + kf * 2.7
+            let out_reach: f32 = if is_day { 3.5 + kf * 2.2 } else { 0.6 }
+            let bx = jetty_x - 2.0 - kf * 2.4 + std.f32.cos(phase) * out_reach
+            let bz = jetty_z + 2.2 + kf * 1.6 + std.f32.sin(phase) * (out_reach * 0.65)
+            // Keep strictly off dry land.
+            let safe_x = if t.shore(bx, bz) > 1.0 { bx } else { jetty_x - 3.5 - kf * 2.2 }
+            let safe_z = if t.shore(bx, bz) > 1.0 { bz } else { jetty_z + 4.0 + kf * 1.5 }
+            let vx = -std.f32.sin(phase) * out_reach
+            let vz = std.f32.cos(phase) * (out_reach * 0.65)
+            let facing = if is_day { std.f32.atan2(vx, vz) } else { 0.4 + kf * 0.5 }
+            let bob = std.f32.sin(mw.time * 2.1 + kf * 1.9) * 0.09
+            let rock = std.f32.sin(mw.time * 1.6 + kf * 1.3) * 0.08
+            let scale: f32 = 0.72
+            things.push(stage.Thing {
+                form: content.ITEM_BOAT.to_u16()
+                place: math.Vec3 { x: safe_x, y: SEA_LEVEL + foot * scale * 0.35 + bob, z: safe_z }
+                turn: creature_turn(facing, 0.0, rock, false)
+                wide: scale, tall: scale
+                shadow: false
+            })
+        }
+    }
+
+    // 9. Tall sailing ship circling the whole island (anchors gently at night)!
+    if mw.has_ship {
+        let sp = mw.ship_place_and_heading(t)
+        let foot = mw.item_feet[2]
+        let scale: f32 = 1.48
+        let bob = std.f32.sin(mw.time * 1.5) * 0.14
+        let heel = 0.08 + sky.wind * 0.12 + std.f32.sin(mw.time * 1.2) * 0.05
+        things.push(stage.Thing {
+            form: content.ITEM_SHIP.to_u16()
+            place: math.Vec3 { x: sp.0, y: SEA_LEVEL + foot * scale * 0.38 + bob, z: sp.1 }
+            turn: creature_turn(sp.2, 0.0, heel, false)
+            wide: scale, tall: scale
+            shadow: false
+        })
+    }
+
+    // 10. Horse-and-cart shuttling the last discovery from Works to Vale!
+    if mw.has_cart && mw.cart_route.len() >= 2 {
+        let cp = sample_pingpong_route(mw.cart_route, mw.cart_u)
+        let gy = sample_motion_y(t, grid, cp.0, cp.1)
+        let foot = mw.item_feet[0]
+        let scale: f32 = 0.68
+        let rattle = std.f32.abs(std.f32.sin(mw.time * 10.0)) * 0.06
+        let cart_y = gy + foot * scale + rattle
+        things.push(stage.Thing {
+            form: content.ITEM_CART.to_u16()
+            place: math.Vec3 { x: cp.0, y: cart_y, z: cp.1 }
+            turn: creature_turn(cp.2, 0.0, std.f32.sin(mw.time * 10.0) * 0.04, false)
+            wide: scale, tall: scale
+            shadow: false
+        })
+        // Miniature token of the last-made item riding right in the cart!
+        things.push(stage.Thing {
+            form: mw.cargo_item.to_u16()
+            place: math.Vec3 { x: cp.0, y: cart_y + 0.44, z: cp.1 }
+            turn: math.Quat.from_rotation_y(mw.time * 0.9)
+            wide: 0.28, tall: 0.28
+            shadow: false
+        })
+    }
+
+    // 11. Toy train looping Works -> Vale -> Harbour, with two trailing cars!
+    if mw.has_train && mw.train_route.len() >= 2 {
+        let tp = sample_closed_route(mw.train_route, mw.train_u)
+        let gy = sample_motion_y(t, grid, tp.0, tp.1)
+        let foot = mw.item_feet[4]
+        let scale: f32 = 0.85
+        let chug = std.f32.abs(std.f32.sin(mw.time * 12.0)) * 0.08
+        let pitch = std.f32.sin(mw.time * 12.0) * 0.04
+        things.push(stage.Thing {
+            form: content.ITEM_TRAIN.to_u16()
+            place: math.Vec3 { x: tp.0, y: gy + foot * scale + chug, z: tp.1 }
+            turn: creature_turn(tp.2, pitch, 0.0, false)
+            wide: scale, tall: scale * (1.0 + chug * 0.5)
+            shadow: false
+        })
+        // Two colourful trailing cars hugging the exact same route behind the engine!
+        let colors: [(u8, u8, u8); 2] = [(96, 178, 240), (245, 198, 72)]
+        for car in 0..2u64 {
+            let lag = (car + 1).to_f32() * 0.028
+            let cu = wrap_unit(mw.train_u - lag)
+            let cp = sample_closed_route(mw.train_route, cu)
+            let cy = sample_motion_y(t, grid, cp.0, cp.1)
+            let car_chug = std.f32.abs(std.f32.sin(mw.time * 12.0 - (car + 1).to_f32() * 0.9)) * 0.05
+            things.push(stage.Thing {
+                form: FORM_TRAIN_CAR
+                place: math.Vec3 { x: cp.0, y: cy + car_chug, z: cp.1 }
+                turn: math.Quat.from_rotation_y(cp.2)
+                r: colors[car].0, g: colors[car].1, b: colors[car].2
+                shadow: false
+            })
+        }
+    }
+
+    // 12. Three kites soaring playfully over the Meadow!
+    if mw.has_kite {
+        let base_plate = if plate_active(mw.plates, content.PLATE_MEADOW) { content.PLATE_MEADOW } else { content.PLATE_HOME }
+        let cx = plate_cx(base_plate.to_u64())
+        let cz = plate_cz(base_plate.to_u64())
+        let lift = 0.6 + sky.wind * 1.4
+        let scale: f32 = 0.56
+        for k in 0..3u64 {
+            let kf = k.to_f32()
+            let a = mw.time * (0.95 + kf * 0.18 + sky.wind * 0.5) + kf * 2.1
+            let kx = cx - 2.4 + kf * 2.4 + std.f32.sin(a) * 1.8
+            let kz = cz - 1.2 + std.f32.cos(a * 0.7) * 1.6
+            let ky = sample_motion_y(t, grid, kx, kz) + 3.2 + lift + std.f32.sin(a * 1.5) * 0.85
+            let roll = std.f32.cos(a) * 0.35
+            things.push(stage.Thing {
+                form: content.ITEM_KITE.to_u16()
+                place: math.Vec3 { x: kx, y: ky, z: kz }
+                turn: math.Quat.from_rotation_y(0.35 + roll * 0.4).mul(math.Quat.from_rotation_z(roll))
+                wide: scale, tall: scale
+                shadow: false
+            })
+        }
+    }
+
+    // 13. Striped hot-air balloon drifting serenely round the island!
+    if mw.has_balloon {
+        let bp = mw.balloon_place()
+        let scale: f32 = 1.38
+        let burner_pulse = std.f32.max(0.0, std.f32.sin(mw.time * 1.2))
+        let sway = std.f32.sin(mw.time * 0.85) * 0.08
+        things.push(stage.Thing {
+            form: content.ITEM_BALLOON.to_u16()
+            place: bp
+            turn: math.Quat.from_rotation_y(mw.time * 0.12).mul(math.Quat.from_rotation_z(sway))
+            wide: scale, tall: scale
+            glow: if mw.riding_balloon || burner_pulse > 0.75 { 65 } else { 20 }
+            shadow: false
+        })
+    }
+
+    // 14. Round little propeller plane looping & banking overhead!
+    if mw.has_plane {
+        let pp = mw.plane_place_and_pose()
+        let scale: f32 = 0.82
+        things.push(stage.Thing {
+            form: content.ITEM_PLANE.to_u16()
+            place: math.Vec3 { x: pp.0, y: pp.1, z: pp.2 }
+            turn: creature_turn(pp.3, pp.4, pp.5, false)
+            wide: scale, tall: scale
+            shadow: false
+        })
+    }
+
+    // 15. Rocket liftoff animation when player taps the Far Point Rocket!
+    if mw.has_rocket && mw.rocket_state > 0u8 {
+        let rx = content.SITE_SPOTS[39].x_centi.to_f32() / 100.0
+        let rz = content.SITE_SPOTS[39].z_centi.to_f32() / 100.0
+        let gy = sample_motion_y(t, grid, rx, rz)
+        let foot = mw.item_feet[7]
+        let scale: f32 = 1.25
+        if mw.rocket_state == 1u8 {
+            // Rumbling countdown shimmer on the pad!
+            let jitter = std.f32.sin(mw.time * 48.0) * 0.08
+            things.push(stage.Thing {
+                form: content.ITEM_ROCKET.to_u16()
+                place: math.Vec3 { x: rx + jitter, y: gy + foot * scale, z: rz }
+                wide: scale, tall: scale
+                glow: 140
+                shadow: false
+            })
+        } else {
+            // Soaring up and parachuting gently back!
+            let u = std.f32.clamp(mw.rocket_timer / ROCKET_FLIGHT_S, 0.0, 1.0)
+            let arc = std.f32.sin(u * std.f32.PI)
+            let lift = arc * arc * 26.0
+            let drift_x = std.f32.sin(u * std.f32.TAU) * 2.2
+            let tilt = std.f32.cos(u * std.f32.PI) * 0.25
+            things.push(stage.Thing {
+                form: content.ITEM_ROCKET.to_u16()
+                place: math.Vec3 { x: rx + drift_x, y: gy + foot * scale + lift, z: rz }
+                turn: math.Quat.from_rotation_z(-tilt)
+                wide: scale, tall: scale
+                glow: 200
+                shadow: false
+            })
+        }
+    }
+
+    // 16. Uptown Bell ringing gleam at dawn and on every discovery!
+    if mw.has_bell && mw.bell_ring_timer > 0.0 {
+        let bx = content.SITE_SPOTS[26].x_centi.to_f32() / 100.0
+        let bz = content.SITE_SPOTS[26].z_centi.to_f32() / 100.0
+        let by = sample_motion_y(t, grid, bx, bz) + 1.05
+        let swing = std.f32.sin(mw.bell_ring_timer * 14.0) * 0.34
+        things.push(stage.Thing {
+            form: content.ITEM_BELL.to_u16()
+            place: math.Vec3 { x: bx, y: by, z: bz }
+            turn: math.Quat.from_rotation_z(swing)
+            wide: 0.92, tall: 0.92
+            glow: 150
+            shadow: false
+        })
+    }
+
+    // 17. Great Wheel playful wobble when tapped!
+    if mw.has_wheel && mw.wheel_wobble_timer > 0.0 {
+        let wx = content.SITE_SPOTS[10].x_centi.to_f32() / 100.0
+        let wz = content.SITE_SPOTS[10].z_centi.to_f32() / 100.0
+        let wy = sample_motion_y(t, grid, wx, wz) + 0.85
+        let wob = std.f32.sin(mw.wheel_wobble_timer * 10.0) * 0.28 * (mw.wheel_wobble_timer / 2.6)
+        things.push(stage.Thing {
+            form: content.ITEM_WHEEL.to_u16()
+            place: math.Vec3 { x: wx, y: wy, z: wz }
+            turn: math.Quat.from_rotation_z(wob).mul(math.Quat.from_rotation_y(mw.wheel_wobble_timer * 2.0))
+            wide: 0.95, tall: 0.95
+            shadow: false
+        })
+    }
+}
+
+/// Emits continuous smoke, steam, fire, crater, geyser, and waterfall spray `stage.Sign`s.
+pub fn MotionWorld.push_signs(mw: MotionWorld, t: Terrain, mut signs: Vec<stage.Sign>) {
+    // House chimneys smoke gently!
+    for spot in mw.chimney_spots {
+        signs.push(stage.Sign { kind: .Smoke, place: spot, size: 0.75 })
+    }
+    // Hearth fire & embers.
+    if mw.has_hearth {
+        let p = site_world_pos(t, 7u8, 0.35)
+        signs.push(stage.Sign { kind: .Fire, place: p, size: 1.0 })
+    }
+    // Volcano crater smoke & sparks!
+    if mw.has_volcano && plate_active(mw.plates, content.PLATE_CRAG) {
+        let vy = t.height(VOLCANO_X, VOLCANO_Z) + 0.9
+        signs.push(stage.Sign { kind: .Crater, place: math.Vec3 { x: VOLCANO_X, y: vy, z: VOLCANO_Z }, size: 1.45 })
+    }
+    // Geyser erupts every 40 seconds!
+    if mw.has_geyser {
+        let p = site_world_pos(t, 2u8, 0.3)
+        signs.push(stage.Sign { kind: .Geyser, place: p, size: 1.15 })
+    }
+    // Waterfall spray mist at foot!
+    if mw.has_waterfall && plate_active(mw.plates, content.PLATE_HIGH_CRAG) {
+        let wfy = t.height(-13.2, -15.4)
+        signs.push(stage.Sign { kind: .Spray, place: math.Vec3 { x: -13.2, y: std.f32.max(0.5, wfy - 1.1), z: -15.4 }, size: 1.25 })
+    }
+    // Bakery oven, Kiln, Factory chimneys smoke!
+    if mw.has_bread {
+        signs.push(stage.Sign { kind: .Smoke, place: site_world_pos(t, 15u8, 1.8), size: 0.85 })
+    }
+    if mw.has_kiln {
+        signs.push(stage.Sign { kind: .Smoke, place: site_world_pos(t, 18u8, 2.2), size: 1.0 })
+        if mw.has_steam {
+            signs.push(stage.Sign { kind: .Steam, place: site_world_pos(t, 18u8, 1.5), size: 0.9 })
+        }
+    }
+    if mw.has_factory {
+        let fp = site_world_pos(t, 32u8, 2.8)
+        signs.push(stage.Sign { kind: .Smoke, place: math.Vec3 { x: fp.x - 0.6, y: fp.y, z: fp.z }, size: 1.1 })
+        signs.push(stage.Sign { kind: .Smoke, place: math.Vec3 { x: fp.x + 0.6, y: fp.y, z: fp.z }, size: 1.0 })
+    }
+    // Engine & Bath steam!
+    if mw.has_engine {
+        signs.push(stage.Sign { kind: .Steam, place: site_world_pos(t, 31u8, 1.6), size: 0.95 })
+    }
+    if mw.has_bath {
+        signs.push(stage.Sign { kind: .Steam, place: site_world_pos(t, 44u8, 0.8), size: 1.1 })
+    }
+    // Rocket launch exhaust!
+    if mw.has_rocket && mw.rocket_state > 0u8 {
+        let p = site_world_pos(t, 39u8, 0.6)
+        signs.push(stage.Sign { kind: .Fire, place: p, size: 1.6 })
+        signs.push(stage.Sign { kind: .Smoke, place: p, size: 1.5 })
+    }
+}
+
+// ---- Route builders & position helpers -----------------------------------------------------
+
+priv fn MotionWorld.rebuild_routes(mut mw: MotionWorld, plan: game.Plan, t: Terrain) {
+    // Build a smooth closed dry-land loop for the toy train connecting whichever plates are risen:
+    // Works slope -> Meadow -> Village green -> Home south -> Long beach -> Harbour -> Grove -> Crag -> Works.
+    mw.train_route.clear()
+    let candidates: [(u8, f32, f32); 10] = [
+        (content.PLATE_WORKS_SLOPE,  8.2, -21.5)
+        (content.PLATE_MEADOW,      15.5,  -8.5)
+        (content.PLATE_VILLAGE_GREEN, 14.0, 9.2)
+        (content.PLATE_LOW_COTTAGES,  2.5, 13.5)
+        (content.PLATE_HOME,          4.8,  5.2)
+        (content.PLATE_HOME,         -4.5,  5.0)
+        (content.PLATE_LONG_BEACH,  -11.8, 11.2)
+        (content.PLATE_HARBOUR_POINT, -21.5, 15.2)
+        (content.PLATE_GROVE,       -14.2, -1.5)
+        (content.PLATE_HOME,         -3.8, -5.2)
+    ]
+    for pt in candidates {
+        if plate_active(plan.plates, pt.0) && t.is_dry_land(pt.1, pt.2) {
+            mw.train_route.push(RoutePoint { x: pt.1, z: pt.2, plate: pt.0 })
+        }
+    }
+    if mw.train_route.len() < 3 {
+        // Fallback small loop around Home Vale if few plates are up.
+        mw.train_route.clear()
+        let fallback: [(f32, f32); 4] = [(4.6, 3.8), (-4.6, 3.8), (-4.6, -4.4), (4.6, -4.4)]
+        for f in fallback {
+            if t.is_dry_land(f.0, f.1) { mw.train_route.push(RoutePoint { x: f.0, z: f.1, plate: 0u8 }) }
+        }
+    }
+
+    // Horse-and-cart shuttle from Works (or Meadow) to Village Green / Home Vale.
+    mw.cart_route.clear()
+    let cart_pts: [(u8, f32, f32); 4] = [
+        (content.PLATE_WORKS_SLOPE, 10.5, -21.0)
+        (content.PLATE_MEADOW,      15.2,  -6.5)
+        (content.PLATE_VILLAGE_GREEN, 13.2, 8.8)
+        (content.PLATE_HOME,          5.2,  3.2)
+    ]
+    for pt in cart_pts {
+        if plate_active(plan.plates, pt.0) && t.is_dry_land(pt.1, pt.2) {
+            mw.cart_route.push(RoutePoint { x: pt.1, z: pt.2, plate: pt.0 })
+        }
+    }
+    if mw.cart_route.len() < 2 {
+        mw.cart_route.clear()
+        mw.cart_route.push(RoutePoint { x: 4.8, z: -3.2, plate: 0u8 })
+        mw.cart_route.push(RoutePoint { x: 4.8, z: 3.6, plate: 0u8 })
+    }
+
+    // Up to 6 home chimneys so smoke stays cozy and readable without crowding the sky.
+    mw.chimney_spots.clear()
+    let limit = std.num.min(plan.homes.len(), 6u64)
+    for i in 0..limit {
+        let hid = plan.homes[i].to_u64()
+        if hid < content.HOME_SLOT_COUNT {
+            let slot = content.HOME_SLOTS[hid]
+            let hx = slot.x_centi.to_f32() / 100.0 + 0.35
+            let hz = slot.z_centi.to_f32() / 100.0 - 0.20
+            let hy = t.height(hx, hz) + 2.15
+            mw.chimney_spots.push(math.Vec3 { x: hx, y: hy, z: hz })
+        }
+    }
+}
+
+pub fn MotionWorld.balloon_place(mw: MotionWorld) -> math.Vec3 {
+    let ang = mw.balloon_u * std.f32.TAU
+    let rx: f32 = 24.0
+    let rz: f32 = 19.0
+    math.Vec3 {
+        x: std.f32.cos(ang) * rx + 4.0
+        y: 12.2 + std.f32.sin(mw.time * 0.65) * 1.35
+        z: std.f32.sin(ang) * rz - 2.0
+    }
+}
+
+pub fn MotionWorld.plane_place(mw: MotionWorld) -> math.Vec3 {
+    let p = mw.plane_place_and_pose()
+    math.Vec3 { x: p.0, y: p.1, z: p.2 }
+}
+
+/// Returns (x, y, z, heading, pitch, roll) for the looping propeller plane.
+priv fn MotionWorld.plane_place_and_pose(mw: MotionWorld) -> (f32, f32, f32, f32, f32, f32) {
+    let a = mw.plane_u * std.f32.TAU
+    // Wide joyful figure-8 over the island!
+    let rx: f32 = 26.0
+    let rz: f32 = 16.0
+    let x = std.f32.sin(a) * rx + 3.0
+    let z = std.f32.sin(a * 2.0) * rz * 0.55 - 2.0
+    let vx = std.f32.cos(a) * rx
+    let vz = std.f32.cos(a * 2.0) * rz * 1.1
+    let heading = std.f32.atan2(vx, vz)
+    let bank = std.f32.sin(a * 2.0) * 0.42
+    let y: f32 = 15.2 + std.f32.cos(a * 2.0) * 1.2
+    let pitch: f32 = std.f32.sin(a * 2.0) * 0.12
+    if mw.plane_loop_timer > 0.0 {
+        let u = 1.0 - std.f32.clamp(mw.plane_loop_timer / 2.8, 0.0, 1.0)
+        y += std.f32.sin(u * std.f32.PI) * 5.2
+        pitch = u * std.f32.TAU
+    }
+    (x, y, z, heading, pitch, bank)
+}
+
+/// Computes open-sea orbit around the full island bounds for the tall sailing ship.
+pub fn MotionWorld.ship_place_and_heading(mw: MotionWorld, t: Terrain) -> (f32, f32, f32) {
+    let box = t.bounds()
+    let cx = (box.0 + box.2) * 0.5
+    let cz = (box.1 + box.3) * 0.5
+    let rx = std.f32.max(17.0, (box.2 - box.0) * 0.5 + 12.5)
+    let rz = std.f32.max(16.0, (box.3 - box.1) * 0.5 + 12.5)
+    let ang = mw.ship_u * std.f32.TAU
+    let x = cx + std.f32.cos(ang) * rx
+    let z = cz + std.f32.sin(ang) * rz
+    let vx = -std.f32.sin(ang) * rx
+    let vz = std.f32.cos(ang) * rz
+    (x, z, std.f32.atan2(vx, vz))
+}
+
+priv fn sample_closed_route(pts: [RoutePoint], u: f32) -> (f32, f32, f32) {
+    let n = pts.len()
+    if n == 0 { return (0.0, 0.0, 0.0) }
+    if n == 1 { return (pts[0].x, pts[0].z, 0.0) }
+    let scaled = wrap_unit(u) * n.to_f32()
+    let i0 = std.f32.floor(scaled).to_u64() % n
+    let i1 = (i0 + 1) % n
+    let f = scaled - std.f32.floor(scaled)
+    let a = pts[i0]
+    let b = pts[i1]
+    let x = std.f32.lerp(a.x, b.x, f)
+    let z = std.f32.lerp(a.z, b.z, f)
+    let heading = std.f32.atan2(b.x - a.x, b.z - a.z)
+    (x, z, heading)
+}
+
+priv fn sample_pingpong_route(pts: [RoutePoint], u: f32) -> (f32, f32, f32) {
+    let n = pts.len()
+    if n < 2 { return (0.0, 0.0, 0.0) }
+    let w = wrap_unit(u)
+    let forward = w < 0.5
+    let t = if forward { w * 2.0 } else { (1.0 - w) * 2.0 }
+    let segs = (n - 1).to_f32()
+    let scaled = std.f32.clamp(t * segs, 0.0, segs - 0.0001)
+    let i0 = std.f32.floor(scaled).to_u64()
+    let i1 = std.num.min(i0 + 1, n - 1)
+    let f = scaled - i0.to_f32()
+    let a = pts[i0]
+    let b = pts[i1]
+    let x = std.f32.lerp(a.x, b.x, f)
+    let z = std.f32.lerp(a.z, b.z, f)
+    let dx = if forward { b.x - a.x } else { a.x - b.x }
+    let dz = if forward { b.z - a.z } else { a.z - b.z }
+    (x, z, std.f32.atan2(dx, dz))
+}
+
+priv fn plan_has_site(plan: game.Plan, site: u8) -> bool {
+    for s in plan.sites { if s == site { return true } }
+    false
+}
+
+priv fn site_world_pos(t: Terrain, site: u8, y_off: f32) -> math.Vec3 {
+    let spot = content.SITE_SPOTS[site.to_u64()]
+    let x = spot.x_centi.to_f32() / 100.0
+    let z = spot.z_centi.to_f32() / 100.0
+    math.Vec3 { x, y: t.height(x, z) + y_off, z }
+}
+
+priv fn sample_motion_y(t: Terrain, grid: HeightGrid, x: f32, z: f32) -> f32 {
+    if grid.heights.len() > 0 { grid.height(x, z) } else { t.height(x, z) }
+}
+
+priv fn measure_motion_feet() -> [f32; 8] {
+    let feet: [f32; 8] = [0.5; 8]
+    let m = forms.Mesh.new()
+    for i in 0..8u64 {
+        feet[i] = m.build(MOTION_ITEM_FORMS[i], .Near).foot
+    }
+    feet
+}
+
+priv fn wrap_tau(a: f32) -> f32 { std.f32.rem_euclid(a, std.f32.TAU) }
+priv fn wrap_unit(u: f32) -> f32 { std.f32.rem_euclid(u, 1.0) }

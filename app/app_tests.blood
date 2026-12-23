@@ -142,6 +142,8 @@ test "playing takes no memory" {
     let g = started("")
     g.hand.take(AIR)
     let _ = play(mut g, 200)? // every sound is made, every list has its size
+    // The shapes of three wishes are made when they first show.
+    let _ = play(mut g, 480)?
     let before = std.perf.heap_allocs()
     for _ in 0..600 { g.frame([], g.now_ms + 16.6667) }
     assert std.perf.heap_allocs() == before
@@ -233,16 +235,65 @@ test "the full island stays inside the plan's limits" {
 test "a discovery comes to stand on the island, and is there next time" {
     let g = started("")
     let _ = play(mut g, 5)?
-    let empty = g.land.scenery().things.len()
+    let empty = g.land.scenery().version
     let mud = game.resolve(WATER, EARTH) ?? 255
     g.hand.take(WATER)
     let _ = play(mut g, 30)?
     g.hand.take(EARTH)
     let saved = play(mut g, 500)?
     assert g.island.found.has(mud)
-    assert g.land.scenery().things.len() > empty
+    assert g.land.scenery().version > empty
+    assert (g.land.scenery().grown ?? stage.Grown { item: 0, place: math.Vec3.ZERO }).item == mud
     let again = started("$saved\n\n")
-    assert again.land.scenery().things.len() == g.land.scenery().things.len()
+    assert again.land.scenery().grown.is_none()
+    assert again.land.plan == g.land.plan
+    assert again.land.scenery().things == g.land.scenery().things
+}
+
+test "a save with many finds opens as a finished island, whatever was found first" {
+    let state = game.SaveData.new_replacing(77, 1)
+    let other = game.SaveData.new_replacing(77, 1)
+    for i in 0..40u32 {
+        state.found.insert((4 + i).to_u8())
+        other.found.insert((43 - i).to_u8())
+    }
+    let g = started("${game.encode_save_text(state)}\n\n")
+    let h = started("${game.encode_save_text(other)}\n\n")
+    let _ = play(mut g, 2)?
+    let _ = play(mut h, 2)?
+    assert g.standing.has(content.ITEM_SPROUT)
+    assert g.land.scenery().grown.is_none()
+    assert g.land.scenery().things.len() > 100
+    assert g.land.scenery().things == h.land.scenery().things
+    assert g.scene.mood.sun_color.x > g.scene.mood.sun_color.z
+}
+
+/// Calls and triangles of the dearest of the first frames of an island with these finds.
+fn dearest(found: game.Found, flags: u32, width: f32, height: f32) -> (u32, u32) {
+    let state = game.SaveData.new_replacing(77, 1)
+    state.found = found
+    state.era = content.ERA_STARS
+    let g = Game.new(std.bytes.of_str("${game.encode_save_text(state)}\n\n"), flags)
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: width, y: height, a: (3.0f32).to_bits(), b: (16.0f32).to_bits() }]), 1000.25)
+    let calls: u32 = 0
+    let triangles: u32 = 0
+    for i in 0..240u32 {
+        // Half of them look at the whole island.
+        if i == 120 { g.scene.camera.follow(stage.Look { whole: true }, width / height) }
+        g.frame([], g.now_ms + 16.6667)
+        calls = std.num.max(calls, g.scene.drawn.calls)
+        triangles = std.num.max(triangles, g.scene.drawn.triangles)
+    }
+    (calls, triangles)
+}
+
+test "with everything found a phone and a laptop can still draw the island" {
+    let phone = dearest(game.Found.all_core(), wire.FLAG_TOUCH, 390.0, 844.0)
+    let laptop = dearest(game.Found.all_core(), 0, 1344.0, 756.0)
+    assert phone.0 <= 120
+    assert phone.1 <= 350_000
+    assert laptop.0 <= 200
+    assert laptop.1 <= 900_000
 }
 
 test "a result is thrown to its own place on the island" {
@@ -442,7 +493,7 @@ test "reset button shows only with items out, returns one or several, survives c
     // 0 items out: hidden, clicking it does nothing and writes no save.
     assert !corner.contains(reset_tag)
     let gen0 = g.island.generation
-    let scenery0 = g.land.scenery().things.len()
+    let scenery0 = g.land.scenery().version
     g.frame(wire.encode_events([wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_RESET }]), g.now_ms + 16.6667)
     assert wire.count_op(g.out.words, wire.OUT_SAVE) == 0
     assert g.island.generation == gen0
@@ -460,7 +511,7 @@ test "reset button shows only with items out, returns one or several, survives c
     assert g.hand.active_body_count() == 0
     assert !hidden.contains(reset_tag)
     assert g.island.generation == gen0
-    assert g.land.scenery().things.len() == scenery0
+    assert g.land.scenery().version == scenery0
     assert wire.count_op(g.out.words, wire.OUT_SAVE) == 0
 
     // Several items out (spaced beyond magnet range) + quick double press: all return cleanly.
@@ -477,7 +528,7 @@ test "reset button shows only with items out, returns one or several, survives c
     )
     assert g.hand.active_body_count() == 0
     assert g.island.generation == gen0
-    assert g.land.scenery().things.len() == scenery0
+    assert g.land.scenery().version == scenery0
 
     // Escape closes settings first before putting items back.
     g.hand.take(WATER)
@@ -515,7 +566,7 @@ test "reset button shows only with items out, returns one or several, survives c
     }
     assert saw_clash && saw_made && saw_landed
     assert g.island.found.has(mud)
-    assert g.land.scenery().things.len() > scenery0
+    assert g.land.scenery().version > scenery0
 
     // Plain list mode: taking an item enables Put back, hides floating Reset, and Put back clears it.
     g.frame(wire.encode_events([wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_GEAR }]), g.now_ms + 16.6667)
@@ -727,4 +778,113 @@ test "an answer brings a boat with new people ashore" {
         }
     }
     assert comes && lands
+}
+
+test "wishes stand on the island, and a finger that taps one gets the line and then makes a token hop" {
+    let g = started("")
+    g.wishes_on_land = true
+    let _ = play(mut g, 420)?
+    let wish = g.wishes.wishing().wishes[0]
+    assert g.island.found.has(wish.hint)
+    let shapes: Vec<stage.Thing> = []
+    g.wishes.things(mut shapes)
+    assert shapes.len() == 3
+    // Every wish is on the screen, clear of the Ring and the corner buttons.
+    for t in shapes {
+        let .Some(at) = g.view.on_screen(t.place) else { assert false; return }
+        assert at.0 > 24.0 && at.0 < g.width - 24.0
+        assert !g.hand.ring.covers(at.0, at.1 + 24.0, g.view)
+    }
+    let at = g.view.on_screen(shapes[0].place) ?? (0.0, 0.0)
+    let told: Vec<stage.Happening> = []
+    tap(mut g, at.0, at.1, mut told)
+    assert g.wishes.wishing().wishes[0].taps == 1
+    assert !told.contains(.Hinted { item: wish.hint })
+    tap(mut g, at.0, at.1, mut told)
+    assert told.contains(.Hinted { item: wish.hint })
+    // The camera did not take it for a double tap.
+    let look = g.hand.looked()
+    assert !look.whole
+    // The same from the plain list.
+    g.carry_out(.AskWish { place: 0 })
+    assert g.wishes.wishing().wishes[0].taps == 2
+}
+
+test "a wish that comes true makes way when the real thing has landed" {
+    let g = started("")
+    g.wishes_on_land = true
+    let _ = play(mut g, 420)?
+    let wish = g.wishes.wishing().wishes[0]
+    let .Some(r) = game.first_open_recipe_for(g.island.found, wish.item) else { assert false; return }
+    g.hand.take(r.first)
+    let _ = play(mut g, 30)?
+    g.hand.take(r.second)
+    let granted = false
+    for _ in 0..700 {
+        let _ = play(mut g, 1)?
+        for h in g.told { if h is .WishGranted { item, .. } { if item == wish.item { granted = true } } }
+    }
+    assert granted
+    assert g.island.found.has(wish.item)
+    for w in g.wishes.wishing().wishes { assert w.item != wish.item }
+}
+
+test "the test pages have no wishes" {
+    let g = names_test(1000.25)
+    let _ = play(mut g, 300)?
+    for w in g.wishes.wishing().wishes { assert w.item == stage.NO_ITEM }
+}
+
+test "the Hint button leads to a clue, then to one hopping token in All" {
+    let half = game.Found.initial()
+    for i in 0..72u8 { half.insert(i) }
+    let g = returning(half)
+    let _ = play(mut g, 60)?
+    g.carry_out(.Help)
+    let _ = play(mut g, 2)?
+    let told: Vec<stage.Happening> = []
+    for _ in 0..1300 {
+        let _ = play(mut g, 1)?
+        for h in g.told { if h is .Hinted { .. } { told.push(h) } }
+    }
+    assert told.is_empty()
+    g.carry_out(.Help)
+    g.carry_out(.Help)
+    let hinted: u8 = 255
+    for _ in 0..50 {
+        let _ = play(mut g, 1)?
+        for h in g.told { if h is .Hinted { item } { hinted = item } }
+    }
+    assert g.island.found.has(hinted)
+    assert g.help.is_resting()
+    // The token is in sight.
+    let .Some(at) = g.view.on_screen(g.view.hand_to_world(g.hand.ring.place_of(hinted, g.view))) else { assert false; return }
+    assert at.0 > 20.0 && at.0 < g.width - 20.0
+
+    let done = returning(game.Found.all_core())
+    let _ = play(mut done, 5)?
+    assert !done.help.is_there()
+}
+
+test "a Turning brings boats ashore, and then the Charm shows the new era" {
+    let state = game.SaveData.new_replacing(7, 1)
+    state.found = game.Found.all_core()
+    state.era = content.ERA_EMBERS
+    let g = started("${game.encode_save_text(state)}\n\n")
+    let _ = play(mut g, 30)?
+    g.carry_out(.SmashKeystone)
+    let comes = false
+    let lands = false
+    let people = g.asks.asking().people
+    for _ in 0..840 {
+        let _ = play(mut g, 1)?
+        for t in g.told {
+            if t is .BoatComes { .. } { comes = true }
+            if t is .BoatLands { .. } { lands = true }
+        }
+        if !lands { assert g.asks.asking().era == content.ERA_EMBERS }
+    }
+    assert comes && lands
+    assert g.asks.asking().era == content.ERA_CLAY
+    assert g.asks.asking().people > people
 }

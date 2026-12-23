@@ -1,5 +1,5 @@
-/// The island world: both the milestone 1 dark rock before sunrise (with ten first-result props)
-/// and the full-size 19-plate test island for `?bench` and milestone 2 growth.
+/// The island world: the living growing island built from `game.Plan`, plus the milestone 1
+/// dark rock compatibility constructor and the full-size 19-plate test island for `?bench`.
 namespace world
 
 pub const READY: bool = true
@@ -10,21 +10,53 @@ pub const DEFAULT_SEED: u32 = 42077
 /// Whole-island camera flythrough period for `?bench`, in seconds (PLAN.md section 10).
 pub const BENCH_DURATION_S: f32 = 60.0
 
+/// Operating mode of a `World` value.
+@derive(Copy, Eq)
+pub enum WorldKind {
+    Living
+    Dark
+    Bench
+}
+
 /// Complete island world state owned by `app`.
 pub struct World {
+    pub kind: WorldKind = .Living
+    /// Latest pure plan applied to the living island (readable by sibling world modules).
+    pub plan: game.Plan
     pub terrain: Terrain
-    /// True for the milestone 1 dark rock; false for the full-size 19-plate test island.
+    /// True only for the legacy milestone 1 `World.dark_island` mode.
     pub dark: bool = false
     pub seed: u32 = DEFAULT_SEED
+    /// Maximum drawn walkers (120 on phone, 240 on laptop).
+    pub people_cap: u32 = LAPTOP_PEOPLE_CAP
     scenery_data: stage.Scenery
+    /// Cached per-plate terrain meshes and hashes so `apply`/`reveal` skip untouched plates.
+    plate_cache: Vec<stage.Land>
+    plate_hashes: [u64; 19]
+    /// Number of plate meshes rebuilt on the most recent `apply`/`reveal` (for perf tests).
+    pub last_rebuilt_plates: u64 = 0
     height_grid: HeightGrid
     pub obstacles: ObstacleGrid
     pub crowd: Crowd
+    /// Paved cobblestone road network linking built places and risen plates when Road is found.
+    pub roads: RoadNet
+    /// Living island creatures (14 animal species, Robot, and Peace doves) from `world/life.blood`.
+    pub life: LifeWorld
+    /// Moving vehicles & kinetic props (`Cart`, `Boat`, `Ship`, `Kite`, `Train`, `Balloon`, `Plane`).
+    pub motion: MotionWorld
+    /// Sky, weather, day/night clock, and world laws from `world/laws.blood`.
+    pub laws: LawsWorld
+    /// Active home placements for sibling modules (need props, windows, roofs).
+    pub home_anchors: Vec<HomeAnchor>
+    /// Latest section 4 asking state & home need dress mask.
+    asking_state: stage.Asking
+    home_dress_mask: HomeNeedMask
+    /// Lazy foot-height cache for core item forms 0..139.
+    item_feet: ItemFeet
     /// Section 4 people pantomime, >=40px floating sign, waiting/racing boats, and celebrations.
     pub needs: NeedShow
-    /// Bitmask of placed first-ten items (bits 0..9 for items 4..13) on the dark island.
+    /// Legacy milestone 1 dark-island bitmask & measured first-ten feet.
     placed_mask: u32 = 0
-    /// Pre-measured `forms.Shape.foot` for items 4..13 so placed props stand cleanly on the rock.
     first_ten_feet: [f32; 10]
     pub home_count: u64 = 0
     pub site_count: u64 = 0
@@ -32,9 +64,108 @@ pub struct World {
     pub prop_count: u64 = 0
 }
 
-/// Builds the milestone 1 starting island: the small dark rock before sunrise, with glowing
-/// ember cracks, perimeter boulders, and room for the first ten discoveries to land as props.
-/// Leaves `scenery.sea` empty so `draw` generates exact shore foam from the rock mesh.
+/// Builds the living, growing island starting from an empty bare twilight rock (`Found.initial()`).
+/// `people_cap` should be `PHONE_PEOPLE_CAP` (120) on touch screens and `LAPTOP_PEOPLE_CAP` (240)
+/// elsewhere. Call `apply(plan)` on boot/save/NewIsland and `reveal(plan, item)` on `Landed`.
+pub fn World.living(seed: u32, people_cap: u32) -> World {
+    let cap = if people_cap > LAPTOP_PEOPLE_CAP { LAPTOP_PEOPLE_CAP } else { people_cap }
+    let initial_plan = game.plan(game.Found.initial(), content.ERA_BEFORE_PEOPLE, seed)
+    let plate_cache: Vec<stage.Land> = Vec.with_capacity<stage.Land>(PLATE_COUNT)
+    for i in 0..PLATE_COUNT {
+        plate_cache.push(stage.Land { plate: i.to_u8(), middle: math.Vec3.ZERO, reach: 0.0, corners: [] })
+    }
+    let creature_cap = if cap <= PHONE_PEOPLE_CAP { PHONE_CREATURE_CAP } else { LAPTOP_CREATURE_CAP }
+    let w = World {
+        kind: .Living
+        plan: initial_plan.clone()
+        terrain: Terrain.start_island(seed)
+        dark: false
+        seed
+        people_cap: cap
+        scenery_data: stage.Scenery.empty()
+        plate_cache: move plate_cache
+        plate_hashes: [0u64; 19]
+        height_grid: HeightGrid.empty()
+        obstacles: ObstacleGrid.build([])
+        crowd: Crowd.empty()
+        roads: RoadNet.empty()
+        life: LifeWorld.new(seed, creature_cap)
+        motion: MotionWorld.new(seed)
+        laws: LawsWorld.new(seed)
+        home_anchors: []
+        asking_state: stage.Asking {}
+        home_dress_mask: HomeNeedMask {}
+        item_feet: ItemFeet.new()
+        needs: NeedShow.new()
+        placed_mask: 0
+        first_ten_feet: [0.5; 10]
+    }
+    w.reconcile(initial_plan, .None)
+    w
+}
+
+/// Reconciles the living island immediately to `plan` (used at boot from a save, on NewIsland,
+/// and in tests). Sets `scenery.grown = .None` so `draw` shows everything settled at once.
+pub fn World.apply(mut w: World, plan: game.Plan) {
+    if w.kind != .Living { return }
+    w.reconcile(plan, .None)
+}
+
+/// Updates the living island after discovery `item` lands (`Happening.Landed`).
+/// Rebuilds only plates affected by the change and sets `scenery.grown = .Some(...)` so `draw`
+/// animates the wave outward from `spot(item)`.
+pub fn World.reveal(mut w: World, plan: game.Plan, item: u8) {
+    if w.kind != .Living { return }
+    let origin = living_spot_for(Terrain.from_plan(plan), item)
+    w.reconcile(plan, .Some(stage.Grown { item, place: origin }))
+}
+
+/// Currently risen land plate bitmask (bits 0..18).
+pub fn World.plates(w: World) -> u32 {
+    if w.kind == .Living { return w.plan.plates }
+    if w.dark { return 1u32 }
+    (1u32 << PLATE_COUNT.to_u32()) - 1u32
+}
+
+/// Axis-aligned bounding box of all risen land: `(min_x, min_z, max_x, max_z)` in world units.
+pub fn World.land_bounds(w: World) -> (f32, f32, f32, f32) {
+    if w.dark { return (-DARK_ROCK_RADIUS, -DARK_ROCK_RADIUS, DARK_ROCK_RADIUS, DARK_ROCK_RADIUS) }
+    w.terrain.bounds()
+}
+
+/// World-space spot where `item` (0..139) lands and stands on the island, even before a new plate rises.
+pub fn World.spot(w: World, item: u8) -> math.Vec3 {
+    if w.kind == .Living { return living_spot_for(w.terrain, item) }
+    if w.dark { return dark_spot_for(item, w.first_ten_feet) }
+    math.Vec3 { x: 0.0, y: w.terrain.height(0.0, 4.0) + 0.6, z: 4.0 }
+}
+
+/// World-space ground position for authored site `site` (0..50, including `content.SITE_KEYSTONE`).
+pub fn World.site_spot(w: World, site: u8) -> math.Vec3 {
+    living_site_spot(w.terrain, site)
+}
+
+/// True when `item`'s land plate has risen and `World.spot(item)` is its own dedicated place
+/// (for Wishes, so missing things whose land has not risen yet use a reserved Home wish circle).
+pub fn World.has_spot(w: World, item: u8) -> bool {
+    if w.dark { return item >= FIRST_TEN_START && item <= FIRST_TEN_END }
+    living_has_spot(w.plates(), item)
+}
+
+/// Returns the `stage.Thing` (form, place, turn, wide, tall) that `item` stands as on its spot.
+pub fn World.stand(mut w: World, item: u8) -> stage.Thing {
+    if w.dark {
+        if item >= FIRST_TEN_START && item <= FIRST_TEN_END {
+            let idx = (item - FIRST_TEN_START).to_u64()
+            return first_ten_prop(idx, w.first_ten_feet[idx]).thing
+        }
+        return stage.Thing { form: item.to_u16(), place: w.spot(item) }
+    }
+    living_stand_for(w.terrain, w.seed, item, mut w.item_feet)
+}
+
+/// Builds the legacy milestone 1 starting dark rock (kept for compatibility until `app` switches
+/// to `World.living`).
 pub fn World.dark_island(seed: u32) -> World {
     let terrain = Terrain.start_island(seed)
     let rock = build_dark_rock(seed)
@@ -47,13 +178,26 @@ pub fn World.dark_island(seed: u32) -> World {
         things: move things
     }
     World {
+        kind: .Dark
+        plan: game.plan(game.Found.initial(), content.ERA_BEFORE_PEOPLE, seed)
         terrain
         dark: true
         seed
+        people_cap: 0
         scenery_data: move scenery_data
+        plate_cache: []
+        plate_hashes: [0u64; 19]
         height_grid: HeightGrid.empty()
         obstacles: ObstacleGrid.build([])
         crowd: Crowd.empty()
+        roads: RoadNet.empty()
+        life: LifeWorld.new(seed, 0)
+        motion: MotionWorld.new(seed)
+        laws: LawsWorld.new(seed)
+        home_anchors: []
+        asking_state: stage.Asking {}
+        home_dress_mask: HomeNeedMask {}
+        item_feet: ItemFeet.new()
         needs: NeedShow.new()
         placed_mask: 0
         first_ten_feet: feet
@@ -86,13 +230,26 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
         things: move still
     }
     World {
+        kind: .Bench
+        plan: game.plan(game.Found.all_core(), content.ERA_STARS, seed)
         terrain
         dark: false
         seed
+        people_cap: people
         scenery_data: move scenery_data
+        plate_cache: []
+        plate_hashes: [0u64; 19]
         height_grid: move height_grid
         obstacles: move obstacles
         crowd: move crowd
+        roads: RoadNet.empty()
+        life: LifeWorld.new(seed, 0)
+        motion: MotionWorld.new(seed)
+        laws: LawsWorld.new(seed)
+        home_anchors: []
+        asking_state: stage.Asking {}
+        home_dress_mask: HomeNeedMask {}
+        item_feet: ItemFeet.new()
         needs: NeedShow.new()
         placed_mask: 0
         first_ten_feet: [0.5; 10]
@@ -103,9 +260,13 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
     }
 }
 
-/// Reconciles placed props on the dark island with `found` (at boot from a save or on New Island).
-/// Bumps `scenery.version` only when the placed set changes.
+/// Reconciles placed props on the legacy dark island with `found`.
 pub fn World.sync(mut w: World, found: game.Found) {
+    if w.kind == .Living {
+        let next = game.plan(found, content.ERA_BEFORE_PEOPLE, w.seed)
+        w.reconcile(next, .None)
+        return
+    }
     if !w.dark { return }
     let next_mask = first_ten_mask(found)
     if next_mask == w.placed_mask { return }
@@ -114,8 +275,7 @@ pub fn World.sync(mut w: World, found: game.Found) {
     w.scenery_data.version += 1
 }
 
-/// Places a newly landed discovery (`4..13`) on its reserved dry spot on the dark rock.
-/// Idempotent; bumps `scenery.version` only when the prop was not already placed.
+/// Places a newly landed discovery (`4..13`) on the legacy dark rock.
 pub fn World.place(mut w: World, item: u8) {
     if !w.dark || item < FIRST_TEN_START || item > FIRST_TEN_END { return }
     let idx = (item - FIRST_TEN_START).to_u64()
@@ -126,21 +286,66 @@ pub fn World.place(mut w: World, item: u8) {
     w.scenery_data.version += 1
 }
 
-/// World-space spot where `item` will land and stand on the island.
-pub fn World.spot(w: World, item: u8) -> math.Vec3 {
-    if w.dark { return dark_spot_for(item, w.first_ten_feet) }
-    math.Vec3 { x: 0.0, y: w.terrain.height(0.0, 4.0) + 0.6, z: 4.0 }
-}
-
-/// Steps all moving island actors (walkers, boats, clouds) by `seconds`. Takes zero heap memory.
+/// Steps all moving island actors (walkers, boats, clouds, creatures, vehicles, sky laws) by
+/// `seconds`. Takes zero heap memory.
 pub fn World.step(mut w: World, seconds: f32) {
     if w.dark { return }
-    w.crowd.step(w.height_grid, w.obstacles, seconds)
+    if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
+    let dt = std.f32.clamp(seconds, 0.0, 0.05)
+    if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
+        w.crowd.step(w.height_grid, w.obstacles, dt)
+    }
+    if w.kind == .Living {
+        w.laws.step(dt)
+        let sky = w.laws.sky()
+        w.life.step(w.terrain, w.height_grid, w.obstacles, w.crowd.walkers, sky, dt)
+        w.motion.step(sky, dt)
+    }
 }
 
-/// Updates what the island is asking for right now (shortage pantomime, waiting boats, Keystone crowd).
+/// Current sky, weather, day/night hour, and law intensities for `draw.Scene.sky`.
+pub fn World.sky(w: World) -> stage.Sky {
+    w.laws.sky()
+}
+
+/// Handles a player tap at world-space `place` on creatures, kinetic props, or law landmarks.
+/// Returns true if something reacted to the tap.
+pub fn World.tap_spot(mut w: World, place: math.Vec3) -> bool {
+    if w.kind != .Living { return false }
+    if w.life.tap(place) { return true }
+    if w.motion.tap(place) { return true }
+    w.laws.tap(place)
+}
+
+/// Handles a player tap on the sky (e.g. night-sky Fireworks). Returns true if it triggered.
+pub fn World.tap_sky(mut w: World) -> bool {
+    if w.kind != .Living { return false }
+    w.laws.tap_sky()
+}
+
+/// Notifies world laws of a clash impact so Energy can pulse through ground and rock.
+pub fn World.on_clash(mut w: World, speed: f32) {
+    if w.kind != .Living { return }
+    w.laws.on_clash(speed)
+}
+
+/// Active camera ride gaze while riding the hot-air Balloon, or `.None`.
+pub fn World.balloon_gaze(w: World) -> Option<stage.Gaze> {
+    if w.kind != .Living { return .None }
+    w.motion.balloon_gaze()
+}
+
+/// Updates what the island is asking for right now (shortage pantomime, waiting boats, Keystone crowd,
+/// and per-home need dress props on active homes).
 pub fn World.asking(mut w: World, asking: stage.Asking) {
+    w.asking_state = asking
     w.needs.set_asking(asking, w.terrain, w.obstacles, w.dark)
+    if w.kind == .Living && w.home_anchors.len() > 0 {
+        let next_mask = home_need_mask(w.plan, asking)
+        if next_mask != w.home_dress_mask {
+            w.reconcile(w.plan.clone(), .None)
+        }
+    }
 }
 
 /// Feeds frame happenings into the world so `NeedAnswered` starts the 3 s door-to-door celebration
@@ -165,14 +370,21 @@ pub fn World.tapped(w: World, from: math.Vec3, direction: math.Vec3) -> bool {
     w.needs.tapped(from, direction)
 }
 
-/// Read-only view of the land plates, sea sheet, and stationary objects for `draw.Scene.scenery`.
+/// Read-only view of the land plates, pools, signs, laws, and stationary objects for `draw.Scene.scenery`.
 pub fn World.scenery(w: World) -> view stage.Scenery { w.scenery_data }
 
-/// Appends moving people, boats, clouds, and active shortage/celebration actors into `things`.
-/// Takes zero heap memory.
+/// Appends moving people, boats, clouds, living creatures, and active shortage/celebration actors
+/// into `things`. Takes zero heap memory.
 pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
     if !w.dark {
-        w.crowd.push_things(w.height_grid, mut things)
+        if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
+            w.crowd.push_things(w.height_grid, mut things)
+        }
+        if w.kind == .Living {
+            let sky = w.laws.sky()
+            w.life.push_things(w.terrain, w.height_grid, mut things)
+            w.motion.push_things(w.terrain, w.height_grid, sky, mut things)
+        }
     }
     w.needs.push_things(mut things)
 }
@@ -199,15 +411,13 @@ pub fn World.bench_gaze(seconds: f32) -> stage.Gaze {
     } else {
         0.0
     }
-    // 6 waypoints spanning 60s (10s per leg): working close-ups + whole-island pull-out.
-    // (target_x, target_z, across_units, turn_radians)
     let legs: [(f32, f32, f32, f32); 6] = [
-        (  0.0,   2.0,  46.0,  0.00) // Home & lake (working view)
-        ( 22.0,  14.0,  52.0,  0.55) // Village green, Uptown & Brass terraces
-        (  4.0,  -2.0, 108.0,  0.25) // Whole-island overview (all 19 plates)
-        (  4.0,  -4.0, 108.0, -0.55) // Whole-island turn across Crag & City shelf
-        (-16.0, -16.0,  54.0, -0.45) // High crag, Volcano, Deepwood & Star gardens
-        (-12.0,  14.0,  48.0,  0.20) // Harbour point & Low cottages back to Home
+        (  0.0,   2.0,  46.0,  0.00)
+        ( 22.0,  14.0,  52.0,  0.55)
+        (  4.0,  -2.0, 108.0,  0.25)
+        (  4.0,  -4.0, 108.0, -0.55)
+        (-16.0, -16.0,  54.0, -0.45)
+        (-12.0,  14.0,  48.0,  0.20)
     ]
     let scaled = s / (BENCH_DURATION_S / 6.0)
     let idx = std.f32.floor(scaled).to_u64() % 6
@@ -250,10 +460,139 @@ pub fn World.worst_case_draw_calls(w: World) -> u64 {
     if w.crowd.boats.len() > 0 { draw_screen[FORM_BOAT.to_u64()] = true }
     if w.crowd.clouds.len() > 0 { draw_screen[FORM_CLOUD.to_u64()] = true }
 
-    let calls: u64 = w.scenery_data.lands.len() + 2 // plates + near sea + far rim
+    let calls: u64 = w.scenery_data.lands.len() + 2
     for i in 0..300u64 {
         if draw_screen[i] { calls += 1 }
         if cast_shadow[i] { calls += 1 }
     }
     calls
+}
+
+// ---- Internal living-island reconciliation -------------------------------------------------
+
+/// Rebuilds only the plates whose hash changed, updates pools/signs/things/crowd, and bumps
+/// `scenery.version` once. Idempotent when `plan` matches the already-applied plan.
+priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown>) {
+    let next_mask = home_need_mask(plan, w.asking_state)
+    if w.scenery_data.version > 0 && w.plan == plan && next_mask == w.home_dress_mask && grown.is_none() {
+        w.last_rebuilt_plates = 0
+        return
+    }
+    w.seed = plan.seed
+    let terrain = Terrain.from_plan(plan)
+    let roads = RoadNet.from_plan(terrain, plan)
+
+    // 1. Rebuild only the plate meshes whose terrain, neighbour, or road hash changed.
+    let rebuilt: u64 = 0
+    let need_walkers = plan.people > 0 || has_bit(plan.lives, LIFE_FOLK) || has_bit(plan.lives, LIFE_FAMILY)
+    let need_grid = need_walkers || plan.lives != 0u32
+    let any_plate_changed = false
+    for i in 0..PLATE_COUNT {
+        let h = terrain.plate_hash_with_roads(i.to_u8(), roads.plate_sigs[i])
+        if h != w.plate_hashes[i] {
+            w.plate_hashes[i] = h
+            any_plate_changed = true
+            if h == 0u64 {
+                w.plate_cache[i] = stage.Land { plate: i.to_u8(), middle: math.Vec3.ZERO, reach: 0.0, corners: [] }
+            } else {
+                w.plate_cache[i] = terrain.build_plate_mesh_with_roads(i.to_u8(), roads)
+                rebuilt += 1
+                if need_grid {
+                    w.height_grid.update_plate(terrain, i.to_u8(), WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
+                }
+            }
+        }
+    }
+    w.last_rebuilt_plates = rebuilt
+
+    // Collect active plate meshes in plate order (0..18).
+    let lands: Vec<stage.Land> = Vec.with_capacity<stage.Land>(PLATE_COUNT)
+    for i in 0..PLATE_COUNT {
+        if w.plate_hashes[i] != 0u64 {
+            lands.push(w.plate_cache[i].clone())
+        }
+    }
+
+    // 2. Build inland water pools (Lake, River, Marsh, Waterfall, Ice). Sea stays empty so `draw` traces foam.
+    let pools = terrain.build_pools()
+
+    // 3. Build static things (including home need dress props), signs, obstacles, and home anchors.
+    let layout = build_living_layout(terrain, plan, roads, next_mask, mut w.item_feet)
+    let home_count = layout.home_count
+    let site_count = layout.site_count
+    let tree_count = layout.tree_count
+    let prop_count = layout.prop_count
+
+    // Lazily populate HeightGrid across active plates if walkers or creatures just appeared.
+    if need_grid && w.height_grid.heights.len() == 0 {
+        for i in 0..PLATE_COUNT {
+            if w.plate_hashes[i] != 0u64 {
+                w.height_grid.update_plate(terrain, i.to_u8(), WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
+            }
+        }
+    }
+
+    // 4. Update walkers if Folk or Family is present.
+    let want_people: u32 = if plan.people > 0 {
+        plan.people
+    } else if has_bit(plan.lives, LIFE_FOLK) || has_bit(plan.lives, LIFE_FAMILY) {
+        let base = if has_bit(plan.lives, LIFE_FAMILY) { 6u32 } else { 3u32 }
+        std.num.max(base, plan.homes.len().to_u32() * 3u32)
+    } else {
+        0u32
+    }
+    let capped_people = std.num.min(want_people, w.people_cap)
+    if capped_people > 0 {
+        w.crowd = Crowd.new_living(
+            terrain,
+            layout.obstacles,
+            layout.home_spots,
+            layout.visit_spots,
+            plan.seed,
+            capped_people,
+            has_bit(plan.lives, LIFE_FAMILY),
+        )
+    } else {
+        w.crowd = Crowd.empty()
+    }
+
+    // 5. Update sky/laws (`LawsWorld`), rich creatures (`LifeWorld`), and vehicles (`MotionWorld`).
+    match grown {
+        .Some(g) => {
+            w.laws.reveal(plan, terrain, g.item)
+            w.life.reveal(plan, terrain, layout.obstacles, g.item, g.place)
+            w.motion.reveal(plan, terrain, g.item)
+        }
+        .None => {
+            w.laws.apply(plan, terrain)
+            w.life.apply(plan, terrain, layout.obstacles)
+            w.motion.apply(plan, terrain)
+        }
+    }
+
+    let LivingLayout { still, signs, obstacles, home_anchors, .. } = move layout
+    w.life.push_signs(mut signs)
+    let next_ver = w.scenery_data.version + 1
+    w.scenery_data = stage.Scenery {
+        version: next_ver
+        lands: move lands
+        sea: []
+        pools: move pools
+        things: move still
+        signs: move signs
+        laws: plan.laws
+        ocean: has_bit(plan.terrains, TERRAIN_OCEAN)
+        grown
+    }
+    w.terrain = terrain
+    w.roads = move roads
+    w.home_dress_mask = next_mask
+    w.plan = plan.clone()
+    w.obstacles = move obstacles
+    w.home_anchors = move home_anchors
+    w.home_count = home_count
+    w.site_count = site_count
+    w.tree_count = tree_count
+    w.prop_count = prop_count
+    let _ = any_plate_changed
 }

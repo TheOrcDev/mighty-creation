@@ -1,0 +1,124 @@
+/// Tests for moving island things (world/motion.blood): rotating sails/blades/beam,
+/// boats/ship staying in sea, train/cart looping, kites/balloon/plane flying, rocket launch
+/// surprise, smoke/steam/spray signs, determinism, and zero per-frame allocations.
+namespace world
+
+test "full island activates all moving structures, vehicles, and smoke/steam signs" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let grid = HeightGrid.build(t, WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
+    let mw = MotionWorld.full_island(DEFAULT_SEED, t)
+    let sky = stage.Sky { sun: 1.0, wind: 0.7, storm: 0.4, hour: 0.45 }
+
+    mw.step(sky, 0.05)
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(64)
+    mw.push_things(t, grid, sky, mut things)
+    // Windmill + 3 turbines + lighthouse beam + 2 flags + waterwheel + waterfall + 3 canal boats
+    // + 2 rowing boats + ship + cart + cargo + train + 2 cars + 3 kites + balloon + plane = 25 things!
+    assert things.len() >= 22
+
+    let has_windmill = false
+    let has_beam = false
+    let has_train = false
+    let has_ship = false
+    let has_waterfall = false
+    for th in things {
+        assert std.f32.is_finite(th.place.x) && std.f32.is_finite(th.place.y) && std.f32.is_finite(th.place.z)
+        if th.form == FORM_WINDMILL_SAILS { has_windmill = true }
+        if th.form == FORM_LIGHTHOUSE_BEAM { has_beam = true }
+        if th.form == content.ITEM_TRAIN.to_u16() { has_train = true }
+        if th.form == content.ITEM_SHIP.to_u16() { has_ship = true }
+        if th.form == FORM_WATERFALL_SHEET { has_waterfall = true }
+    }
+    assert has_windmill && has_beam && has_train && has_ship && has_waterfall
+
+    let signs: Vec<stage.Sign> = Vec.with_capacity<stage.Sign>(32)
+    mw.push_signs(t, mut signs)
+    assert signs.len() >= 10
+}
+
+test "windmill turns faster in a storm and ship stays in open sea" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let calm_mw = MotionWorld.full_island(DEFAULT_SEED, t)
+    let storm_mw = MotionWorld.full_island(DEFAULT_SEED, t)
+    let calm = stage.Sky { wind: 0.4, storm: 0.0, hour: 0.45 }
+    let stormy = stage.Sky { wind: 0.9, storm: 1.0, hour: 0.45 }
+
+    for _ in 0..40u64 {
+        calm_mw.step(calm, 0.05)
+        storm_mw.step(stormy, 0.05)
+    }
+    assert storm_mw.windmill_angle != calm_mw.windmill_angle
+
+    // Ship circles strictly in open water across a full orbit.
+    let ship_mw = MotionWorld.full_island(DEFAULT_SEED, t)
+    for k in 0..64u64 {
+        ship_mw.ship_u = k.to_f32() / 64.0
+        let sp = ship_mw.ship_place_and_heading(t)
+        assert t.shore(sp.0, sp.1) > 2.0
+    }
+}
+
+test "rocket countdown liftoff, balloon ride toggle, and plane loop react to taps" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let grid = HeightGrid.build(t, WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
+    let mw = MotionWorld.full_island(DEFAULT_SEED, t)
+    let sky = stage.Sky { sun: 1.0, wind: 0.5, hour: 0.45 }
+
+    // Tap rocket pad -> starts countdown -> transitions to liftoff!
+    let rx = content.SITE_SPOTS[39].x_centi.to_f32() / 100.0
+    let rz = content.SITE_SPOTS[39].z_centi.to_f32() / 100.0
+    assert mw.tap(math.Vec3 { x: rx, y: 1.0, z: rz })
+    assert mw.rocket_state == 1u8
+    for _ in 0..80u64 { mw.step(sky, 0.05) }
+    assert mw.rocket_state == 2u8
+
+    // Tap balloon -> activates ride-along gaze!
+    let bp = mw.balloon_place()
+    assert mw.balloon_gaze().is_none()
+    assert mw.tap(bp)
+    assert mw.balloon_gaze().is_some()
+
+    // Tap plane -> starts loop-the-loop!
+    let pp = mw.plane_place()
+    assert mw.tap(pp)
+    assert mw.plane_loop_timer > 1.0
+
+    // Cart updates cargo and Uptown Bell rings on reveal!
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    mw.reveal(plan, t, content.ITEM_GOLD)
+    assert mw.cargo_item == content.ITEM_GOLD
+    assert mw.bell_ring_timer > 2.0
+
+    // Great Wheel wobbles when tapped!
+    let wx = content.SITE_SPOTS[10].x_centi.to_f32() / 100.0
+    let wz = content.SITE_SPOTS[10].z_centi.to_f32() / 100.0
+    assert mw.tap(math.Vec3 { x: wx, y: 1.0, z: wz })
+    assert mw.wheel_wobble_timer > 2.0
+
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(64)
+    mw.push_things(t, grid, sky, mut things)
+    assert things.len() >= 25
+}
+
+test "stepping and collecting motion things allocates zero memory per frame" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let grid = HeightGrid.build(t, WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
+    let mw = MotionWorld.full_island(DEFAULT_SEED, t)
+    let sky = stage.Sky { sun: 1.0, wind: 0.6, hour: 0.45 }
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(64)
+
+    mw.step(sky, 1.0 / 60.0)
+    things.clear()
+    mw.push_things(t, grid, sky, mut things)
+    let count = things.len()
+    assert count >= 22
+
+    let before = std.perf.heap_allocs()
+    for _ in 0..600u64 {
+        mw.step(sky, 1.0 / 60.0)
+        things.clear()
+        mw.push_things(t, grid, sky, mut things)
+    }
+    assert std.perf.heap_allocs() == before
+    assert things.len() == count
+}

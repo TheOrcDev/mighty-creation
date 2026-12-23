@@ -28,7 +28,16 @@ pub struct Game {
     sound: sound.Sound
     page: page.Page
     asks: asks.Asks
+    wishes: wishes.Wishes
+    help: wishes.Help
+    /// The shapes on the land wait until they keep clear of the people's scenes.
+    wishes_on_land: bool = false
+    /// People act out what is short, as the wishes last heard it.
+    acted: bool = false
     stone: turning.Keystone
+    /// The finds and the era the island shows: a find joins them when it has come down.
+    standing: game.Found
+    standing_era: u8 = 0
     /// Seconds until the island hears of the last discovery, if it does not land before.
     unheard: f32 = 0.0
     /// Where the people who are short stand, and the finger that may be tapping them.
@@ -64,12 +73,13 @@ const FAMILIES: [content.Family; 10] = [.Water, .Stone, .Sky, .Fire, .Green, .Cr
 /// `saves` is text: save slot 0, save slot 1 and the link's code, one per line.
 pub fn Game.new(saves: [u8], flags: u32) -> Game {
     let start = open_island(saves)
+    let start_seed = start.island.seed
     let g = Game {
         out: wire.Out.new(), flags
         slot: start.slot, fresh: start.fresh, island: move start.island
         keeps: flags & (wire.FLAG_BENCH | wire.FLAG_NAMES_TEST) == 0
         recent: Vec.with_capacity<u8>(RECENT_ITEMS + 1)
-        land: world.World.dark_island(7), hand: hand.Hand.new(flags + 7), scene: draw.Scene.new(flags), sound: sound.Sound.new(flags + 11), page: page.Page.new(flags), asks: asks.Asks.new(flags), stone: turning.Keystone.new(flags)
+        land: world.World.living(start_seed, people_drawn(flags)), standing: game.Found.initial(), hand: hand.Hand.new(flags + 7), scene: draw.Scene.new(flags), sound: sound.Sound.new(flags + 11), page: page.Page.new(flags), asks: asks.Asks.new(flags), wishes: wishes.Wishes.new(), help: wishes.Help.new(), stone: turning.Keystone.new(flags)
         view: stage.View.looking(math.Vec3 { x: 0.0, y: 10.0, z: 14.0 }, math.Vec3.ZERO, 0.6, 9.0, 800.0, 600.0)
         told: Vec.with_capacity<stage.Happening>(64), also_told: Vec.with_capacity<stage.Happening>(16), asked: Vec.with_capacity<stage.Command>(16)
         things: Vec.with_capacity<stage.Thing>(256), labels: Vec.with_capacity<stage.Label>(32)
@@ -98,7 +108,7 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     if g.bench.on { g.bench.step(real_ms, mut g.hand, mut g.scene) }
     if !g.started {
         if g.fresh { g.island.seed = seed_from(now_ms) }
-        g.land.sync(g.island.found)
+        g.island_opens()
     }
     g.started = true
     g.now_ms = now_ms
@@ -112,8 +122,12 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     g.view = g.scene.look(step, g.width, g.height, g.hand.looked(), std.f32.max(g.hand.shake(), g.stone.shake()))
     g.land.step(island_step)
     g.hand.step(if island_step == 0.0 { 0.0 } else { step }, g.view, g.land.ground(), mut g.told)
-    g.step_asking(step)
+    // The stone first: the people cheer and the boats set out in the frame it strikes.
     g.step_stone(step)
+    // Nothing changes at the smash itself. The new land and its homes come on their beat.
+    if g.stone.land_now() { g.era_stands() }
+    g.step_asking(step, island_step)
+    g.step_wishes(step, real_ms / 1000.0)
     // `told` grows no more in this loop: answers are told in a later frame.
     for i in 0..g.told.len() {
         match g.told[i] {
@@ -125,7 +139,7 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
             }
             .Taken { item, .. } => g.remember(item)
             .Landed { item, .. } => {
-                g.land.place(item)
+                g.island_grows(item)
                 g.island_sees()
             }
             .StoneSmashed { .. } => g.era_turns()
@@ -144,13 +158,16 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
             g.asks.things(g.view, mut g.things)
             g.stone.things(g.view, mut g.things)
         }
+        if g.is_played() { g.wishes.things(mut g.things) }
         if g.bench.on {
             g.bench.island[0].things(mut g.things)
         } else {
             g.scene.scenery(g.land.scenery())
+            g.scene.sky(g.land.sky())
             g.land.things(mut g.things)
         }
         g.scene.draw(mut g.out, g.view, g.things, island_step)
+        g.scene.tell(mut g.told)
     }
     g.labels.clear()
     g.hand.labels(g.view, mut g.labels)
@@ -182,7 +199,7 @@ fn Game.happened(mut g: Game, e: wire.Event) {
         assert false
     }
     // A finger on the Charm or on the stone is nobody else's.
-    if !g.asks.touched(e) && !g.stone_touched(e) {
+    if !g.asks.touched(e) && !g.stone_touched(e) && !g.wish_touched(e) {
         g.people_touched(e)
         if g.names.on { g.names.touched(e) }
         if !(e.kind == wire.IN_KEY && e.id == wire.KEY_ESCAPE) { g.hand.touched(e, g.view) }
@@ -207,8 +224,8 @@ fn Game.carry_out(mut g: Game, c: stage.Command) {
             g.tell_what_is_known()
         }
         .PutBack => g.empty_hands()
-        // The island's wishes answer it, once they are here.
-        .AskWish { .. } => {}
+        .Help => g.help.press()
+        .AskWish { place } => g.wishes.ask(place.to_u64())
         .QuietPeople { on } => {
             g.island.settings.quiet_people = on
             g.save()
@@ -220,7 +237,7 @@ fn Game.carry_out(mut g: Game, c: stage.Command) {
             g.island = game.SaveData.new_replacing(seed_from(g.now_ms), g.island.generation)
             g.save()
             g.first_ring()
-            g.land.sync(g.island.found)
+            g.island_opens()
             g.tell_what_is_known()
             g.island_hears()
             g.settle_stone()
@@ -263,6 +280,7 @@ fn Game.tell_what_is_known(mut g: Game) {
     g.page.know(g.island)
     g.sound.know(g.island)
     g.hand.know(g.island.found, g.island.tried)
+    g.tell_wishes()
 }
 
 // ---- What the Ring shows -------------------------------------------------------------------

@@ -1,5 +1,7 @@
 /// One continuous height function for the 19-plate island, split seamlessly into one mesh per plate,
-/// plus the near sea and lake sheets carrying shore distance for the water shader.
+/// plus land water pools (lake, river, waterfall, marsh, ice tarn) and the bench sea sheet.
+/// Every corner's (x, z) and cell diagonal are invariant across all game states so `draw` can
+/// smoothly morph height and colour outward when discoveries arrive.
 /// All coordinates and heights are in world units (+z faces the camera, +y is up).
 namespace world
 
@@ -17,7 +19,7 @@ pub const LAKE_CENTER_X: f32 = 0.0
 pub const LAKE_CENTER_Z: f32 = 0.8
 pub const LAKE_Z_SQUASH: f32 = 1.1
 pub const LAKE_RADIUS: f32 = 2.8
-pub const LAKE_LEVEL: f32 = 0.86
+pub const LAKE_LEVEL: f32 = 1.18
 
 /// Volcano cone centre and radii on Crag plate, in world units.
 pub const VOLCANO_X: f32 = -2.5
@@ -30,7 +32,17 @@ pub const MOUNTAIN_X: f32 = -19.0
 pub const MOUNTAIN_Z: f32 = -21.8
 pub const MOUNTAIN_RADIUS: f32 = 6.6
 
-/// Shore-distance encoding in sea mesh vertex red bytes (shared with draw's water shader):
+/// Marsh basin centre on Grove plate (clear of School and Herbs sites), in world units.
+pub const MARSH_X: f32 = -18.5
+pub const MARSH_Z: f32 = -1.6
+pub const MARSH_RADIUS: f32 = 2.5
+
+/// High Crag frozen tarn centre, in world units.
+pub const ICE_TARN_X: f32 = -15.0
+pub const ICE_TARN_Z: f32 = -24.0
+pub const ICE_TARN_RADIUS: f32 = 1.9
+
+/// Shore-distance encoding in water mesh vertex red bytes (shared with draw's water shader):
 /// red = clamp((shore_dist + SHORE_BELOW) * SHORE_STEPS, 0, 255).
 pub const SHORE_BELOW: f32 = 5.0
 pub const SHORE_STEPS: f32 = 10.0
@@ -38,12 +50,15 @@ pub const SHORE_STEPS: f32 = 10.0
 /// Scale factor for the far sea rim mesh (drawn RIM_SCALE times larger than its corners).
 pub const RIM_SCALE: f32 = 8.0
 
-/// Terrain mesh cell size in world units (~9,000 triangles across all 19 plates).
-const CELL: f32 = 1.32
+/// Fixed world grid cell size in world units (~16,000 triangles across all 19 plates).
+pub const CELL: f32 = 1.0
 /// Smooth-minimum join radius between neighbouring plates, in world units.
 const JOIN: f32 = 9.0
-/// Plateau height above water in world units.
-const SHORE_HEIGHT: f32 = 1.15
+/// Crown height of bare volcanic dome vs gently rounded living island hill, in world units.
+const BARE_CROWN_HEIGHT: f32 = 2.22
+const LUSH_CROWN_HEIGHT: f32 = 1.50
+/// Horizontal flank roll-over span from waterline to crown, in world units.
+const FLANK_SPAN: f32 = 5.4
 /// Triangles whose corners are all below this height are empty sea and omitted.
 const SUNK: f32 = -1.1
 /// Sea mesh fine grid cell size, margin around the island, and outer horizon radius.
@@ -82,26 +97,37 @@ pub fn plate_cz(plate_id: u64) -> f32 { content.PLATES[plate_id].center_z_centi.
 pub fn plate_radius(plate_id: u64) -> f32 { content.PLATES[plate_id].radius_centi.to_f32() / 100.0 }
 
 /// Continuous terrain state: per-plate rise strengths and layer strengths (0.0 to 1.0).
-/// Growing in milestone 2 moves these strengths while everything standing on the land follows.
+/// Every corner's (x, z) is invariant; only heights and vertex colours depend on these fields.
 @derive(Eq)
 pub struct Terrain {
     /// Rise strength per plate (0.0 absent, 1.0 fully risen).
     pub plates: [f32; 19]
-    /// Bare dark rock with glowing embers before sunrise (true at start, false once lush).
+    /// True at the bare twilight volcanic rock start (before ground-shaping finds).
     pub bare: bool = false
     /// Terrain feature layer strengths (0.0 to 1.0).
     pub mud: f32 = 0.0
+    pub magma: f32 = 0.0
     pub sand: f32 = 0.0
     pub hill: f32 = 0.0
     pub lake: f32 = 0.0
     pub volcano: f32 = 0.0
     pub mountain: f32 = 0.0
     pub snow: f32 = 0.0
+    pub grass: f32 = 0.0
+    pub marsh: f32 = 0.0
+    pub river: f32 = 0.0
+    pub clay: f32 = 0.0
+    pub desert: f32 = 0.0
+    pub ice: f32 = 0.0
+    pub waterfall: f32 = 0.0
+    pub moss: f32 = 0.0
+    pub rain: f32 = 0.0
+    pub road: f32 = 0.0
     /// Seed controlling subtle per-triangle colour variation.
     pub seed: u32 = 1
 }
 
-/// Opening bare twilight rock (Home plate only).
+/// Opening bare twilight volcanic dome (Home plate only).
 pub fn Terrain.start_island(seed: u32) -> Terrain {
     let plates: [f32; 19] = [0.0; 19]
     plates[0] = 1.0
@@ -114,13 +140,86 @@ pub fn Terrain.full_island(seed: u32) -> Terrain {
         plates: [1.0; 19]
         bare: false
         mud: 1.0
+        magma: 0.0
         sand: 1.0
         hill: 1.0
         lake: 1.0
         volcano: 1.0
         mountain: 1.0
         snow: 1.0
+        grass: 1.0
+        marsh: 1.0
+        river: 1.0
+        clay: 1.0
+        desert: 1.0
+        ice: 1.0
+        waterfall: 1.0
+        moss: 1.0
+        rain: 0.0
+        road: 1.0
         seed
+    }
+}
+
+/// Builds the exact `Terrain` state implied by a pure `game.Plan`.
+pub fn Terrain.from_plan(plan: game.Plan) -> Terrain {
+    let plates: [f32; 19] = [0.0; 19]
+    let extra_plates = false
+    for i in 0..PLATE_COUNT {
+        let up = ((plan.plates >> i.to_u32()) & 1u32) == 1u32 || i == 0
+        plates[i] = if up { 1.0 } else { 0.0 }
+        if i > 0 && up { extra_plates = true }
+    }
+    let has_mud = ((plan.terrains >> 0u32) & 1u32) == 1u32
+    let has_magma = ((plan.terrains >> 1u32) & 1u32) == 1u32
+    let has_sand = ((plan.terrains >> 2u32) & 1u32) == 1u32
+    let has_hill = ((plan.terrains >> 3u32) & 1u32) == 1u32
+    let has_lake = ((plan.terrains >> 4u32) & 1u32) == 1u32
+    let has_volcano = ((plan.terrains >> 6u32) & 1u32) == 1u32
+    let has_mountain = ((plan.terrains >> 7u32) & 1u32) == 1u32
+    let has_ice = ((plan.terrains >> 8u32) & 1u32) == 1u32
+    let has_river = ((plan.terrains >> 9u32) & 1u32) == 1u32
+    let has_waterfall = ((plan.terrains >> 10u32) & 1u32) == 1u32
+    let has_marsh = ((plan.terrains >> 11u32) & 1u32) == 1u32
+    let has_clay = ((plan.terrains >> 12u32) & 1u32) == 1u32
+    let has_desert = ((plan.terrains >> 13u32) & 1u32) == 1u32
+    let has_road = ((plan.terrains >> 15u32) & 1u32) == 1u32
+    let has_sprout = ((plan.scatters >> 2u32) & 1u32) == 1u32
+    let has_flower = ((plan.scatters >> 3u32) & 1u32) == 1u32
+    let has_tree = ((plan.scatters >> 4u32) & 1u32) == 1u32
+    let has_forest = ((plan.scatters >> 6u32) & 1u32) == 1u32
+    let has_snow = ((plan.dresses >> 0u32) & 1u32) == 1u32
+    let has_moss = ((plan.dresses >> 2u32) & 1u32) == 1u32
+    let has_rain = ((plan.laws >> 5u32) & 1u32) == 1u32
+    let has_green = has_sprout || has_flower || has_tree || has_forest || has_marsh
+
+    // Stay in bare dark volcanic dome state until ground-shaping, greenery, sites, homes, or extra plates arrive.
+    let shaped = has_mud || has_sand || has_hill || has_lake || has_green || has_river
+        || has_clay || has_desert || has_road || extra_plates
+        || plan.sites.len() > 0 || plan.homes.len() > 0
+
+    Terrain {
+        plates
+        bare: !shaped
+        mud: if has_mud { 1.0 } else { 0.0 }
+        magma: if has_magma { 1.0 } else { 0.0 }
+        sand: if has_sand { 1.0 } else { 0.0 }
+        hill: if has_hill { 1.0 } else { 0.0 }
+        lake: if has_lake { 1.0 } else { 0.0 }
+        volcano: if has_volcano { 1.0 } else { 0.0 }
+        mountain: if has_mountain { 1.0 } else { 0.0 }
+        snow: if has_snow { 1.0 } else { 0.0 }
+        grass: if has_green { 1.0 } else { 0.0 }
+        marsh: if has_marsh { 1.0 } else { 0.0 }
+        river: if has_river { 1.0 } else { 0.0 }
+        clay: if has_clay { 1.0 } else { 0.0 }
+        desert: if has_desert { 1.0 } else { 0.0 }
+        ice: if has_ice { 1.0 } else { 0.0 }
+        waterfall: if has_waterfall { 1.0 } else { 0.0 }
+        moss: if has_moss { 1.0 } else { 0.0 }
+        rain: if has_rain { 1.0 } else { 0.0 }
+        road: if has_road { 1.0 } else { 0.0 }
+        seed: plan.seed
     }
 }
 
@@ -139,6 +238,34 @@ pub fn mountain_distance(x: f32, z: f32) -> f32 {
     std.f32.hypot(x - MOUNTAIN_X, z - MOUNTAIN_Z)
 }
 
+/// Distance from the marsh basin centre on Grove plate, in world units.
+pub fn marsh_distance(x: f32, z: f32) -> f32 {
+    std.f32.hypot(x - MARSH_X, z - MARSH_Z)
+}
+
+/// Distance from the High Crag ice tarn centre, in world units.
+pub fn ice_tarn_distance(x: f32, z: f32) -> f32 {
+    std.f32.hypot(x - ICE_TARN_X, z - ICE_TARN_Z)
+}
+
+/// River channel centreline X as a function of Z on Home plate (flows from back ridge through
+/// the lake and directly underneath the authored Bridge at (0.49, 5.25) to the front shore).
+pub fn river_center_x(z: f32) -> f32 {
+    if z < LAKE_CENTER_Z {
+        let u = std.f32.clamp((LAKE_CENTER_Z - z) / 6.8, 0.0, 1.0)
+        -0.9 * u + 0.25 * std.f32.sin(u * 3.14159)
+    } else {
+        let u = std.f32.clamp((z - LAKE_CENTER_Z) / 8.2, 0.0, 1.0)
+        0.90 * u
+    }
+}
+
+/// Distance from the Home river channel (in world units), or large outside its Z span.
+pub fn river_distance(x: f32, z: f32) -> f32 {
+    if z < -6.4 || z > 9.4 { return 100.0 }
+    std.f32.abs(x - river_center_x(z))
+}
+
 /// Signed distance to the combined island shoreline (negative on land, positive in sea), in world units.
 pub fn Terrain.shore(t: Terrain, x: f32, z: f32) -> f32 {
     if !std.f32.is_finite(x) || !std.f32.is_finite(z) { return 100.0 }
@@ -153,8 +280,11 @@ pub fn Terrain.shore(t: Terrain, x: f32, z: f32) -> f32 {
         any = true
     }
     if !any { return 100.0 }
-    let ragged: f32 = if t.bare { 1.5 } else { 0.8 }
-    d + ragged * std.f32.sin(x * 0.42 + z * 0.23 + 0.6) * std.f32.sin(z * 0.38 - x * 0.17 + 1.0)
+    // Subtle front cove on Home when Low Cottages has not yet risen in front of it.
+    let cove_fade = 1.0 - std.f32.clamp(t.plates[6], 0.0, 1.0)
+    let front_cove = 0.70 * cove_fade * mound(x, z, 0.2, 8.8, 4.8, 1.0)
+    let wave = 0.62 * std.f32.sin(x * 0.34 + z * 0.20 + 0.5) * std.f32.sin(z * 0.32 - x * 0.16 + 0.9)
+    d + front_cove + wave
 }
 
 /// Index (0..18) of the nearest active plate to (x, z), by signed edge distance.
@@ -174,23 +304,54 @@ pub fn Terrain.nearest_plate(t: Terrain, x: f32, z: f32) -> u8 {
     best
 }
 
+/// Softening factor (0.0 = bare dark dome, 0.55 = softened mud, 1.0 = lush/shaped island).
+priv fn Terrain.soft_mix(t: Terrain) -> f32 {
+    if t.bare { return 0.0 }
+    if t.grass > 0.5 || t.sand > 0.5 || t.hill > 0.5 || t.lake > 0.5 || t.road > 0.5 { return 1.0 }
+    if t.mud > 0.5 { return 0.55 }
+    0.85
+}
+
 /// Ground height above the sea at (x, z), in world units. Below 0 is sea bed.
+/// Smoothly bridges the bare volcanic dome (~2.6 high) and the gently rounded green island
+/// (~1.5..1.8 high, matching 03-slice-laptop-lookA.jpg) on one fixed grid.
 pub fn Terrain.height(t: Terrain, x: f32, z: f32) -> f32 {
     if !std.f32.is_finite(x) || !std.f32.is_finite(z) { return -3.0 }
     let d = t.shore(x, z)
     if d > 2.4 { return -3.0 }
-    let steep: f32 = if t.bare { 1.1 } else { 0.55 }
-    let y = SHORE_HEIGHT * std.f32.clamp(-d * steep, -2.4, 1.0)
-    let inland = std.f32.clamp((-d - 0.8) * 0.8, 0.0, 1.0)
-    y += inland * (std.f32.sin(x * 0.45 + z * 0.2) + std.f32.sin(z * 0.65 - x * 0.25)) * 0.06
-    y += inland * mound(x, z, 0.0, -6.0, 6.0, if t.bare { 1.0 } else { 0.35 })
+    if d >= 0.0 {
+        return -1.25 * std.f32.min(d, 2.2)
+    }
+
+    let soft = t.soft_mix()
+    let u = std.f32.clamp(-d / FLANK_SPAN, 0.0, 1.0)
+    let inv = 1.0 - u
+    let crown = std.f32.lerp(BARE_CROWN_HEIGHT, LUSH_CROWN_HEIGHT, soft)
+    let y = crown * (1.0 - inv * inv * inv)
+
+    let inland = std.f32.clamp(-d / 2.2, 0.0, 1.0)
+    let grain = (std.f32.sin(x * 0.45 + z * 0.22) + std.f32.sin(z * 0.62 - x * 0.25)) * 0.045
+    let back_dome = mound(x, z, -0.3, -4.6, 6.0, std.f32.lerp(0.45, 0.30, soft))
+    let front_hollow = (1.0 - soft) * mound(x, z, 0.4, 5.6, 3.5, 0.40)
+    y += inland * (back_dome - front_hollow + grain)
+
     if !t.bare {
         if t.hill > 0.001 {
-            y += inland * t.hill * (mound(x, z, -5.2, -4.6, 3.2, 1.3) + mound(x, z, 5.0, -5.2, 3.0, 1.1))
+            y += inland * t.hill * (mound(x, z, -5.2, -4.6, 3.4, 1.35) + mound(x, z, 5.0, -5.2, 3.2, 1.15))
         }
         if t.lake > 0.001 {
             let l = lake_distance(x, z) / LAKE_RADIUS
-            if l < 1.0 { y -= 1.3 * (1.0 - l * l * l * l) * t.lake }
+            if l < 1.0 { y -= 1.18 * (1.0 - l * l * l * l) * t.lake }
+        }
+        if t.river > 0.001 {
+            let rd = river_distance(x, z)
+            if rd < 1.35 && lake_distance(x, z) > LAKE_RADIUS * 0.85 {
+                let ru = 1.0 - rd / 1.35
+                y -= 0.22 * ru * ru * inland * t.river
+            }
+        }
+        if t.marsh > 0.001 && t.plates[2] > 0.001 {
+            y -= mound(x, z, MARSH_X, MARSH_Z, MARSH_RADIUS, 0.28) * t.marsh * t.plates[2]
         }
         let crag_s = t.plates[1]
         if t.volcano > 0.001 && crag_s > 0.001 {
@@ -204,6 +365,9 @@ pub fn Terrain.height(t: Terrain, x: f32, z: f32) -> f32 {
         let hcrag_s = t.plates[7]
         if t.mountain > 0.001 && hcrag_s > 0.001 {
             y += mound(x, z, MOUNTAIN_X, MOUNTAIN_Z, MOUNTAIN_RADIUS, 12.0) * t.mountain * hcrag_s
+        }
+        if t.ice > 0.001 && hcrag_s > 0.001 {
+            y -= mound(x, z, ICE_TARN_X, ICE_TARN_Z, ICE_TARN_RADIUS + 0.5, 0.35) * t.ice * hcrag_s
         }
     }
     y
@@ -245,14 +409,100 @@ pub fn Terrain.bounds(t: Terrain) -> (f32, f32, f32, f32) {
     (min_x, min_z, max_x, max_z)
 }
 
+/// Deterministic hash of every terrain parameter that can change plate `plate_id`'s mesh.
+/// Lets `World.apply` / `World.reveal` skip rebuilding plates that were not affected by a find.
+pub fn Terrain.plate_hash(t: Terrain, plate_id: u8) -> u64 {
+    t.plate_hash_with_roads(plate_id, 0u64)
+}
+
+/// Deterministic plate hash including the plate's paved road signature so new buildings auto-connect
+/// without rebuilding untouched plates.
+@overflow(wrap)
+pub fn Terrain.plate_hash_with_roads(t: Terrain, plate_id: u8, road_sig: u64) -> u64 {
+    let pi = plate_id.to_u64()
+    if t.plates[pi] <= 0.001 { return 0u64 }
+    let px = plate_cx(pi)
+    let pz = plate_cz(pi)
+    let pr = plate_radius(pi)
+    let h: u64 = 0xcbf29ce484222325u64
+    h = (h ^ t.seed.to_u64()) * 0x100000001b3u64
+    h = (h ^ (if t.bare { 1u64 } else { 0u64 })) * 0x100000001b3u64
+
+    // Active neighbouring plates within smooth-join influence range.
+    let nb_mask: u32 = 0u32
+    for j in 0..PLATE_COUNT {
+        if t.plates[j] <= 0.001 { continue }
+        let d = std.f32.hypot(px - plate_cx(j), pz - plate_cz(j))
+        if d <= pr + plate_radius(j) + JOIN + 4.0 {
+            nb_mask = nb_mask | (1u32 << j.to_u32())
+        }
+    }
+    h = (h ^ nb_mask.to_u64()) * 0x100000001b3u64
+
+    // Global terrain flags that colour or soften every plate.
+    let flags: u32 = 0u32
+    if t.mud > 0.5 { flags = flags | (1u32 << 0u32) }
+    if t.sand > 0.5 { flags = flags | (1u32 << 1u32) }
+    if t.grass > 0.5 { flags = flags | (1u32 << 2u32) }
+    if t.moss > 0.5 { flags = flags | (1u32 << 3u32) }
+    if t.rain > 0.5 { flags = flags | (1u32 << 4u32) }
+    if t.road > 0.5 { flags = flags | (1u32 << 5u32) }
+    // Local feature flags: only fold in when within influence of this plate.
+    if pi == 0 || std.f32.hypot(px, pz) < pr + 14.0 {
+        if t.magma > 0.5 { flags = flags | (1u32 << 6u32) }
+        if t.hill > 0.5 { flags = flags | (1u32 << 7u32) }
+        if t.lake > 0.5 { flags = flags | (1u32 << 8u32) }
+        if t.river > 0.5 { flags = flags | (1u32 << 9u32) }
+    }
+    if pi == 1 || std.f32.hypot(px - VOLCANO_X, pz - VOLCANO_Z) < pr + VOLCANO_RADIUS + 4.0 {
+        if t.volcano > 0.5 { flags = flags | (1u32 << 10u32) }
+    }
+    if pi == 2 || std.f32.hypot(px - MARSH_X, pz - MARSH_Z) < pr + MARSH_RADIUS + 4.0 {
+        if t.marsh > 0.5 { flags = flags | (1u32 << 11u32) }
+    }
+    if pi == 3 {
+        if t.clay > 0.5 { flags = flags | (1u32 << 12u32) }
+    }
+    if pi == 7 || std.f32.hypot(px - MOUNTAIN_X, pz - MOUNTAIN_Z) < pr + MOUNTAIN_RADIUS + 4.0 {
+        if t.mountain > 0.5 { flags = flags | (1u32 << 13u32) }
+        if t.snow > 0.5 { flags = flags | (1u32 << 14u32) }
+        if t.ice > 0.5 { flags = flags | (1u32 << 15u32) }
+    }
+    if pi == 12 {
+        if t.desert > 0.5 { flags = flags | (1u32 << 16u32) }
+    }
+    h = (h ^ flags.to_u64()) * 0x100000001b3u64
+    h = (h ^ road_sig) * 0x100000001b3u64
+    if h == 0u64 { 1u64 } else { h }
+}
+
+/// Fixed invariant world-grid corner (x, z) for cell indices (i, k).
+/// Never depends on discoveries, plates, or seed, so `draw` can morph land seamlessly.
+pub fn grid_xz(i: i32, k: i32) -> (f32, f32) {
+    let x = (i.to_f32() + (chance(i, k, 1) - 0.5) * 0.36) * CELL
+    let z = (k.to_f32() + (chance(i, k, 2) - 0.5) * 0.36) * CELL
+    (x, z)
+}
+
+/// Fixed invariant cell diagonal choice for cell (i, k).
+pub fn cell_across(i: i32, k: i32) -> bool {
+    chance(i, k, 3) < 0.5
+}
+
 /// Builds the terrain `stage.Land` mesh for a single plate `plate_id` (0..18).
 /// Adjacent plates share exact world-grid corners along their boundary, leaving zero cracks.
 pub fn Terrain.build_plate_mesh(t: Terrain, plate_id: u8) -> stage.Land {
+    t.build_plate_mesh_with_roads(plate_id, RoadNet.empty())
+}
+
+/// Builds the terrain `stage.Land` mesh for plate `plate_id`, painting cobblestone roadways
+/// from `roads` directly onto the terrain facets with zero extra draw calls.
+pub fn Terrain.build_plate_mesh_with_roads(t: Terrain, plate_id: u8, roads: RoadNet) -> stage.Land {
     let pi = plate_id.to_u64()
     let px = plate_cx(pi)
     let pz = plate_cz(pi)
     let pr = plate_radius(pi)
-    let out: Vec<wire.Vertex> = Vec.with_capacity<wire.Vertex>(1600)
+    let out: Vec<wire.Vertex> = Vec.with_capacity<wire.Vertex>(2600)
     if t.plates[pi] <= 0.001 {
         return stage.Land { plate: plate_id, middle: math.Vec3 { x: px, y: 0.0, z: pz }, reach: 0.0, corners: move out }
     }
@@ -263,17 +513,22 @@ pub fn Terrain.build_plate_mesh(t: Terrain, plate_id: u8) -> stage.Land {
     let count = std.f32.ceil(reach * 2.0 / CELL).to_u64() + 1
     let stride = count + 1
 
-    // Evaluate each shared grid corner once.
+    // Evaluate each shared grid corner once using the invariant (x, z).
     let grid: Vec<math.Vec3> = Vec.with_capacity<math.Vec3>(stride * stride)
     for k in 0..=count {
         for i in 0..=count {
-            grid.push(t.corner(first_i + i.to_i32(), first_k + k.to_i32()))
+            let gi = first_i + i.to_i32()
+            let gk = first_k + k.to_i32()
+            let xz = grid_xz(gi, gk)
+            grid.push(math.Vec3 { x: xz.0, y: t.height(xz.0, xz.1), z: xz.1 })
         }
     }
 
     let min_y: f32 = 1.0e9
     let max_y: f32 = -1.0e9
     let max_r2: f32 = 0.0
+    let want_embers = plate_id == 0 && (t.bare || t.magma > 0.5)
+
     for k in 0..count {
         for i in 0..count {
             let a = grid[k * stride + i]
@@ -282,9 +537,10 @@ pub fn Terrain.build_plate_mesh(t: Terrain, plate_id: u8) -> stage.Land {
             let d = grid[(k + 1) * stride + i]
             let gi = first_i + i.to_i32()
             let gk = first_k + k.to_i32()
-            let across = (gi + gk) % 2 == 0
+            let across = cell_across(gi, gk)
 
             for half in 0..2u32 {
+                // Fixed CCW winding looking from +y: (d-a) x (c-a) points along +y.
                 let p0 = if across { a } else if half == 0 { a } else { b }
                 let p1 = if across { if half == 0 { d } else { c } } else { d }
                 let p2 = if across { if half == 0 { c } else { b } } else if half == 0 { b } else { c }
@@ -295,10 +551,20 @@ pub fn Terrain.build_plate_mesh(t: Terrain, plate_id: u8) -> stage.Land {
 
                 let raw_n = p1.sub(p0).cross(p2.sub(p0)).normalize_or_zero()
                 let face = if raw_n.y >= 0.0 { raw_n } else { raw_n.neg() }
-                let tri = if raw_n.y >= 0.0 { [p0, p1, p2] } else { [p0, p2, p1] }
+                let tri = [p0, p1, p2]
 
                 let luck = chance(gi, gk, 7 + half + t.seed)
-                let look = t.paint(plate_id, middle, face.y, luck)
+                let on_paved = !t.bare && roads.active && middle.y >= DRY_LAND_Y + 0.15
+                    && face.y >= 0.72 && roads.on_road(plate_id, middle.x, middle.z, 0.0)
+                let look = if on_paved {
+                    let pave: (u8, u8, u8) = (218, 206, 186)
+                    let cobble: (u8, u8, u8) = (198, 184, 162)
+                    let pc = blend_rgb(pave, cobble, luck * 0.65)
+                    let wet_pc = if t.rain > 0.5 { blend_rgb(pc, (59, 51, 80), 0.06) } else { pc }
+                    (wet_pc.0, wet_pc.1, wet_pc.2, 0u8)
+                } else {
+                    t.paint(plate_id, middle, face.y, luck)
+                }
                 for pt in tri {
                     if pt.y < min_y { min_y = pt.y }
                     if pt.y > max_y { max_y = pt.y }
@@ -312,13 +578,45 @@ pub fn Terrain.build_plate_mesh(t: Terrain, plate_id: u8) -> stage.Land {
                         r: look.0, g: look.1, b: look.2, glow: look.3
                     })
                 }
+            }
+        }
+    }
 
-                // Glowing ember cracks on the bare twilight rock ridge.
-                let spot = chance(gi, gk, 21 + half + t.seed)
-                if spot < t.ember(middle.x, middle.z) {
-                    let small: f32 = 0.16 + 0.30 * chance(gi, gk, 31 + half + t.seed)
-                    let hot: (u8, u8, u8) = if spot < 0.3 { (255, 168, 56) } else { (255, 106, 31) }
+    // Emit small glowing ember cracks on Home's back crest (bare rock or Magma found) in a clean
+    // trailing pass so base terrain triangles stay contiguous and easy for `draw` to morph.
+    if want_embers {
+        for k in 0..count {
+            for i in 0..count {
+                let a = grid[k * stride + i]
+                let b = grid[k * stride + i + 1]
+                let c = grid[(k + 1) * stride + i + 1]
+                let d = grid[(k + 1) * stride + i]
+                let gi = first_i + i.to_i32()
+                let gk = first_k + k.to_i32()
+                let across = cell_across(gi, gk)
+
+                for half in 0..2u32 {
+                    let p0 = if across { a } else if half == 0 { a } else { b }
+                    let p1 = if across { if half == 0 { d } else { c } } else { d }
+                    let p2 = if across { if half == 0 { c } else { b } } else if half == 0 { b } else { c }
+                    if std.f32.max(p0.y, std.f32.max(p1.y, p2.y)) < 1.0 { continue }
+                    let middle = p0.add(p1).add(p2).scale(1.0 / 3.0)
+                    if t.nearest_plate(middle.x, middle.z) != plate_id { continue }
+                    let prob = t.ember(middle.x, middle.z)
+                    if prob <= 0.001 { continue }
+                    let spot = chance(gi, gk, 21 + half + t.seed)
+                    if spot >= prob { continue }
+
+                    let raw_n = p1.sub(p0).cross(p2.sub(p0)).normalize_or_zero()
+                    let face = if raw_n.y >= 0.0 { raw_n } else { raw_n.neg() }
+                    let small: f32 = if t.magma > 0.5 {
+                        0.18 + 0.24 * chance(gi, gk, 31 + half + t.seed)
+                    } else {
+                        0.11 + 0.17 * chance(gi, gk, 31 + half + t.seed)
+                    }
+                    let hot: (u8, u8, u8) = if spot < 0.35 { (255, 168, 56) } else { (255, 106, 31) }
                     let up = middle.add(face.scale(0.03))
+                    let tri = [p0, p1, p2]
                     for pt in tri {
                         let q = up.add(pt.sub(middle).scale(small))
                         out.push(wire.Vertex {
@@ -348,8 +646,92 @@ pub fn Terrain.build_all_plates(t: Terrain) -> Vec<stage.Land> {
     meshes
 }
 
-/// Builds the near sea sheet (plus the Home lake water sheet when `lake > 0.5`).
-/// Each corner's red byte encodes distance from the shore: `(shore + SHORE_BELOW) * SHORE_STEPS`.
+/// Builds all inland water pools (`stage.Scenery.pools`): Lake, River, Marsh pools, Waterfall,
+/// and High Crag ice tarn. Uses the same shore-distance red-byte encoding as `sea`.
+pub fn Terrain.build_pools(t: Terrain) -> Vec<wire.Vertex> {
+    let out: Vec<wire.Vertex> = Vec.with_capacity<wire.Vertex>(384)
+    if t.bare { return out }
+
+    // 1. Central Lake disc on Home plate.
+    if t.lake > 0.5 {
+        push_pool_disc(mut out, LAKE_CENTER_X, LAKE_CENTER_Z, LAKE_RADIUS - 0.14, (LAKE_RADIUS - 0.14) / LAKE_Z_SQUASH, LAKE_LEVEL, 1.8)
+    }
+
+    // 2. River ribbon flowing from back ridge -> lake -> under Bridge -> front shore.
+    if t.river > 0.5 {
+        let segs: u64 = 14
+        let half_w: f32 = 0.58
+        let edge_r = ((0.0 + SHORE_BELOW) * SHORE_STEPS).to_u8()
+        let mid_r = ((0.8 + SHORE_BELOW) * SHORE_STEPS).to_u8()
+        for s in 0..segs {
+            let z0 = -5.6 + (s.to_f32() / segs.to_f32()) * 14.0
+            let z1 = -5.6 + ((s + 1).to_f32() / segs.to_f32()) * 14.0
+            let zm = (z0 + z1) * 0.5
+            if t.lake > 0.5 && lake_distance(river_center_x(zm), zm) < LAKE_RADIUS - 0.5 { continue }
+            let x0 = river_center_x(z0)
+            let x1 = river_center_x(z1)
+            let y0 = std.f32.max(SEA_LEVEL + 0.08, t.height(x0, z0) + 0.10)
+            let y1 = std.f32.max(SEA_LEVEL + 0.08, t.height(x1, z1) + 0.10)
+            let l0 = wire.Vertex { x: x0 - half_w, y: y0, z: z0, nx: 0.0, ny: 1.0, nz: 0.0, r: edge_r, g: 0, b: 0 }
+            let m0 = wire.Vertex { x: x0, y: y0 + 0.02, z: z0, nx: 0.0, ny: 1.0, nz: 0.0, r: mid_r, g: 0, b: 0 }
+            let r0 = wire.Vertex { x: x0 + half_w, y: y0, z: z0, nx: 0.0, ny: 1.0, nz: 0.0, r: edge_r, g: 0, b: 0 }
+            let l1 = wire.Vertex { x: x1 - half_w, y: y1, z: z1, nx: 0.0, ny: 1.0, nz: 0.0, r: edge_r, g: 0, b: 0 }
+            let m1 = wire.Vertex { x: x1, y: y1 + 0.02, z: z1, nx: 0.0, ny: 1.0, nz: 0.0, r: mid_r, g: 0, b: 0 }
+            let r1 = wire.Vertex { x: x1 + half_w, y: y1, z: z1, nx: 0.0, ny: 1.0, nz: 0.0, r: edge_r, g: 0, b: 0 }
+            out.push(l0); out.push(l1); out.push(m1)
+            out.push(l0); out.push(m1); out.push(m0)
+            out.push(m0); out.push(m1); out.push(r1)
+            out.push(m0); out.push(r1); out.push(r0)
+        }
+    }
+
+    // 3. Marsh stepping pools on Grove plate.
+    if t.marsh > 0.5 && t.plates[2] > 0.5 {
+        let my1 = std.f32.max(SEA_LEVEL + 0.25, t.height(MARSH_X, MARSH_Z) + 0.14)
+        push_pool_disc(mut out, MARSH_X, MARSH_Z, 1.55, 1.35, my1, 0.9)
+        let my2 = std.f32.max(SEA_LEVEL + 0.25, t.height(MARSH_X + 1.3, MARSH_Z + 1.9) + 0.10)
+        push_pool_disc(mut out, MARSH_X + 1.3, MARSH_Z + 1.9, 1.05, 0.95, my2, 0.6)
+    }
+
+    // 4. Waterfall white frothy cascade down High Crag cliff face.
+    if t.waterfall > 0.5 && t.plates[7] > 0.5 {
+        let foam_r = ((0.05 + SHORE_BELOW) * SHORE_STEPS).to_u8()
+        let x0: f32 = -16.8
+        let z0: f32 = -21.0
+        let x1: f32 = -14.2
+        let z1: f32 = -18.8
+        let segs: u64 = 6
+        for s in 0..segs {
+            let u0 = s.to_f32() / segs.to_f32()
+            let u1 = (s + 1).to_f32() / segs.to_f32()
+            let ax = std.f32.lerp(x0, x1, u0)
+            let az = std.f32.lerp(z0, z1, u0)
+            let bx = std.f32.lerp(x0, x1, u1)
+            let bz = std.f32.lerp(z0, z1, u1)
+            let ay = t.height(ax, az) + 0.16
+            let by = t.height(bx, bz) + 0.16
+            let px: f32 = 0.52
+            let pz: f32 = -0.52
+            let v0 = wire.Vertex { x: ax - px, y: ay, z: az - pz, nx: 0.5, ny: 0.7, nz: 0.5, r: foam_r, g: 0, b: 0 }
+            let v1 = wire.Vertex { x: ax + px, y: ay, z: az + pz, nx: 0.5, ny: 0.7, nz: 0.5, r: foam_r, g: 0, b: 0 }
+            let v2 = wire.Vertex { x: bx + px, y: by, z: bz + pz, nx: 0.5, ny: 0.7, nz: 0.5, r: foam_r, g: 0, b: 0 }
+            let v3 = wire.Vertex { x: bx - px, y: by, z: bz - pz, nx: 0.5, ny: 0.7, nz: 0.5, r: foam_r, g: 0, b: 0 }
+            out.push(v0); out.push(v3); out.push(v2)
+            out.push(v0); out.push(v2); out.push(v1)
+        }
+    }
+
+    // 5. High Crag frozen tarn.
+    if t.ice > 0.5 && t.plates[7] > 0.5 {
+        let iy = std.f32.max(SEA_LEVEL + 0.40, t.height(ICE_TARN_X, ICE_TARN_Z) + 0.18)
+        push_pool_disc(mut out, ICE_TARN_X, ICE_TARN_Z, 1.65, 1.45, iy, 0.2)
+    }
+
+    out
+}
+
+/// Builds the near sea sheet (plus the Home lake water sheet when `lake > 0.5`) for `?bench`.
+/// On the living island `scenery.sea` stays empty so `draw` computes exact shore foam.
 pub fn Terrain.build_sea(t: Terrain) -> Vec<wire.Vertex> {
     let out: Vec<wire.Vertex> = Vec.with_capacity<wire.Vertex>(4096)
     let box = t.bounds()
@@ -376,22 +758,7 @@ pub fn Terrain.build_sea(t: Terrain) -> Vec<wire.Vertex> {
 
     // Lake water disc in Home plate's hollow, using the same shore-distance vertex encoding.
     if !t.bare && t.lake > 0.5 {
-        let segs: u64 = 24
-        let rx: f32 = LAKE_RADIUS - 0.15
-        let rz: f32 = rx / LAKE_Z_SQUASH
-        let mid_r = ((1.8 + SHORE_BELOW) * SHORE_STEPS).to_u8()
-        let rim_r = ((0.0 + SHORE_BELOW) * SHORE_STEPS).to_u8()
-        for i in 0..segs {
-            let a0 = (i.to_f32() / segs.to_f32()) * std.f32.TAU
-            let a1 = ((i + 1).to_f32() / segs.to_f32()) * std.f32.TAU
-            let p0x = LAKE_CENTER_X + std.f32.cos(a0) * rx
-            let p0z = LAKE_CENTER_Z + std.f32.sin(a0) * rz
-            let p1x = LAKE_CENTER_X + std.f32.cos(a1) * rx
-            let p1z = LAKE_CENTER_Z + std.f32.sin(a1) * rz
-            out.push(wire.Vertex { x: LAKE_CENTER_X, y: LAKE_LEVEL, z: LAKE_CENTER_Z, nx: 0.0, ny: 1.0, nz: 0.0, r: mid_r, g: 0, b: 0 })
-            out.push(wire.Vertex { x: p1x, y: LAKE_LEVEL, z: p1z, nx: 0.0, ny: 1.0, nz: 0.0, r: rim_r, g: 0, b: 0 })
-            out.push(wire.Vertex { x: p0x, y: LAKE_LEVEL, z: p0z, nx: 0.0, ny: 1.0, nz: 0.0, r: rim_r, g: 0, b: 0 })
-        }
+        push_pool_disc(mut out, LAKE_CENTER_X, LAKE_CENTER_Z, LAKE_RADIUS - 0.14, (LAKE_RADIUS - 0.14) / LAKE_Z_SQUASH, LAKE_LEVEL, 1.8)
     }
     out
 }
@@ -427,6 +794,45 @@ pub struct HeightGrid {
 }
 
 pub fn HeightGrid.empty() -> HeightGrid { HeightGrid { heights: [], walkable: [] } }
+
+/// Ensures the height grid backing buffers are allocated once (11,520 cells).
+pub fn HeightGrid.ensure_sized(mut g: HeightGrid) {
+    let n = HGRID_COLS * HGRID_ROWS
+    if g.heights.len() == n { return }
+    g.heights = Vec.filled(n, -3.0f32)
+    g.walkable = Vec.filled(n, 0u8)
+}
+
+/// Updates only the cells overlapping plate `plate_id` (and its smooth join margin),
+/// keeping single-plate `reveal` updates well under 0.2 ms.
+pub fn HeightGrid.update_plate(mut g: HeightGrid, t: Terrain, plate_id: u8, min_slope: f32, volcano_clear: f32) {
+    g.ensure_sized()
+    let pi = plate_id.to_u64()
+    let cx = plate_cx(pi)
+    let cz = plate_cz(pi)
+    let reach = plate_radius(pi) + 6.0
+    let c0_i = std.f32.floor(cx - reach - HGRID_X0).to_i32()
+    let c1_i = std.f32.ceil(cx + reach - HGRID_X0).to_i32()
+    let r0_i = std.f32.floor(cz - reach - HGRID_Z0).to_i32()
+    let r1_i = std.f32.ceil(cz + reach - HGRID_Z0).to_i32()
+    let c0 = if c0_i < 0 { 0u64 } else if c0_i.to_u64() >= HGRID_COLS { HGRID_COLS - 1 } else { c0_i.to_u64() }
+    let c1 = if c1_i < 0 { 0u64 } else if c1_i.to_u64() >= HGRID_COLS { HGRID_COLS - 1 } else { c1_i.to_u64() }
+    let r0 = if r0_i < 0 { 0u64 } else if r0_i.to_u64() >= HGRID_ROWS { HGRID_ROWS - 1 } else { r0_i.to_u64() }
+    let r1 = if r1_i < 0 { 0u64 } else if r1_i.to_u64() >= HGRID_ROWS { HGRID_ROWS - 1 } else { r1_i.to_u64() }
+
+    for r in r0..=r1 {
+        let z = HGRID_Z0 + r.to_f32()
+        for c in c0..=c1 {
+            let x = HGRID_X0 + c.to_f32()
+            let idx = r * HGRID_COLS + c
+            g.heights[idx] = t.height(x, z)
+            let ok = t.is_dry_land(x, z)
+                && !(!t.bare && t.volcano > 0.5 && t.plates[1] > 0.5 && volcano_distance(x, z) < volcano_clear)
+                && t.normal(x, z).y >= min_slope
+            g.walkable[idx] = if ok { 1u8 } else { 0u8 }
+        }
+    }
+}
 
 pub fn HeightGrid.build(t: Terrain, min_slope: f32, volcano_clear: f32) -> HeightGrid {
     let n = HGRID_COLS * HGRID_ROWS
@@ -507,14 +913,31 @@ pub fn chance(a: i32, b: i32, salt: u32) -> f32 {
     (h & 0xFFFFFFu32).to_f32() / 16777216.0
 }
 
-priv fn Terrain.corner(t: Terrain, i: i32, k: i32) -> math.Vec3 {
-    let x = (i.to_f32() + (chance(i, k, 1) - 0.5) * 0.42) * CELL
-    let z = (k.to_f32() + (chance(i, k, 2) - 0.5) * 0.42) * CELL
-    math.Vec3 { x, y: t.height(x, z), z }
+priv fn Terrain.ember(t: Terrain, x: f32, z: f32) -> f32 {
+    if t.magma > 0.5 {
+        return 2.1 * mound(x, z, -0.4, -5.2, 5.4, 1.0)
+    }
+    if t.bare {
+        return 1.85 * mound(x, z, -0.4, -5.2, 4.8, 1.0)
+    }
+    0.0
 }
 
-priv fn Terrain.ember(t: Terrain, x: f32, z: f32) -> f32 {
-    if t.bare { 1.5 * mound(x, z, -0.5, -6.8, 6.4, 1.0) } else { 0.0 }
+priv fn push_pool_disc(mut out: Vec<wire.Vertex>, cx: f32, cz: f32, rx: f32, rz: f32, y: f32, center_depth: f32) {
+    let segs: u64 = 24
+    let mid_r = std.f32.clamp((center_depth + SHORE_BELOW) * SHORE_STEPS, 0.0, 255.0).to_u8()
+    let rim_r = std.f32.clamp((0.0 + SHORE_BELOW) * SHORE_STEPS, 0.0, 255.0).to_u8()
+    for i in 0..segs {
+        let a0 = (i.to_f32() / segs.to_f32()) * std.f32.TAU
+        let a1 = ((i + 1).to_f32() / segs.to_f32()) * std.f32.TAU
+        let p0x = cx + std.f32.cos(a0) * rx
+        let p0z = cz + std.f32.sin(a0) * rz
+        let p1x = cx + std.f32.cos(a1) * rx
+        let p1z = cz + std.f32.sin(a1) * rz
+        out.push(wire.Vertex { x: cx, y, z: cz, nx: 0.0, ny: 1.0, nz: 0.0, r: mid_r, g: 0, b: 0 })
+        out.push(wire.Vertex { x: p1x, y, z: p1z, nx: 0.0, ny: 1.0, nz: 0.0, r: rim_r, g: 0, b: 0 })
+        out.push(wire.Vertex { x: p0x, y, z: p0z, nx: 0.0, ny: 1.0, nz: 0.0, r: rim_r, g: 0, b: 0 })
+    }
 }
 
 priv fn Terrain.push_sea_quad(t: Terrain, mut out: Vec<wire.Vertex>, x0: f32, z0: f32, x1: f32, z1: f32, y: f32) {
@@ -534,9 +957,13 @@ priv fn blend_rgb(a: (u8, u8, u8), b: (u8, u8, u8), u: f32) -> (u8, u8, u8) {
 }
 
 /// sRGB colour + glow byte for one triangle of ground, from the 32-colour palette.
+/// Progresses smoothly from bare dark volcanic dome -> soft brown mud -> vibrant green grass,
+/// golden beaches, marsh, clay, dunes, volcano, snowy mountain, and paved roads.
 priv fn Terrain.paint(t: Terrain, plate_id: u8, middle: math.Vec3, slope: f32, luck: f32) -> (u8, u8, u8, u8) {
     let coal: (u8, u8, u8) = (59, 51, 80)
     let bark: (u8, u8, u8) = (122, 90, 76)
+    let soil: (u8, u8, u8) = (132, 86, 56)
+    let mud_hi: (u8, u8, u8) = (156, 108, 72)
     let sand: (u8, u8, u8) = (243, 215, 150)
     let clay: (u8, u8, u8) = (224, 138, 91)
     let cream: (u8, u8, u8) = (255, 240, 212)
@@ -546,44 +973,104 @@ priv fn Terrain.paint(t: Terrain, plate_id: u8, middle: math.Vec3, slope: f32, l
     let white: (u8, u8, u8) = (255, 255, 255)
     let grass: (u8, u8, u8) = (140, 207, 77)
     let leaf: (u8, u8, u8) = (79, 174, 74)
+    let lime: (u8, u8, u8) = (170, 224, 92)
+    let marsh_c: (u8, u8, u8) = (72, 146, 110)
+    let moss_c: (u8, u8, u8) = (96, 156, 86)
     let pave: (u8, u8, u8) = (216, 203, 184)
+    let ice_c: (u8, u8, u8) = (188, 228, 246)
 
-    if t.bare {
-        let c = blend_rgb(coal, bark, 0.42 + 0.22 * luck)
-        return (c.0, c.1, c.2, 0)
-    }
     let x = middle.x
     let z = middle.z
-    let lk = lake_distance(x, z)
-    if t.lake > 0.5 && lk < LAKE_RADIUS - 0.1 {
-        let c = blend_rgb(sand, clay, 0.2 * luck)
+
+    if t.bare {
+        let hollow = mound(x, z, 0.4, 5.6, 3.6, 1.0)
+        let calm_mix = std.f32.clamp(0.48 + 0.07 * luck - 0.24 * hollow, 0.16, 0.62)
+        let c = blend_rgb(coal, bark, calm_mix)
         return (c.0, c.1, c.2, 0)
     }
-    if t.sand > 0.5 && middle.y < 0.62 && lk > 3.1 {
+
+    let lk = lake_distance(x, z)
+    if t.lake > 0.5 && lk < LAKE_RADIUS - 0.05 {
+        let c = blend_rgb(sand, clay, 0.25 * luck)
+        return (c.0, c.1, c.2, 0)
+    }
+    if t.river > 0.5 && plate_id == 0 && river_distance(x, z) < 0.85 && lk > LAKE_RADIUS * 0.8 {
+        let c = blend_rgb(sand, rock, 0.35 * luck)
+        return (c.0, c.1, c.2, 0)
+    }
+    if t.sand > 0.5 && middle.y < 0.86 && lk > 3.1 {
         let c = blend_rgb(sand, cream, 0.25 * luck)
         return (c.0, c.1, c.2, 0)
     }
     if t.volcano > 0.5 && t.plates[1] > 0.5 {
         let v = volcano_distance(x, z)
         if v < VOLCANO_CRATER_RADIUS { return (lava.0, lava.1, lava.2, 200) }
-        if v < 4.6 {
-            if v > 1.7 && luck < 0.07 { return (lava.0, lava.1, lava.2, 170) }
-            let c = blend_rgb(slate, coal, if v < 1.9 { 1.0 } else { 0.3 * luck })
+        if v < 4.8 {
+            if v > 1.6 && luck < 0.08 { return (lava.0, lava.1, lava.2, 175) }
+            let c = blend_rgb(slate, coal, if v < 1.9 { 1.0 } else { 0.35 * luck })
             return (c.0, c.1, c.2, 0)
         }
     }
-    if plate_id == 7 && t.mountain > 0.5 && mountain_distance(x, z) < 5.4 {
-        if t.snow > 0.5 && middle.y > 8.4 { return (white.0, white.1, white.2, 0) }
+    if plate_id == 7 && t.mountain > 0.5 && mountain_distance(x, z) < 5.6 {
+        if t.snow > 0.5 && middle.y > 8.2 { return (white.0, white.1, white.2, 0) }
         if slope < 0.86 || middle.y > 3.0 {
             let c = blend_rgb(slate, rock, luck)
             return (c.0, c.1, c.2, 0)
         }
     }
-    let g = blend_rgb(grass, leaf, if luck < 0.36 { 0.62 } else { 0.24 * luck })
-    let c = match plate_cover(plate_id) {
-        .Sand => blend_rgb(sand, cream, 0.25 * luck)
-        .Paved => if luck < 0.36 { pave } else { g }
-        .Green | .Stony => if slope < 0.68 { rock } else { g }
+    if plate_id == 7 && t.ice > 0.5 && ice_tarn_distance(x, z) < ICE_TARN_RADIUS + 0.5 {
+        let c = blend_rgb(ice_c, white, 0.3 * luck)
+        return (c.0, c.1, c.2, 0)
     }
-    (c.0, c.1, c.2, 0)
+    if plate_id == 3 && t.clay > 0.5 && middle.y < 1.35 {
+        let c = blend_rgb(clay, bark, 0.22 * luck)
+        return (c.0, c.1, c.2, 0)
+    }
+    if plate_id == 2 && t.marsh > 0.5 && marsh_distance(x, z) < MARSH_RADIUS + 1.8 {
+        let c = blend_rgb(marsh_c, leaf, 0.35 * luck)
+        return (c.0, c.1, c.2, 0)
+    }
+    if plate_id == 12 && t.desert > 0.5 {
+        let c = blend_rgb(sand, clay, 0.18 * luck)
+        return (c.0, c.1, c.2, 0)
+    }
+
+    // Base surface colour: lush green once Sprout/green arrives, warm earthy brown on Mud,
+    // or calm dark volcanic rock before either is discovered.
+    let cliff_col = if t.moss > 0.5 { blend_rgb(rock, moss_c, 0.45) } else { rock }
+    let base: (u8, u8, u8) = if t.grass > 0.5 {
+        let g = if luck < 0.34 {
+            blend_rgb(grass, leaf, 0.65)
+        } else if luck > 0.78 && middle.y > 1.35 {
+            blend_rgb(grass, lime, 0.60)
+        } else {
+            blend_rgb(grass, leaf, 0.22 * luck)
+        }
+        match plate_cover(plate_id) {
+            .Sand => blend_rgb(sand, cream, 0.25 * luck)
+            .Paved => if t.road > 0.5 && luck < 0.42 { pave } else if luck < 0.22 { pave } else { g }
+            .Green | .Stony => if slope < 0.68 { cliff_col } else { g }
+        }
+    } else if t.mud > 0.5 {
+        let dist_home = std.f32.hypot(x, z)
+        if plate_id == 0 && dist_home < 7.2 && slope >= 0.68 {
+            blend_rgb(soil, mud_hi, luck * 0.75)
+        } else if slope < 0.68 {
+            blend_rgb(coal, bark, 0.32 + 0.14 * luck)
+        } else {
+            blend_rgb(bark, soil, 0.45 + 0.30 * luck)
+        }
+    } else {
+        blend_rgb(coal, bark, 0.42 + 0.18 * luck)
+    }
+
+    // Subtle paved stone tint on built quarters when Road is discovered.
+    let c = if t.road > 0.5 && (plate_id == 0 || plate_id == 4 || plate_id == 11) && lk > LAKE_RADIUS + 0.3 && lk < LAKE_RADIUS + 1.55 {
+        blend_rgb(pave, base, 0.20 * luck)
+    } else {
+        base
+    }
+    // Slight rich darkening when Rain has been found.
+    let out_c = if t.rain > 0.5 { blend_rgb(c, coal, 0.06) } else { c }
+    (out_c.0, out_c.1, out_c.2, 0)
 }

@@ -1,0 +1,1458 @@
+/// Plan-driven living island builder: converts any pure `game.Plan` into deterministic,
+/// order-independent `stage.Still` things, `stage.Sign` markers, obstacles, home anchors,
+/// and exact landing spots for all 136 core discoveries.
+namespace world
+
+// ---- game.Plan bit indices (matching content/items.blood and game/plan.blood) ---------------
+pub const TERRAIN_MUD: u32 = 0
+pub const TERRAIN_MAGMA: u32 = 1
+pub const TERRAIN_SAND: u32 = 2
+pub const TERRAIN_HILL: u32 = 3
+pub const TERRAIN_LAKE: u32 = 4
+pub const TERRAIN_OCEAN: u32 = 5
+pub const TERRAIN_VOLCANO: u32 = 6
+pub const TERRAIN_MOUNTAIN: u32 = 7
+pub const TERRAIN_ICE: u32 = 8
+pub const TERRAIN_RIVER: u32 = 9
+pub const TERRAIN_WATERFALL: u32 = 10
+pub const TERRAIN_MARSH: u32 = 11
+pub const TERRAIN_CLAY: u32 = 12
+pub const TERRAIN_DESERT: u32 = 13
+pub const TERRAIN_REEF: u32 = 14
+pub const TERRAIN_ROAD: u32 = 15
+
+pub const SCATTER_STONE: u32 = 0
+pub const SCATTER_GLASS: u32 = 1
+pub const SCATTER_SPROUT: u32 = 2
+pub const SCATTER_FLOWER: u32 = 3
+pub const SCATTER_TREE: u32 = 4
+pub const SCATTER_CACTUS: u32 = 5
+pub const SCATTER_FOREST: u32 = 6
+pub const SCATTER_MUSHROOM: u32 = 7
+pub const SCATTER_ORCHARD: u32 = 8
+
+pub const DRESS_SNOW: u32 = 0
+pub const DRESS_CRYSTAL: u32 = 1
+pub const DRESS_MOSS: u32 = 2
+pub const DRESS_CLOTH: u32 = 3
+pub const DRESS_POTTERY: u32 = 4
+pub const DRESS_PAINT: u32 = 5
+pub const DRESS_GRAIN: u32 = 6
+pub const DRESS_GARDEN: u32 = 7
+pub const DRESS_GOLD: u32 = 8
+pub const DRESS_CLOCK: u32 = 9
+pub const DRESS_LAMP: u32 = 10
+pub const DRESS_CANAL: u32 = 11
+
+pub const LIFE_FOLK: u32 = 0
+pub const LIFE_BIRD: u32 = 1
+pub const LIFE_FISH: u32 = 2
+pub const LIFE_TURTLE: u32 = 3
+pub const LIFE_FROG: u32 = 4
+pub const LIFE_DEER: u32 = 5
+pub const LIFE_BEE: u32 = 6
+pub const LIFE_DRAGON: u32 = 7
+pub const LIFE_WHALE: u32 = 8
+pub const LIFE_WOLF: u32 = 9
+pub const LIFE_SHEEP: u32 = 10
+pub const LIFE_HORSE: u32 = 11
+pub const LIFE_DOG: u32 = 12
+pub const LIFE_CAT: u32 = 13
+pub const LIFE_FAMILY: u32 = 14
+pub const LIFE_CART: u32 = 15
+pub const LIFE_BOAT: u32 = 16
+pub const LIFE_SHIP: u32 = 17
+pub const LIFE_KITE: u32 = 18
+pub const LIFE_TRAIN: u32 = 19
+pub const LIFE_BALLOON: u32 = 20
+pub const LIFE_PLANE: u32 = 21
+pub const LIFE_ROBOT: u32 = 22
+
+pub const LAW_CLOUD: u32 = 0
+pub const LAW_STEAM: u32 = 1
+pub const LAW_WIND: u32 = 2
+pub const LAW_SPARK: u32 = 3
+pub const LAW_SUN: u32 = 4
+pub const LAW_RAIN: u32 = 5
+pub const LAW_LIGHTNING: u32 = 6
+pub const LAW_LIFE: u32 = 7
+pub const LAW_MOON: u32 = 8
+pub const LAW_STARS: u32 = 9
+pub const LAW_TIME: u32 = 10
+pub const LAW_RAINBOW: u32 = 11
+pub const LAW_STORM: u32 = 12
+pub const LAW_AURORA: u32 = 13
+pub const LAW_LOVE: u32 = 14
+pub const LAW_DREAM: u32 = 15
+pub const LAW_STORY: u32 = 16
+pub const LAW_MUSIC: u32 = 17
+pub const LAW_ENERGY: u32 = 18
+pub const LAW_FESTIVAL: u32 = 19
+pub const LAW_FIREWORKS: u32 = 20
+pub const LAW_PEACE: u32 = 21
+pub const LAW_CIVILIZATION: u32 = 22
+
+/// Active home placement exported on `World` so sibling systems (need props, lighting) can attach
+/// details without re-deriving home transforms.
+@derive(Copy, Eq)
+pub struct HomeAnchor {
+    pub id: u8
+    pub plate: u8
+    pub kind: content.HomeKind
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub yaw: f32
+    pub tall: f32
+}
+
+/// Lazy cache of `forms.Shape.foot` for core item forms 0..139 so placed item models stand flush
+/// on ground without paying to build all 140 meshes at boot.
+pub struct ItemFeet {
+    values: [f32; 140]
+    known: [bool; 140]
+}
+
+pub fn ItemFeet.new() -> ItemFeet {
+    ItemFeet { values: [0.5; 140], known: [false; 140] }
+}
+
+/// Returns the cached `forms.Shape.foot` for item `item` (0..139), building its mesh at most once.
+pub fn ItemFeet.foot(mut f: ItemFeet, item: u8) -> f32 {
+    let idx = item.to_u64()
+    if idx >= content.ITEM_COUNT { return 0.5 }
+    if !f.known[idx] {
+        let m = forms.Mesh.new()
+        let shape = m.build(item.to_u16(), .Near)
+        f.values[idx] = shape.foot
+        f.known[idx] = true
+    }
+    f.values[idx]
+}
+
+/// Complete stationary output of building a living island from one `game.Plan`.
+pub struct LivingLayout {
+    pub still: Vec<stage.Still>
+    pub signs: Vec<stage.Sign>
+    pub obstacles: ObstacleGrid
+    pub home_anchors: Vec<HomeAnchor>
+    pub home_spots: Vec<(u8, f32, f32)>
+    pub visit_spots: Vec<(u8, f32, f32)>
+    pub home_count: u64
+    pub site_count: u64
+    pub tree_count: u64
+    pub prop_count: u64
+}
+
+@inline
+pub fn has_bit(mask: u32, bit: u32) -> bool {
+    ((mask >> bit) & 1u32) == 1u32
+}
+
+/// Builds every static object, sign, obstacle, and home anchor implied by `plan` on `t`.
+/// Purely determined by `(plan, t, roads, home_mask)`: discovery order never changes any coordinate.
+pub fn build_living_layout(t: Terrain, plan: game.Plan, roads: RoadNet, home_mask: HomeNeedMask, mut feet: ItemFeet) -> LivingLayout {
+    let seed = plan.seed
+    let still: Vec<stage.Still> = Vec.with_capacity<stage.Still>(960)
+    let signs: Vec<stage.Sign> = Vec.with_capacity<stage.Sign>(64)
+    let obstacles: Vec<Obstacle> = Vec.with_capacity<Obstacle>(160)
+    let home_anchors: Vec<HomeAnchor> = Vec.with_capacity<HomeAnchor>(plan.homes.len())
+    let home_spots: Vec<(u8, f32, f32)> = Vec.with_capacity<(u8, f32, f32)>(plan.homes.len())
+    let visit_spots: Vec<(u8, f32, f32)> = Vec.with_capacity<(u8, f32, f32)>(plan.sites.len())
+
+    let has_paint = has_bit(plan.dresses, DRESS_PAINT)
+    let has_moss = has_bit(plan.dresses, DRESS_MOSS)
+    let has_grain = has_bit(plan.dresses, DRESS_GRAIN)
+    let has_sprout = has_bit(plan.scatters, SCATTER_SPROUT)
+    let has_lamp = has_bit(plan.dresses, DRESS_LAMP)
+    let has_steam = has_bit(plan.laws, LAW_STEAM)
+
+    // Always reserve the Keystone's spot (radius 1.35) so scatter and walkers never step on it (Ground/Turnings draws it).
+    let ks = content.SITE_SPOTS[content.SITE_KEYSTONE.to_u64()]
+    obstacles.push(Obstacle {
+        x: ks.x_centi.to_f32() / 100.0
+        z: ks.z_centi.to_f32() / 100.0
+        radius: 1.35
+        plate: ks.plate
+    })
+    // Reserve the three Home wish circles (radius 1.2) agreed with Wishes (G689o) so homes, trees,
+    // boulders, scatter, and walkers leave them clear.
+    for wc in WISH_CIRCLES {
+        obstacles.push(Obstacle { x: wc.0, z: wc.1, radius: WISH_CIRCLE_RADIUS, plate: content.PLATE_HOME })
+    }
+
+    // 1. Active permanent homes from `plan.homes` (real size, standing on y = t.height(x, z)).
+    let home_count: u64 = 0
+    for hi in 0..plan.homes.len() {
+        let slot_id = plan.homes[hi].to_u64()
+        if slot_id >= content.HOME_SLOT_COUNT { continue }
+        let slot = content.HOME_SLOTS[slot_id]
+        if t.plates[slot.plate.to_u64()] <= 0.001 { continue }
+        let x = slot.x_centi.to_f32() / 100.0
+        let z = slot.z_centi.to_f32() / 100.0
+        let r = slot.radius_centi.to_f32() / 100.0
+        let y = t.height(x, z)
+        let h = hash_u32(seed, 1000u32 + slot_id.to_u32())
+        let yaw = living_facing_plate_center(slot.plate, x, z, h)
+        let form = living_home_form(slot.kind)
+        let tall = living_home_tall_scale(slot.kind, h)
+        let tint = living_home_tint(slot.plate, slot.kind, h, has_paint)
+        still.push(stage.Still {
+            plate: slot.plate
+            fine: false
+            thing: stage.Thing {
+                form
+                place: math.Vec3 { x, y, z }
+                turn: math.Quat.from_rotation_y(yaw)
+                wide: 1.0
+                tall
+                r: tint.0, g: tint.1, b: tint.2
+                shadow: true
+            }
+        })
+        obstacles.push(Obstacle { x, z, radius: r, plate: slot.plate })
+        home_anchors.push(HomeAnchor { id: slot.id, plate: slot.plate, kind: slot.kind, x, y, z, yaw, tall })
+        home_spots.push((slot.plate, x, z))
+        home_count += 1
+
+        // First house and village/homestead chimneys puff a thin thread of smoke (PLAN.md section 14).
+        if slot.kind == .FirstHouse || (slot.kind == .Homestead && home_count <= 4) {
+            signs.push(stage.Sign { kind: .Smoke, place: math.Vec3 { x: x + 0.35, y: y + 1.9 * tall, z: z - 0.2 }, size: 0.9 })
+        }
+        if has_lamp && home_count <= 8 {
+            signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x, y: y + 1.1 * tall, z }, size: 0.85 })
+        }
+    }
+
+    // 2. Active authored sites from `plan.sites` (skipping Keystone, House, and Skyscraper).
+    // Each site uses its real scenery form (barn, windmill, lighthouse, turbine) or its own
+    // real item model scaled to its spot and stood flush via `forms.Shape.foot`.
+    let site_count: u64 = 0
+    for si in 0..plan.sites.len() {
+        let site_id = plan.sites[si]
+        if site_id == content.SITE_KEYSTONE { continue }
+        let idx = site_id.to_u64()
+        if idx >= content.SITE_SPOT_COUNT { continue }
+        let spot = content.SITE_SPOTS[idx]
+        if spot.item == content.ITEM_HOUSE || spot.item == content.ITEM_SKYSCRAPER { continue }
+
+        if spot.plate == content.NO_PLATE {
+            if spot.item == content.ITEM_TURBINE {
+                let tag_plate = if t.plates[content.PLATE_FAR_FIELD.to_u64()] > 0.001 { content.PLATE_FAR_FIELD } else { content.PLATE_HOME }
+                let turbines: [(f32, f32); 3] = if tag_plate == content.PLATE_FAR_FIELD {
+                    [(54.5, 6.0), (57.5, 1.5), (56.5, 11.5)]
+                } else {
+                    [(12.5, 5.5), (14.5, 1.5), (13.2, 9.2)]
+                }
+                for k in 0..3u64 {
+                    still.push(stage.Still {
+                        plate: tag_plate
+                        fine: false
+                        thing: stage.Thing {
+                            form: FORM_TURBINE
+                            place: math.Vec3 { x: turbines[k].0, y: SEA_LEVEL, z: turbines[k].1 }
+                            turn: math.Quat.from_rotation_y(0.35 + k.to_f32() * 0.25)
+                            shadow: true
+                        }
+                    })
+                    site_count += 1
+                }
+            } else if spot.item == content.ITEM_MOONBASE {
+                let foot = feet.foot(spot.item)
+                let place = math.Vec3 { x: 18.0, y: 18.0 + foot, z: -26.0 }
+                still.push(stage.Still {
+                    plate: content.PLATE_HOME
+                    fine: false
+                    thing: stage.Thing { form: spot.item.to_u16(), place, wide: 1.5, tall: 1.5, glow: 90, shadow: false }
+                })
+                signs.push(stage.Sign { kind: .Light, place, size: 1.4 })
+                site_count += 1
+            } else if spot.item == content.ITEM_NEW_WORLD {
+                let foot = feet.foot(spot.item)
+                let place = math.Vec3 { x: 34.0, y: 0.4 + foot * 2.2, z: -42.0 }
+                still.push(stage.Still {
+                    plate: content.PLATE_HOME
+                    fine: false
+                    thing: stage.Thing { form: spot.item.to_u16(), place, wide: 2.2, tall: 2.2, glow: 60, shadow: false }
+                })
+                signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x: place.x, y: place.y + 1.5, z: place.z }, size: 1.6 })
+                site_count += 1
+            }
+            continue
+        }
+
+        if t.plates[spot.plate.to_u64()] <= 0.001 { continue }
+        let x = spot.x_centi.to_f32() / 100.0
+        let z = spot.z_centi.to_f32() / 100.0
+        let r = spot.radius_centi.to_f32() / 100.0
+        let y = t.height(x, z)
+        let h = hash_u32(seed, 2000u32 + idx.to_u32())
+        let yaw = living_facing_plate_center(spot.plate, x, z, h)
+
+        if spot.item == content.ITEM_FARM {
+            still.push(stage.Still {
+                plate: spot.plate
+                fine: false
+                thing: stage.Thing {
+                    form: FORM_BARN
+                    place: math.Vec3 { x, y, z }
+                    turn: math.Quat.from_rotation_y(yaw)
+                    shadow: true
+                }
+            })
+            // Striped farm plots beside the barn: bare earth until Sprout, green after Sprout, golden after Grain.
+            let plot_tint: (u8, u8, u8) = if has_grain {
+                (255, 224, 128)
+            } else if has_sprout {
+                (255, 255, 255)
+            } else {
+                (176, 146, 118)
+            }
+            let plot_offsets: [(f32, f32); 2] = [(2.4, 1.3), (-2.3, 1.5)]
+            for off in plot_offsets {
+                let fx = x + off.0
+                let fz = z + off.1
+                if t.is_dry_land(fx, fz) {
+                    still.push(stage.Still {
+                        plate: spot.plate
+                        fine: false
+                        thing: stage.Thing {
+                            form: FORM_FIELD_PLOT
+                            place: math.Vec3 { x: fx, y: t.height(fx, fz), z: fz }
+                            turn: math.Quat.from_rotation_y(0.15)
+                            r: plot_tint.0, g: plot_tint.1, b: plot_tint.2
+                            shadow: false
+                        }
+                    })
+                    site_count += 1
+                }
+            }
+        } else if spot.item == content.ITEM_MILL {
+            still.push(stage.Still {
+                plate: spot.plate
+                fine: false
+                thing: stage.Thing { form: FORM_WINDMILL, place: math.Vec3 { x, y, z }, turn: math.Quat.from_rotation_y(yaw), shadow: true }
+            })
+        } else if spot.item == content.ITEM_LIGHTHOUSE {
+            still.push(stage.Still {
+                plate: spot.plate
+                fine: false
+                thing: stage.Thing { form: FORM_LIGHTHOUSE, place: math.Vec3 { x, y, z }, turn: math.Quat.from_rotation_y(yaw), shadow: true }
+            })
+            signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x, y: y + 3.9, z }, size: 1.6 })
+        } else {
+            // Every other site stands as its own real item model, scaled cleanly to its spot radius.
+            let is_tall = content.ITEMS[spot.item.to_u64()].is_tall
+            let base_scale = std.f32.clamp(r * 1.15, 0.95, 2.15)
+            let tall_scale = if is_tall { base_scale * 1.30 } else { base_scale }
+            let foot = feet.foot(spot.item)
+            let glow: u8 = site_glow(spot.item)
+            still.push(stage.Still {
+                plate: spot.plate
+                fine: false
+                thing: stage.Thing {
+                    form: spot.item.to_u16()
+                    place: math.Vec3 { x, y: y + foot * tall_scale, z }
+                    turn: math.Quat.from_rotation_y(yaw)
+                    wide: base_scale
+                    tall: tall_scale
+                    glow
+                    shadow: true
+                }
+            })
+        }
+
+        push_site_signs(mut signs, spot.item, x, y, z, has_steam)
+        obstacles.push(Obstacle { x, z, radius: r, plate: spot.plate })
+        visit_spots.push((spot.plate, x, z))
+        site_count += 1
+    }
+
+    // Build obstacle grid before generating scatter so plants and rocks never clip buildings/sites.
+    let grid = ObstacleGrid.build(move obstacles)
+
+    // 3. Deterministic rank-ordered scatter & dress props across all risen plates.
+    let tree_count: u64 = 0
+    let prop_count: u64 = 0
+
+    // Base perimeter boulders on Home (matching lookA when bare, turning natural/mossy as island grows).
+    let boulder_tint: (u8, u8, u8) = if t.bare {
+        (120, 98, 114)
+    } else if has_moss {
+        (134, 198, 126)
+    } else {
+        (225, 224, 232)
+    }
+    let dark_boulders: [(f32, f32, f32, f32); 10] = [
+        (-7.6,  1.2, 0.88, 0.4), (-5.8,  4.4, 1.02, 1.9), (-6.5,  4.9, 0.50, 3.4)
+        (-4.2, -6.0, 0.62, 3.1), ( 4.6, -5.4, 0.92, 4.5), ( 7.4, -1.6, 0.66, 2.3)
+        ( 6.4,  1.8, 0.84, 5.1), ( 7.0,  2.3, 0.46, 1.2), ( 4.4,  4.8, 0.98, 0.9)
+        (-7.0, -3.0, 0.72, 3.8)
+    ]
+    for i in 0..dark_boulders.len() {
+        let b = dark_boulders[i]
+        if !t.is_dry_land(b.0, b.1) || grid.hits(b.0, b.1, 0.7) || roads.on_road(content.PLATE_HOME, b.0, b.1, 0.35) { continue }
+        let h = hash_u32(seed, 900u32 + i.to_u32())
+        let size = b.2 * (0.94 + hash_f32(h, 1u32) * 0.14)
+        let yaw = b.3 + (hash_f32(h, 2u32) - 0.5) * 0.6
+        still.push(stage.Still {
+            plate: content.PLATE_HOME
+            fine: false
+            thing: stage.Thing {
+                form: FORM_ROCK
+                place: math.Vec3 { x: b.0, y: t.height(b.0, b.1) - 0.10, z: b.1 }
+                turn: math.Quat.from_rotation_y(yaw)
+                wide: size
+                tall: size * (0.86 + hash_f32(h, 3u32) * 0.22)
+                r: boulder_tint.0, g: boulder_tint.1, b: boulder_tint.2
+                shadow: true
+            }
+        })
+        prop_count += 1
+    }
+
+    // Stone scatter (12 sculpted boulders/slabs around lake, ridge, and beach; more as plates rise).
+    if has_bit(plan.scatters, SCATTER_STONE) {
+        let stone_tint: (u8, u8, u8) = if has_moss { (142, 206, 132) } else { (240, 240, 245) }
+        for pi in 0..PLATE_COUNT {
+            if t.plates[pi] <= 0.001 { continue }
+            let p_id = pi.to_u8()
+            let cx = plate_cx(pi)
+            let cz = plate_cz(pi)
+            let pr = plate_radius(pi)
+            let want_rocks: u64 = if pi == 0 { 12 } else { 3 }
+            let placed: u64 = 0
+            for rank in 0..(want_rocks * 3) {
+                if placed >= want_rocks { break }
+                let pos = living_scatter_point(seed, p_id, 200u32, rank.to_u32(), cx, cz, pr - 1.2)
+                if !t.is_dry_land(pos.0, pos.1) || t.nearest_plate(pos.0, pos.1) != p_id { continue }
+                if grid.hits(pos.0, pos.1, SCATTER_CLEARANCE) || roads.on_road(p_id, pos.0, pos.1, 0.35) { continue }
+                let h = hash_u32(seed, p_id.to_u32() * 4096u32 + rank.to_u32() + 701u32)
+                let scale = 0.52 + hash_f32(h, 1u32) * 0.48
+                still.push(stage.Still {
+                    plate: p_id
+                    fine: false
+                    thing: stage.Thing {
+                        form: FORM_ROCK
+                        place: math.Vec3 { x: pos.0, y: t.height(pos.0, pos.1) - 0.06, z: pos.1 }
+                        turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
+                        wide: scale
+                        tall: scale * (0.72 + hash_f32(h, 3u32) * 0.35)
+                        r: stone_tint.0, g: stone_tint.1, b: stone_tint.2
+                        shadow: true
+                    }
+                })
+                placed += 1
+                prop_count += 1
+            }
+        }
+    }
+
+    // Glass scatter: glittering arch on Home's front beach (clear of the three wish circles) + sea-glass pebbles.
+    if has_bit(plan.scatters, SCATTER_GLASS) {
+        let gx: f32 = 5.2
+        let gz: f32 = 6.0
+        if t.is_dry_land(gx, gz) {
+            let gy = t.height(gx, gz)
+            let foot = feet.foot(content.ITEM_GLASS)
+            still.push(stage.Still {
+                plate: content.PLATE_HOME
+                fine: false
+                thing: stage.Thing {
+                    form: content.ITEM_GLASS.to_u16()
+                    place: math.Vec3 { x: gx, y: gy + foot * 0.95, z: gz }
+                    turn: math.Quat.from_rotation_y(-0.35)
+                    wide: 0.95, tall: 0.95, glow: 85, shadow: true
+                }
+            })
+            signs.push(stage.Sign { kind: .Glitter, place: math.Vec3 { x: gx, y: gy + 0.7, z: gz }, size: 1.1 })
+            prop_count += 1
+        }
+        for k in 0..14u32 {
+            let ang = 0.75 + (k.to_f32() / 13.0) * 1.65
+            let rad = 6.8 + hash_f32(hash_u32(seed, 3100u32 + k), 0u32) * 1.6
+            let px = std.f32.cos(ang) * rad
+            let pz = std.f32.sin(ang) * rad
+            if !t.is_dry_land(px, pz) || grid.hits(px, pz, 0.5) || hits_wish_circle(px, pz, 0.35) { continue }
+            let h = hash_u32(seed, 3150u32 + k)
+            let s = 0.18 + hash_f32(h, 1u32) * 0.14
+            still.push(stage.Still {
+                plate: content.PLATE_HOME
+                fine: true
+                thing: stage.Thing {
+                    form: FORM_ROCK
+                    place: math.Vec3 { x: px, y: t.height(px, pz) - 0.02, z: pz }
+                    turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
+                    wide: s, tall: s * 0.7, r: 175, g: 238, b: 255, glow: 90, shadow: false
+                }
+            })
+            prop_count += 1
+        }
+    }
+
+    // Sprout scatter: lush grass tufts across all risen soft plates (~120 on Home, scaling per plate).
+    if has_sprout {
+        for pi in 0..PLATE_COUNT {
+            if t.plates[pi] <= 0.001 { continue }
+            let p_id = pi.to_u8()
+            let cover = plate_cover(p_id)
+            if cover == .Sand { continue }
+            let cx = plate_cx(pi)
+            let cz = plate_cz(pi)
+            let pr = plate_radius(pi)
+            let area_scale = (pr / 9.0) * (pr / 9.0)
+            let density: f32 = if cover == .Paved { 0.35 } else if cover == .Stony { 0.40 } else { 1.0 }
+            let want_tufts: u64 = if pi == 0 {
+                125
+            } else {
+                std.f32.round(32.0 * area_scale * density).to_u64()
+            }
+            let placed: u64 = 0
+            for rank in 0..(want_tufts * 2) {
+                if placed >= want_tufts { break }
+                let pos = living_scatter_point(seed, p_id, 300u32, rank.to_u32(), cx, cz, pr - 1.1)
+                if !t.is_dry_land(pos.0, pos.1) || t.nearest_plate(pos.0, pos.1) != p_id { continue }
+                if volcano_distance(pos.0, pos.1) < TREE_VOLCANO_CLEAR { continue }
+                if t.normal(pos.0, pos.1).y < SCATTER_MIN_SLOPE { continue }
+                if grid.hits(pos.0, pos.1, SCATTER_CLEARANCE) || roads.on_road(p_id, pos.0, pos.1, 0.30) { continue }
+                let h = hash_u32(seed, p_id.to_u32() * 4096u32 + rank.to_u32() + 1409u32)
+                let scale = 0.78 + hash_f32(h, 1u32) * 0.55
+                let tint = living_nature_tint(h)
+                still.push(stage.Still {
+                    plate: p_id
+                    fine: true
+                    thing: stage.Thing {
+                        form: FORM_TUFT
+                        place: math.Vec3 { x: pos.0, y: t.height(pos.0, pos.1), z: pos.1 }
+                        turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
+                        wide: scale
+                        tall: scale
+                        r: tint.0, g: tint.1, b: tint.2
+                        shadow: false
+                    }
+                })
+                placed += 1
+                prop_count += 1
+            }
+        }
+    }
+
+    // Flower scatter: drifts of colourful flowers in 3 colours tinted by the island's seed palette.
+    if has_bit(plan.scatters, SCATTER_FLOWER) {
+        let pal = plan.flower_palette
+        for pi in 0..PLATE_COUNT {
+            if t.plates[pi] <= 0.001 { continue }
+            let p_id = pi.to_u8()
+            let cover = plate_cover(p_id)
+            if cover == .Sand { continue }
+            let cx = plate_cx(pi)
+            let cz = plate_cz(pi)
+            let pr = plate_radius(pi)
+            let area_scale = (pr / 9.0) * (pr / 9.0)
+            let density: f32 = if cover == .Paved { 0.35 } else if cover == .Stony { 0.40 } else { 1.0 }
+            let want_flowers: u64 = if pi == 0 {
+                72
+            } else {
+                std.f32.round(16.0 * area_scale * density).to_u64()
+            }
+            let placed: u64 = 0
+            for rank in 0..(want_flowers * 2) {
+                if placed >= want_flowers { break }
+                let pos = living_scatter_point(seed, p_id, 400u32, rank.to_u32(), cx, cz, pr - 1.1)
+                if !t.is_dry_land(pos.0, pos.1) || t.nearest_plate(pos.0, pos.1) != p_id { continue }
+                if volcano_distance(pos.0, pos.1) < TREE_VOLCANO_CLEAR { continue }
+                if t.normal(pos.0, pos.1).y < SCATTER_MIN_SLOPE { continue }
+                if grid.hits(pos.0, pos.1, SCATTER_CLEARANCE) || roads.on_road(p_id, pos.0, pos.1, 0.30) { continue }
+                let h = hash_u32(seed, p_id.to_u32() * 4096u32 + rank.to_u32() + 2503u32)
+                let scale = 0.85 + hash_f32(h, 1u32) * 0.48
+                let flower_form = FORM_FLOWER_0 + ((h + pal.to_u32()) % 3u32).to_u16()
+                let ftint = flower_palette_tint(pal, (h % 3u32).to_u8())
+                still.push(stage.Still {
+                    plate: p_id
+                    fine: true
+                    thing: stage.Thing {
+                        form: flower_form
+                        place: math.Vec3 { x: pos.0, y: t.height(pos.0, pos.1), z: pos.1 }
+                        turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
+                        wide: scale
+                        tall: scale
+                        r: ftint.0, g: ftint.1, b: ftint.2
+                        shadow: false
+                    }
+                })
+                placed += 1
+                prop_count += 1
+            }
+        }
+    }
+
+    // Tree & Forest scatter: chunky round trees on Grove (+ edge of Home) and dense woods + pines on Deepwood.
+    let has_tree = has_bit(plan.scatters, SCATTER_TREE)
+    let has_forest = has_bit(plan.scatters, SCATTER_FOREST)
+    if has_tree || has_forest {
+        for pi in 0..PLATE_COUNT {
+            if t.plates[pi] <= 0.001 { continue }
+            let p_id = pi.to_u8()
+            let cover = plate_cover(p_id)
+            if cover == .Sand { continue }
+            let want_trees: u64 = if pi == 8 {
+                if has_forest { 44 } else { 8 }
+            } else if pi == 2 {
+                if has_forest { 24 } else { 14 }
+            } else if pi == 0 {
+                if has_forest { 7 } else { 5 }
+            } else if pi == 7 {
+                if has_forest { 16 } else { 6 }
+            } else {
+                if has_forest { 7 } else { 4 }
+            }
+            let cx = plate_cx(pi)
+            let cz = plate_cz(pi)
+            let pr = plate_radius(pi)
+            let placed: u64 = 0
+            for rank in 0..(want_trees * 3) {
+                if placed >= want_trees { break }
+                let pos = living_scatter_point(seed, p_id, 100u32, rank.to_u32(), cx, cz, pr - 1.3)
+                // Keep Home's front view open (trees frame the left/back of Home like 03-slice-laptop-lookA).
+                if pi == 0 && pos.0 > 1.5 && pos.1 > -1.0 { continue }
+                if !t.is_dry_land(pos.0, pos.1) || t.nearest_plate(pos.0, pos.1) != p_id { continue }
+                if volcano_distance(pos.0, pos.1) < TREE_VOLCANO_CLEAR { continue }
+                if t.normal(pos.0, pos.1).y < SCATTER_MIN_SLOPE { continue }
+                if grid.hits(pos.0, pos.1, SCATTER_CLEARANCE + 0.40) || roads.on_road(p_id, pos.0, pos.1, 0.45) { continue }
+                let h = hash_u32(seed, p_id.to_u32() * 4096u32 + rank.to_u32() + 17u32)
+                let is_pine = has_forest && (pi == 7 || (pi == 8 && (h % 2u32) == 0u32) || (h % 3u32) == 0u32)
+                let scale = 0.88 + hash_f32(h, 1u32) * 0.42
+                let tint = living_nature_tint(h)
+                still.push(stage.Still {
+                    plate: p_id
+                    fine: false
+                    thing: stage.Thing {
+                        form: if is_pine { FORM_PINE } else { FORM_TREE }
+                        place: math.Vec3 { x: pos.0, y: t.height(pos.0, pos.1), z: pos.1 }
+                        turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
+                        wide: scale
+                        tall: scale * (0.92 + hash_f32(h, 3u32) * 0.22)
+                        r: tint.0, g: tint.1, b: tint.2
+                        shadow: true
+                    }
+                })
+                placed += 1
+                tree_count += 1
+            }
+        }
+    }
+
+    // Orchard scatter: neat rows of warm blossom/fruit trees on Meadow (plate 5).
+    if has_bit(plan.scatters, SCATTER_ORCHARD) && t.plates[5] > 0.001 {
+        let placed: u64 = 0
+        for row in 0..4u64 {
+            for col in 0..4u64 {
+                if placed >= 14 { break }
+                let x = 13.0 + col.to_f32() * 2.4
+                let z = -11.5 + row.to_f32() * 2.3
+                if !t.is_dry_land(x, z) || t.nearest_plate(x, z) != content.PLATE_MEADOW { continue }
+                if grid.hits(x, z, SCATTER_CLEARANCE + 0.35) || roads.on_road(content.PLATE_MEADOW, x, z, 0.40) { continue }
+                let h = hash_u32(seed, 5100u32 + (row * 8 + col).to_u32())
+                let scale = 0.78 + hash_f32(h, 1u32) * 0.18
+                still.push(stage.Still {
+                    plate: content.PLATE_MEADOW
+                    fine: false
+                    thing: stage.Thing {
+                        form: FORM_TREE
+                        place: math.Vec3 { x, y: t.height(x, z), z }
+                        turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
+                        wide: scale, tall: scale * 0.95
+                        r: 255, g: 232, b: 196
+                        shadow: true
+                    }
+                })
+                placed += 1
+                tree_count += 1
+            }
+        }
+    }
+
+    // Mushroom scatter: bright red & blue glowing caps under the trees in Deepwood & Grove.
+    if has_bit(plan.scatters, SCATTER_MUSHROOM) {
+        let m_foot = feet.foot(content.ITEM_MUSHROOM)
+        let plates_m: [u64; 2] = [8, 2]
+        for pm in plates_m {
+            if t.plates[pm] <= 0.001 { continue }
+            let p_id = pm.to_u8()
+            let cx = plate_cx(pm)
+            let cz = plate_cz(pm)
+            let pr = plate_radius(pm)
+            let want: u64 = if pm == 8 { 18 } else { 8 }
+            let placed: u64 = 0
+            for rank in 0..(want * 3) {
+                if placed >= want { break }
+                let pos = living_scatter_point(seed, p_id, 620u32, rank.to_u32(), cx, cz, pr - 1.3)
+                if !t.is_dry_land(pos.0, pos.1) || t.nearest_plate(pos.0, pos.1) != p_id { continue }
+                if grid.hits(pos.0, pos.1, SCATTER_CLEARANCE) || roads.on_road(p_id, pos.0, pos.1, 0.30) { continue }
+                let h = hash_u32(seed, 6200u32 + pm.to_u32() * 128u32 + rank.to_u32())
+                let scale = 0.45 + hash_f32(h, 1u32) * 0.30
+                let my = t.height(pos.0, pos.1)
+                still.push(stage.Still {
+                    plate: p_id
+                    fine: true
+                    thing: stage.Thing {
+                        form: content.ITEM_MUSHROOM.to_u16()
+                        place: math.Vec3 { x: pos.0, y: my + m_foot * scale, z: pos.1 }
+                        turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
+                        wide: scale, tall: scale, glow: 55, shadow: false
+                    }
+                })
+                if placed < 3 {
+                    signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x: pos.0, y: my + 0.5, z: pos.1 }, size: 0.7 })
+                }
+                placed += 1
+                prop_count += 1
+            }
+        }
+    }
+
+    // Cactus scatter: fat cacti standing on Dunes (plate 12).
+    if has_bit(plan.scatters, SCATTER_CACTUS) && t.plates[12] > 0.001 {
+        let c_foot = feet.foot(content.ITEM_CACTUS)
+        let cx = plate_cx(12)
+        let cz = plate_cz(12)
+        let pr = plate_radius(12)
+        let placed: u64 = 0
+        for rank in 0..42u64 {
+            if placed >= 14 { break }
+            let pos = living_scatter_point(seed, content.PLATE_DUNES, 710u32, rank.to_u32(), cx, cz, pr - 1.3)
+            if !t.is_dry_land(pos.0, pos.1) || t.nearest_plate(pos.0, pos.1) != content.PLATE_DUNES { continue }
+            if grid.hits(pos.0, pos.1, SCATTER_CLEARANCE) || roads.on_road(content.PLATE_DUNES, pos.0, pos.1, 0.35) { continue }
+            let h = hash_u32(seed, 7100u32 + rank.to_u32())
+            let scale = 0.65 + hash_f32(h, 1u32) * 0.38
+            still.push(stage.Still {
+                plate: content.PLATE_DUNES
+                fine: false
+                thing: stage.Thing {
+                    form: content.ITEM_CACTUS.to_u16()
+                    place: math.Vec3 { x: pos.0, y: t.height(pos.0, pos.1) + c_foot * scale, z: pos.1 }
+                    turn: math.Quat.from_rotation_y(hash_f32(h, 2u32) * std.f32.TAU)
+                    wide: scale, tall: scale * 1.15, shadow: true
+                }
+            })
+            placed += 1
+            prop_count += 1
+        }
+    }
+
+    // Marsh reeds around Grove's marsh pools.
+    if has_bit(plan.terrains, TERRAIN_MARSH) && t.plates[2] > 0.001 {
+        let marsh_foot = feet.foot(content.ITEM_MARSH)
+        let spots: [(f32, f32); 4] = [
+            (MARSH_X - 1.5, MARSH_Z - 0.8), (MARSH_X + 1.6, MARSH_Z - 0.9)
+            (MARSH_X - 1.2, MARSH_Z + 1.7), (MARSH_X + 2.2, MARSH_Z + 1.5)
+        ]
+        for k in 0..spots.len() {
+            let sx = spots[k].0
+            let sz = spots[k].1
+            if !t.is_dry_land(sx, sz) { continue }
+            let scale: f32 = 0.85
+            still.push(stage.Still {
+                plate: content.PLATE_GROVE
+                fine: false
+                thing: stage.Thing {
+                    form: content.ITEM_MARSH.to_u16()
+                    place: math.Vec3 { x: sx, y: t.height(sx, sz) + marsh_foot * scale, z: sz }
+                    turn: math.Quat.from_rotation_y(k.to_f32() * 1.4)
+                    wide: scale, tall: scale, shadow: false
+                }
+            })
+            prop_count += 1
+        }
+    }
+
+    // Reef coral clusters peeking through Home's front shallows.
+    if has_bit(plan.terrains, TERRAIN_REEF) {
+        let r_foot = feet.foot(content.ITEM_REEF)
+        let reefs: [(f32, f32, f32); 3] = [(-3.4, 10.6, 1.05), (1.8, 10.9, 1.15), (5.8, 9.6, 0.95)]
+        for k in 0..reefs.len() {
+            let rf = reefs[k]
+            still.push(stage.Still {
+                plate: content.PLATE_HOME
+                fine: false
+                thing: stage.Thing {
+                    form: content.ITEM_REEF.to_u16()
+                    place: math.Vec3 { x: rf.0, y: SEA_LEVEL - 0.10 + r_foot * rf.2 * 0.5, z: rf.1 }
+                    turn: math.Quat.from_rotation_y(k.to_f32() * 1.7)
+                    wide: rf.2, tall: rf.2 * 0.75, shadow: false
+                }
+            })
+            prop_count += 1
+        }
+    }
+
+    // Dress props so every Dress discovery (Snow, Moss, Garden, Grain, Crystal, Cloth, Pottery, Paint, Gold, Clock, Lamp, Canal)
+    // is unmistakably visible on the island in its own right.
+    push_dress_props(t, plan, grid, mut feet, mut still, mut signs, mut prop_count)
+
+    // Terrain & law signs (Steam shore vents, Volcano crater smoke, Waterfall spray, Love, Dream, Music).
+    push_world_signs(t, plan, mut signs)
+
+    // Section 4 home need props & era touches (`world/home_dress.blood`) mounted on every active home.
+    if home_mask.era > 0u8 && home_anchors.len() > 0 {
+        let mounts: Vec<HomeMount> = Vec.with_capacity<HomeMount>(home_anchors.len())
+        for a in home_anchors {
+            mounts.push(HomeMount { plate: a.plate, kind: a.kind, x: a.x, y: a.y, z: a.z, yaw: a.yaw, tall: a.tall })
+        }
+        append_home_dress(mounts, home_mask, mut still)
+    }
+
+    // Sort once by (plate, fine, form) so `draw` batches cleanly per plate.
+    living_sort_still(mut still)
+
+    LivingLayout {
+        still: move still
+        signs: move signs
+        obstacles: move grid
+        home_anchors: move home_anchors
+        home_spots: move home_spots
+        visit_spots: move visit_spots
+        home_count
+        site_count
+        tree_count
+        prop_count
+    }
+}
+
+/// Exact world-space landing spot for ALL 136 core discoveries (items 4..139), even before
+/// a new plate rises. `app` hands this to `hand.aim` when an item is crafted.
+pub fn living_spot_for(t: Terrain, item: u8) -> math.Vec3 {
+    let idx = item.to_u64()
+    if idx >= content.ITEM_COUNT {
+        return math.Vec3 { x: 0.0, y: t.height(0.0, 2.0) + 0.6, z: 2.0 }
+    }
+    let meta = content.ITEMS[idx]
+
+    // 1. Authored site spot (50 sites + Keystone).
+    if meta.effect is .Site { site } {
+        return living_site_spot(t, site)
+    }
+
+    // 2. Named terrain features with exact world coordinates.
+    if item == content.ITEM_MUD { return math.Vec3 { x: 0.0, y: std.f32.max(0.6, t.height(0.0, 2.2)), z: 2.2 } }
+    if item == content.ITEM_MAGMA { return math.Vec3 { x: -0.4, y: std.f32.max(1.2, t.height(-0.4, -5.0)), z: -5.0 } }
+    if item == content.ITEM_SAND { return math.Vec3 { x: 2.0, y: std.f32.max(0.5, t.height(2.0, 7.2)), z: 7.2 } }
+    if item == content.ITEM_HILL { return math.Vec3 { x: -4.8, y: std.f32.max(1.2, t.height(-4.8, -4.6)), z: -4.6 } }
+    if item == content.ITEM_LAKE { return math.Vec3 { x: LAKE_CENTER_X, y: LAKE_LEVEL, z: LAKE_CENTER_Z } }
+    if item == content.ITEM_OCEAN { return math.Vec3 { x: 0.0, y: SEA_LEVEL + 0.4, z: 12.5 } }
+    if item == content.ITEM_VOLCANO { return math.Vec3 { x: VOLCANO_X, y: std.f32.max(1.5, t.height(VOLCANO_X, VOLCANO_Z)), z: VOLCANO_Z } }
+    if item == content.ITEM_MOUNTAIN { return math.Vec3 { x: MOUNTAIN_X, y: std.f32.max(2.0, t.height(MOUNTAIN_X, MOUNTAIN_Z)), z: MOUNTAIN_Z } }
+    if item == content.ITEM_ICE { return math.Vec3 { x: ICE_TARN_X, y: std.f32.max(1.2, t.height(ICE_TARN_X, ICE_TARN_Z)), z: ICE_TARN_Z } }
+    if item == content.ITEM_RIVER { return math.Vec3 { x: 0.4, y: std.f32.max(0.8, t.height(0.4, 4.5)), z: 4.5 } }
+    if item == content.ITEM_WATERFALL { return math.Vec3 { x: -15.5, y: std.f32.max(2.0, t.height(-15.5, -19.8)), z: -19.8 } }
+    if item == content.ITEM_MARSH { return math.Vec3 { x: MARSH_X, y: std.f32.max(0.8, t.height(MARSH_X, MARSH_Z)), z: MARSH_Z } }
+    if item == content.ITEM_REEF { return math.Vec3 { x: 1.8, y: SEA_LEVEL + 0.3, z: 10.9 } }
+    if item == content.ITEM_SPROUT { return math.Vec3 { x: LAKE_CENTER_X, y: std.f32.max(1.2, t.height(0.0, 2.8)), z: 2.8 } }
+    if item == content.ITEM_FLOWER { return math.Vec3 { x: -3.0, y: std.f32.max(1.0, t.height(-3.0, 2.5)), z: 2.5 } }
+    if item == content.ITEM_GLASS { return math.Vec3 { x: 5.2, y: std.f32.max(0.7, t.height(5.2, 6.0)), z: 6.0 } }
+
+    // 3. Evolve groups target their plate's first home slot.
+    if item == content.ITEM_VILLAGE {
+        let s = content.HOME_SLOTS[15]
+        let x = s.x_centi.to_f32() / 100.0
+        let z = s.z_centi.to_f32() / 100.0
+        return math.Vec3 { x, y: std.f32.max(1.2, t.height(x, z)), z }
+    }
+    if item == content.ITEM_TOWN {
+        let s = content.HOME_SLOTS[20]
+        let x = s.x_centi.to_f32() / 100.0
+        let z = s.z_centi.to_f32() / 100.0
+        return math.Vec3 { x, y: std.f32.max(1.2, t.height(x, z)), z }
+    }
+    if item == content.ITEM_CITY {
+        let s = content.HOME_SLOTS[28]
+        let x = s.x_centi.to_f32() / 100.0
+        let z = s.z_centi.to_f32() / 100.0
+        return math.Vec3 { x, y: std.f32.max(1.2, t.height(x, z)), z }
+    }
+
+    // 4. Anything assigned to a land plate lands at that plate's centre.
+    if meta.plate != content.NO_PLATE && content.is_valid_plate(meta.plate) {
+        let cx = plate_cx(meta.plate.to_u64())
+        let cz = plate_cz(meta.plate.to_u64())
+        let y = std.f32.max(1.2, t.height(cx, cz))
+        return math.Vec3 { x: cx, y, z: cz }
+    }
+
+    // 5. Sky / Sea / Everywhere items (Cloud, Sun, Wind, Spark, Rain, Road, Bird, Fish, Whale, etc.).
+    match meta.zone {
+        .Sky => math.Vec3 { x: 0.0, y: 5.5, z: -2.0 }
+        .Sea => math.Vec3 { x: 0.0, y: SEA_LEVEL + 0.5, z: 12.0 }
+        _ => math.Vec3 { x: 0.0, y: std.f32.max(1.2, t.height(0.0, 2.0)), z: 2.0 }
+    }
+}
+
+/// Three Home-ground circles (radius 1.2) reserved free of boulders, trees, scatter, and paths
+/// for Wishes when an item's own plate has not risen yet (agreed with Wishes thread G689o).
+pub const WISH_CIRCLES: [(f32, f32); 3] = [(-2.9, 6.8), (2.9, 6.8), (6.9, 4.4)]
+pub const WISH_CIRCLE_RADIUS: f32 = 1.2
+
+/// Whether `(x, z)` overlaps any of the three reserved Home wish circles (plus `pad`).
+pub fn hits_wish_circle(x: f32, z: f32, pad: f32) -> bool {
+    let lim = WISH_CIRCLE_RADIUS + pad
+    let lim2 = lim * lim
+    for wc in WISH_CIRCLES {
+        let dx = x - wc.0
+        let dz = z - wc.1
+        if dx * dx + dz * dz < lim2 { return true }
+    }
+    false
+}
+
+/// True when `item`'s land plate has risen and `World.spot(item)` is its own real place.
+pub fn living_has_spot(plates_mask: u32, item: u8) -> bool {
+    let idx = item.to_u64()
+    if idx < content.ELEMENT_COUNT || idx >= content.ITEM_COUNT { return false }
+    let meta = content.ITEMS[idx]
+    if meta.plate != content.NO_PLATE && content.is_valid_plate(meta.plate) {
+        return has_bit(plates_mask, meta.plate.to_u32())
+    }
+    // Offshore/sky items with dedicated world coordinates (Ocean, Reef, Turbine, Moonbase, New World).
+    item == content.ITEM_OCEAN || item == content.ITEM_REEF || item == content.ITEM_TURBINE
+        || item == content.ITEM_MOONBASE || item == content.ITEM_NEW_WORLD
+}
+
+/// Returns the `stage.Thing` (form, place, turn, wide, tall) that `item` uses when standing on
+/// its spot on the island, so Wishes can draw a matching see-through silhouette.
+pub fn living_stand_for(t: Terrain, seed: u32, item: u8, mut feet: ItemFeet) -> stage.Thing {
+    let idx = item.to_u64()
+    if idx >= content.ITEM_COUNT {
+        return stage.Thing { form: 0, place: living_spot_for(t, item) }
+    }
+    let meta = content.ITEMS[idx]
+    if item == content.ITEM_HOUSE {
+        let slot = content.HOME_SLOTS[0]
+        let x = slot.x_centi.to_f32() / 100.0
+        let z = slot.z_centi.to_f32() / 100.0
+        let h = hash_u32(seed, 1000u32)
+        return stage.Thing {
+            form: living_home_form(slot.kind)
+            place: math.Vec3 { x, y: std.f32.max(0.8, t.height(x, z)), z }
+            turn: math.Quat.from_rotation_y(living_facing_plate_center(slot.plate, x, z, h))
+            wide: 1.0, tall: 1.05
+        }
+    }
+    if item == content.ITEM_SKYSCRAPER {
+        let slot = content.HOME_SLOTS[37]
+        let x = slot.x_centi.to_f32() / 100.0
+        let z = slot.z_centi.to_f32() / 100.0
+        let h = hash_u32(seed, 1037u32)
+        return stage.Thing {
+            form: FORM_CITY_TOWER
+            place: math.Vec3 { x, y: std.f32.max(0.8, t.height(x, z)), z }
+            turn: math.Quat.from_rotation_y(living_facing_plate_center(slot.plate, x, z, h))
+            wide: 1.0, tall: 1.45
+        }
+    }
+    if meta.effect is .Site { site } {
+        let spot = content.SITE_SPOTS[site.to_u64()]
+        let p = living_site_spot(t, site)
+        let h = hash_u32(seed, 2000u32 + site.to_u32())
+        let yaw: f32 = if spot.plate != content.NO_PLATE { living_facing_plate_center(spot.plate, p.x, p.z, h) } else { 0.0 }
+        if item == content.ITEM_FARM { return stage.Thing { form: FORM_BARN, place: p, turn: math.Quat.from_rotation_y(yaw) } }
+        if item == content.ITEM_MILL { return stage.Thing { form: FORM_WINDMILL, place: p, turn: math.Quat.from_rotation_y(yaw) } }
+        if item == content.ITEM_LIGHTHOUSE { return stage.Thing { form: FORM_LIGHTHOUSE, place: p, turn: math.Quat.from_rotation_y(yaw) } }
+        if item == content.ITEM_TURBINE { return stage.Thing { form: FORM_TURBINE, place: p, turn: math.Quat.from_rotation_y(0.35) } }
+        let r = spot.radius_centi.to_f32() / 100.0
+        let base_scale = std.f32.clamp(r * 1.15, 0.95, 2.15)
+        let tall_scale = if meta.is_tall { base_scale * 1.30 } else { base_scale }
+        let foot = feet.foot(item)
+        return stage.Thing {
+            form: item.to_u16()
+            place: math.Vec3 { x: p.x, y: p.y + foot * tall_scale, z: p.z }
+            turn: math.Quat.from_rotation_y(yaw)
+            wide: base_scale, tall: tall_scale
+        }
+    }
+    let p = living_spot_for(t, item)
+    if item == content.ITEM_TREE || item == content.ITEM_FOREST || item == content.ITEM_ORCHARD {
+        return stage.Thing { form: FORM_TREE, place: p }
+    }
+    if item == content.ITEM_SPROUT {
+        return stage.Thing { form: FORM_TUFT, place: p, wide: 1.2, tall: 1.2 }
+    }
+    if item == content.ITEM_FLOWER {
+        return stage.Thing { form: FORM_FLOWER_0, place: p, wide: 1.2, tall: 1.2 }
+    }
+    if item == content.ITEM_STONE {
+        return stage.Thing { form: FORM_ROCK, place: p }
+    }
+    if item == content.ITEM_BOAT {
+        return stage.Thing { form: FORM_BOAT, place: p }
+    }
+    let foot = feet.foot(item)
+    stage.Thing {
+        form: item.to_u16()
+        place: math.Vec3 { x: p.x, y: p.y + foot, z: p.z }
+    }
+}
+
+/// Exact world-space ground position for authored site `site` (0..50, including `SITE_KEYSTONE`).
+pub fn living_site_spot(t: Terrain, site: u8) -> math.Vec3 {
+    let idx = site.to_u64()
+    if idx >= content.SITE_SPOT_COUNT {
+        return math.Vec3 { x: 0.0, y: std.f32.max(1.2, t.height(0.0, 2.0)), z: 2.0 }
+    }
+    let spot = content.SITE_SPOTS[idx]
+    if spot.plate == content.NO_PLATE {
+        if spot.item == content.ITEM_TURBINE {
+            let x: f32 = if t.plates[content.PLATE_FAR_FIELD.to_u64()] > 0.001 { 55.5 } else { 13.0 }
+            return math.Vec3 { x, y: SEA_LEVEL + 0.5, z: 5.0 }
+        }
+        if spot.item == content.ITEM_MOONBASE { return math.Vec3 { x: 18.0, y: 18.0, z: -26.0 } }
+        if spot.item == content.ITEM_NEW_WORLD { return math.Vec3 { x: 34.0, y: 1.0, z: -42.0 } }
+        return math.Vec3 { x: 0.0, y: SEA_LEVEL + 0.5, z: 12.0 }
+    }
+    let x = spot.x_centi.to_f32() / 100.0
+    let z = spot.z_centi.to_f32() / 100.0
+    let y = std.f32.max(1.0, t.height(x, z))
+    math.Vec3 { x, y, z }
+}
+
+// ---- Internal helpers ----------------------------------------------------------------------
+
+priv fn push_dress_props(
+    t: Terrain,
+    plan: game.Plan,
+    grid: ObstacleGrid,
+    mut feet: ItemFeet,
+    mut still: Vec<stage.Still>,
+    mut signs: Vec<stage.Sign>,
+    mut prop_count: u64,
+) {
+    let seed = plan.seed
+    // Moss cushions near Home's boulders & lake rim.
+    if has_bit(plan.dresses, DRESS_MOSS) {
+        let foot = feet.foot(content.ITEM_MOSS)
+        let spots: [(f32, f32); 3] = [(-4.8, 3.6), (4.2, 3.8), (-5.2, -2.0)]
+        for s in spots {
+            if !t.is_dry_land(s.0, s.1) || grid.hits(s.0, s.1, 0.5) { continue }
+            still.push(stage.Still {
+                plate: content.PLATE_HOME
+                fine: true
+                thing: stage.Thing {
+                    form: content.ITEM_MOSS.to_u16()
+                    place: math.Vec3 { x: s.0, y: t.height(s.0, s.1) + foot * 0.65, z: s.1 }
+                    wide: 0.75, tall: 0.65, shadow: false
+                }
+            })
+            prop_count += 1
+        }
+    }
+
+    // Garden: fenced flower garden beside Home's lake.
+    if has_bit(plan.dresses, DRESS_GARDEN) {
+        let gx: f32 = -3.4
+        let gz: f32 = 2.8
+        if t.is_dry_land(gx, gz) {
+            let foot = feet.foot(content.ITEM_GARDEN)
+            still.push(stage.Still {
+                plate: content.PLATE_HOME
+                fine: false
+                thing: stage.Thing {
+                    form: content.ITEM_GARDEN.to_u16()
+                    place: math.Vec3 { x: gx, y: t.height(gx, gz) + foot * 1.15, z: gz }
+                    turn: math.Quat.from_rotation_y(0.35)
+                    wide: 1.15, tall: 1.15, shadow: true
+                }
+            })
+            prop_count += 1
+        }
+    }
+
+    // Grain discovered before Farm still lays a golden field patch on Meadow.
+    if has_bit(plan.dresses, DRESS_GRAIN) && t.plates[5] > 0.001 {
+        let has_farm = false
+        for s in plan.sites {
+            if s == 14u8 { has_farm = true }
+        }
+        if !has_farm {
+            let fx: f32 = 15.2
+            let fz: f32 = -5.0
+            if t.is_dry_land(fx, fz) {
+                still.push(stage.Still {
+                    plate: content.PLATE_MEADOW
+                    fine: false
+                    thing: stage.Thing {
+                        form: FORM_FIELD_PLOT
+                        place: math.Vec3 { x: fx, y: t.height(fx, fz), z: fz }
+                        turn: math.Quat.from_rotation_y(0.15)
+                        r: 255, g: 224, b: 128
+                        shadow: false
+                    }
+                })
+                prop_count += 1
+            }
+        }
+    }
+
+    // Snow discovered before Mountain still caps High Crag's ridge with a crisp snow drift.
+    if has_bit(plan.dresses, DRESS_SNOW) && t.plates[7] > 0.001 && t.mountain < 0.5 {
+        let sx: f32 = MOUNTAIN_X + 1.2
+        let sz: f32 = MOUNTAIN_Z + 1.2
+        if t.is_dry_land(sx, sz) {
+            let foot = feet.foot(content.ITEM_SNOW)
+            still.push(stage.Still {
+                plate: content.PLATE_HIGH_CRAG
+                fine: false
+                thing: stage.Thing {
+                    form: content.ITEM_SNOW.to_u16()
+                    place: math.Vec3 { x: sx, y: t.height(sx, sz) + foot * 1.1, z: sz }
+                    wide: 1.3, tall: 1.1, shadow: false
+                }
+            })
+            prop_count += 1
+        }
+    }
+
+    // Crystal clusters at High Crag cave mouth.
+    if has_bit(plan.dresses, DRESS_CRYSTAL) && t.plates[7] > 0.001 {
+        let cx: f32 = -10.8
+        let cz: f32 = -20.8
+        if t.is_dry_land(cx, cz) {
+            let cy = t.height(cx, cz)
+            let foot = feet.foot(content.ITEM_CRYSTAL)
+            still.push(stage.Still {
+                plate: content.PLATE_HIGH_CRAG
+                fine: false
+                thing: stage.Thing {
+                    form: content.ITEM_CRYSTAL.to_u16()
+                    place: math.Vec3 { x: cx, y: cy + foot * 1.10, z: cz }
+                    wide: 1.10, tall: 1.25, glow: 120, shadow: true
+                }
+            })
+            signs.push(stage.Sign { kind: .Glitter, place: math.Vec3 { x: cx, y: cy + 0.9, z: cz }, size: 1.2 })
+            prop_count += 1
+        }
+    }
+
+    // Cloth washing line / banners on Village Green.
+    if has_bit(plan.dresses, DRESS_CLOTH) && t.plates[4] > 0.001 {
+        let x: f32 = 16.4
+        let z: f32 = 9.4
+        if t.is_dry_land(x, z) {
+            let foot = feet.foot(content.ITEM_CLOTH)
+            still.push(stage.Still {
+                plate: content.PLATE_VILLAGE_GREEN
+                fine: false
+                thing: stage.Thing {
+                    form: content.ITEM_CLOTH.to_u16()
+                    place: math.Vec3 { x, y: t.height(x, z) + foot * 1.05, z }
+                    wide: 1.05, tall: 1.05, shadow: true
+                }
+            })
+            prop_count += 1
+        }
+    }
+
+    // Pottery row behind Long Beach.
+    if has_bit(plan.dresses, DRESS_POTTERY) && t.plates[3] > 0.001 {
+        let x: f32 = -13.0
+        let z: f32 = 12.2
+        if t.is_dry_land(x, z) {
+            let foot = feet.foot(content.ITEM_POTTERY)
+            still.push(stage.Still {
+                plate: content.PLATE_LONG_BEACH
+                fine: false
+                thing: stage.Thing {
+                    form: content.ITEM_POTTERY.to_u16()
+                    place: math.Vec3 { x, y: t.height(x, z) + foot * 1.0, z }
+                    wide: 1.0, tall: 1.0, shadow: true
+                }
+            })
+            prop_count += 1
+        }
+    }
+
+    // Paint pots & striped fence by Home's lake.
+    if has_bit(plan.dresses, DRESS_PAINT) {
+        let x: f32 = 3.6
+        let z: f32 = 2.6
+        if t.is_dry_land(x, z) {
+            let foot = feet.foot(content.ITEM_PAINT)
+            still.push(stage.Still {
+                plate: content.PLATE_HOME
+                fine: false
+                thing: stage.Thing {
+                    form: content.ITEM_PAINT.to_u16()
+                    place: math.Vec3 { x, y: t.height(x, z) + foot * 0.95, z }
+                    wide: 0.95, tall: 0.95, shadow: true
+                }
+            })
+            prop_count += 1
+        }
+    }
+
+    // Gold seam at Works Slope mine.
+    if has_bit(plan.dresses, DRESS_GOLD) && t.plates[9] > 0.001 {
+        let x: f32 = 8.4
+        let z: f32 = -21.8
+        if t.is_dry_land(x, z) {
+            let y = t.height(x, z)
+            let foot = feet.foot(content.ITEM_GOLD)
+            still.push(stage.Still {
+                plate: content.PLATE_WORKS_SLOPE
+                fine: false
+                thing: stage.Thing {
+                    form: content.ITEM_GOLD.to_u16()
+                    place: math.Vec3 { x, y: y + foot * 1.0, z }
+                    wide: 1.0, tall: 1.0, glow: 85, shadow: true
+                }
+            })
+            signs.push(stage.Sign { kind: .Glitter, place: math.Vec3 { x, y: y + 0.8, z }, size: 1.1 })
+            prop_count += 1
+        }
+    }
+
+    // Clock / sundial beside Uptown's bell spot.
+    if has_bit(plan.dresses, DRESS_CLOCK) && t.plates[11] > 0.001 {
+        let x: f32 = 27.6
+        let z: f32 = 11.4
+        if t.is_dry_land(x, z) {
+            let foot = feet.foot(content.ITEM_CLOCK)
+            still.push(stage.Still {
+                plate: content.PLATE_UPTOWN
+                fine: false
+                thing: stage.Thing {
+                    form: content.ITEM_CLOCK.to_u16()
+                    place: math.Vec3 { x, y: t.height(x, z) + foot * 1.05, z }
+                    wide: 1.05, tall: 1.05, shadow: true
+                }
+            })
+            prop_count += 1
+        }
+    }
+
+    // Canal tiled channel accent on Village Green.
+    if has_bit(plan.dresses, DRESS_CANAL) && t.plates[4] > 0.001 {
+        let x: f32 = 13.8
+        let z: f32 = 10.2
+        if t.is_dry_land(x, z) {
+            let foot = feet.foot(content.ITEM_CANAL)
+            still.push(stage.Still {
+                plate: content.PLATE_VILLAGE_GREEN
+                fine: false
+                thing: stage.Thing {
+                    form: content.ITEM_CANAL.to_u16()
+                    place: math.Vec3 { x, y: t.height(x, z) + foot * 1.15, z }
+                    wide: 1.25, tall: 0.95, shadow: false
+                }
+            })
+            prop_count += 1
+        }
+    }
+
+    // Street lamps on Home and built town quarters when Lamp is discovered.
+    if has_bit(plan.dresses, DRESS_LAMP) {
+        let lamp_plates: [u64; 6] = [0, 4, 11, 13, 14, 16]
+        for pi in lamp_plates {
+            if t.plates[pi] <= 0.001 { continue }
+            let p_id = pi.to_u8()
+            let cx = plate_cx(pi)
+            let cz = plate_cz(pi)
+            let pr = plate_radius(pi)
+            let placed: u64 = 0
+            for rank in 0..12u64 {
+                if placed >= 4 { break }
+                let pos = living_scatter_point(seed, p_id, 500u32, rank.to_u32(), cx, cz, pr - 1.5)
+                if !t.is_dry_land(pos.0, pos.1) || t.nearest_plate(pos.0, pos.1) != p_id { continue }
+                if grid.hits(pos.0, pos.1, SCATTER_CLEARANCE) { continue }
+                let y = t.height(pos.0, pos.1)
+                still.push(stage.Still {
+                    plate: p_id
+                    fine: true
+                    thing: stage.Thing {
+                        form: FORM_LAMP
+                        place: math.Vec3 { x: pos.0, y, z: pos.1 }
+                        shadow: false
+                    }
+                })
+                if placed < 2 {
+                    signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x: pos.0, y: y + 1.1, z: pos.1 }, size: 0.9 })
+                }
+                placed += 1
+                prop_count += 1
+            }
+        }
+    }
+}
+
+priv fn push_site_signs(mut signs: Vec<stage.Sign>, item: u8, x: f32, y: f32, z: f32, has_steam: bool) {
+    if item == content.ITEM_HEARTH || item == content.ITEM_METAL {
+        signs.push(stage.Sign { kind: .Fire, place: math.Vec3 { x, y: y + 0.6, z }, size: 1.0 })
+    }
+    if item == content.ITEM_KILN || item == content.ITEM_BREAD || item == content.ITEM_FACTORY {
+        signs.push(stage.Sign { kind: .Smoke, place: math.Vec3 { x, y: y + 1.6, z }, size: 1.2 })
+        if has_steam {
+            signs.push(stage.Sign { kind: .Steam, place: math.Vec3 { x: x + 0.5, y: y + 1.2, z }, size: 0.9 })
+        }
+    }
+    if item == content.ITEM_ENGINE || item == content.ITEM_BATH {
+        signs.push(stage.Sign { kind: .Steam, place: math.Vec3 { x, y: y + 1.0, z }, size: 1.1 })
+    }
+    if item == content.ITEM_GEYSER {
+        signs.push(stage.Sign { kind: .Geyser, place: math.Vec3 { x, y: y + 0.4, z }, size: 1.2 })
+    }
+    if item == content.ITEM_SALT || item == content.ITEM_ORE {
+        signs.push(stage.Sign { kind: .Glitter, place: math.Vec3 { x, y: y + 0.6, z }, size: 0.9 })
+    }
+    if item == content.ITEM_SOAP {
+        signs.push(stage.Sign { kind: .Bubbles, place: math.Vec3 { x, y: y + 0.8, z }, size: 1.0 })
+    }
+    if item == content.ITEM_BELL || item == content.ITEM_THEATRE {
+        signs.push(stage.Sign { kind: .Notes, place: math.Vec3 { x, y: y + 1.8, z }, size: 1.0 })
+    }
+    if item == content.ITEM_GREENHOUSE || item == content.ITEM_OBSERVATORY || item == content.ITEM_RADIO || item == content.ITEM_ELECTRICITY {
+        signs.push(stage.Sign { kind: .Light, place: math.Vec3 { x, y: y + 1.5, z }, size: 1.1 })
+    }
+}
+
+priv fn push_world_signs(t: Terrain, plan: game.Plan, mut signs: Vec<stage.Sign>) {
+    // Steam: four shore vents puffing in turn around Home's shoreline (PLAN.md section 14).
+    if has_bit(plan.laws, LAW_STEAM) {
+        let vents: [(f32, f32); 4] = [(-6.8, 3.6), (6.8, 3.2), (-5.8, -4.8), (6.0, -4.4)]
+        for v in vents {
+            let y = std.f32.max(0.4, t.height(v.0, v.1))
+            signs.push(stage.Sign { kind: .Steam, place: math.Vec3 { x: v.0, y: y + 0.25, z: v.1 }, size: 1.0 })
+        }
+    }
+    // Volcano crater smoke & sparks.
+    if has_bit(plan.terrains, TERRAIN_VOLCANO) && t.plates[1] > 0.001 {
+        signs.push(stage.Sign { kind: .Crater, place: math.Vec3 { x: VOLCANO_X, y: t.height(VOLCANO_X, VOLCANO_Z) + 0.5, z: VOLCANO_Z }, size: 1.5 })
+    }
+    // Waterfall mist at its foot.
+    if has_bit(plan.terrains, TERRAIN_WATERFALL) && t.plates[7] > 0.001 {
+        signs.push(stage.Sign { kind: .Spray, place: math.Vec3 { x: -14.2, y: t.height(-14.2, -18.8) + 0.5, z: -18.8 }, size: 1.2 })
+    }
+    // Folk & Ideas laws that paint atmosphere in the air.
+    if has_bit(plan.laws, LAW_LOVE) {
+        let cx = if t.plates[4] > 0.001 { plate_cx(4) } else { 2.0 }
+        let cz = if t.plates[4] > 0.001 { plate_cz(4) } else { 2.0 }
+        signs.push(stage.Sign { kind: .Hearts, place: math.Vec3 { x: cx, y: t.height(cx, cz) + 1.4, z: cz }, size: 1.0 })
+    }
+    if has_bit(plan.laws, LAW_DREAM) {
+        signs.push(stage.Sign { kind: .Bubbles, place: math.Vec3 { x: LAKE_CENTER_X - 2.6, y: t.height(LAKE_CENTER_X - 2.6, LAKE_CENTER_Z) + 1.2, z: LAKE_CENTER_Z }, size: 1.0 })
+    }
+    if has_bit(plan.laws, LAW_MUSIC) || has_bit(plan.laws, LAW_STORY) {
+        signs.push(stage.Sign { kind: .Notes, place: math.Vec3 { x: 4.5, y: t.height(4.5, -2.5) + 1.4, z: -2.5 }, size: 1.0 })
+    }
+}
+
+priv fn site_glow(item: u8) -> u8 {
+    if item == content.ITEM_HEARTH || item == content.ITEM_KILN || item == content.ITEM_ELECTRICITY
+        || item == content.ITEM_SUNFIELD || item == content.ITEM_GREENHOUSE || item == content.ITEM_RADIO {
+        return 85
+    }
+    0
+}
+
+priv fn living_home_form(kind: content.HomeKind) -> u16 {
+    match kind {
+        .FirstHouse => FORM_HOMESTEAD
+        .Homestead => FORM_HOMESTEAD
+        .VillageHome => FORM_HOMESTEAD
+        .TownHome => FORM_TIMBER_HOUSE
+        .CityTower => FORM_CITY_TOWER
+        .Skyscraper => FORM_CITY_TOWER
+        .ClayHut => FORM_CLAY_HUT
+        .TimberHouse => FORM_TIMBER_HOUSE
+        .BrickHome => FORM_BRICK_TERRACE
+        .StarTower => FORM_STAR_TOWER
+    }
+}
+
+priv fn living_home_tall_scale(kind: content.HomeKind, h: u32) -> f32 {
+    let vary = 0.92 + hash_f32(h, 4u32) * 0.18
+    match kind {
+        .FirstHouse => 1.05
+        .Skyscraper => 1.45
+        .CityTower => 0.85 + hash_f32(h, 4u32) * 0.45
+        .StarTower => 0.85 + hash_f32(h, 4u32) * 0.40
+        _ => vary
+    }
+}
+
+priv fn living_home_tint(plate: u8, kind: content.HomeKind, h: u32, has_paint: bool) -> (u8, u8, u8) {
+    // PLAN.md section 4: Bell quarter keeps blue tile roofs.
+    if plate == content.PLATE_BELL_QUARTER && kind == .TimberHouse {
+        return (48, 152, 236)
+    }
+    // PLAN.md section 14 & concept 03: First house has a bright warm red roof.
+    if kind == .FirstHouse {
+        return (226, 76, 62)
+    }
+    if has_paint {
+        let palette: [(u8, u8, u8); 5] = [
+            (226, 88, 72), (66, 154, 232), (242, 184, 64), (110, 192, 92), (168, 114, 214)
+        ]
+        return palette[(h % 5u32).to_u64()]
+    }
+    let pick = h % 3u32
+    match kind {
+        .VillageHome | .TimberHouse | .TownHome => {
+            if pick == 0u32 { (255, 255, 255) } else if pick == 1u32 { (245, 248, 255) } else { (255, 250, 238) }
+        }
+        _ => (255, 255, 255)
+    }
+}
+
+priv fn flower_palette_tint(palette: u8, slot: u8) -> (u8, u8, u8) {
+    let pick = (palette + slot * 3u8) % 6u8
+    match pick {
+        0u8 => (255, 236, 244)
+        1u8 => (255, 248, 218)
+        2u8 => (232, 242, 255)
+        3u8 => (255, 224, 214)
+        4u8 => (244, 230, 255)
+        _ => (255, 255, 240)
+    }
+}
+
+priv fn living_facing_plate_center(plate: u8, x: f32, z: f32, h: u32) -> f32 {
+    let cx = plate_cx(plate.to_u64())
+    let cz = plate_cz(plate.to_u64())
+    let base = std.f32.atan2(cx - x, cz - z)
+    base + (hash_f32(h, 5u32) - 0.5) * 0.65
+}
+
+priv fn living_nature_tint(h: u32) -> (u8, u8, u8) {
+    let r = (240 + (h & 15u32)).to_u8()
+    let g = (240 + ((h >> 4u32) & 15u32)).to_u8()
+    let b = (238 + ((h >> 8u32) & 15u32)).to_u8()
+    (r, g, b)
+}
+
+priv fn living_scatter_point(seed: u32, plate: u8, kind_salt: u32, rank: u32, cx: f32, cz: f32, max_r: f32) -> (f32, f32) {
+    let h1 = hash_u32(seed ^ (plate.to_u32() * 7919u32), kind_salt * 10007u32 + rank * 2u32)
+    let h2 = hash_u32(seed ^ (plate.to_u32() * 7919u32), kind_salt * 10007u32 + rank * 2u32 + 1u32)
+    let rad = std.f32.sqrt(hash_f32(h1, 0u32)) * std.f32.max(1.0, max_r)
+    let ang = hash_f32(h2, 0u32) * std.f32.TAU
+    (cx + std.f32.cos(ang) * rad, cz + std.f32.sin(ang) * rad)
+}
+
+priv fn living_still_key(s: stage.Still) -> u32 {
+    (s.plate.to_u32() << 17u32) | ((if s.fine { 1u32 } else { 0u32 }) << 16u32) | s.thing.form.to_u32()
+}
+
+priv fn living_sort_still(mut items: Vec<stage.Still>) {
+    let n = items.len()
+    let gap = n / 2
+    while gap > 0 {
+        for i in gap..n {
+            let cur = items[i]
+            let key = living_still_key(cur)
+            let j = i
+            while j >= gap && living_still_key(items[j - gap]) > key {
+                items[j] = items[j - gap]
+                j -= gap
+            }
+            items[j] = cur
+        }
+        gap /= 2
+    }
+}

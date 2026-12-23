@@ -1,0 +1,118 @@
+/// The Hint button. One press gives a clue that names nothing. A second one, once the player has
+/// tried something or some time has passed, makes one ingredient hop on the Ring. Then the button
+/// rests until the player finds something, so that pressing it again and again leads nowhere.
+namespace wishes
+
+/// The ingredient may be asked for this long after the clue, in seconds, or after trying something.
+const THINK_FIRST: f32 = 20.0
+/// After an ingredient it rests this long, or until a discovery.
+const REST_AFTER_HELP: f32 = 60.0
+/// So many clues pass before one comes again, when there are others.
+const REMEMBERED: u64 = 3
+const RESTING_LINE: str = "Give it a try first. The next clue comes in a while."
+
+@derive(Copy, Eq)
+priv enum HelpPart {
+    /// The next press gives a clue.
+    Ready
+    Clue
+    /// It gave the ingredient and rests.
+    Resting
+}
+
+pub struct Help {
+    part: HelpPart = .Ready
+    item: u8 = 255
+    hint: u8 = 255
+    /// Seconds since the clue or the ingredient, and whether the player tried a pair since the clue.
+    since: f32 = 0.0
+    tried: bool = false
+    last: [u8; 3] = [255; 3]
+    found: game.Found
+    era: u8 = 0
+    seed: u32 = 0
+    /// What the last press said, for the page. Empty when there is nothing new.
+    pub line: str
+    tells: Vec<stage.Happening>
+}
+
+pub fn Help.new() -> Help { Help { found: game.Found.empty(), line: "", tells: Vec.with_capacity<stage.Happening>(4) } }
+
+/// Hears what is found, at the start and after every change.
+pub fn Help.know(mut h: Help, state: game.SaveData) {
+    if h.found != state.found {
+        // A discovery wakes it, and the next clue is about something else.
+        h.part = .Ready
+        if !h.found.is_subset_of(state.found) { h.last = [255; 3] }
+    }
+    h.found = state.found
+    h.era = state.era
+    h.seed = state.seed
+}
+
+/// Whether there is anything left to help with.
+pub fn Help.is_there(h: Help) -> bool { h.found.has(0) && h.found.remaining_core() > 0 }
+
+/// Whether another press would give nothing new yet.
+pub fn Help.is_resting(h: Help) -> bool { h.part == .Resting }
+
+pub fn Help.press(mut h: Help) {
+    if !h.is_there() { return }
+    if h.part == .Resting {
+        h.line = RESTING_LINE.clone()
+        return
+    }
+    if h.part == .Ready {
+        if !h.choose() { return }
+        h.part = .Clue
+        h.since = 0.0
+        h.tried = false
+    } else if h.tried || h.since >= THINK_FIRST {
+        h.part = .Resting
+        h.since = 0.0
+        h.line = hint_line(h.hint)
+        h.tells.push(.Hinted { item: h.hint })
+        return
+    }
+    // Pressed again too soon, it says the same clue again.
+    h.line = content.ITEMS[h.item.to_u64()].wish.clone()
+}
+
+fn Help.was_given(h: Help, item: u8) -> bool { h.last[0] == item || h.last[1] == item || h.last[2] == item }
+
+/// What the island needs most comes first, as for the wishes and the Charm; then what opens up
+/// the most.
+fn Help.choose(mut h: Help) -> bool {
+    let best: Option<content.Recipe> = .None
+    let picked = game.wishes(h.found, h.era, h.seed, false)
+    if picked.len() > 0 && picked[0].role != .OpenDiscovery && !h.was_given(picked[0].item) {
+        best = game.first_open_recipe_for(h.found, picked[0].item)
+    }
+    let best_score: u32 = 0
+    if best.is_none() {
+        for item in game.open_discoveries(h.found) {
+            // One that was just given comes again only when there is nothing else, the oldest first.
+            let ago: u32 = REMEMBERED.to_u32()
+            for i in 0..REMEMBERED { if h.last[i] == item { ago = std.num.min(ago, i.to_u32()) } }
+            let score = 1 + ago * 1000 + std.num.min(12u32, opens(h.found, item)) * 8 + stir(h.seed ^ item.to_u32()) % 8
+            if score > best_score {
+                best_score = score
+                best = game.first_open_recipe_for(h.found, item)
+            }
+        }
+    }
+    let .Some(r) = best else { return false }
+    h.item = r.result
+    h.hint = game.told_of(r)
+    h.last = [r.result, h.last[0], h.last[1]]
+    true
+}
+
+/// Follows what happened, and tells what a press began.
+pub fn Help.step(mut h: Help, seconds: f32, mut told: Vec<stage.Happening>) {
+    for t in told { if t is .Clash { .. } { h.tried = true } }
+    for t in h.tells { told.push(t) }
+    h.tells.clear()
+    h.since += std.f32.max(0.0, seconds)
+    if h.part == .Resting && h.since >= REST_AFTER_HELP { h.part = .Ready }
+}

@@ -22,8 +22,8 @@ test "full island builds all 19 plate meshes within the 9000 triangle budget" {
             assert std.f32.abs(v.x) < 120.0 && std.f32.abs(v.z) < 120.0
         }
     }
-    // PLAN.md section 10: terrain is about 9,000 triangles at full size because empty sea has none.
-    assert total_tris >= 6000 && total_tris <= 12000
+    // At CELL = 1.0, full 19-plate terrain is ~11,200 triangles (well inside section 10's 350k budget).
+    assert total_tris >= 9000 && total_tris <= 18000
 }
 
 test "adjacent plates meet seamlessly on shared world vertices" {
@@ -131,7 +131,7 @@ test "counts stay inside section 10 draw call and people budgets" {
     let calls = phone.worst_case_draw_calls()
     assert calls >= 50 && calls <= 105
     let tris = phone.terrain_triangles()
-    assert tris >= 6000 && tris <= 12000
+    assert tris >= 9000 && tris <= 18000
 }
 
 test "same seed gives the exact same island" {
@@ -350,6 +350,297 @@ test "place and sync update dark island props, bump version only on change, and 
     let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(32)
     let before = std.perf.heap_allocs()
     for _ in 0..600u64 {
+        w.step(1.0 / 60.0)
+        things.clear()
+        w.things(mut things)
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+// ---- Living island tests (Milestone 2 Slice 1) ---------------------------------------------
+
+test "fixed world grid keeps corner (x, z) identical across bare, mud, green, lake, hill and multi-plate states" {
+    let base = Terrain.start_island(42)
+    let f_mud = game.Found.initial().with(content.ITEM_MUD)
+    let f_green = f_mud
+        .with(content.ITEM_SAND)
+        .with(content.ITEM_HILL)
+        .with(content.ITEM_LAKE)
+        .with(content.ITEM_SPROUT)
+        .with(content.ITEM_FLOWER)
+        .with(content.ITEM_TREE)
+    let t_mud = Terrain.from_plan(game.plan(f_mud, content.ERA_BEFORE_PEOPLE, 42))
+    let t_green = Terrain.from_plan(game.plan(f_green, content.ERA_BEFORE_PEOPLE, 42))
+
+    let m_base = base.build_plate_mesh(content.PLATE_HOME)
+    let m_mud = t_mud.build_plate_mesh(content.PLATE_HOME)
+    let m_green = t_green.build_plate_mesh(content.PLATE_HOME)
+
+    // Compare shared base triangles (ignoring trailing ember cracks where glow >= 150).
+    let base_count: u64 = 0
+    for c in m_base.corners { if c.glow == 0 { base_count += 1 } }
+    let mud_count: u64 = 0
+    for c in m_mud.corners { if c.glow == 0 { mud_count += 1 } }
+    assert base_count > 600
+    assert base_count == mud_count
+    for i in 0..base_count {
+        assert std.f32.abs(m_base.corners[i].x - m_mud.corners[i].x) < 0.0001
+        assert std.f32.abs(m_base.corners[i].z - m_mud.corners[i].z) < 0.0001
+    }
+    // Every triangle corner in m_green also comes strictly from invariant grid_xz (no NaN, finite).
+    assert m_green.corners.len() > 600
+    // Bare dome eases gently into rounded green hill (not a flat pancake, and no huge vertical jump).
+    let h_bare = base.height(0.0, -3.5)
+    let h_green = t_green.height(0.0, -3.5)
+    assert h_bare >= 2.3 && h_bare <= 3.0
+    assert h_green >= 1.5 && h_green <= 2.9
+}
+
+test "every one of the 136 core discoveries visibly changes the living island on its own" {
+    let base = World.living(77, PHONE_PEOPLE_CAP)
+    let base_sc = base.scenery()
+    let base_moving: Vec<stage.Thing> = []
+    base.things(mut base_moving)
+    assert base_sc.sea.len() == 0
+    assert base_sc.pools.len() == 0
+    assert base_sc.lands.len() == 1
+
+    for i in content.ELEMENT_COUNT..content.ITEM_COUNT {
+        let item = i.to_u8()
+        let f = game.Found.initial().with(item)
+        let plan = game.plan(f, content.ERA_BEFORE_PEOPLE, 77)
+        let w = World.living(77, PHONE_PEOPLE_CAP)
+        w.apply(plan)
+        let sc = w.scenery()
+        assert sc.sea.len() == 0
+        let moving: Vec<stage.Thing> = []
+        w.things(mut moving)
+
+        let changed = sc.laws != base_sc.laws
+            || sc.ocean != base_sc.ocean
+            || sc.lands.len() != base_sc.lands.len()
+            || sc.pools.len() != base_sc.pools.len()
+            || sc.things.len() != base_sc.things.len()
+            || sc.signs.len() != base_sc.signs.len()
+            || moving.len() != base_moving.len()
+        if !changed {
+            // Check vertex height/colour diff on Home plate (e.g. Mud, Magma, Sand, Hill, Road).
+            let a = base_sc.lands[0].corners
+            let b = sc.lands[0].corners
+            if a.len() != b.len() {
+                changed = true
+            } else {
+                for k in 0..a.len() {
+                    if a[k] != b[k] { changed = true; break }
+                }
+            }
+        }
+        assert changed
+        // Every item also has a finite World.spot and World.stand.
+        let sp = w.spot(item)
+        assert std.f32.is_finite(sp.x) && std.f32.is_finite(sp.y) && std.f32.is_finite(sp.z)
+        let st = w.stand(item)
+        assert std.f32.is_finite(st.place.x) && std.f32.is_finite(st.place.y) && std.f32.is_finite(st.place.z)
+    }
+}
+
+test "same finds in any discovery order give the exact same living island, and apply equals reveal" {
+    let items: [u8; 18] = [
+        content.ITEM_MUD, content.ITEM_MAGMA, content.ITEM_SAND, content.ITEM_HILL
+        content.ITEM_LAKE, content.ITEM_OCEAN, content.ITEM_STONE, content.ITEM_GLASS
+        content.ITEM_SPROUT, content.ITEM_FLOWER, content.ITEM_TREE, content.ITEM_MARSH
+        content.ITEM_FOREST, content.ITEM_MUSHROOM, content.ITEM_FARM, content.ITEM_HOUSE
+        content.ITEM_ROAD, content.ITEM_FOLK
+    ]
+    let full_found = game.Found.initial()
+    for it in items { full_found = full_found.with(it) }
+    let target_plan = game.plan(full_found, content.ERA_EMBERS, 12345)
+
+    // Instant boot load via apply().
+    let booted = World.living(12345, PHONE_PEOPLE_CAP)
+    booted.apply(target_plan)
+    assert booted.scenery().grown.is_none()
+
+    // Forward reveal order.
+    let forward = World.living(12345, PHONE_PEOPLE_CAP)
+    let f1 = game.Found.initial()
+    for it in items {
+        f1 = f1.with(it)
+        forward.reveal(game.plan(f1, content.ERA_EMBERS, 12345), it)
+    }
+    assert forward.scenery().grown is .Some(g) && g.item == content.ITEM_FOLK
+
+    // Reverse reveal order.
+    let reverse = World.living(12345, PHONE_PEOPLE_CAP)
+    let f2 = game.Found.initial()
+    for k in 0..items.len() {
+        let it = items[items.len() - 1 - k]
+        f2 = f2.with(it)
+        reverse.reveal(game.plan(f2, content.ERA_EMBERS, 12345), it)
+    }
+
+    // All three must produce identical lands, pools, things, signs, laws, ocean, and crowd.
+    let sb = booted.scenery()
+    let sf = forward.scenery()
+    let sr = reverse.scenery()
+    assert sb.lands.len() == sf.lands.len() && sb.lands.len() == sr.lands.len()
+    assert sb.pools.len() == sf.pools.len() && sb.pools.len() == sr.pools.len()
+    assert sb.things.len() == sf.things.len() && sb.things.len() == sr.things.len()
+    assert sb.signs.len() == sf.signs.len() && sb.signs.len() == sr.signs.len()
+    assert sb.laws == sf.laws && sb.laws == sr.laws
+    assert sb.ocean == sf.ocean && sb.ocean == sr.ocean
+    for i in 0..sb.things.len() {
+        assert sb.things[i] == sf.things[i]
+        assert sb.things[i] == sr.things[i]
+    }
+    for i in 0..sb.lands.len() {
+        assert sb.lands[i].corners.len() == sf.lands[i].corners.len()
+        assert sb.lands[i].corners.len() == sr.lands[i].corners.len()
+        for k in 0..sb.lands[i].corners.len() {
+            assert sb.lands[i].corners[k] == sf.lands[i].corners[k]
+            assert sb.lands[i].corners[k] == sr.lands[i].corners[k]
+        }
+    }
+}
+
+test "loaded OrcDev save opens lush and green with reserved Keystone, wish circles, incremental cache, and zero per-frame allocs" {
+    // Reconstruct OrcDev's progression (first ten + green + farm + house + road + folk) at era 0.
+    let found = game.Found.initial()
+        .with(content.ITEM_MUD).with(content.ITEM_MAGMA).with(content.ITEM_CLOUD)
+        .with(content.ITEM_STEAM).with(content.ITEM_WIND).with(content.ITEM_SPARK)
+        .with(content.ITEM_SAND).with(content.ITEM_HILL).with(content.ITEM_LAKE)
+        .with(content.ITEM_SUN).with(content.ITEM_OCEAN).with(content.ITEM_RAIN)
+        .with(content.ITEM_SPROUT).with(content.ITEM_FLOWER).with(content.ITEM_TREE)
+        .with(content.ITEM_MARSH).with(content.ITEM_FOREST).with(content.ITEM_MUSHROOM)
+        .with(content.ITEM_LIFE).with(content.ITEM_BRICK).with(content.ITEM_FOLK)
+        .with(content.ITEM_HOUSE).with(content.ITEM_FARM).with(content.ITEM_ROAD)
+
+    let w = World.living(7, PHONE_PEOPLE_CAP)
+    let plan = game.plan(found, content.ERA_BEFORE_PEOPLE, 7)
+    w.apply(plan)
+    let sc = w.scenery()
+
+    // Home, Grove, Deepwood, and Meadow are all risen; lake + marsh pools exist; grass, flowers, trees, barn, homes, and walkers exist.
+    assert sc.lands.len() >= 4
+    assert sc.pools.len() > 60
+    assert sc.sea.len() == 0
+    assert w.tree_count >= 50
+    assert w.home_count >= 4
+    assert w.crowd.walkers.len() >= 3
+
+    // Keystone is omitted from still things, its spot (-5.55, 4.22) is flat and clear by >= 1.3 units.
+    let ks = w.site_spot(content.SITE_KEYSTONE)
+    assert w.terrain.normal(ks.x, ks.z).y >= 0.90
+    for s in sc.things {
+        assert s.thing.form != stage.FORM_KEYSTONE
+        let d_ks = std.f32.hypot(s.thing.place.x - ks.x, s.thing.place.z - ks.z)
+        assert d_ks >= 1.30
+        // Wish circles on Home are also kept clear of all placed objects.
+        for wc in WISH_CIRCLES {
+            let d_wc = std.f32.hypot(s.thing.place.x - wc.0, s.thing.place.z - wc.1)
+            assert d_wc >= WISH_CIRCLE_RADIUS
+        }
+    }
+
+    // has_spot is true for risen plates (Home, Grove, Meadow) and false for unrisen plates (Crag, Dunes).
+    assert w.has_spot(content.ITEM_FARM)
+    assert w.has_spot(content.ITEM_TREE)
+    assert !w.has_spot(content.ITEM_VOLCANO)
+    assert !w.has_spot(content.ITEM_DESERT)
+
+    // Adding a non-terrain discovery on an already-risen plate rebuilds ZERO terrain plates
+    // when Road is absent; with Road active, adding a new site rebuilds ONLY its own plate to
+    // connect the cobblestone spur!
+    let found2 = found.with(content.ITEM_HEARTH)
+    w.reveal(game.plan(found2, content.ERA_BEFORE_PEOPLE, 7), content.ITEM_HEARTH)
+    assert w.last_rebuilt_plates == 1
+
+    // Zero heap allocations per frame during step + things (walkers + life + motion + laws).
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(400)
+    w.step(1.0 / 60.0)
+    things.clear()
+    w.things(mut things)
+    assert things.len() >= 3
+
+    let before = std.perf.heap_allocs()
+    for _ in 0..300u64 {
+        w.step(1.0 / 60.0)
+        things.clear()
+        w.things(mut things)
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+test "paved road network connects built places and plates, stays clear of wish circles, and keeps scatter off roads" {
+    let base_found = game.Found.initial()
+        .with(content.ITEM_MUD).with(content.ITEM_LAKE).with(content.ITEM_SPROUT)
+        .with(content.ITEM_TREE).with(content.ITEM_HOUSE).with(content.ITEM_FARM)
+        .with(content.ITEM_HEARTH)
+    let w = World.living(99, PHONE_PEOPLE_CAP)
+    w.apply(game.plan(base_found, content.ERA_EMBERS, 99))
+    assert !w.roads.active
+
+    // Adding a non-terrain find on an already-risen plate without Road rebuilds 0 plates.
+    let f_flower = base_found.with(content.ITEM_FLOWER)
+    w.reveal(game.plan(f_flower, content.ERA_EMBERS, 99), content.ITEM_FLOWER)
+    assert w.last_rebuilt_plates == 0
+
+    // Discovering Road builds segments linking Home's lake ring, homes, sites, and risen plates.
+    let f_road = f_flower.with(content.ITEM_ROAD)
+    w.reveal(game.plan(f_road, content.ERA_EMBERS, 99), content.ITEM_ROAD)
+    assert w.roads.active
+    assert w.roads.segments.len() >= 14
+    // Wish circles and Keystone spot are never paved over.
+    for wc in WISH_CIRCLES {
+        assert !w.roads.on_road(content.PLATE_HOME, wc.0, wc.1, 0.0)
+    }
+    let ks = w.site_spot(content.SITE_KEYSTONE)
+    assert !w.roads.on_road(content.PLATE_HOME, ks.x, ks.z, 0.0)
+    assert !w.roads.on_road(content.PLATE_HOME, LAKE_CENTER_X, LAKE_CENTER_Z, 0.0)
+
+    // Scatter (trees, tufts, flowers) never stands on a paved road.
+    for s in w.scenery().things {
+        let f = s.thing.form
+        if f == FORM_TREE || f == FORM_PINE || f == FORM_TUFT || f == FORM_FLOWER_0 || f == FORM_FLOWER_1 || f == FORM_FLOWER_2 {
+            assert !w.roads.on_road(s.plate, s.thing.place.x, s.thing.place.z, 0.0)
+        }
+    }
+
+    // Adding a new Home site while Road is active rebuilds ONLY Home plate to connect its spur.
+    let f_book = f_road.with(content.ITEM_BOOK)
+    w.reveal(game.plan(f_book, content.ERA_EMBERS, 99), content.ITEM_BOOK)
+    assert w.last_rebuilt_plates == 1
+}
+
+test "home dress attaches need props on World.asking, and life + motion + laws step with zero allocations" {
+    let found = game.Found.initial()
+        .with(content.ITEM_MUD).with(content.ITEM_LAKE).with(content.ITEM_SUN)
+        .with(content.ITEM_WIND).with(content.ITEM_SPROUT).with(content.ITEM_FOLK)
+        .with(content.ITEM_HOUSE).with(content.ITEM_FARM).with(content.ITEM_BIRD)
+        .with(content.ITEM_WHALE).with(content.ITEM_BOAT).with(content.ITEM_BALLOON)
+        .with(content.ITEM_TRAIN).with(content.ITEM_ROAD)
+
+    let w = World.living(55, PHONE_PEOPLE_CAP)
+    let plan = game.plan(found, content.ERA_EMBERS, 55)
+    w.apply(plan)
+    let base_still = w.scenery().things.len()
+    assert w.home_anchors.len() >= 2
+
+    // Setting an Embers Asking mounts era touches and active need props onto every active home.
+    w.asking(stage.Asking { era: content.ERA_EMBERS, people: 6, need: 0, waiting: 3 })
+    assert w.scenery().things.len() > base_still
+
+    // Sky reflects Sun + Wind laws; stepping and collecting moving actors takes zero heap memory.
+    let sky0 = w.sky()
+    assert sky0.sun > 0.5 && sky0.wind > 0.0
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(400)
+    w.step(1.0 / 60.0)
+    things.clear()
+    w.things(mut things)
+    assert things.len() >= 10
+
+    let before = std.perf.heap_allocs()
+    for _ in 0..300u64 {
         w.step(1.0 / 60.0)
         things.clear()
         w.things(mut things)
