@@ -28,12 +28,13 @@ const PICK_RADIUS: f32 = 0.58
 const TOY_GRAVITY: f32 = 18.0
 const RETURN_DURATION_S: f32 = 0.72
 
-/// Open-water anchor for early islands (before Meadow rises): upper-right bay beside the
-/// volcano, clearly visible in open sea on BOTH 390x844 phones and 1344x756 laptops, well clear
-/// of the Ring, Charm, and waiting boats.
-const ISLET_EARLY_X: f32 = 9.2
-const ISLET_EARLY_Z: f32 = -9.8
-/// Open-water anchor once eastern plates rise: cosy front-left bay clear of ALL 19 plates forever.
+/// Open-water anchor for early islands (before Grove or High Crag rise): upper-left open sea
+/// below the Sun, visible on BOTH 390x844 phones and 1344x756 laptops, and far from all three
+/// waiting-boat approach rays, the Ring, and the Charm.
+const ISLET_EARLY_X: f32 = -10.5
+const ISLET_EARLY_Z: f32 = -8.8
+/// Open-water anchor once western plates rise: cosy front-left bay clear of ALL 19 plates and
+/// waiting boats forever.
 const ISLET_LATE_X: f32 = -8.5
 const ISLET_LATE_Z: f32 = 25.0
 
@@ -88,9 +89,9 @@ pub fn OddityIslet.new() -> OddityIslet {
 
 /// Deterministic open-water centre of the drifting Oddity islet for the risen `plates` bitmask.
 pub fn oddity_islet_center(plates: u32) -> math.Vec3 {
-    let ne_mask = (1u32 << content.PLATE_MEADOW.to_u32())
-        | (1u32 << content.PLATE_WORKS_SLOPE.to_u32())
-    if (plates & ne_mask) == 0u32 {
+    let nw_mask = (1u32 << content.PLATE_GROVE.to_u32())
+        | (1u32 << content.PLATE_HIGH_CRAG.to_u32())
+    if (plates & nw_mask) == 0u32 {
         math.Vec3 { x: ISLET_EARLY_X, y: 0.0, z: ISLET_EARLY_Z }
     } else {
         math.Vec3 { x: ISLET_LATE_X, y: 0.0, z: ISLET_LATE_Z }
@@ -149,7 +150,7 @@ priv fn OddityIslet.find_slot(o: OddityIslet, id: u16) -> Option<u64> {
 }
 
 /// Starts the short, silly ~1.15 s reveal at `from` and arcs the Oddity onto the drifting islet.
-pub fn OddityIslet.reveal(mut o: OddityIslet, id: u16, from: math.Vec3) {
+pub fn OddityIslet.reveal(mut o: OddityIslet, id: u16, first: bool, from: math.Vec3) {
     if !content.is_valid_oddity(id) { return }
     let slot_idx: u64 = match o.find_slot(id) {
         .Some(i) => i
@@ -175,10 +176,11 @@ pub fn OddityIslet.reveal(mut o: OddityIslet, id: u16, from: math.Vec3) {
     o.vel = math.Vec3.ZERO
     o.spin_yaw = 0.0
     o.spin_pitch = 0.0
-    o.glow = 110
+    o.glow = 145
     o.bounces = 0
     o.has_finger = false
-    o.line = "${content.oddity_name(id)} — ${content.oddity_line(id)}"
+    let tag = if first { "Oddity!" } else { "Oddity:" }
+    o.line = "$tag ${content.oddity_name(id)} — ${content.oddity_line(id)}"
     o.dirty = true
 }
 
@@ -225,15 +227,37 @@ pub fn OddityIslet.touched(mut o: OddityIslet, e: wire.Event, view: stage.View) 
         if o.has_finger { return false }
         let ray = view.ray(e.x, e.y)
         let best_idx: u64 = MAX_ISLET_ODDITIES
-        let best_d2: f32 = PICK_RADIUS * PICK_RADIUS
+        let best_score: f32 = 1.0e9
         for i in 0..o.count {
             if !o.slots[i].active { continue }
             if o.phase != .Idle && o.active_slot == i { continue }
             let pos = slot_world_pos(center, o.slots[i])
+            // Scale touch radius with camera distance so zoomed-out phone taps stay effortless.
+            let cam_dist = pos.sub(view.eye).length()
+            let pick_r = std.f32.max(PICK_RADIUS, cam_dist * 0.042)
             let d2 = ray_point_dist_sq(ray.0, ray.1, pos)
-            if d2 < best_d2 {
-                best_d2 = d2
+            if d2 < pick_r * pick_r && d2 < best_score {
+                best_score = d2
                 best_idx = i
+            }
+        }
+        // Fallback: tapping anywhere on the drifting islet plateau grabs the nearest Oddity.
+        if best_idx >= MAX_ISLET_ODDITIES && o.count > 0 {
+            let hit = ray_on_plane(ray.0, ray.1, ISLET_TOP_Y + ODDITY_FOOT_LIFT, center)
+            let plateau_d = std.f32.hypot(hit.x - center.x, hit.z - center.z)
+            if plateau_d <= ISLET_PLAY_RADIUS + 1.15 {
+                let near_d2: f32 = 1.0e9
+                for i in 0..o.count {
+                    if !o.slots[i].active { continue }
+                    if o.phase != .Idle && o.active_slot == i { continue }
+                    let pos = slot_world_pos(center, o.slots[i])
+                    let diff = pos.sub(hit)
+                    let d2 = diff.x * diff.x + diff.z * diff.z
+                    if d2 < near_d2 {
+                        near_d2 = d2
+                        best_idx = i
+                    }
+                }
             }
         }
         if best_idx >= MAX_ISLET_ODDITIES { return false }
@@ -250,9 +274,9 @@ pub fn OddityIslet.touched(mut o: OddityIslet, e: wire.Event, view: stage.View) 
         o.vel = math.Vec3.ZERO
         o.spin_yaw = o.slots[best_idx].yaw
         o.spin_pitch = 0.0
-        o.glow = 85
+        o.glow = 105
         o.bounces = 0
-        o.line = "${content.oddity_name(id)} — ${content.oddity_line(id)}"
+        o.line = "Oddity: ${content.oddity_name(id)} — ${content.oddity_line(id)}"
         o.dirty = true
         return true
     }
@@ -489,15 +513,16 @@ pub fn OddityIslet.push_things(o: OddityIslet, mut things: Vec<stage.Thing>) {
             std.f32.lerp(ODDITY_REVEAL_SCALE, ODDITY_REST_SCALE, u)
         }
     } else if o.phase == .Held {
-        ODDITY_REST_SCALE * 1.24
+        ODDITY_REST_SCALE * 1.55
     } else {
-        ODDITY_REST_SCALE * 1.10
+        ODDITY_REST_SCALE * 1.18
     }
     let squash = if o.phase == .Revealing && o.timer < REVEAL_POP_S {
-        std.f32.sin((o.timer / REVEAL_POP_S) * 12.56637) * 0.14
+        std.f32.sin((o.timer / REVEAL_POP_S) * 12.56637) * 0.18
     } else {
         0.0
     }
+    let tint_g: u8 = if o.phase == .Revealing && o.timer < REVEAL_POP_S { 224 } else { 255 }
     let turn = math.Quat.from_rotation_y(o.spin_yaw).mul(math.Quat.from_rotation_x(o.spin_pitch))
     things.push(stage.Thing {
         form: forms.oddity_form(o.active_id)
@@ -505,6 +530,9 @@ pub fn OddityIslet.push_things(o: OddityIslet, mut things: Vec<stage.Thing>) {
         turn
         wide: base_scale * (1.0 - squash)
         tall: base_scale * (1.0 + squash)
+        r: 255
+        g: tint_g
+        b: 255
         glow: o.glow
         shadow: false
     })
