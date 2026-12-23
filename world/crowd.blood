@@ -28,11 +28,15 @@ const STRIDE: f32 = 5.6
 const TALKS_WITHIN: f32 = 2.4
 /// How long somebody who made way for a vehicle stays aside, in seconds.
 const LETS_PASS: f32 = 1.1
+/// How fast people step back from a vehicle, in units a second.
+const STEPS_BACK: f32 = 1.3
 /// How often somebody tries to get round something before they go elsewhere.
 const TRIES: u8 = 3
 /// How long it counts as the same vehicle that honks again, and how long somebody then goes on.
 const BOTHERED: f32 = 4.0
 const INSISTS: f32 = 2.5
+/// Or when it goes on honking for so long.
+const ASKED_LONG: f32 = 2.2
 /// Maximum step delta clamped per update, in seconds.
 const MAX_STEP_S: f32 = 0.05
 
@@ -590,12 +594,28 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
         if c.errands[i].busy { continue }
         // Whoever is at play is moved by `step_pastimes`.
         if w.there { continue }
+        // The side of a vehicle comes too near, as when a tram swings round a corner: a step back.
+        if !w.indoors && c.crossings.car_at(w.x, w.z) is .Some(car) {
+            let out = c.crossings.sideways(car, w.x, w.z)
+            let to_x = w.x + out.0 * STEPS_BACK * dt
+            let to_z = w.z + out.1 * STEPS_BACK * dt
+            if grid.walkable_ground(to_x, to_z) && !obs.hits(to_x, to_z, 0.0) {
+                w.x = to_x
+                w.z = to_z
+            }
+        }
         c.ways[i].bothered = std.f32.max(0.0, c.ways[i].bothered - dt)
         c.ways[i].insists = std.f32.max(0.0, c.ways[i].insists - dt)
         let is_asked = c.crossings.honk_count > 0 && !c.at_kerb[i] && !c.ways[i].off_kerb && c.crossings.is_in_the_way(w.x, w.z)
         if is_asked && w.wait <= 0.0 && c.ways[i].insists <= 0.0 {
             if c.ways[i].bothered > 0.0 { c.ways[i].insists = INSISTS }
             c.ways[i].bothered = BOTHERED
+        }
+        c.ways[i].asked = if is_asked && c.ways[i].insists <= 0.0 { c.ways[i].asked + dt } else { std.f32.max(0.0, c.ways[i].asked - dt) }
+        if c.ways[i].asked > ASKED_LONG {
+            c.ways[i].asked = 0.0
+            c.ways[i].insists = INSISTS
+            w.wait = 0.0
         }
         // Whoever stepped aside and is in the way again wants to be on the other side: the vehicle
         // stands anyway, so they go on.
@@ -692,6 +712,7 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
                     cand_x = w.x + round.0 * move_dist
                     cand_z = w.z + round.1 * move_dist
                     goes_round = !obs.hits(cand_x, cand_z, PAVEMENT_ROOM)
+                    if goes_round { way.hand = 0.0; way.slow = 0.0; c.ways[i] = way }
                 } else {
                     c.at_kerb[i] = true
                     c.walkers[i] = w
@@ -729,6 +750,7 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
                     if way.hand == 0.0 { way.begin_round(grid, obs, w.x, w.z) }
                     c.ways[i] = way
                 } else {
+                    c.ways[i] = Way {}
                     c.end_errand(i)
                     w.fun = NO_FUN
                     w.going_out = !w.going_out
@@ -753,7 +775,7 @@ pub fn Crowd.step(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, seconds: f3
             w.tz = goal.1
             c.walkers[i] = w
             c.send_on_errand(i)
-            let on_road = c.pavements.on_carriageway(grid, obs, w.x, w.z)
+            let on_road = c.pavements.on_carriageway(w.x, w.z)
             c.settle_down(i, on_road)
             continue
         }
