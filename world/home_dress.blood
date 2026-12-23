@@ -1,0 +1,261 @@
+/// What each need gives every home (PLAN.md section 4) and how each home evolves across
+/// the five eras (Embers, Clay, Bells, Brass, Stars).
+///
+/// Every prop is placed as a `stage.Still { fine: true, shadow: false }` so all 74 homes batch
+/// into one draw call per active prop, cast zero extra shadows, and fade out cleanly in whole-island
+/// view while keeping phone draw calls <= 120.
+namespace world
+
+/// Compact home transform for attaching need props and era touches without re-deriving layout.
+@derive(Copy, Eq)
+pub struct HomeMount {
+    pub plate: u8
+    pub kind: content.HomeKind
+    pub x: f32
+    pub y: f32
+    pub z: f32
+    pub yaw: f32
+    pub tall: f32 = 1.0
+}
+
+/// Bitmasks describing which of the 9 needs are active/served vs currently short on homes.
+@derive(Copy, Eq)
+pub struct HomeNeedMask {
+    /// Current era (0 = before people, 1 = Embers .. 5 = Stars).
+    pub era: u8 = 0
+    /// Bit `n` is 1 when need `n` has started in `era` (`NEEDS[n].from_era <= era`).
+    pub active_mask: u16 = 0
+    /// Bit `n` is 1 when need `n` is currently short (so its home prop stands empty/cold/dim).
+    pub short_mask: u16 = 0
+}
+
+/// Derives home need prop state from the pure `game.Plan` and current `stage.Asking`.
+pub fn home_need_mask(plan: game.Plan, asking: stage.Asking) -> HomeNeedMask {
+    let era = asking.era
+    if era == 0u8 { return HomeNeedMask {} }
+    let active: u16 = 0
+    let short_bits: u16 = 0
+    for n in 0..content.NEED_COUNT {
+        if content.NEEDS[n].from_era <= era {
+            let bit = 1u16 << n.to_u16()
+            active = active | bit
+        }
+    }
+    // Any supply in `plan.supplies` that is at or below current population while not full is short.
+    if !plan.full {
+        for sup in plan.supplies {
+            if sup.need < content.NEED_COUNT.to_u8() && sup.capacity <= plan.people {
+                short_bits = short_bits | (1u16 << sup.need.to_u16())
+            }
+        }
+        if asking.need < content.NEED_COUNT.to_u8() && asking.waiting > 0u32 {
+            short_bits = short_bits | (1u16 << asking.need.to_u16())
+        }
+    }
+    HomeNeedMask { era, active_mask: active, short_mask: short_bits }
+}
+
+/// Appends every active need prop and current-era touch for `homes` into `still`.
+/// Each home gets:
+/// - 1 small prop per need active in `mask.era` (empty/cold/dim when short, heaped/warm/bright when served)
+/// - 1 era touch matching `mask.era` (Embers firepit, Clay pot, Bells banner, Brass lamp, Stars planter)
+pub fn append_home_dress(homes: [HomeMount], mask: HomeNeedMask, mut still: Vec<stage.Still>) {
+    if mask.era == 0u8 { return }
+    for h in homes {
+        dress_one_home(h, mask, mut still)
+    }
+}
+
+/// Returns the era-specific visual touch form for `era` (1..5).
+pub fn era_touch_form(era: u8) -> u16 {
+    match era {
+        1u8 => forms.FORM_ERA_FIREPIT
+        2u8 => forms.FORM_ERA_POT
+        3u8 => forms.FORM_ERA_BANNER
+        4u8 => forms.FORM_ERA_LAMP
+        _ => forms.FORM_ERA_PLANTER
+    }
+}
+
+/// Extracts `HomeMount` transforms from a `Terrain` and `seed` for all active home slots in `home_ids`.
+pub fn mounts_for_home_ids(t: Terrain, seed: u32, home_ids: [u8]) -> Vec<HomeMount> {
+    let out: Vec<HomeMount> = Vec.with_capacity<HomeMount>(home_ids.len())
+    for id in home_ids {
+        let idx = id.to_u64()
+        if idx >= content.HOME_SLOT_COUNT { continue }
+        let slot = content.HOME_SLOTS[idx]
+        let x = slot.x_centi.to_f32() / 100.0
+        let z = slot.z_centi.to_f32() / 100.0
+        let y = t.height(x, z)
+        let h = dress_hash(seed, 1000u32 + idx.to_u32())
+        let yaw = dress_facing(slot.plate, x, z, h)
+        let tall = dress_tall_scale(slot.kind, h)
+        out.push(HomeMount { plate: slot.plate, kind: slot.kind, x, y, z, yaw, tall })
+    }
+    out
+}
+
+// ---- Per-home prop placement -------------------------------------------------------------------
+
+priv fn home_dims(kind: content.HomeKind) -> (f32, f32, f32) {
+    // (half_width, front_depth, roof_y) in world units matching forms/scenery.blood!
+    match kind {
+        .FirstHouse | .TownHome | .TimberHouse => (0.86, 0.78, 2.02)
+        .Homestead | .VillageHome => (0.72, 0.66, 1.24)
+        .ClayHut => (0.90, 0.86, 1.18)
+        .BrickHome => (0.96, 0.76, 2.34)
+        .StarTower => (1.06, 1.02, 4.02)
+        .CityTower | .Skyscraper => (0.86, 0.86, 5.15)
+    }
+}
+
+priv fn local_to_world(h: HomeMount, lx: f32, ly: f32, lz: f32) -> math.Vec3 {
+    let sy = std.f32.sin(h.yaw)
+    let cy = std.f32.cos(h.yaw)
+    math.Vec3 {
+        x: h.x + lx * cy + lz * sy
+        y: h.y + ly * h.tall
+        z: h.z - lx * sy + lz * cy
+    }
+}
+
+priv fn push_prop(
+    mut still: Vec<stage.Still>
+    plate: u8
+    form: u16
+    place: math.Vec3
+    yaw: f32
+    scale: f32
+    r: u8
+    g: u8
+    b: u8
+    glow: u8
+) {
+    still.push(stage.Still {
+        plate
+        fine: true
+        thing: stage.Thing {
+            form
+            place
+            turn: math.Quat.from_rotation_y(yaw)
+            wide: scale
+            tall: scale
+            r, g, b
+            glow
+            shadow: false
+        }
+    })
+}
+
+priv fn dress_one_home(h: HomeMount, mask: HomeNeedMask, mut still: Vec<stage.Still>) {
+    let dims = home_dims(h.kind)
+    let hw = dims.0
+    let fd = dims.1
+    let ry = dims.2
+
+    // 1. Era-specific home touch (Embers firepit -> Clay pot -> Bells banner -> Brass lamp -> Stars planter).
+    let era_form = era_touch_form(mask.era)
+    let era_place = if mask.era == 5u8 {
+        local_to_world(h, 0.0, ry * 0.96, fd * 0.45)
+    } else {
+        local_to_world(h, -hw - 0.28, 0.0, fd + 0.16)
+    }
+    let era_glow: u8 = if mask.era == 1u8 || mask.era == 3u8 || mask.era == 4u8 { 35 } else { 0 }
+    push_prop(mut still, h.plate, era_form, era_place, h.yaw, 0.92, 255, 255, 255, era_glow)
+
+    // 2. Need 0 (Food): Basket by the front door — heaped when fed, bare empty when short!
+    if (mask.active_mask & (1u16 << 0u16)) != 0u16 {
+        let short = (mask.short_mask & (1u16 << 0u16)) != 0u16
+        let form = if short { forms.FORM_PROP_BASKET_EMPTY } else { forms.FORM_PROP_BASKET_FULL }
+        push_prop(mut still, h.plate, form, local_to_world(h, 0.42, 0.0, fd + 0.18), h.yaw + 0.2, 0.90, 255, 255, 255, 0)
+    }
+
+    // 3. Need 1 (Homes): Window shutters on the front wall (dim when Homes is short).
+    if (mask.active_mask & (1u16 << 1u16)) != 0u16 {
+        let short = (mask.short_mask & (1u16 << 1u16)) != 0u16
+        let tint: u8 = if short { 155 } else { 255 }
+        push_prop(mut still, h.plate, forms.FORM_PROP_SHUTTERS, local_to_world(h, 0.0, 0.56, fd + 0.02), h.yaw, 0.88, tint, tint, tint, 0)
+    }
+
+    // 4. Need 2 (Warmth): Smoking chimney on the roof — warm & glowing when served, cold grey when short!
+    if (mask.active_mask & (1u16 << 2u16)) != 0u16 {
+        let short = (mask.short_mask & (1u16 << 2u16)) != 0u16
+        let cr: u8 = if short { 128 } else { 255 }
+        let cg: u8 = if short { 136 } else { 255 }
+        let cb: u8 = if short { 152 } else { 255 }
+        let glow: u8 = if short { 0 } else { 32 }
+        push_prop(mut still, h.plate, forms.FORM_PROP_CHIMNEY, local_to_world(h, hw * 0.42, ry, -0.20), h.yaw, 0.85, cr, cg, cb, glow)
+    }
+
+    // 5. Need 3 (Water): Water jar beside the doorstep — brimming blue when served, dry pale clay when short!
+    if (mask.active_mask & (1u16 << 3u16)) != 0u16 {
+        let short = (mask.short_mask & (1u16 << 3u16)) != 0u16
+        let form = if short { forms.FORM_PROP_JAR_EMPTY } else { forms.FORM_PROP_JAR_FULL }
+        push_prop(mut still, h.plate, form, local_to_world(h, -0.44, 0.0, fd + 0.16), h.yaw - 0.15, 0.90, 255, 255, 255, 0)
+    }
+
+    // 6. Need 4 (Cleanliness): Colourful washing line beside the side wall.
+    if (mask.active_mask & (1u16 << 4u16)) != 0u16 {
+        let short = (mask.short_mask & (1u16 << 4u16)) != 0u16
+        let cr: u8 = if short { 164 } else { 255 }
+        let cg: u8 = if short { 142 } else { 255 }
+        let cb: u8 = if short { 122 } else { 255 }
+        push_prop(mut still, h.plate, forms.FORM_PROP_WASHLINE, local_to_world(h, hw + 0.34, 0.0, -0.10), h.yaw + 1.57, 0.85, cr, cg, cb, 0)
+    }
+
+    // 7. Need 5 (Culture): Painted doorway frame on the front face.
+    if (mask.active_mask & (1u16 << 5u16)) != 0u16 {
+        let short = (mask.short_mask & (1u16 << 5u16)) != 0u16
+        let tint: u8 = if short { 145 } else { 255 }
+        push_prop(mut still, h.plate, forms.FORM_PROP_PAINTED_DOOR, local_to_world(h, 0.0, 0.0, fd + 0.03), h.yaw, 0.92, tint, tint, tint, 0)
+    }
+
+    // 8. Need 6 (Carrying): Little wooden wheelbarrow parked beside the porch.
+    if (mask.active_mask & (1u16 << 6u16)) != 0u16 {
+        let short = (mask.short_mask & (1u16 << 6u16)) != 0u16
+        let tint: u8 = if short { 160 } else { 255 }
+        push_prop(mut still, h.plate, forms.FORM_PROP_BARROW, local_to_world(h, hw + 0.32, 0.0, fd * 0.55), h.yaw + 0.55, 0.85, tint, tint, tint, 0)
+    }
+
+    // 9. Need 7 (Learning): Stack of colourful books in the window sill.
+    if (mask.active_mask & (1u16 << 7u16)) != 0u16 {
+        let short = (mask.short_mask & (1u16 << 7u16)) != 0u16
+        let tint: u8 = if short { 150 } else { 255 }
+        push_prop(mut still, h.plate, forms.FORM_PROP_BOOKS, local_to_world(h, 0.40, 0.44, fd + 0.06), h.yaw, 0.85, tint, tint, tint, 0)
+    }
+
+    // 10. Need 8 (Wonder): Small brass telescope angled up on the roof!
+    if (mask.active_mask & (1u16 << 8u16)) != 0u16 {
+        let short = (mask.short_mask & (1u16 << 8u16)) != 0u16
+        let tint: u8 = if short { 150 } else { 255 }
+        let glow: u8 = if short { 0 } else { 28 }
+        push_prop(mut still, h.plate, forms.FORM_PROP_TELESCOPE, local_to_world(h, -hw * 0.35, ry, 0.12), h.yaw + 0.3, 0.85, tint, tint, tint, glow)
+    }
+}
+
+// ---- Local deterministic helpers matching layout.blood -----------------------------------------
+
+@overflow(wrap)
+priv fn dress_hash(seed: u32, salt: u32) -> u32 {
+    let x = seed ^ (salt * 0x9e3779b9u32)
+    x = (x ^ (x >> 16u32)) * 0x7feb352du32
+    x = (x ^ (x >> 15u32)) * 0x846ca68bu32
+    x ^ (x >> 16u32)
+}
+
+priv fn dress_facing(plate: u8, x: f32, z: f32, h: u32) -> f32 {
+    let cx = plate_cx(plate.to_u64())
+    let cz = plate_cz(plate.to_u64())
+    let jitter = ((h & 0xFFu32).to_f32() / 255.0 - 0.5) * 0.32
+    std.f32.atan2(cx - x, cz - z) + jitter
+}
+
+priv fn dress_tall_scale(kind: content.HomeKind, h: u32) -> f32 {
+    let f = (((h >> 8u32) & 0xFFu32).to_f32() / 255.0)
+    match kind {
+        .Skyscraper => 1.45
+        .CityTower => 0.85 + f * 0.45
+        .StarTower => 0.85 + f * 0.40
+        _ => 0.92 + f * 0.18
+    }
+}
