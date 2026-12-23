@@ -84,6 +84,20 @@ fn measure_outline(t: stage.Thing, lift: f32, mut m: forms.Mesh) -> Outline {
     o
 }
 
+/// Which entry has this house, and whether it had to be measured now.
+fn know_house(form: u16, mut known: Vec<HouseWalls>, mut mesh: forms.Mesh) -> (u64, bool) {
+    for i in 0..known.len() { if known[i].form == form { return (i, false) } }
+    stage.add(mut known, measure_walls(form, mut mesh))
+    (known.len() - 1, true)
+}
+
+/// The same for a find where it stands.
+fn know_outline(t: stage.Thing, t0: Terrain, mut outlines: Vec<Outline>, mut mesh: forms.Mesh) -> (u64, bool) {
+    for i in 0..outlines.len() { if outlines[i].form == t.form && outlines[i].x == t.place.x && outlines[i].z == t.place.z && outlines[i].tall == t.tall { return (i, false) } }
+    stage.add(mut outlines, measure_outline(t, t.place.y - t0.height(t.place.x, t.place.z), mut mesh))
+    (outlines.len() - 1, true)
+}
+
 /// Everything in the way of the little person, from what stands on the island and the townsfolk's circles.
 /// `finds` says that the models of the finds are there; before that a find keeps its circle.
 fn build_walls(still: Vec<stage.Still>, round: Vec<Obstacle>, t0: Terrain, finds: bool, mut known: Vec<HouseWalls>, mut outlines: Vec<Outline>, mut mesh: forms.Mesh) -> ObstacleGrid {
@@ -93,10 +107,7 @@ fn build_walls(still: Vec<stage.Still>, round: Vec<Obstacle>, t0: Terrain, finds
         let radius = if forms.is_tree(t.form) { TRUNK * t.wide } else if t.form == FORM_LAMP { POST } else if t.form == forms.FORM_BENCH { BENCH } else { 0.0 }
         if radius > 0.0 { stage.add(mut all, Obstacle { x: t.place.x, z: t.place.z, radius, plate: s.plate }) }
         if !forms.is_house(t.form) { continue }
-        let at = known.len()
-        for i in 0..known.len() { if known[i].form == t.form { at = i } }
-        if at == known.len() { stage.add(mut known, measure_walls(t.form, mut mesh)) }
-        let w = known[at]
+        let w = known[know_house(t.form, mut known, mut mesh).0]
         if w.x1 <= w.x0 { continue }
         let ahead = t.turn.mul_vec3(math.Vec3.Z)
         let half_x = (w.x1 - w.x0) * 0.5 * t.wide
@@ -118,9 +129,7 @@ fn build_walls(still: Vec<stage.Still>, round: Vec<Obstacle>, t0: Terrain, finds
                 let t = s.thing
                 // The find itself stands in the middle of its place; what is small beside it is something else.
                 if std.f32.abs(t.place.x - o.x) > 0.02 || std.f32.abs(t.place.z - o.z) > 0.02 { continue }
-                let which = outlines.len()
-                for i in 0..outlines.len() { if outlines[i].form == t.form && outlines[i].x == t.place.x && outlines[i].z == t.place.z && outlines[i].tall == t.tall { which = i } }
-                if which == outlines.len() { stage.add(mut outlines, measure_outline(t, t.place.y - t0.height(o.x, o.z), mut mesh)) }
+                let which = know_outline(t, t0, mut outlines, mut mesh).0
                 one.radius = outlines[which].most
                 one.outline = which.to_u16()
                 break
@@ -203,3 +212,33 @@ pub fn World.walk_ready(mut w: World) {
     w.walls_have_finds = w.has_models
     w.walls = build_walls(w.scenery_data.things, w.obstacles.list, w.terrain, w.has_models, mut w.house_walls, mut w.outlines, mut w.wall_mesh)
 }
+
+/// Measures one model at most, long before anybody walks, so that nothing stutters when they begin. Call it
+/// once a frame while the little person waits.
+pub fn World.walk_prepares(mut w: World) {
+    if !w.has_models { return }
+    if w.prepares_of != w.scenery_data.version {
+        w.prepares_of = w.scenery_data.version
+        w.prepared = 0
+        // Room for all of them at once, so playing on takes no memory.
+        w.house_walls.reserve(HOUSE_KINDS)
+        w.outlines.reserve(content.SITE_SPOT_COUNT * 2)
+        w.wall_mesh.corners.reserve(MOST_CORNERS)
+    }
+    let until = std.num.min(w.prepared + PREPARES_AT_ONCE, w.scenery_data.things.len())
+    while w.prepared < until {
+        let t = w.scenery_data.things[w.prepared].thing
+        w.prepared += 1
+        if forms.is_house(t.form) {
+            if know_house(t.form, mut w.house_walls, mut w.wall_mesh).1 { return }
+            continue
+        }
+        let is_find = for o in w.obstacles.list { if std.f32.abs(t.place.x - o.x) <= 0.02 && std.f32.abs(t.place.z - o.z) <= 0.02 { break true } } else { false }
+        if is_find && know_outline(t, w.terrain, mut w.outlines, mut w.wall_mesh).1 { return }
+    }
+}
+/// So many things are looked at in one frame.
+const PREPARES_AT_ONCE: u64 = 24
+/// More kinds of houses, and more corners in one model, than there are.
+const HOUSE_KINDS: u64 = 128
+const MOST_CORNERS: u64 = 9000
