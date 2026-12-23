@@ -419,6 +419,121 @@ test "OrcDev's 25-find save opens as a green, lived-in island without starting o
     assert_zero_allocs(mut g, 120, PHONE_CALL_LIMIT)
 }
 
+/// Builds a real Bells-era save matching OrcDev's stuck case: Well + Pottery built (Water for 77,
+/// every other active need >= 105), Mountain & Rain already found so River is one clash away.
+fn orcdev_bells_water77_save() -> game.SaveData {
+    let state = game.SaveData.new_replacing(7702, 1)
+    let guard: u64 = 0
+    while guard < 250 {
+        guard += 1
+        if state.era < content.ERA_BELLS && game.can_turn(state.found, state.era, state.era_started_at) {
+            state.era += 1
+            state.era_started_at = state.found.discovery_count()
+            continue
+        }
+        if state.era == content.ERA_BELLS
+            && state.found.has(content.ITEM_WELL)
+            && state.found.has(content.ITEM_POTTERY)
+            && state.found.has(content.ITEM_MOUNTAIN)
+            && state.found.has(content.ITEM_RAIN)
+            && game.people(state.found, state.era) == 77
+        {
+            let ranked = game.supplies(state.found, state.era)
+            if ranked.len() >= 2 && ranked[0].need == content.NEED_WATER && ranked[1].capacity >= 105 {
+                break
+            }
+        }
+        let open = game.open_discoveries(state.found)
+        if open.is_empty() { break }
+        let picked: Option<content.Recipe> = .None
+        for want in [content.ITEM_FOLK, content.ITEM_WELL, content.ITEM_POTTERY, content.ITEM_MOUNTAIN, content.ITEM_RAIN] {
+            if !state.found.has(want) {
+                let targets: [u8; 1] = [want]
+                if game.first_step_toward(state.found, targets, false) is .Some(st) {
+                    if st != content.ITEM_RIVER && st != content.ITEM_WATERFALL && st != content.ITEM_MILL && st != content.ITEM_CANAL && st != content.ITEM_ENGINE && st != content.ITEM_ICE {
+                        picked = game.first_open_recipe_for(state.found, st)
+                        if picked.is_some() { break }
+                    }
+                }
+            }
+        }
+        if picked.is_none() && state.era >= content.ERA_EMBERS {
+            let ranked = game.supplies(state.found, state.era)
+            for sup in ranked {
+                if sup.need == content.NEED_WATER && state.found.has(content.ITEM_WELL) && state.found.has(content.ITEM_POTTERY) { continue }
+                if sup.capacity < 110 {
+                    let ans = game.shortage_answers(state.found, state.era, sup.need)
+                    if game.first_step_toward(state.found, ans.view_of(), false) is .Some(st) {
+                        if st != content.ITEM_RIVER && st != content.ITEM_WATERFALL && st != content.ITEM_MILL && st != content.ITEM_CANAL && st != content.ITEM_ENGINE && st != content.ITEM_ICE {
+                            picked = game.first_open_recipe_for(state.found, st)
+                            if picked.is_some() { break }
+                        }
+                    }
+                }
+            }
+        }
+        if picked.is_none() {
+            for it in open {
+                if it == content.ITEM_RIVER || it == content.ITEM_WATERFALL || it == content.ITEM_MILL || it == content.ITEM_CANAL || it == content.ITEM_ENGINE || it == content.ITEM_ICE { continue }
+                picked = game.first_open_recipe_for(state.found, it)
+                if picked.is_some() { break }
+            }
+        }
+        let .Some(r) = picked else { break }
+        let next = game.apply_clash(state, r.first, r.second)
+        state = move next.state
+    }
+    state
+}
+
+test "OrcDev's Bells-era Water shortage names Well and Pottery, then grows to 100 after River" {
+    let state = orcdev_bells_water77_save()
+    assert state.era == content.ERA_BELLS
+    assert game.people(state.found, state.era) == 77
+    assert game.shortage_need(state.found, state.era) == .Some(content.NEED_WATER)
+
+    let encoded = game.encode_save_text(state)
+    let g = phone_game("$encoded\n\n")
+    let _ = step_checked(mut g, 5, 16.6667, PHONE_CALL_LIMIT)?
+
+    // 1. At 77 people, Charm tap names Well & Pottery and shows water is outgrown at 77.
+    g.asks.help()
+    let before_line = g.asks.line.clone()
+    assert before_line.contains("Well")
+    assert before_line.contains("Pottery")
+    assert before_line.contains("77")
+
+    // 2. Hint points at River (one open Water step).
+    let steps_before = game.shortage_steps(g.island.found, g.island.era, false)
+    assert steps_before.len() == 1 && steps_before[0] == content.ITEM_RIVER
+    g.carry_out(.Help)
+    assert g.help.line == content.ITEMS[content.ITEM_RIVER.to_u64()].wish
+
+    // 3. Crafting Mountain + Rain -> River raises population 77 -> 100, announces the +23 water,
+    //    and since Water is still short at 100, now names River & Well and leads to Waterfall.
+    let found_before = g.island.found
+    g.clashed(content.ITEM_MOUNTAIN, content.ITEM_RAIN)
+    let saved = save_from_out(g)?
+    g.land.place(content.ITEM_RIVER)
+    g.island_sees()
+    let s2 = step_checked(mut g, 5, 50.0, PHONE_CALL_LIMIT)?
+    if s2 != "" { saved = s2 }
+
+    assert g.island.found.has(content.ITEM_RIVER)
+    assert game.people(g.island.found, g.island.era) == 100
+    assert game.shortage_need(g.island.found, g.island.era) == .Some(content.NEED_WATER)
+    let helped = game.answer_words(found_before, g.island.found, content.NEED_WATER, 23)
+    assert helped.contains("River") && helped.contains("23")
+
+    g.asks.help()
+    let after_line = g.asks.line.clone()
+    assert after_line.contains("River")
+    assert after_line.contains("100")
+    let steps_after = game.shortage_steps(g.island.found, g.island.era, false)
+    assert !steps_after.is_empty() && steps_after[0] == content.ITEM_WATERFALL
+    assert_reload_matches(g, saved, PHONE_CALL_LIMIT)?
+}
+
 test "joined game clashes items taken by key or list in low windows" {
     let pairs: [(u8, u8); 7] = [(4, 0), (4, 1), (4, 2), (5, 1), (5, 2), (5, 3), (5, 4)]
     let sizes: [(f32, f32); 6] = [
