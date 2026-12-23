@@ -5,6 +5,7 @@ The whole game is written in **Blood**. The plan is `docs/PLAN.md`: read section
 ```sh
 ./mc test          # tests, in under a second
 ./mc check         # everything must pass before a push to main
+./mc engines       # the self-test in Firefox and in Safari's engine, on Warchief; after a change to the loader, wire/ or a shader
 ./mc serve         # build and open http://localhost:8080 (add --lan to try it on a phone)
 ./mc blood …       # the pinned compiler, for example ./mc blood map --sig 'math.*'
 ```
@@ -76,11 +77,14 @@ pub fn draw.Scene.gaze(mut s: Scene, gaze: Option<stage.Gaze>)             // dr
 pub fn sound.Sound.new(seed: u32) -> Sound
 pub fn sound.Sound.step(mut s: Sound, mut out: wire.Out, told: [stage.Happening], view: stage.View, seconds: f32)  // `view` gives left and right
 pub fn sound.Sound.pace(mut s: Sound, frame_ms: f32)                       // how long the last frame really took: slower screens make more samples in each
+pub fn sound.Sound.sky(mut s: Sound, sky: stage.Sky)                       // before `step`: the hour and the weather, for birds, crickets, surf, rain and thunder
+pub fn sound.Sound.mood(mut s: Sound, mood: u8)                            // before `step`: what the radio is tuned to, 0 to 3
 pub fn sound.Sound.ready(mut s: Sound)                                     // the browser allows sound from now on
 pub fn sound.Sound.mute(mut s: Sound, on: bool)
 pub fn page.Page.new(flags: u32) -> Page
 pub fn page.Page.touched(mut p: Page, e: wire.Event, mut asked: Vec<stage.Command>)              // clicks and keys
 pub fn page.Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels: [stage.Label], seconds: f32)
+pub fn page.Page.beside_charm(mut p: Page, yes: bool)                      // the Charm stands in the counter's corner, so the counter steps to its right
 
 // B, content and game: used by everyone, know nobody
 pub fn content.item_count() -> u64
@@ -98,7 +102,7 @@ One frame in `app`:
 4. `draw.told`, then `hand.things` and `draw.draw`.
 5. `sound.step` and `page.step`, with the same list.
 
-Shared words live in `stage/`: `View` (where we look from, and **hand space**, which is fixed to the camera and is where held things live), `Thing` (what to draw), `Label`, `Ground`, `Happening`, `Command`. Read its three short files first. If a word is missing, ask for it.
+Shared words live in `stage/`: `View` (where we look from; `edges`, what a notch and a home bar cover; and **hand space**, which is fixed to the camera and is where held things live), `Thing` (what to draw), `Label`, `Ground`, `Happening`, `Command`. Read its three short files first. If a word is missing, ask for it.
 
 `?bench` is joined by `app`: it opens the test island, flies `bench_gaze`, times every frame and writes the verdict with OUT_REPORT. `?names` opens the "can you find it?" test; `hand` owns that test as a plain value and `app` shows its text.
 
@@ -197,7 +201,7 @@ If something looks impossible, suspect the compiler: cut it down to the smallest
 - A `///` line above every public thing: what it is for, and its units. World units, seconds, radians, CSS pixels.
 - Numbers that shape the feel (springs, timings, sizes) are named constants at the top of their file, so OrcDev can ask for "a bit heavier".
 - Rules (`game/`) use whole numbers only: no `f32`, no time, no randomness except the seed.
-- Works on a phone means: two fingers, a finger that is taken away (`IN_CANCEL`), a pause of a minute, a lost graphics context, reduced motion.
+- Works on a phone means: two fingers, a finger that is taken away (`IN_CANCEL`), a pause of a minute, a lost graphics context, reduced motion, a notch and a home bar (`view.edges`). `docs/ENGINES.md` has the list for a real iPhone.
 
 ## Upgrading Blood
 
