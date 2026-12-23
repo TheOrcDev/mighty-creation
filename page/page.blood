@@ -2,35 +2,210 @@
 /// writes labels and page text out.
 namespace page
 
-/// How long the note after a crash stays, in seconds.
-const NOTE_STAYS: f32 = 8.0
+/// Seconds without sound, after the player first touched the page, before the gear says so.
+const SILENCE: f32 = 4.0
 
 pub struct Page {
     names: Names
-    /// Seconds left of the note on the screen; 0 when there is none.
-    note: f32 = 0.0
-    note_waits: bool = false
+    list: List
+    corner: Corner
+    /// Which parts must be written again.
+    list_stale: bool = true
+    corner_stale: bool = true
+    messages_stale: bool = false
+    canvas_stale: bool = true
+    /// The list is on the page now, so it has to be kept up or taken away.
+    list_there: bool = false
+    /// What a screen reader should say next, and whether it said something just before.
+    say: str
+    said: bool = false
+    /// The button the keyboard should move to, because the one it was on goes away.
+    focus: u32 = 0
+    /// Seconds left for sound to start; below zero when nobody is waiting.
+    listening: f32 = -1.0
+    has_sound: bool = false
+    /// Where page text is put together.
+    html: str
 }
 
 /// `flags` are the loader's wire.FLAG_* bits.
 pub fn Page.new(flags: u32) -> Page {
-    Page { names: Names.new(), note_waits: flags & wire.FLAG_RECOVERED != 0 }
+    let p = Page { names: Names.new(), list: List.new(), corner: Corner {}, say: "", html: "" }
+    if flags & wire.FLAG_NO_GRAPHICS != 0 {
+        p.corner.list = true
+        p.corner.list_only = true
+        p.tell(NOTE_NO_GRAPHICS)
+    }
+    if flags & wire.FLAG_RECOVERED != 0 { p.tell(NOTE_CRASHED) }
+    p
+}
+
+/// The game's state. Call it after opening a save and after every change to it.
+pub fn Page.know(mut p: Page, state: game.SaveData) {
+    p.list.know(state)
+    p.list_stale = true
+    if p.corner.muted != state.settings.muted {
+        p.corner.muted = state.settings.muted
+        p.corner_stale = true
+    }
+    let list = state.settings.list_mode || p.corner.list_only
+    if p.corner.list != list { p.switch_list(list) }
+}
+
+/// Something went wrong while a saved island was opened.
+pub fn Page.warn(mut p: Page, what: Warning) {
+    p.tell(match what {
+        .OlderSave => NOTE_OLDER_SAVE
+        .NoSave => NOTE_NO_SAVE
+        .BrokenLink => NOTE_BROKEN_LINK
+    })
+}
+
+/// The player is using plain list mode, so nothing needs to be drawn.
+pub fn Page.is_list(p: Page) -> bool { p.corner.list }
+
+priv fn Page.tell(mut p: Page, note: u64) {
+    p.corner.tell(note)
+    p.messages_stale = true
+}
+
+priv fn Page.switch_list(mut p: Page, on: bool) {
+    p.corner.list = on
+    p.list_stale = true
+    p.corner_stale = true
+    p.canvas_stale = true
 }
 
 /// Give it every event. What the player asks for is added to `asked`.
-pub fn Page.touched(mut p: Page, e: wire.Event, mut _asked: Vec<stage.Command>) {
-    if e.kind == wire.IN_SIZE { p.names.resize(e.x, e.y, std.f32.from_bits(e.b)) }
+pub fn Page.touched(mut p: Page, e: wire.Event, mut asked: Vec<stage.Command>) {
+    if e.kind == wire.IN_SIZE {
+        p.names.resize(e.x, e.y, std.f32.from_bits(e.b))
+    } else if e.kind == wire.IN_CLICK {
+        p.pressed(e.id, mut asked)
+    } else if e.kind == wire.IN_KEY && e.id == wire.KEY_ESCAPE {
+        if p.corner.open { p.open_settings(false) } else { asked.push(.PutBack) }
+    } else if e.kind == wire.IN_SAVE_FAILED && !p.corner.unsaved {
+        p.corner.unsaved = true
+        p.corner_stale = true
+        p.tell(NOTE_UNSAVED)
+    } else if e.kind == wire.IN_SOUND_READY {
+        p.has_sound = true
+        p.listening = -1.0
+        if p.corner.silent {
+            p.corner.silent = false
+            p.corner_stale = true
+        }
+    }
+    let is_touch = e.kind == wire.IN_UP || e.kind == wire.IN_CLICK || e.kind == wire.IN_KEY
+    if is_touch && !p.has_sound && !p.corner.silent && p.listening < 0.0 { p.listening = SILENCE }
+}
+
+priv fn Page.pressed(mut p: Page, id: u32, mut asked: Vec<stage.Command>) {
+    if id < BUTTON_FAMILY {
+        if p.list.found.has(id.to_u8()) { asked.push(.Take { item: id.to_u8() }) }
+    } else if id <= BUTTON_FAMILY + ODDITIES.to_u32() {
+        p.list.family = (id - BUTTON_FAMILY).to_u8()
+        p.list_stale = true
+    } else if id == BUTTON_PUT_BACK {
+        if !p.list.in_hand.is_empty() { asked.push(.PutBack) }
+    } else if id >= BUTTON_WISH && id < BUTTON_WISH + 3 {
+        let at = (id - BUTTON_WISH).to_u64()
+        p.list.hints[at] = std.num.min(p.list.hints[at] + 1, 2)
+        p.list_stale = true
+    } else if id == BUTTON_SOUND {
+        p.corner.muted = !p.corner.muted
+        p.corner_stale = true
+        asked.push(.Mute { on: p.corner.muted })
+    } else if id == BUTTON_GEAR {
+        let open = !p.corner.open
+        p.open_settings(open)
+    } else if id == BUTTON_LIST && !p.corner.list_only {
+        let on = !p.corner.list
+        p.switch_list(on)
+        asked.push(.PlainList { on })
+    } else if id == BUTTON_COPY || id == BUTTON_COPY + 10 {
+        asked.push(.CopyIsland)
+        p.tell(NOTE_COPIED)
+    } else if id == BUTTON_NEW {
+        p.corner.sure = !p.corner.sure
+        p.corner_stale = true
+    } else if id == BUTTON_NEW_YES && p.corner.sure {
+        p.open_settings(false)
+        p.focus = BUTTON_GEAR
+        asked.push(.NewIsland)
+    } else if id >= BUTTON_CLOSE && id < BUTTON_CLOSE + MESSAGES.to_u32() {
+        p.corner.notes[(id - BUTTON_CLOSE).to_u64()] = 0.0
+        p.messages_stale = true
+        p.focus = BUTTON_GEAR
+    }
+}
+
+priv fn Page.open_settings(mut p: Page, open: bool) {
+    // Closing takes the button under the keyboard away, so go back to the gear.
+    if p.corner.open && !open { p.focus = BUTTON_GEAR }
+    p.corner.open = open
+    p.corner.sure = false
+    p.corner_stale = true
 }
 
 /// Call once a frame.
-pub fn Page.step(mut p: Page, mut out: wire.Out, _told: [stage.Happening], labels: [stage.Label], seconds: f32) {
-    if p.note_waits {
-        p.note_waits = false
-        p.note = NOTE_STAYS
-        out.text(wire.OUT_REGION, [wire.REGION_MESSAGE], "<p class=\"note\">The island hiccuped. Nothing was lost.</p>")
-    } else if p.note > 0.0 {
-        p.note -= seconds
-        if p.note <= 0.0 { out.text(wire.OUT_REGION, [wire.REGION_MESSAGE], "") }
+pub fn Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels: [stage.Label], seconds: f32) {
+    for h in told {
+        if p.list.hear(h) {
+            p.list_stale = true
+            let words = p.list.spoken(h)
+            if words != "" { p.say = words }
+        }
     }
-    p.names.step(labels, seconds, mut out)
+    if p.corner.wait(seconds) { p.messages_stale = true }
+    if p.listening > 0.0 {
+        p.listening -= seconds
+        if p.listening <= 0.0 {
+            p.listening = -1.0
+            p.corner.silent = true
+            p.corner_stale = true
+        }
+    }
+    p.write(mut out)
+    p.names.step(if p.corner.list { labels[0..0] } else { labels }, seconds, mut out)
+}
+
+/// Writes the parts that changed.
+priv fn Page.write(mut p: Page, mut out: wire.Out) {
+    if p.canvas_stale {
+        out.record(wire.OUT_CANVAS, [if p.corner.list { 0 } else { 1 }])
+        p.canvas_stale = false
+    }
+    if p.messages_stale {
+        p.html = ""
+        p.corner.write_messages(mut p.html)
+        out.text(wire.OUT_REGION, [wire.REGION_MESSAGE], p.html)
+        p.messages_stale = false
+    }
+    if p.corner_stale {
+        p.html = ""
+        p.corner.write(mut p.html)
+        out.text(wire.OUT_REGION, [wire.REGION_SETTINGS], p.html)
+        p.corner_stale = false
+    }
+    if p.list_stale && (p.corner.list || p.list_there) {
+        p.html = ""
+        if p.corner.list { p.list.write(mut p.html) }
+        out.text(wire.OUT_REGION, [wire.REGION_LIST], p.html)
+        p.list_there = p.corner.list
+        p.list_stale = false
+    }
+    if p.say != "" {
+        p.html = ""
+        words(mut p.html, p.say)
+        // The same words twice running are only read again when the text differs.
+        p.said = !p.said
+        if p.said { p.html.push("\u{a0}") }
+        out.text(wire.OUT_REGION, [wire.REGION_SPOKEN], p.html)
+        p.say = ""
+    }
+    if p.focus != 0 {
+        out.text(wire.OUT_FOCUS, [], "b${p.focus}")
+        p.focus = 0
+    }
 }

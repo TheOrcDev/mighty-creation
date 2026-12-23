@@ -1,0 +1,316 @@
+namespace page
+
+/// A game with no picture: the page, the rules, and the smallest stand-in for `hand`.
+struct Desk {
+    page: Page
+    state: game.SaveData
+    held: Vec<u8>
+    out: wire.Out
+    asked: Vec<stage.Command>
+    /// What each region says now, as the loader would have it.
+    regions: Vec<str>
+    focus: str
+}
+
+const NOWHERE: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+
+fn desk(flags: u32) -> Desk fails { std.Malformed } {
+    let d = Desk {
+        page: Page.new(flags), state: game.SaveData.new(5), held: [], out: wire.Out.new(), asked: []
+        regions: ["", "", "", "", ""], focus: ""
+    }
+    d.page.know(d.state)
+    d.frame([])?
+    d
+}
+
+/// One frame: happenings in, page text out.
+fn Desk.frame(mut d: Desk, told: [stage.Happening]) fails { std.Malformed } {
+    d.out.clear()
+    d.page.step(mut d.out, told, [], FRAME)
+    for r in wire.records(d.out.words) {
+        if r.op == wire.OUT_REGION { d.regions[d.out.words[r.at].to_u64()] = wire.text_of(d.out.words, r, 1)? }
+        if r.op == wire.OUT_FOCUS { d.focus = wire.text_of(d.out.words, r, 0)? }
+    }
+}
+
+/// Presses a button, if it is on the page and has something to do, and plays what follows.
+fn Desk.press(mut d: Desk, id: u32) fails { std.Malformed } {
+    assert d.has_button(id)
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id }, mut d.asked)
+    d.carry_out()?
+}
+
+fn Desk.carry_out(mut d: Desk) fails { std.Malformed } {
+    let told: Vec<stage.Happening> = []
+    for c in d.asked {
+        if c is .Take { item } {
+            told.push(.Taken { item, place: NOWHERE })
+            d.held.push(item)
+        }
+        if c is .PutBack {
+            for item in d.held { told.push(.PutBack { item }) }
+            d.held.clear()
+        }
+    }
+    d.asked.clear()
+    d.frame(told)?
+    if d.held.len() == 2 {
+        let a = d.held[0]
+        let b = d.held[1]
+        d.held.clear()
+        let step = game.apply_clash(d.state, a, b)
+        d.state = step.state.clone()
+        d.page.know(d.state)
+        d.frame([.Clash { a, b, speed: 5.0, place: NOWHERE }])?
+        if step.outcome is .New(item) { d.frame([.Made { item, first: true, place: NOWHERE }])? }
+        if step.outcome is .Known(item) { d.frame([.Made { item, first: false, place: NOWHERE }])? }
+        if step.outcome is .Nothing { d.frame([.Dud { a, b, place: NOWHERE }])? }
+    }
+}
+
+fn Desk.has_button(d: Desk, id: u32) -> bool {
+    for part in d.regions { if part.contains("<button type=\"button\" id=\"b$id\" data-id=\"$id\"") { return true } }
+    false
+}
+
+fn count(text: str, what: str) -> u64 { text.split(what).len() - 1 }
+
+fn list_text(d: Desk) -> str { d.regions[wire.REGION_LIST.to_u64()].clone() }
+fn spoken_text(d: Desk) -> str { d.regions[wire.REGION_SPOKEN.to_u64()].clone() }
+fn message(d: Desk) -> str { d.regions[wire.REGION_MESSAGE.to_u64()].clone() }
+fn corner_text(d: Desk) -> str { d.regions[wire.REGION_SETTINGS.to_u64()].clone() }
+
+const FIRST_TEN: [(u8, u8, str); 10] = [
+    (0, 1, "Mud"), (1, 3, "Magma"), (2, 0, "Cloud"), (3, 0, "Steam"), (2, 2, "Wind")
+    (3, 2, "Spark"), (1, 2, "Sand"), (1, 1, "Hill"), (0, 0, "Lake"), (3, 3, "Sun")
+]
+
+test "all ten first pairs can be made with buttons, without opening a family" {
+    let d = desk(wire.FLAG_NO_GRAPHICS)?
+    for pair in FIRST_TEN {
+        d.press(pair.0.to_u32())?
+        d.press(pair.1.to_u32())?
+        assert list_text(d).contains("New: <b>${pair.2}</b>")
+        assert spoken_text(d).starts_with("New: ${pair.2}.")
+        assert list_text(d).contains("Your hands are empty.")
+    }
+}
+
+test "every found item has a button in its own family, all through the game" {
+    let d = desk(wire.FLAG_NO_GRAPHICS)?
+    for item in content.ELEMENT_COUNT..content.item_count() {
+        d.state.found.insert(item.to_u8())
+        if item % 17 != 0 && item + 1 != content.item_count() { continue }
+        d.page.know(d.state)
+        d.frame([])?
+        for i in 0..=item {
+            d.press(BUTTON_FAMILY + content.family(i.to_u8()).to_u32())?
+            assert d.has_button(i.to_u32())
+        }
+    }
+}
+
+test "an item not found yet has no button, and its number does nothing" {
+    let d = desk(wire.FLAG_NO_GRAPHICS)?
+    assert !d.has_button(content.ITEM_DRAGON.to_u32())
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: content.ITEM_DRAGON.to_u32() }, mut d.asked)
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: 0xFFFFFFFF }, mut d.asked)
+    assert d.asked.is_empty()
+}
+
+test "a button that was just pressed is still there, so the keyboard keeps its place" {
+    let d = desk(wire.FLAG_NO_GRAPHICS)?
+    // Plays at random from whatever Recent shows, long enough to fill it many times.
+    let turn: u32 = 11
+    for _ in 0..400 {
+        turn = (turn * 73 + 41) % 1009
+        let item = d.page.list.recent[turn.to_u64() % d.page.list.recent.len()]
+        d.press(item.to_u32())?
+        assert d.has_button(item.to_u32())
+        assert d.has_button(BUTTON_PUT_BACK)
+        assert d.page.list.recent.len() <= RECENT_COUNT
+        assert d.page.list.recent.len() == d.page.list.used.len()
+    }
+    assert d.state.found.discovery_count() > 12
+}
+
+test "no two buttons share a number" {
+    let d = desk(wire.FLAG_NO_GRAPHICS)?
+    d.state.found = game.Found.all_core()
+    d.state.era = 5
+    d.page.know(d.state)
+    d.press(BUTTON_GEAR)?
+    for f in 0..11u32 {
+        d.press(BUTTON_FAMILY + f)?
+        let all = "${d.regions[0]}${d.regions[1]}${d.regions[2]}"
+        for id in 0..400u32 { assert count(all, "id=\"b$id\"") <= 1 }
+    }
+}
+
+test "tags are closed, and text from the tables cannot open one" {
+    let d = desk(wire.FLAG_NO_GRAPHICS)?
+    d.state.found = game.Found.all_core()
+    d.state.era = 3
+    d.page.know(d.state)
+    d.press(BUTTON_GEAR)?
+    d.press(BUTTON_FAMILY + 4)?
+    for part in d.regions {
+        for tag in ["div", "p", "ul", "li", "button", "section", "nav", "h2", "b", "small", "span", "svg"] {
+            assert count(part, "<$tag>") + count(part, "<$tag ") == count(part, "</$tag>")
+        }
+    }
+    let html = ""
+    words(mut html, "a<b> & \"c\"")
+    assert html == "a&lt;b&gt; &amp; &quot;c&quot;"
+}
+
+test "what a dimmed button shows is also said in words" {
+    let d = desk(wire.FLAG_NO_GRAPHICS)?
+    for id in [0u32, 1, 4, 3] { d.press(id)? }
+    assert list_text(d).contains("New: <b>Brick</b>")
+    d.press(4)?
+    d.press(4)?
+    assert list_text(d).contains("Two Mud make nothing.")
+    d.press(4)?
+    assert list_text(d).contains("Mud <small>in hand</small>")
+    d.press(BUTTON_PUT_BACK)?
+    assert list_text(d).contains("Your hands are empty.")
+    assert spoken_text(d).starts_with("Mud put back.")
+}
+
+test "the same news twice is read twice" {
+    let d = desk(wire.FLAG_NO_GRAPHICS)?
+    let dud: stage.Happening = .Dud { a: 4, b: 4, place: NOWHERE }
+    d.frame([dud])?
+    let first = spoken_text(d)
+    d.frame([dud])?
+    assert spoken_text(d) != first
+}
+
+test "wishes give one ingredient, then both, and then have nothing more to do" {
+    let d = desk(wire.FLAG_NO_GRAPHICS)?
+    let wish = d.page.list.wishes[0]
+    assert list_text(d).contains(content.ITEMS[wish.item.to_u64()].wish)
+    d.press(BUTTON_WISH)?
+    assert list_text(d).contains("${name_of(wish.first_ingredient)} and what?")
+    d.press(BUTTON_WISH)?
+    assert list_text(d).contains("${name_of(wish.first_ingredient)} and ${name_of(wish.second_ingredient)}")
+    d.press(wish.first_ingredient.to_u32())?
+    d.press(wish.second_ingredient.to_u32())?
+    assert list_text(d).contains("New: <b>${name_of(wish.item)}</b>")
+}
+
+test "supplies are shown as text once people live here" {
+    let d = desk(wire.FLAG_NO_GRAPHICS)?
+    assert !list_text(d).contains("live here")
+    d.state.found.insert(content.ITEM_FOLK)
+    d.state.era = 1
+    d.page.know(d.state)
+    d.frame([])?
+    assert list_text(d).contains("3 people live here.")
+    assert list_text(d).contains("Food for 3: no more room")
+}
+
+test "without graphics the list opens by itself, says why, and cannot be left" {
+    let d = desk(wire.FLAG_NO_GRAPHICS)?
+    assert d.page.is_list()
+    assert message(d).contains("cannot be drawn")
+    d.press(BUTTON_GEAR)?
+    assert !d.has_button(BUTTON_LIST)
+    d.press(BUTTON_CLOSE + NOTE_NO_GRAPHICS.to_u32())?
+    assert message(d) == ""
+    assert d.focus == "b$BUTTON_GEAR"
+}
+
+test "the list can be opened and left from the settings" {
+    let d = desk(0)?
+    assert list_text(d) == ""
+    d.press(BUTTON_GEAR)?
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_LIST }, mut d.asked)
+    assert d.asked[0] == stage.Command.PlainList { on: true }
+    d.frame([])?
+    assert d.has_button(0)
+    assert wire.count_op(d.out.words, wire.OUT_CANVAS) == 1
+    d.press(BUTTON_LIST)?
+    assert list_text(d) == ""
+}
+
+test "outside list mode, discoveries are still read aloud, and no list is written" {
+    let d = desk(0)?
+    d.frame([.Made { item: 4, first: true, place: NOWHERE }])?
+    assert spoken_text(d).starts_with("New: Mud.")
+    assert list_text(d) == ""
+}
+
+test "Escape closes the settings first, then empties the hands" {
+    let d = desk(wire.FLAG_NO_GRAPHICS)?
+    d.press(1)?
+    d.press(BUTTON_GEAR)?
+    let escape = wire.Event { kind: wire.IN_KEY, id: wire.KEY_ESCAPE }
+    d.page.touched(escape, mut d.asked)
+    d.carry_out()?
+    assert !corner_text(d).contains("<h2")
+    assert d.focus == "b$BUTTON_GEAR"
+    assert list_text(d).contains("In hand: <b>Earth</b>")
+    d.page.touched(escape, mut d.asked)
+    d.carry_out()?
+    assert list_text(d).contains("Your hands are empty.")
+}
+
+test "the island is only given up after a second yes" {
+    let d = desk(0)?
+    d.press(BUTTON_GEAR)?
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_NEW_YES }, mut d.asked)
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_NEW }, mut d.asked)
+    assert d.asked.is_empty()
+    d.frame([])?
+    assert corner_text(d).contains("This forgets the island you have.")
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_NEW_YES }, mut d.asked)
+    assert d.asked[0] == stage.Command.NewIsland
+}
+
+test "every trouble has its message" {
+    let d = desk(wire.FLAG_RECOVERED)?
+    assert message(d).contains("hiccuped")
+    for w in [(Warning.OlderSave, "the one before it"), (Warning.NoSave, "This is a new one."), (Warning.BrokenLink, "link is damaged")] {
+        d.page.warn(w.0)
+        d.frame([])?
+        assert message(d).contains(w.1)
+    }
+    d.page.touched(wire.Event { kind: wire.IN_SAVE_FAILED }, mut d.asked)
+    d.frame([])?
+    assert message(d).contains("not keeping your island")
+    assert corner_text(d).contains("class=\"dot\"")
+    // The next failed save does not bring a closed message back.
+    d.press(BUTTON_CLOSE + NOTE_UNSAVED.to_u32())?
+    d.page.touched(wire.Event { kind: wire.IN_SAVE_FAILED }, mut d.asked)
+    d.frame([])?
+    assert !message(d).contains("not keeping your island")
+}
+
+/// The corner some seconds after a touch, when sound comes or does not.
+fn corner_after(sound: bool) -> str fails { std.Malformed } {
+    let d = desk(0)?
+    d.page.touched(wire.Event { kind: wire.IN_UP }, mut d.asked)
+    if sound { d.page.touched(wire.Event { kind: wire.IN_SOUND_READY }, mut d.asked) }
+    for _ in 0..300 { d.frame([])? }
+    corner_text(d)
+}
+
+test "the gear shows a dot when no sound comes, and only then" {
+    assert corner_after(false)?.contains("class=\"dot\"")
+    assert !corner_after(true)?.contains("class=\"dot\"")
+}
+
+test "a page where nothing happens writes nothing and takes no memory" {
+    let d = desk(wire.FLAG_NO_GRAPHICS)?
+    for _ in 0..5 { d.frame([])? }
+    let before = std.perf.heap_allocs()
+    for _ in 0..600 {
+        d.out.clear()
+        d.page.step(mut d.out, [], [], FRAME)
+        assert d.out.words.is_empty()
+    }
+    assert std.perf.heap_allocs() == before
+}
