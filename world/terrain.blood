@@ -413,6 +413,13 @@ pub fn Terrain.bounds(t: Terrain) -> (f32, f32, f32, f32) {
 /// Lets `World.apply` / `World.reveal` skip rebuilding plates that were not affected by a find.
 @overflow(wrap)
 pub fn Terrain.plate_hash(t: Terrain, plate_id: u8) -> u64 {
+    t.plate_hash_with_roads(plate_id, 0u64)
+}
+
+/// Deterministic plate hash including the plate's paved road signature so new buildings auto-connect
+/// without rebuilding untouched plates.
+@overflow(wrap)
+pub fn Terrain.plate_hash_with_roads(t: Terrain, plate_id: u8, road_sig: u64) -> u64 {
     let pi = plate_id.to_u64()
     if t.plates[pi] <= 0.001 { return 0u64 }
     let px = plate_cx(pi)
@@ -466,6 +473,7 @@ pub fn Terrain.plate_hash(t: Terrain, plate_id: u8) -> u64 {
         if t.desert > 0.5 { flags = flags | (1u32 << 16u32) }
     }
     h = (h ^ flags.to_u64()) * 0x100000001b3u64
+    h = (h ^ road_sig) * 0x100000001b3u64
     if h == 0u64 { 1u64 } else { h }
 }
 
@@ -485,6 +493,12 @@ pub fn cell_across(i: i32, k: i32) -> bool {
 /// Builds the terrain `stage.Land` mesh for a single plate `plate_id` (0..18).
 /// Adjacent plates share exact world-grid corners along their boundary, leaving zero cracks.
 pub fn Terrain.build_plate_mesh(t: Terrain, plate_id: u8) -> stage.Land {
+    t.build_plate_mesh_with_roads(plate_id, RoadNet.empty())
+}
+
+/// Builds the terrain `stage.Land` mesh for plate `plate_id`, painting cobblestone roadways
+/// from `roads` directly onto the terrain facets with zero extra draw calls.
+pub fn Terrain.build_plate_mesh_with_roads(t: Terrain, plate_id: u8, roads: RoadNet) -> stage.Land {
     let pi = plate_id.to_u64()
     let px = plate_cx(pi)
     let pz = plate_cz(pi)
@@ -541,7 +555,17 @@ pub fn Terrain.build_plate_mesh(t: Terrain, plate_id: u8) -> stage.Land {
                 let tri = [p0, p1, p2]
 
                 let luck = chance(gi, gk, 7 + half + t.seed)
-                let look = t.paint(plate_id, middle, face.y, luck)
+                let on_paved = !t.bare && roads.active && middle.y >= DRY_LAND_Y + 0.15
+                    && face.y >= 0.72 && roads.on_road(plate_id, middle.x, middle.z, 0.0)
+                let look = if on_paved {
+                    let pave: (u8, u8, u8) = (218, 206, 186)
+                    let cobble: (u8, u8, u8) = (198, 184, 162)
+                    let pc = blend_rgb(pave, cobble, luck * 0.65)
+                    let wet_pc = if t.rain > 0.5 { blend_rgb(pc, (59, 51, 80), 0.06) } else { pc }
+                    (wet_pc.0, wet_pc.1, wet_pc.2, 0u8)
+                } else {
+                    t.paint(plate_id, middle, face.y, luck)
+                }
                 for pt in tri {
                     if pt.y < min_y { min_y = pt.y }
                     if pt.y > max_y { max_y = pt.y }
