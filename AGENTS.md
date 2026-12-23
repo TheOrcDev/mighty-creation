@@ -86,6 +86,8 @@ pub fn sound.Sound.mute(mut s: Sound, on: bool)
 pub fn page.Page.new(flags: u32) -> Page
 pub fn page.Page.touched(mut p: Page, e: wire.Event, mut asked: Vec<stage.Command>)              // clicks and keys
 pub fn page.Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels: [stage.Label], seconds: f32)
+pub fn page.Page.picture_due(p: Page) -> Option<u64>                       // a still picture "My combinations" needs: an item, or PICTURE_ODDITY and an Oddity's number
+pub fn page.Page.draw_picture(mut p: Page, which: u64, corners: [wire.Vertex])   // app answers with the model's corners
 pub fn page.Page.beside_charm(mut p: Page, charm_ends: f32)                // where the Charm ends when it stands in the counter's corner, so the counter steps to its right; else 0
 
 // B, content and game: used by everyone, know nobody

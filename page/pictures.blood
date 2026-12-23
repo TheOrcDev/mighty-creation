@@ -1,0 +1,101 @@
+/// Small still pictures of things for lists: the game's own models, drawn as flat shapes in SVG text.
+/// They cost no draw call, stay sharp at every size, and look like the thing on the Ring.
+namespace page
+
+/// The picture is this many steps wide and tall. More makes finer shapes and longer text.
+const PICTURE_SIZE: f32 = 96.0
+/// Twice the area, in steps, of the smallest face worth drawing.
+const SPECK: i32 = 9
+/// Where one looks from: the same side as on the Ring, a little from the left and from above.
+const LOOK: math.Vec3 = math.Vec3 { x: -0.46, y: 0.44, z: 0.771 }
+const LOOK_RIGHT: math.Vec3 = math.Vec3 { x: 0.859, y: 0.0, z: 0.512 }
+const LOOK_UP: math.Vec3 = math.Vec3 { x: 0.225, y: 0.898, z: -0.378 }
+/// Where the light comes from, how bright the shade is, and how much the light adds.
+const LIGHT: math.Vec3 = math.Vec3 { x: -0.3, y: 0.8, z: 0.52 }
+const SHADE: f32 = 0.66
+const SHINE: f32 = 0.44
+/// A corner that glows more than this gives its own light.
+const GLOWS: u8 = 40
+
+/// A mesh as one line of CSS text: the address of a picture. Its corners come three by three.
+pub fn picture(corners: [wire.Vertex]) -> str {
+    let low = math.Vec2 { x: 1.0e9, y: 1.0e9 }
+    let high = math.Vec2 { x: -1.0e9, y: -1.0e9 }
+    // Faces seen from the front, farthest first: the depth above, the number below.
+    let order: Vec<u64> = Vec.with_capacity(corners.len() / 3)
+    for f in 0..corners.len() / 3 {
+        let c = corners[f * 3]
+        if c.nx * LOOK.x + c.ny * LOOK.y + c.nz * LOOK.z <= 0.02 { continue }
+        let near: f32 = 0.0
+        for k in 0..3u64 {
+            let p = spot(corners[f * 3 + k])
+            low = low.min(math.Vec2 { x: p.x, y: p.y })
+            high = high.max(math.Vec2 { x: p.x, y: p.y })
+            near += p.z
+        }
+        order.push(((near / 3.0 + 4.0) * 65536.0).to_u64() * 65536 + f)
+    }
+    in_order(mut order)
+    let scale = PICTURE_SIZE / std.f32.max(0.01, std.f32.max(high.x - low.x, high.y - low.y))
+    let left = (PICTURE_SIZE - (high.x - low.x) * scale) / 2.0 - low.x * scale
+    let top = (PICTURE_SIZE - (high.y - low.y) * scale) / 2.0 + high.y * scale
+    let svg: str = "url(\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='-1 -1 98 98' fill='currentColor' stroke='currentColor' stroke-linejoin='round'>"
+    let last: u32 = 0xFFFF
+    for key in order {
+        let f = key % 65536
+        let xs: [i32; 3] = [0, 0, 0]
+        let ys: [i32; 3] = [0, 0, 0]
+        for k in 0..3u64 {
+            let p = spot(corners[f * 3 + k])
+            xs[k] = std.f32.round(left + p.x * scale).to_i32()
+            ys[k] = std.f32.round(top - p.y * scale).to_i32()
+        }
+        // A speck: the outline of its neighbours covers it.
+        if (xs[2] - xs[0]) * (ys[1] - ys[0]) - (xs[1] - xs[0]) * (ys[2] - ys[0]) < SPECK { continue }
+        let colour = shade(corners[f * 3])
+        if colour != last {
+            if last != 0xFFFF { add(mut svg, "'/>") }
+            add(mut svg, "<path color='%23")
+            for shift in [8u32, 4, 0] { add(mut svg, HEX[((colour >> shift) & 15).to_u64()]) }
+            add(mut svg, "' d='")
+            last = colour
+        }
+        add(mut svg, "M${xs[0]} ${ys[0]}l${xs[1] - xs[0]} ${ys[1] - ys[0]} ${xs[2] - xs[1]} ${ys[2] - ys[1]}z")
+    }
+    if last != 0xFFFF { add(mut svg, "'/>") }
+    add(mut svg, "</svg>\")")
+    svg
+}
+
+const HEX: [str; 16] = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+
+/// Where a corner is in the picture; z is how near it is.
+fn spot(c: wire.Vertex) -> math.Vec3 {
+    let p = math.Vec3 { x: c.x, y: c.y, z: c.z }
+    math.Vec3 { x: p.dot(LOOK_RIGHT), y: p.dot(LOOK_UP), z: p.dot(LOOK) }
+}
+
+/// The colour of a face in the light, four bits each for red, green and blue.
+fn shade(c: wire.Vertex) -> u32 {
+    let light: f32 = if c.glow > GLOWS { 1.05 } else { SHADE + SHINE * std.f32.max(0.0, c.nx * LIGHT.x + c.ny * LIGHT.y + c.nz * LIGHT.z) }
+    let all: u32 = 0
+    for part in [c.r, c.g, c.b] { all = all * 16 + std.f32.round(std.f32.min(255.0, part.to_f32() * light) / 17.0).to_u32() }
+    all
+}
+
+/// Smallest first, in place, without the big sort of the standard library.
+fn in_order(mut keys: Vec<u64>) {
+    let gap = keys.len() / 2
+    while gap > 0 {
+        for i in gap..keys.len() {
+            let key = keys[i]
+            let at = i
+            while at >= gap && keys[at - gap] > key {
+                keys[at] = keys[at - gap]
+                at -= gap
+            }
+            keys[at] = key
+        }
+        gap /= 2
+    }
+}
