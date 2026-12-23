@@ -443,6 +443,59 @@ test "a new discovery joins the family without moving the token in the middle" {
     assert t.ring.place_at(-2.0) == 0
 }
 
+/// The picture of an item on the Ring.
+fn Tape.thing_of(t: Tape, item: u8) -> stage.Thing {
+    let things: Vec<stage.Thing> = []
+    t.ring.things(t.view, mut things)
+    for thing in things { if thing.form == item.to_u16() { return thing } }
+    assert false
+    stage.Thing { form: 0, place: math.Vec3.ZERO }
+}
+
+test "what can make nothing new lies down, and wakes when it can again" {
+    let t = tape(window(1440.0, 900.0), 4, 60.0)
+    let awake = t.thing_of(content.ITEM_FIRE)
+    t.ring.know(game.Found.all_core(), game.TriedPairs.empty(), [])
+    t.play(1.0)
+    let asleep = t.thing_of(content.ITEM_FIRE)
+    assert std.f32.abs(awake.turn.dot(asleep.turn)) < 0.9
+    assert asleep.r < awake.r
+    // Resting is only a look: it can still be taken.
+    let spot = t.token_at(3)
+    t.acts.clear()
+    t.tap(spot.0, spot.1)
+    t.play(0.2)
+    assert t.acts[1] is .Take { .. }
+    t.ring.know(game.Found.initial(), game.TriedPairs.empty(), [])
+    t.play(1.5)
+    assert std.f32.abs(awake.turn.dot(t.thing_of(content.ITEM_FIRE).turn)) > 0.99
+}
+
+test "holding something dims its known duds and makes families with a partner glimmer" {
+    let t = tape(window(1440.0, 900.0), 16, 60.0)
+    let found = game.Found.initial().with(content.ITEM_MUD).with(content.ITEM_CLOUD).with(content.ITEM_SUN)
+    let tried = game.TriedPairs.empty()
+    tried.mark(content.ITEM_MUD, content.ITEM_CLOUD)
+    t.ring.know(found, tried, [])
+    t.play(0.5)
+    assert t.ring.glimmers == 0
+    assert t.thing_of(content.ITEM_CLOUD).r == 255
+    // Mud makes Brick with Fire and with Sun, and nothing with Cloud, which was tried.
+    t.ring.know(found, tried, [content.ITEM_MUD])
+    t.play(1.0)
+    assert t.thing_of(content.ITEM_CLOUD).r < 130
+    assert t.thing_of(content.ITEM_FIRE).r == 255
+    let sky = content.family(content.ITEM_SUN).to_u32()
+    let fire = content.family(content.ITEM_FIRE).to_u32()
+    assert t.ring.glimmers == (1u32 << sky) | (1u32 << fire)
+    assert t.thing_of(content.ITEM_FIRE).glow > 0
+    assert t.thing_of(content.ITEM_WATER).glow == 0
+    // Let go, and all is as before.
+    t.ring.know(found, tried, [])
+    t.play(1.5)
+    assert t.thing_of(content.ITEM_CLOUD).r > 250
+}
+
 test "names stand under what can be read, on a phone and on a laptop" {
     let t = tape(phone(), 16, 60.0)
     let labels: Vec<stage.Label> = []
@@ -489,13 +542,17 @@ test "spinning 140 tokens takes no memory" {
     let y = t.layout().token_y
     let things: Vec<stage.Thing> = Vec.with_capacity(256)
     let labels: Vec<stage.Label> = Vec.with_capacity(64)
+    let tried = game.TriedPairs.empty()
     let before = std.perf.heap_allocs()
     for i in 0..600u32 {
         let time = 20000 + i * 167
         let x = 320.0 - (i % 20).to_f32() * 12.0
         let kind = if i % 20 == 0 { wire.IN_DOWN } else if i % 20 == 12 { wire.IN_UP } else { wire.IN_MOVE }
         let _ = t.ring.touched(wire.Event { kind, id: 7, x, y, a: 1, time }, t.view)
-        if i % 100 == 50 { t.ring.back(5, math.Vec3.ZERO, math.Vec3.ZERO, 1.0) }
+        if i % 100 == 50 {
+            t.ring.back(5, math.Vec3.ZERO, math.Vec3.ZERO, 1.0)
+            t.ring.know(game.Found.all_slice(), tried, [3])
+        }
         t.told.clear()
         t.ring.step(t.frame, t.view, mut t.told)
         things.clear()
