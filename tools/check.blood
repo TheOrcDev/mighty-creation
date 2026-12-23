@@ -32,6 +32,75 @@ pub fn debug_test_args() -> Vec<str> {
     args
 }
 
+/// Parses an unsigned decimal integer, returning `.None` if empty or non-digit.
+pub fn parse_u64(text: str) -> Option<u64> {
+    if text.len() == 0 { return .None }
+    let n: u64 = 0
+    let raw: [u8] = text
+    for b in raw {
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// Extracts every test name from `blood test --list` and verifies the count matches `listed=N`.
+pub fn parse_listed_tests(output: str) -> Vec<str> fails { Problem } {
+    let names: Vec<str> = []
+    let expected: Option<u64> = .None
+    for raw in output.lines() {
+        let line = raw.trim()
+        let at = line.find(" (depth ") ?? line.len()
+        if at < line.len() {
+            let name: view str = line[0..at]
+            names.push("$name")
+            continue
+        }
+        let mark = line.find("listed=") ?? line.len()
+        if mark < line.len() {
+            let rest: view str = line[mark + 7..line.len()]
+            let end = rest.find(" ") ?? rest.len()
+            let num: view str = rest[0..end]
+            expected = parse_u64("$num")
+        }
+    }
+    let want = expected ?? 0
+    if names.len() == 0 || names.len() != want {
+        fail Problem { why: "blood test --list gave ${names.len()} test names, expected listed=$want" }
+    }
+    names
+}
+
+/// Deterministic 1-based round-robin shard of `all`: every test runs in exactly one shard, and
+/// alphabetical groups (Turning, scripted player, size tests) spread evenly across all shards.
+pub fn shard_tests(all: [str], shard: u64, total: u64) -> Vec<str> fails { Problem } {
+    if total == 0 || shard == 0 || shard > total {
+        fail Problem { why: "invalid debug shard $shard of $total" }
+    }
+    let out: Vec<str> = []
+    for i in 0..all.len() {
+        if i % total == shard - 1 { out.push(all[i].clone()) }
+    }
+    out
+}
+
+/// Builds `blood test` arguments for one debug shard: exact `-k` filters plus a 120 s timeout
+/// allowance for every `app.*` test in the shard (GitHub's slower runners only; no test skipped).
+pub fn shard_test_args(mine: [str]) -> Vec<str> {
+    let args: Vec<str> = ["--exact"]
+    for name in mine {
+        args.push("-k")
+        args.push(name.clone())
+    }
+    for name in mine {
+        if name.starts_with("app.") {
+            args.push("--timeout")
+            args.push("$name=120")
+        }
+    }
+    args
+}
+
 /// Words that would mean the loader knows about the game.
 const GAME_WORDS: [str; 22] = [
     "recipe", "island", "era", "clash", "water", "earth", "fire", "stone", "mud", "folk", "people", "farm",
@@ -43,6 +112,26 @@ pub fn check_debug() needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails 
     run("blood", ["check"], "blood check found problems")?
     run("blood", ["lint"], "blood lint found problems")?
     run_tests(debug_test_args(), "tests failed")?
+}
+
+/// Runs one shard (`1..=total`) of the debug suite in CI so GitHub runs all debug tests in parallel.
+/// Shard 1 also runs loader check, `blood check` and `blood lint`.
+pub fn check_debug_shard(shard: u64, total: u64) needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, Problem } {
+    if shard == 1 {
+        check_loader(std.sys.Fs.read_text(LOADER)?, std.sys.Fs.read_text(OPS)?)?
+        run("blood", ["check"], "blood check found problems")?
+        run("blood", ["lint"], "blood lint found problems")?
+    }
+    let c = std.sys.command("blood")
+    c.args = ["test", "--list"]
+    c.stdout = .Capture
+    c.stderr = .MergeStdout
+    let listed = std.sys.Process.run_status(c)?
+    if listed.status != .Code(0) { fail Problem { why: "blood test --list failed" } }
+    let all = parse_listed_tests(listed.stdout)?
+    let mine = shard_tests(all, shard, total)?
+    say("debug shard $shard/$total: ${mine.len()} of ${all.len()} tests")
+    run_tests_expect(shard_test_args(mine), "debug shard $shard/$total tests failed", .Some(mine.len()))?
 }
 
 pub fn check_release() needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, Problem } {
@@ -68,6 +157,10 @@ pub fn check_everything() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sy
 /// Runs `blood test` with `--slowest 5`, echoes its output, and warns on any test slow enough to
 /// risk GitHub's 30-second per-test timeout.
 fn run_tests(extra: Vec<str>, why: str) needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, Problem } {
+    run_tests_expect(extra, why, .None)?
+}
+
+fn run_tests_expect(extra: Vec<str>, why: str, want_picked: Option<u64>) needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, Problem } {
     let args: Vec<str> = ["test"]
     for a in extra { args.push(a.clone()) }
     args.push("--slowest")
@@ -79,6 +172,11 @@ fn run_tests(extra: Vec<str>, why: str) needs { std.sys.Stdio, std.sys.Process }
     let end = std.sys.Process.run_status(c)?
     for line in end.stdout.lines() { say(line) }
     if end.status != .Code(0) { fail Problem { why: why.clone() } }
+    if want_picked is .Some(want) {
+        if !end.stdout.contains("picked=$want ") {
+            fail Problem { why: "expected picked=$want tests, output did not match" }
+        }
+    }
     for slow in slow_tests(end.stdout, SLOW_TEST_WARN_MS) {
         say("⚠ slow test for GitHub: $slow (GitHub is ~2.5-3x slower and times out at 30000 ms)")
     }
