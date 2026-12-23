@@ -81,6 +81,10 @@ pub struct Growth {
     changes: Vec<Change>
     /// For each surface, its first change, or none: it stays as it is. The last one is the pools.
     first: Vec<Option<u64>>
+    /// When each surface begins to move and when it is still again.
+    spans: Vec<(f32, f32)>
+    /// `age` in the frame before.
+    before: f32 = 0.0
     /// One entry for each thing in the scenery.
     pub coming: Vec<Coming>
     leaving: Vec<Leaving>
@@ -90,10 +94,10 @@ pub struct Growth {
 }
 
 @derive(Copy, Eq)
-struct Rising { plate: u8, place: math.Vec3, begin: f32, ends: f32, told: u8 = 0 }
+pub struct Rising { plate: u8, place: math.Vec3, reach: f32, begin: f32, ends: f32, told: u8 = 0 }
 
 pub fn Growth.new() -> Growth {
-    Growth { corners: [], triangles: [], dry: [], changes: [], first: [], coming: [], leaving: [], risen: [], news: Vec.with_capacity<stage.Happening>(64) }
+    Growth { corners: [], triangles: [], dry: [], changes: [], first: [], spans: [], coming: [], leaving: [], risen: [], news: Vec.with_capacity<stage.Happening>(64) }
 }
 
 pub fn Growth.busy(g: Growth) -> bool { g.age < g.ends }
@@ -101,9 +105,11 @@ pub fn Growth.busy(g: Growth) -> bool { g.age < g.ends }
 /// Everything is where it belongs, at once.
 pub fn Growth.settle(mut g: Growth) {
     g.age = 0.0
+    g.before = 0.0
     g.ends = 0.0
     g.changes.clear()
     g.first.clear()
+    g.spans.clear()
     g.leaving.clear()
     g.risen.clear()
 }
@@ -212,6 +218,8 @@ pub fn Growth.begin(mut g: Growth, next: stage.Scenery, old: Vec<stage.Still>, g
 priv fn Growth.compare(mut g: Growth, corners: Vec<wire.Vertex>, pool: bool) {
     let start = g.changes.len()
     let changes = false
+    let from_when: f32 = 1.0e6
+    let until: f32 = 0.0
     for t in 0..corners.len() / 3 {
         let a = corners[t * 3]
         let b = corners[t * 3 + 1]
@@ -230,7 +238,8 @@ priv fn Growth.compare(mut g: Growth, corners: Vec<wire.Vertex>, pool: bool) {
             if deep { change.deep = change.deep | (1u8 << i.to_u8()) }
             if std.f32.abs(from - p.y) > 0.001 {
                 changes = true
-                g.ends = std.f32.max(g.ends, change.begin[i] + g.lasts(deep))
+                from_when = std.f32.min(from_when, change.begin[i])
+                until = std.f32.max(until, change.begin[i] + g.lasts(deep))
             }
             if deep { dries = std.f32.max(dries, change.begin[i] + g.rise * 0.8 + WET) }
         }
@@ -239,10 +248,13 @@ priv fn Growth.compare(mut g: Growth, corners: Vec<wire.Vertex>, pool: bool) {
         if known is .Some(k) { change.color = k.color } else if dries > 0.0 { change.color = wet(a) }
         if change.color != [a.r, a.g, a.b, a.glow] {
             changes = true
-            g.ends = std.f32.max(g.ends, change.late + TURN_GREEN)
+            from_when = std.f32.min(from_when, change.late)
+            until = std.f32.max(until, change.late + TURN_GREEN)
         }
         g.changes.push(change)
     }
+    g.ends = std.f32.max(g.ends, until)
+    g.spans.push((from_when, until))
     if changes { g.first.push(.Some(start)) } else {
         g.changes.truncate(start)
         g.first.push(.None)
@@ -261,7 +273,7 @@ priv fn Growth.find_new_plates(mut g: Growth, next: stage.Scenery) {
         if g.first[i].is_none() || g.dry[dry_square(land.middle.x, land.middle.z)] { continue }
         let begin = std.f32.max(0.0, g.reaches(land.middle.x, land.middle.z) - land.reach / g.speed)
         let ends = g.reaches(land.middle.x, land.middle.z) + g.rise
-        g.risen.push(Rising { plate: land.plate, place: math.Vec3 { x: land.middle.x, y: 0.0, z: land.middle.z }, begin, ends })
+        g.risen.push(Rising { plate: land.plate, place: math.Vec3 { x: land.middle.x, y: 0.0, z: land.middle.z }, reach: land.reach, begin, ends })
     }
 }
 
@@ -424,9 +436,17 @@ priv fn melted(from: u8, to: u8, t: f32, shine: f32) -> u8 {
     std.f32.clamp(c + (255.0 - c) * shine, 0.0, 255.0).to_u8()
 }
 
-/// Whether a surface has anything to change in this growth, and whether it does so now.
-pub fn Growth.touches(g: Growth, surface: u64) -> bool { surface < g.first.len() && g.first[surface].is_some() }
-pub fn Growth.moves(g: Growth, surface: u64) -> bool { g.busy() && g.touches(surface) }
+/// Whether a surface has anything to change in this growth at all, and whether it did in this frame.
+pub fn Growth.changing(g: Growth, surface: u64) -> bool { g.busy() && surface < g.first.len() && g.first[surface].is_some() }
+pub fn Growth.touches(g: Growth, surface: u64) -> bool {
+    surface < g.first.len() && g.first[surface].is_some() && g.age >= g.spans[surface].0 && g.before < g.spans[surface].1
+}
+
+/// Whether any land changes. The last surface is the pools.
+pub fn Growth.changes_land(g: Growth) -> bool {
+    for i in 1..g.first.len() { if g.first[i - 1].is_some() { return true } }
+    false
+}
 
 /// The things as they stand on the screen now, for the next growth to begin from.
 pub fn Growth.shown(g: Growth, things: Vec<stage.Still>) -> Vec<stage.Still> {
@@ -494,6 +514,7 @@ pub fn Growth.leavers(g: Growth, mut things: Vec<stage.Thing>) {
 pub fn Growth.step(mut g: Growth, seconds: f32, things: Vec<stage.Still>) -> bool {
     if !g.busy() { return false }
     let before = g.age
+    g.before = before
     g.age += seconds
     for i in 0..g.coming.len() {
         let begin = begins(g.coming[i])

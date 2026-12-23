@@ -44,7 +44,7 @@ pub fn Stills.new() -> Stills {
 pub fn Scene.scenery(mut s: Scene, scenery: stage.Scenery) {
     if scenery.version == s.kept.version && s.kept.lands.len() > 0 { return }
     assert scenery.lands.len() <= LANDS.to_u64()
-    let grown = if s.kept.lands.len() > 0 { scenery.grown } else { .None }
+    let grown = if s.kept.lands.len() > 0 { scenery.grown } else { Option<stage.Grown>.None }
     if grown is .Some(g) {
         s.growth.remember(s.kept)
         let old = s.growth.shown(s.kept.things)
@@ -58,11 +58,12 @@ pub fn Scene.scenery(mut s: Scene, scenery: stage.Scenery) {
             let on_chip = s.stills.corners[land_slot(s.kept.lands[i].plate)]
             if on_chip != s.kept.lands[i].corners.len() { s.due = s.due | (1u64 << i.to_u32()) }
         }
-        s.sea_due = true
+        s.sea_due = s.growth.changes_land()
     } else {
         s.kept = scenery.clone()
         s.growth.settle()
         s.still_sent = false
+        s.air.fresh = false
     }
     s.pools_due = true
     s.measure_island()
@@ -73,14 +74,16 @@ pub fn Scene.scenery(mut s: Scene, scenery: stage.Scenery) {
 }
 
 /// Where the island is and how big, for the camera and the sun.
-priv fn Scene.measure_island(mut s: Scene) {
+fn Scene.measure_island(mut s: Scene) {
     let low = math.Vec3.splat(1.0e6)
     let high = math.Vec3.splat(-1.0e6)
     s.tall_lands = 0
+    let top = math.Vec3.ZERO
     for i in 0..s.kept.lands.len() {
         let peak: f32 = 0.0
         for c in s.kept.lands[i].corners {
             peak = std.f32.max(peak, c.y)
+            if c.y > top.y { top = corner_place(c) }
             // Only what is dry counts.
             if c.y > 0.0 {
                 low = low.min(corner_place(c))
@@ -91,14 +94,14 @@ priv fn Scene.measure_island(mut s: Scene) {
         if peak > FLAT_LAND || s.kept.lands.len() <= FEW_LANDS { s.tall_lands = s.tall_lands | (1u32 << i.to_u32()) }
     }
     if high.x < low.x { return }
+    s.air.peak = top
     s.middle = math.Vec3 { x: (low.x + high.x) * 0.5, y: 0.0, z: (low.z + high.z) * 0.5 }
     s.reach = std.f32.max(8.0, std.f32.hypot(high.x - low.x, high.z - low.z) * 0.5 + 1.0)
-    s.camera.island = math.Vec2 { x: high.x - low.x + 2.0, y: high.z - low.z + 2.0 }
-    s.camera.middle = s.middle
+    s.camera.grown(math.Vec2 { x: high.x - low.x + 2.0, y: high.z - low.z + 2.0 }, s.middle)
 }
 
 /// Sorts the things by form, and finds the forms with only a few.
-priv fn Scene.sort_things(mut s: Scene) {
+fn Scene.sort_things(mut s: Scene) {
     s.stills.home_of.clear()
     s.stills.order.clear()
     for f in mut s.stills.first { f = 0 }
@@ -134,7 +137,7 @@ priv fn land_mesh(plate: u8) -> u32 { MESH_LAND + land_slot(plate).to_u32() }
 priv fn land_batch(plate: u8) -> u32 { BATCH_LAND + land_slot(plate).to_u32() }
 
 /// Moves the growth on and sends whatever changed since the last frame.
-priv fn Scene.send_island(mut s: Scene, mut out: wire.Out, seconds: f32) {
+fn Scene.send_island(mut s: Scene, mut out: wire.Out, seconds: f32) {
     let grew = s.growth.busy()
     let grows = s.growth.step(seconds, s.kept.things)
     if !s.still_sent {
@@ -170,7 +173,7 @@ priv fn Scene.send_island(mut s: Scene, mut out: wire.Out, seconds: f32) {
     }
 }
 
-priv fn Scene.send_land(mut s: Scene, mut out: wire.Out, i: u64) {
+fn Scene.send_land(mut s: Scene, mut out: wire.Out, i: u64) {
     let plate = s.kept.lands[i].plate
     out.begin_mesh(land_mesh(plate))
     write_surface(mut out, s.growth, s.kept.lands[i].corners, i)
@@ -180,7 +183,7 @@ priv fn Scene.send_land(mut s: Scene, mut out: wire.Out, i: u64) {
 }
 
 priv fn write_surface(mut out: wire.Out, g: Growth, corners: Vec<wire.Vertex>, surface: u64) {
-    if !g.moves(surface) {
+    if !g.changing(surface) {
         for c in corners { out.vertex(c) }
         return
     }
@@ -190,7 +193,7 @@ priv fn write_surface(mut out: wire.Out, g: Growth, corners: Vec<wire.Vertex>, s
     }
 }
 
-priv fn Scene.send_pools(mut s: Scene, mut out: wire.Out) {
+fn Scene.send_pools(mut s: Scene, mut out: wire.Out) {
     s.pools_due = false
     s.pool_triangles = (s.kept.pools.len() / 3).to_u32()
     if s.pool_triangles == 0 { return }
@@ -200,7 +203,7 @@ priv fn Scene.send_pools(mut s: Scene, mut out: wire.Out) {
     once(mut out, BATCH_POOLS, MESH_POOLS, 1.0)
 }
 
-priv fn Scene.send_sea(mut s: Scene, mut out: wire.Out) {
+fn Scene.send_sea(mut s: Scene, mut out: wire.Out) {
     if s.kept.sea.len() > 0 {
         out.begin_mesh(MESH_SEA)
         for c in s.kept.sea { out.vertex(c) }
@@ -218,7 +221,7 @@ priv fn Scene.send_sea(mut s: Scene, mut out: wire.Out) {
 }
 
 /// Both versions of every mesh now, so no frame has to build one while the camera flies.
-priv fn Scene.need_everything(mut s: Scene, mut out: wire.Out) {
+fn Scene.need_everything(mut s: Scene, mut out: wire.Out) {
     for f in 0..FORMS {
         if s.stills.first[f.to_u64()] == s.stills.first[f.to_u64() + 1] { continue }
         if s.stills.few[f.to_u64()] && !s.stills.stirs[f.to_u64()] { continue }
@@ -237,7 +240,7 @@ priv fn once(mut out: wire.Out, batch: u32, mesh: u32, scale: f32) {
 // ---- Batches ------------------------------------------------------------------------------------
 
 /// Sends the batches of a layer. `all` sends every form, otherwise only those that stir.
-priv fn Scene.send_still_things(mut s: Scene, mut out: wire.Out, layer: u32, all: bool) {
+fn Scene.send_still_things(mut s: Scene, mut out: wire.Out, layer: u32, all: bool) {
     let detail = s.detail(layer)
     for f in 0..FORMS {
         let at = f.to_u64()
@@ -264,14 +267,14 @@ priv fn Scene.send_still_things(mut s: Scene, mut out: wire.Out, layer: u32, all
     }
 }
 
-priv fn Scene.wanted(s: Scene, i: u64, layer: u32) -> bool {
+fn Scene.wanted(s: Scene, i: u64, layer: u32) -> bool {
     if layer == LAYER_STILL_SHADOW { s.kept.things[i].thing.shadow } else { (s.seen >> s.stills.home_of[i].to_u32()) & 1 == 1 && !(s.distant && s.kept.things[i].fine) }
 }
 
 // ---- Baking -------------------------------------------------------------------------------------
 
 /// Bakes every part whose few-of-a-kind things are not the ones baked before.
-priv fn Scene.bake(mut s: Scene, mut out: wire.Out) {
+fn Scene.bake(mut s: Scene, mut out: wire.Out) {
     let wants: [u32; 5] = [1, 1, 1, 1, 1]
     for k in 0..s.stills.order.len() {
         let i = s.stills.order[k].to_u64()
@@ -296,10 +299,10 @@ priv fn Scene.bake(mut s: Scene, mut out: wire.Out) {
     }
 }
 
-priv fn Scene.is_baked(s: Scene, i: u64) -> bool { s.stills.few[known(s.kept.things[i].thing.form).to_u64()] && !s.growth.unsettled(i) }
+fn Scene.is_baked(s: Scene, i: u64) -> bool { s.stills.few[known(s.kept.things[i].thing.form).to_u64()] && !s.growth.unsettled(i) }
 
 /// Writes the corners of one part and answers how many triangles they are.
-priv fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, detail: forms.Detail) -> u32 {
+fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, detail: forms.Detail) -> u32 {
     let triangles: u32 = 0
     let built: u16 = 65535
     for k in 0..s.stills.order.len() {
@@ -339,7 +342,7 @@ priv fn bake_thing(mut out: wire.Out, m: forms.Mesh, t: stage.Thing) {
 }
 
 /// Draws the baked parts: into the shadow map all of them, on the screen those in view.
-priv fn Scene.draw_baked(mut s: Scene, mut out: wire.Out, program: u32, seen: u32, far: bool) {
+fn Scene.draw_baked(mut s: Scene, mut out: wire.Out, program: u32, seen: u32, far: bool) {
     let visible: [bool; 5] = [false; 5]
     for i in 0..s.kept.lands.len() { if (seen >> i.to_u32()) & 1 == 1 { visible[part_of_plate(s.kept.lands[i].plate)] = true } }
     for part in 0..PARTS {
