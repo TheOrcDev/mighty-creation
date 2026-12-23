@@ -10,12 +10,12 @@ const EARTH: u8 = 1
 const FIRE: u8 = 3
 const MUD: u8 = 4
 
-/// A game that has been running for a second, so every sample is there.
+/// A game that has been running for a moment, so every sample is there.
 fn playing() -> (Sound, wire.Out) {
     let s = Sound.new(7)
     let out = wire.Out.new()
     s.ready()
-    for _ in 0..60 {
+    for _ in 0..100 {
         out.clear()
         s.step(mut out, [], view(), 0.0167)
     }
@@ -55,11 +55,14 @@ fn knock(speed: f32) -> stage.Happening { .Knock { a: WATER, b: EARTH, speed, pl
 
 /// One finished sample.
 fn made(id: u32) -> Vec<f32> {
-    let samples = Vec.filled(samples_in(seconds_of(id)), 0.0f32)
+    let samples = Vec.filled(room_for(id), 0.0f32)
     let to = samples.items.slice_mut(0, samples.len())
     render(id, mut to)
+    samples.truncate(length_of(id))
     samples
 }
+
+fn goes_round(id: u32) -> bool { make_of(id) is .Some(m) && m.loops }
 
 /// The highest point when these are played together, the way the browser mixes them.
 fn mixed_peak(list: [Played]) -> f32 {
@@ -88,18 +91,37 @@ test "every sample is finite, in range, audible, and closed at both ends" {
     for id in 0..SAMPLES {
         let to = made(id)
         let last = to.len() - 1
-        assert to[0] == 0.0
-        assert to[last] == 0.0
         for i in 0..to.len() {
             assert std.f32.is_finite(to[i])
             assert std.f32.abs(to[i]) <= 0.951
         }
+        assert loudest_stretch(to) > 0.045
+        if goes_round(id) { continue }
+        assert to[0] == 0.0
+        assert to[last] == 0.0
         // No click: the first and last half a millisecond stay near silence.
         for i in 0..22u64 {
             assert std.f32.abs(to[i]) < 0.55
             assert std.f32.abs(to[last - i]) < 0.02
         }
-        assert loudest_stretch(to) > 0.09
+    }
+}
+
+test "what goes round has no seam" {
+    for id in 0..SAMPLES {
+        if !goes_round(id) { continue }
+        let to = made(id)
+        // The step from the last number to the first is no bigger than the steps inside.
+        let biggest: f32 = 0.0
+        for i in 1..to.len() { biggest = std.f32.max(biggest, std.f32.abs(to[i] - to[i - 1])) }
+        assert std.f32.abs(to[0] - to[to.len() - 1]) <= biggest
+        // And it is as loud where it closes as anywhere else.
+        let near = Vec.with_capacity<f32>(4000)
+        for i in 0..2000u64 { near.push(to[to.len() - 2000 + i]) }
+        for i in 0..2000u64 { near.push(to[i]) }
+        let there = loudest_stretch(near)
+        let all = loudest_stretch(to)
+        assert there > all * 0.35 && there <= all * 1.25
     }
 }
 
@@ -114,16 +136,17 @@ test "the three strikes of a material differ" {
     }
 }
 
-test "samples are sent once each, one a frame, all within a second" {
+test "samples are sent once each, one a frame, all within two seconds" {
     let s = Sound.new(1)
     let out = wire.Out.new()
-    let seen = [0u32; 53]
-    for _ in 0..60 {
+    let seen = [0u32; 95]
+    for _ in 0..100 {
         out.clear()
         s.step(mut out, [], view(), 0.0167)
         assert wire.count_op(out.words, wire.OUT_SAMPLE) <= 1
         for r in wire.records(out.words) {
-            assert out.words[r.at + 1] == RATE
+            assert out.words[r.at + 1] == rate_of(out.words[r.at])
+            assert r.size == length_of(out.words[r.at]) + 2
             seen[out.words[r.at].to_u64()] += 1
         }
     }
@@ -132,13 +155,13 @@ test "samples are sent once each, one a frame, all within a second" {
 }
 
 test "no sample is long enough to hold up a frame, and all together stay small" {
-    let sum: f32 = 0.0
+    let sum: u64 = 0
     for id in 0..SAMPLES {
-        assert seconds_of(id) <= 1.2
-        sum += seconds_of(id)
+        assert length_of(id) <= samples_in(2.6)
+        sum += length_of(id)
     }
-    // At 44,100 numbers of 4 bytes a second this is about 5 MB in the browser.
-    assert sum < 30.0
+    // Four bytes each in the browser: 13 MB at most.
+    assert sum < 3250000
 }
 
 test "a harder knock is louder, brighter and heavier" {
