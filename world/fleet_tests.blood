@@ -1,0 +1,133 @@
+/// Tests for the living coastal boats & ships fleet (`world/fleet.blood`):
+/// era & find progression (at least 3 moving boat kinds from Clay onward), open-water courses
+/// never hitting land or railway viaduct piers, 2-3 small coastal jetties outside the harbour,
+/// synchronized 1.1 u oars, out-and-back trawler with net & circling gulls, sculpted wakes,
+/// crew strictly inside the Charm cap, tap response, and zero per-frame heap allocations.
+namespace world
+
+test "fleet progresses by era and shows at least three moving boat kinds from Clay onward" {
+    // Before Boat/Ship: nothing yet.
+    let p0 = game.plan(game.Found.initial(), content.ERA_EMBERS, DEFAULT_SEED)
+    let u0 = FleetUnlocks.from_plan(p0, true)
+    assert u0.rowboats == 0u8 && u0.skiffs == 0u8 && u0.trawlers == 0u8 && u0.sailboats == 0u8 && !u0.steamer && !u0.cargo_ship
+
+    // Clay with Boat: rowboat + fishing skiff/raft + net trawler = 3 distinct moving kinds right away!
+    let p_clay = game.plan(game.Found.initial().with(content.ITEM_BOAT).with(content.ITEM_CLAY), content.ERA_CLAY, DEFAULT_SEED)
+    let u_clay = FleetUnlocks.from_plan(p_clay, true)
+    assert u_clay.rowboats >= 1u8 && u_clay.skiffs >= 1u8 && u_clay.trawlers >= 1u8 && u_clay.jetties
+    assert u_clay.sailboats == 0u8 && !u_clay.steamer && !u_clay.cargo_ship
+
+    // Bells with Boat: leaning sailboats join!
+    let p_bells = game.plan(game.Found.initial().with(content.ITEM_BOAT), content.ERA_BELLS, DEFAULT_SEED)
+    let u_bells = FleetUnlocks.from_plan(p_bells, true)
+    assert u_bells.sailboats >= 1u8 && !u_bells.steamer
+
+    // Brass with Boat + Engine: coastal steamer joins!
+    let p_brass = game.plan(game.Found.initial().with(content.ITEM_BOAT).with(content.ITEM_ENGINE), content.ERA_BRASS, DEFAULT_SEED)
+    let u_brass = FleetUnlocks.from_plan(p_brass, true)
+    assert u_brass.steamer && !u_brass.cargo_ship
+
+    // Stars full island: all 6 archetypes active (rowboats, fishing skiff, trawler, sailboats, steamer, cargo ship)!
+    let p_stars = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    let u_stars = FleetUnlocks.from_plan(p_stars, false)
+    assert u_stars.rowboats == 2u8 && u_stars.skiffs == 1u8 && u_stars.trawlers == 1u8
+    assert u_stars.sailboats == 3u8 && u_stars.steamer && u_stars.cargo_ship
+}
+
+test "all fleet boats stay strictly in open water and clear of railway viaducts across every era" {
+    let plans: [game.Plan; 2] = [
+        game.plan(game.Found.initial().with(content.ITEM_BOAT).with(content.ITEM_CLAY), content.ERA_CLAY, DEFAULT_SEED)
+        game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    ]
+    for plan in plans {
+        let t = Terrain.from_plan(plan)
+        let fw = FleetWorld.new(DEFAULT_SEED, false, 10u32)
+        fw.apply(plan, t)
+        assert fw.count >= 3
+        let sky = stage.Sky { sun: 1.0, wind: 0.6, hour: 0.45 }
+        for _ in 0..80u64 {
+            fw.step(t, sky, 0.05)
+            for i in 0..fw.count {
+                let v = fw.vessels[i]
+                assert std.f32.is_finite(v.x) && std.f32.is_finite(v.z)
+                if v.lane == 4u8 {
+                    assert t.ground_at(v.x, v.z) == .Pond
+                } else {
+                    assert t.shore(v.x, v.z) >= 2.0
+                    if fw.unlocks.has_rail {
+                        assert content.from_rails(v.x, v.z) >= 2.4
+                    }
+                    assert std.f32.hypot(v.x + 31.0, v.z - 43.0) >= 3.2
+                    assert std.f32.hypot(v.x - 9.5, v.z - 55.0) >= 3.2
+                    assert std.f32.hypot(v.x - 56.0, v.z - 42.0) >= 3.2
+                }
+            }
+        }
+    }
+}
+
+test "coastal jetties appear on non-harbour shores and stay clear of railway viaducts" {
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    let t = Terrain.from_plan(plan)
+    let still: Vec<stage.Still> = []
+    let props: u64 = 0
+    push_coastal_jetties(t, plan, mut still, mut props)
+    assert still.len() >= 2 && still.len() <= 3
+    for s in still {
+        assert s.thing.form == forms.FORM_JETTY
+        assert s.plate != content.PLATE_HARBOUR_POINT
+        assert s.plate != content.PLATE_LONG_BEACH
+        assert content.from_rails(s.thing.place.x, s.thing.place.z) >= 2.2
+    }
+}
+
+test "fleet emits 1.1u oars, sculpted wakes, trawler gulls, crew within Charm cap, tap reaction, and zero allocs" {
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    let t = Terrain.from_plan(plan)
+    let fw = FleetWorld.new(DEFAULT_SEED, false, 10u32)
+    fw.apply(plan, t)
+    let sky = stage.Sky { sun: 1.0, wind: 0.7, hour: 0.45 }
+    fw.step(t, sky, 0.05)
+
+    // Tapping a vessel triggers its reaction.
+    let v0 = fw.vessels[0]
+    assert fw.tap(math.Vec3 { x: v0.x, y: 0.5, z: v0.z })
+    assert fw.vessels[0].react > 2.0
+
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(64)
+    fw.push_things(sky, content.ERA_STARS, 3u64, false, mut things)
+    let saw_row = false
+    let saw_sail = false
+    let saw_steamer = false
+    let saw_gull = false
+    let saw_oar = false
+    let saw_wake = false
+    let crew: u64 = 0
+    for th in things {
+        if th.form == forms.FORM_ROWBOAT { saw_row = true }
+        if th.form == forms.FORM_SAILBOAT { saw_sail = true }
+        if th.form == forms.FORM_STEAMER_SHIP { saw_steamer = true }
+        if th.form == content.ITEM_BIRD.to_u16() { saw_gull = true }
+        if th.form == forms.FORM_SCENE_BLOCK && th.tall > 1.0 { saw_oar = true }
+        if th.form == forms.FORM_SCENE_WAKE { saw_wake = true }
+        if th.form >= FORM_PERSON_0 && th.form < FORM_PERSON_0 + PERSON_OUTFIT_COUNT.to_u16() { crew += 1 }
+    }
+    assert saw_row && saw_sail && saw_steamer && saw_gull && saw_oar && saw_wake && crew == 3u64
+
+    // Zero heap allocations over 600 frames, and FleetWorld.rowing exposes live oar stroke [0, 1)!
+    let saw_rowing = false
+    let before = std.perf.heap_allocs()
+    for _ in 0..600u64 {
+        fw.step(t, sky, 1.0 / 60.0)
+        things.clear()
+        fw.push_things(sky, content.ERA_STARS, 6u64, false, mut things)
+        for i in 0..fw.count {
+            if fw.rowing(i) is .Some(r) {
+                assert r.1 >= 0.0 && r.1 < 1.0
+                saw_rowing = true
+            }
+        }
+    }
+    assert std.perf.heap_allocs() == before
+    assert saw_rowing
+}
