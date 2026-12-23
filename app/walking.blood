@@ -34,6 +34,20 @@ const STICK_STARTS: f32 = 8.0
 const STICK_FULL: f32 = 52.0
 /// A stride for each unit walked, in radians, as for everybody in town.
 const STRIDES: f32 = 5.6
+/// In the player's fingers the little person is this tall, in CSS pixels, and rides so far above a touch.
+const HELD_TALL: f32 = 84.0
+const HELD_LIFT: f32 = 40.0
+/// Between their feet and the ring that shows where they come down, in CSS pixels.
+const HELD_OVER: f32 = 16.0
+/// A grown-up of this town, in units.
+const PERSON_TALL: f32 = 1.12
+/// They hop this high as they land, in units, and for so long, in seconds.
+const LANDS_HOP: f32 = 0.30
+const LANDS_FOR: f32 = 0.38
+/// So many directions are tried for the first look, 0.4 radians apart.
+const LOOKS_TRIED: u32 = 16
+/// The umbrella closes in this time, in seconds.
+const CLOSES: f32 = 0.28
 /// Whoever is nearer to the camera than this is not drawn: nobody wants to look into a head.
 const TOO_NEAR: f32 = 0.95
 /// Closer than this to the spot that was tapped is there, and so long nobody walks against a wall, in seconds.
@@ -94,6 +108,14 @@ struct Walking {
     trapped: f32 = 0.0
     /// Where the camera flies from on the way up.
     from: Option<stage.Street> = .None
+    /// The finger that has the little person, the spot under them, and how they swing.
+    held: Option<Finger> = .None
+    over: Option<(f32, f32, f32)> = .None
+    swing: f32 = 0.0
+    /// Where on the screen they were let go, and how tall they were there, in units of the hand's plane.
+    let_go_x: f32 = 0.0
+    let_go_y: f32 = 0.0
+    held_tall: f32 = WAITS_TALL
     /// It began with a key or a screen reader, so the keyboard finds its button again afterwards.
     by_button: bool = false
 }
@@ -123,16 +145,34 @@ fn Game.may_walk(g: Game) -> bool {
     !g.opening.on && !g.stone.on && !g.stone.is_arriving() && !g.turning && !g.scene.camera.showing && g.hand.active_body_count() == 0 && !g.page.is_busy()
 }
 
+/// Down to the middle of town, for a tap or a key.
 fn Game.begin_walk(mut g: Game, by_button: bool) {
-    if !g.may_walk() { return }
     let heart = g.land.scenery().heart
     let .Some(spot) = g.land.walk_spot(heart.x, heart.z) else { return }
+    g.fall_to(spot, g.waits_at(), WAITS_TALL, by_button)
+}
+
+/// Down to this spot, from that place on the screen.
+fn Game.fall_to(mut g: Game, spot: (f32, f32, f32), from: (f32, f32), tall: f32, by_button: bool) {
+    if !g.may_walk() { return }
+    // The camera needs room behind them. It looks the way the player did, or as near to that as it can.
+    let yaw = spot.2
+    for k in 0..LOOKS_TRIED {
+        let aside = ((k + 1) / 2).to_f32() * 0.4 * (if k % 2 == 0 { 1.0 } else { -1.0 })
+        let way = math.Vec3 { x: std.f32.sin(spot.2 + aside), y: 0.0, z: std.f32.cos(spot.2 + aside) }
+        if g.land.camera_room(math.Vec3 { x: spot.0, y: 1.0, z: spot.1 }, way, g.wants_behind()) >= g.wants_behind() {
+            yaw = spot.2 + aside
+            break
+        }
+    }
     g.land.leave_gaze()
     g.hand.touched(wire.Event { kind: wire.IN_HIDDEN }, g.view)
     g.tap = .None
     g.walking = Walking {
-        phase: .Down, x: spot.0, z: spot.1, y: g.land.height(spot.0, spot.1), facing: spot.2, yaw: spot.2, back: g.wants_behind(), by_button
+        phase: .Down, x: spot.0, z: spot.1, y: g.land.height(spot.0, spot.1), facing: yaw, yaw, back: g.wants_behind(), by_button
+        let_go_x: from.0, let_go_y: from.1, held_tall: tall
     }
+    if !g.is_calm() { g.told.push(.Visitor { beat: 1, place: math.Vec3 { x: spot.0, y: g.walking.y, z: spot.1 } }) }
     g.page.speak_of_walk(true)
 }
 
@@ -141,6 +181,11 @@ fn Game.end_walk(mut g: Game) {
     g.walking.from = g.scene.camera.street
     g.walking.phase = .Up
     g.walking.clock = 0.0
+    let home = g.waits_at()
+    g.walking.let_go_x = home.0
+    g.walking.let_go_y = home.1
+    g.walking.held_tall = WAITS_TALL
+    if !g.is_calm() { g.told.push(.Visitor { beat: 3, place: math.Vec3 { x: g.walking.x, y: g.walking.y, z: g.walking.z } }) }
     g.let_go_of_walk()
     g.page.speak_of_walk(false)
 }
@@ -158,6 +203,7 @@ fn Game.let_go_of_walk(mut g: Game) {
 fn Game.drop_walk(mut g: Game) {
     if !g.walks() { return }
     g.walking = Walking {}
+    g.land.visitor = .None
     g.scene.camera.street = .None
 }
 
@@ -176,10 +222,12 @@ fn Game.walk_touched(mut g: Game, e: wire.Event) -> bool {
         return true
     }
     if !g.walks() {
+        if g.walking.held is .Some(f) { return g.held_touched(f, e) }
         if e.kind != wire.IN_DOWN || !g.may_walk() { return false }
         let at = g.waits_at()
         if std.f32.abs(e.x - at.0) > WAITS_REACH || std.f32.abs(e.y - at.1) > WAITS_REACH + 6.0 { return false }
-        g.begin_walk(false)
+        g.walking.held = .Some(Finger { id: e.id, touch: e.a != 0, from_x: e.x, from_y: e.y, x: e.x, y: e.y, at_ms: g.now_ms })
+        g.told.push(.Visitor { beat: 0, place: g.view.hand_to_world(g.view.on_plane(e.x, e.y)) })
         return true
     }
     match e.kind {
@@ -198,6 +246,59 @@ fn Game.walk_touched(mut g: Game, e: wire.Event) -> bool {
         _ => return false
     }
     true
+}
+
+/// The finger that has the little person moved, or let go.
+fn Game.held_touched(mut g: Game, f: Finger, e: wire.Event) -> bool {
+    if e.kind == wire.IN_HIDDEN {
+        g.puts_back()
+        return false
+    }
+    // Another finger does nothing while this one is busy.
+    if e.kind == wire.IN_DOWN { return true }
+    if e.id != f.id || (e.kind != wire.IN_MOVE && e.kind != wire.IN_UP && e.kind != wire.IN_CANCEL) { return false }
+    if e.kind == wire.IN_CANCEL {
+        g.puts_back()
+        return true
+    }
+    let now = f.after(e)
+    g.walking.held = .Some(now)
+    if e.kind == wire.IN_MOVE {
+        g.walking.swing = std.f32.clamp(g.walking.swing - (e.x - f.x) * 0.02, -0.9, 0.9)
+        return true
+    }
+    let over = g.walking.over
+    let at = now.hangs_at()
+    g.puts_back()
+    if !now.moved { g.begin_walk(false) } else if over is .Some(spot) { g.fall_to(spot, at, HELD_TALL, false) }
+    true
+}
+
+/// The little person stands beside the Ring again.
+fn Game.puts_back(mut g: Game) {
+    g.walking.held = .None
+    g.walking.over = .None
+    g.scene.landing = .None
+}
+
+/// Where their feet are on the screen: a thumb must not hide them.
+fn Finger.hangs_at(f: Finger) -> (f32, f32) { (f.x, if f.touch { f.y - HELD_LIFT } else { f.y }) }
+
+/// Finds the ground under the little person in the player's fingers.
+fn Game.step_held(mut g: Game, seconds: f32) {
+    let .Some(f) = g.walking.held else { return }
+    if !g.may_walk() { return g.puts_back() }
+    g.opening.idle = 0.0
+    g.walking.swing = g.walking.swing * std.f32.exp(-3.5 * seconds)
+    g.walking.over = .None
+    g.scene.landing = .None
+    let at = f.hangs_at()
+    // Over the Ring they are still at home.
+    if !f.moved || g.hand.ring.covers(f.x, f.y, g.view) { return }
+    let ray = g.view.ray(at.0, at.1)
+    let .Some(ground) = g.land_under(ray.0, ray.1) else { return }
+    g.walking.over = g.land.walk_landing(ground.x, ground.z)
+    if g.walking.over is .Some(spot) { g.scene.landing = .Some(math.Vec3 { x: spot.0, y: g.land.height(spot.0, spot.1), z: spot.1 }) }
 }
 
 fn key_bit(id: u32) -> u32 {
@@ -281,6 +382,7 @@ fn Game.wants_behind(g: Game) -> f32 { std.f32.lerp(BEHIND_TALL, BEHIND, std.f32
 
 /// Moves the walk on and tells the camera where it is. Call it before the view is made.
 fn Game.step_walk(mut g: Game, seconds: f32) {
+    g.step_held(seconds)
     let may = g.may_walk()
     g.walking.waited = if may { g.walking.waited + seconds } else { 0.0 }
     let at = g.waits_at()
@@ -294,6 +396,7 @@ fn Game.step_walk(mut g: Game, seconds: f32) {
     if g.walking.phase == .There { g.step_feet(seconds) }
     let ground = g.land.height(g.walking.x, g.walking.z)
     g.walking.y += (ground - g.walking.y) * (1.0 - std.f32.exp(-12.0 * seconds))
+    g.land.visitor = if g.walking.phase == .There { .Some((g.walking.x, g.walking.z)) } else { .None }
     let street = g.street_camera(seconds)
     let calm = g.is_calm()
     match g.walking.phase {
@@ -304,7 +407,13 @@ fn Game.step_walk(mut g: Game, seconds: f32) {
             } else {
                 g.scene.camera.street = .Some(stage.Street.flight(g.scene.camera.above(g.width, g.height), street, std.f32.smoothstep(0.0, 1.0, part)))
             }
-            if part >= 1.0 { g.walking.phase = .There }
+            if part >= 1.0 {
+                g.walking.phase = .There
+                g.walking.clock = 0.0
+                let feet = math.Vec3 { x: g.walking.x, y: g.walking.y, z: g.walking.z }
+                g.told.push(.Visitor { beat: 2, place: feet })
+                g.land.greet(feet)
+            }
         }
         .There => g.scene.camera.street = .Some(street)
         .Up => {
@@ -318,6 +427,8 @@ fn Game.step_walk(mut g: Game, seconds: f32) {
             if part >= 1.0 {
                 let by_button = g.walking.by_button
                 g.drop_walk()
+                // They are back in their place already.
+                g.walking.waited = 1.0
                 if by_button { g.page.back_from_walk() }
             }
         }
@@ -407,8 +518,11 @@ fn Game.street_camera(mut g: Game, seconds: f32) -> stage.Street {
     g.walking.back = if room < g.walking.back { room } else { std.f32.min(room, g.walking.back + BACKS_OFF * seconds) }
     let eye = look.eye.sub(ahead.scale(g.walking.back))
     eye.y = std.f32.max(eye.y + (wanted - g.walking.back) * 0.22, g.land.camera_floor(eye.x, eye.z))
+    // It goes on looking at the same spot, so the little person stays in the picture from close by too.
+    let to = look.eye.sub(eye)
     look.eye = eye
-    look.far = g.walking.back
+    look.pitch = std.f32.atan2(to.y, std.f32.max(0.01, std.f32.hypot(to.x, to.z)))
+    look.far = std.f32.max(0.3, to.length())
     look
 }
 
@@ -430,10 +544,21 @@ fn Game.walk_things(mut g: Game) {
         }
         let speed = std.f32.hypot(g.walking.speed_x, g.walking.speed_z)
         let legs = if speed > WALKS * 1.3 { stage.RUN } else if speed > 0.15 { stage.WALK } else { stage.STAND }
-        g.things.push(g.land.little_person(math.Vec3 { x: g.walking.x, y: g.walking.y, z: g.walking.z }, g.walking.facing, stage.pose(stage.HANG, legs), g.walking.stride))
+        let feet = math.Vec3 { x: g.walking.x, y: g.walking.y, z: g.walking.z }
+        let flies = !g.is_calm() && g.walking.phase != .There
+        if flies {
+            g.flying_things(feet)
+            return
+        }
+        let landed = g.walking.clock / LANDS_FOR
+        if g.walking.phase == .There && landed < 1.0 && !g.is_calm() { feet.y += LANDS_HOP * std.f32.sin(landed * std.f32.PI) }
+        let me = g.land.little_person(feet, g.walking.facing, stage.pose(stage.HANG, legs), g.walking.stride)
+        g.things.push(me)
+        if g.walking.phase == .There && g.walking.clock < CLOSES && !g.is_calm() { g.things.push(g.land.umbrella(me, 1.0 - g.walking.clock / CLOSES)) }
         g.stick_things()
         return
     }
+    if g.walking.held is .Some(f) && f.moved { return g.held_things(f) }
     if g.walking.waited <= 0.0 { return }
     // Small beside the Ring, and now and then they wave.
     let at = g.waits_at()
@@ -449,6 +574,46 @@ fn Game.walk_things(mut g: Game) {
     t.in_hand = true
     g.things.push(t)
 }
+
+/// The little person hangs from the player's fingers and kicks.
+fn Game.held_things(mut g: Game, f: Finger) {
+    let at = f.hangs_at()
+    let feet = g.view.on_plane(at.0, at.1 - HELD_OVER)
+    let tall = g.view.units(HELD_TALL)
+    let t = g.land.little_person(g.view.hand_to_world(math.Vec3 { x: feet.x, y: feet.y, z: 0.4 }), 0.0, stage.pose(stage.OVERHEAD, if g.is_calm() { stage.STAND } else { stage.RUN }), g.scene.clock() * 13.0)
+    t.turn = g.view.hand_turn().mul(math.Quat.from_rotation_z(g.walking.swing))
+    t.wide = tall
+    t.tall = tall
+    t.in_hand = true
+    g.things.push(t)
+}
+
+/// On the way down and up: from the player's fingers to the street, under the umbrella. They look as tall
+/// as they were in the hand at first, and get their own size as they come near the ground.
+fn Game.flying_things(mut g: Game, feet: math.Vec3) {
+    let part = std.f32.clamp(if g.walking.phase == .Down { g.walking.clock / FLIES_DOWN } else { 1.0 - g.walking.clock / FLIES_UP }, 0.0, 1.0)
+    let near = std.f32.smoothstep(0.0, 0.92, part)
+    let sway = std.f32.sin(g.walking.clock * 5.2) * (1.0 - part)
+    // Their way is a way over the screen, so they never leave the picture, whatever the camera does.
+    let half = std.f32.tan(g.view_lens() * 0.5)
+    let last = PERSON_TALL / (2.0 * g.wants_behind() * std.f32.tan(STREET_LENS * 0.5))
+    let share = std.f32.exp(std.f32.lerp(std.f32.ln(g.walking.held_tall / g.height), std.f32.ln(last), near))
+    let to = g.view.on_screen(feet) ?? (g.width * 0.5, g.height * 0.7)
+    let ray = g.view.ray(std.f32.lerp(g.walking.let_go_x, to.0, near) + sway * share * g.height * 0.35, std.f32.lerp(g.walking.let_go_y, to.1, near))
+    let far = g.view.eye.distance(feet) * std.f32.lerp(0.8, 1.0, near)
+    let place = ray.0.add(ray.1.scale(far))
+    let tall = std.f32.lerp(share * 2.0 * half * far, PERSON_TALL, std.f32.smoothstep(0.8, 1.0, part))
+    let me = g.land.little_person(place, g.walking.facing + sway * 0.5, stage.pose(stage.OVERHEAD, stage.STAND), 0.0)
+    me.turn = me.turn.mul(math.Quat.from_rotation_z(sway * 0.16))
+    me.wide = tall
+    me.tall = tall
+    g.things.push(me)
+    let opens = std.f32.clamp(if g.walking.phase == .Down { part * 6.0 } else { (1.0 - part) * 5.0 }, 0.0, 1.0)
+    g.things.push(g.land.umbrella(me, opens))
+}
+
+/// The lens the picture is taken with now.
+fn Game.view_lens(g: Game) -> f32 { if g.scene.camera.street is .Some(c) { c.lens } else { STREET_LENS } }
 
 /// The stick under the thumb: a flat stone and a pebble on it.
 fn Game.stick_things(mut g: Game) {
