@@ -621,14 +621,14 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 | 5 | Shipyard | Harbour point | -20.5, 10.5 | 1.8 | 0 | |
 | 5 | Barbecue | Green shore | 15.7, 43.3 | 0.9 | 0 | |
 | 5 | Sushi | Harbour point | -26.7, 22.3 | 0.8 | 0 | |
-| 6 | Skiing | High meadow | -14.0, -38.3 | 2.2 | 68 | |
+| 6 | Skiing | High meadow | -9.6, -34.1 | 2.2 | 67 | |
 | 6 | Climbing | High meadow | -17.4, -39.1 | 1.0 | 7 | |
 | 6 | Cable car | High meadow | -18.6, -37.5 | 0.8 | 86 | |
-| 6 | Tent | Quiet lake | -45.8, -3.0 | 1.2 | 47 | |
+| 6 | Tent | Quiet lake | -52.4, -4.2 | 1.2 | 45 | |
 | 6 | Popcorn | Promenade | -4.0, 38.0 | 0.7 | 0 | |
 | 6 | Circus | Green shore | 26.7, 39.5 | 1.8 | 0 | |
 | 6 | Maze | East fields | 47.0, 6.0 | 1.6 | 21 | |
-| 6 | Rice | Quiet lake | -45.2, -6.2 | 1.8 | 92 | |
+| 6 | Rice | Quiet lake | -47.6, -14.0 | 1.8 | 0 | |
 | 6 | Vineyard | East fields | 49.0, 10.2 | 1.7 | 152 | |
 | 6 | Aquarium | Promenade | -1.6, 38.2 | 1.4 | 144 | |
 
@@ -636,6 +636,7 @@ Chosen on 2026-12-23 on the final bigger map, with the ground heights the game i
 - **No find stands on Sandy bay, Fisher shore, South sands or Cape.** Each of these is the one land its era surely brings. A find there raises it early, and then that Turning brings no new land. From batch 3 on, a test in `content/` watches over it.
 - The front left shore of the Promenade stays free in all batches, 4 units round -4.6, 46.6, with open water before it: people bathe there once the Promenade has filled the cove of Sandy bay.
 - Circus is a low, wide striped tent, because nothing tall may stand on Green shore.
+- Skiing, Tent and Rice keep clear of the lake of Quiet lake and the tarn of High meadow (`Terrain.ponds()`). Fences, benches, beds and tents of `world/ground.blood` need no room: they step aside when a find comes to stand there.
 
 **On open water.** A fixed place would lie far out while the island is small. So each of these four keeps one direction from the middle of Home and lies just off the coast as it is now, like the waiting boats. When land rises there, it moves out. Calculated on six stages of the island, clear of all boats, the islet of the oddities, the turbines and New world. Agreed with the thread that builds the boats on 2026-12-23; its lanes keep clear of these four directions.
 
