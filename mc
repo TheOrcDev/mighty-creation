@@ -4,6 +4,7 @@
 #   ./mc test     tests, natively                 ./mc check   everything CI checks
 #   ./mc web      build dist/                     ./mc serve   build and serve it on this machine
 #   ./mc selftest try it in a real Chrome         ./mc publish put dist/ on the branch `site` (CI does this)
+#   ./mc engines  try it in Firefox and in WebKit, Safari's engine, where docs/ENGINES.md put them
 #   ./mc blood …  the pinned compiler with the right settings
 set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -101,6 +102,6 @@ case $cmd in
     fi
     commit=$(git commit-tree "$tree" "${parent[@]}" -m "Build of $(git rev-parse --short HEAD)")
     git push origin "$commit:refs/heads/site" ;;
-  web|check|serve|pack|selftest) env_ready; exec blood run tools -- "$cmd" "$@" ;;
+  web|check|serve|pack|selftest|engines) env_ready; exec blood run tools -- "$cmd" "$@" ;;
   *) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac
