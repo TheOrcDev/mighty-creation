@@ -31,8 +31,8 @@ pub enum Stage {
 /// Its size when it stands by the lake.
 pub const STANDS: f32 = 1.2
 /// How tall it looks in the hand, in CSS pixels, and never more than this share of the window.
-const HELD_PIXELS: f32 = 158.0
-const HELD_SHARE: f32 = 0.19
+const HELD_PIXELS: f32 = 184.0
+const HELD_SHARE: f32 = 0.23
 /// Its size in the hand stays between these, however near or far the island is.
 const HELD_LEAST: f32 = 1.5
 const HELD_MOST: f32 = 6.5
@@ -91,6 +91,10 @@ const HURRY_FROM: f32 = 2.0
 /// With reduced motion: covered at this beat, and then straight on to this one.
 const CALM_COVERED: f32 = 0.8
 const CALM_RESUMES: f32 = stage.BEAT_BOATS
+
+/// How long the last night takes to fall, and to pass once the Turning is over.
+const DUSK_FALLS: f32 = 1.6
+const DUSK_LASTS: f32 = 14.0
 
 const LONGEST_STEP: f32 = 0.05
 const STEP: f32 = 1.0 / 120.0
@@ -157,6 +161,8 @@ pub struct Keystone {
     named: bool = false
     /// The new plan is to be shown in this very frame.
     reveal_now: bool = false
+    /// The ring of light sets out in this very frame.
+    wave_now: bool = false
 
     dimmed: f32 = 0.0
     /// How hard the picture shakes, in CSS pixels, and CSS pixels per unit where the stone is.
@@ -164,10 +170,13 @@ pub struct Keystone {
     pixels: f32 = 20.0
     flight: Flight = Flight {}
     chips: Chips
+    pub lanterns: Lanterns
+    /// How far the last Turning has made it night, 0 to 1.
+    dusk: f32 = 0.0
 }
 
 pub fn Keystone.new(flags: u32) -> Keystone {
-    Keystone { calm: flags & wire.FLAG_REDUCED_MOTION != 0, chips: Chips.new() }
+    Keystone { calm: flags & wire.FLAG_REDUCED_MOTION != 0, chips: Chips.new(), lanterns: Lanterns.new() }
 }
 
 /// Puts it as it is on this island, at once: a loaded save, a new island, a visited one.
@@ -183,6 +192,8 @@ pub fn Keystone.settle(mut k: Keystone, asking: stage.Asking, lanterns: bool, sp
     for i in 0..3u64 { k.gems[i] = if i < asking.gems.to_u64() { 1.0 } else { 0.0 } }
     k.hum = if asking.ready { 1.0 } else { 0.0 }
     k.dimmed = 0.0
+    k.dusk = 0.0
+    k.lanterns.clear()
     k.go(if asking.era == 0 { .Hidden } else { .Standing })
     k.stand()
 }
@@ -356,7 +367,14 @@ fn Keystone.poke(mut k: Keystone) {
 /// Brings it down. `alone`: from the plain list, where it first leaps up by itself. Only `app`
 /// knows whether the rules allow it, and asks for it only then.
 pub fn Keystone.smash(mut k: Keystone, alone: bool) {
-    if k.on || k.stage == .Falling || k.stage == .Hidden || k.stage == .Rising { return }
+    if k.on || k.stage == .Falling { return }
+    if k.stage == .Hidden || k.stage == .Rising {
+        // A quick player of the list may be ready before it is out of the ground.
+        if !alone { return }
+        k.waits = -1.0
+        k.stand()
+        k.go(.Standing)
+    }
     k.alone = alone && k.stage == .Standing
     k.from = k.place
     k.from_size = k.size
@@ -388,8 +406,14 @@ pub fn Keystone.pace(k: Keystone) -> f32 {
     if !k.on { 1.0 } else if k.clock < stage.BEAT_FREEZE { 0.0 } else if k.hurried { HURRY } else { 1.0 }
 }
 
+/// How much of a night the last Turning asks for, 0 to 1. It holds, and then day comes back.
+pub fn Keystone.night(k: Keystone) -> f32 { std.f32.smoothstep(0.0, 0.7, k.dusk) }
+
 /// The frame in which the island of the new era is to be shown.
 pub fn Keystone.land_now(k: Keystone) -> bool { k.reveal_now }
+
+/// Where the ring of light sets out in this very frame, or `.None`.
+pub fn Keystone.wave_from(k: Keystone) -> Option<math.Vec3> { if k.wave_now { .Some(k.aim) } else { .None } }
 
 /// Moves it on by one frame. `spot` is the ground under its base.
 pub fn Keystone.step(mut k: Keystone, seconds: f32, view: stage.View, asking: stage.Asking, spot: math.Vec3, mut told: Vec<stage.Happening>) {
@@ -399,6 +423,7 @@ pub fn Keystone.step(mut k: Keystone, seconds: f32, view: stage.View, asking: st
     k.since += dt
     if k.finger.ours { k.finger.held += dt }
     k.reveal_now = false
+    k.wave_now = false
     if spot.sub(k.spot).length_sq() > 0.0001 {
         let by = spot.sub(k.spot)
         k.spot = spot
@@ -418,6 +443,9 @@ pub fn Keystone.step(mut k: Keystone, seconds: f32, view: stage.View, asking: st
     if k.on { k.turn(dt, mut told) }
     k.shine(dt, asking, mut told)
     let dark: f32 = if k.in_the_air() || k.stage == .Falling { 1.0 } else { 0.0 }
+    // The last night falls with the ring of light and stays a while after the stone is back.
+    if k.on && k.era == stage.ERA_LANTERNS { k.dusk = std.f32.min(1.0, k.dusk + dt * k.pace() / DUSK_FALLS) } else { k.dusk = std.f32.max(0.0, k.dusk - dt / DUSK_LASTS) }
+    k.lanterns.step(dt * k.pace())
     k.dimmed += (dark - k.dimmed) * (1.0 - std.f32.exp(-6.0 * dt))
     k.jolt = if k.jolt > 0.3 { k.jolt * std.f32.exp(-5.5 * dt) } else { 0.0 }
     k.spring_back(dt)
@@ -592,6 +620,7 @@ fn Keystone.fall(mut k: Keystone, asking: stage.Asking, mut told: Vec<stage.Happ
     k.squash = 1.14
     if t < 1.0 { return }
     k.go(.Struck)
+    k.from_size = k.size
     k.place = lands
     k.lean_z = 0.09
     k.squash = 0.72
@@ -614,10 +643,18 @@ fn Keystone.lie(mut k: Keystone, dt: f32) {
     k.lit = 0
     k.speed = math.Vec3.ZERO
     k.lean_x += (0.06 - k.lean_x) * (1.0 - std.f32.exp(-5.0 * dt))
+    // It shrinks as the light leaves it, and makes room for what is coming.
+    let small = std.f32.min(k.from_size, STANDS * SPENT)
+    k.size = std.f32.lerp(k.from_size, small, eased(stage.BEAT_WAVE, stage.BEAT_CAMERA + 0.3, k.clock))
+    k.place = up(k.aim, forms.SLAB_TALL * 0.5 * k.size * SINKS)
 }
+/// How large it still is when its light is gone, for its size by the lake.
+const SPENT: f32 = 1.25
 
 fn Keystone.turn(mut k: Keystone, dt: f32, mut told: Vec<stage.Happening>) {
+    let was = k.clock
     k.clock += dt * (if k.hurried { HURRY } else { 1.0 })
+    k.wave_now = was < stage.BEAT_WAVE && k.clock >= stage.BEAT_WAVE
     if !k.revealed && k.clock >= (if k.calm { CALM_COVERED } else { stage.BEAT_LAND }) {
         k.revealed = true
         k.reveal_now = true
@@ -682,7 +719,7 @@ fn Keystone.shine(mut k: Keystone, dt: f32, asking: stage.Asking, mut told: Vec<
         let by = dt / GEM_TAKES
         k.gems[i] = if goal > k.gems[i] { std.f32.min(goal, k.gems[i] + by) } else { std.f32.max(goal, k.gems[i] - by) }
     }
-    let glow: f32 = if k.stage == .Struck { std.f32.max(0.0, 1.0 - k.clock * 0.22) } else if k.on { 0.0 } else if asking.ready && k.lit == 3 { 1.0 } else { 0.0 }
+    let glow: f32 = if k.stage == .Struck { std.f32.max(0.0, 1.0 - k.clock * 0.42) } else if k.on { 0.0 } else if asking.ready && k.lit == 3 { 1.0 } else { 0.0 }
     k.hum += (glow - k.hum) * (1.0 - std.f32.exp(-3.0 * dt))
     if k.band_waits > 0.0 {
         k.band_waits -= dt
