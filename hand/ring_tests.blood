@@ -70,7 +70,7 @@ fn Tape.tap(mut t: Tape, x: f32, y: f32) {
     t.event(wire.IN_UP, x + 2.0, y - 1.0, 0.09)
 }
 
-fn Tape.layout(t: Tape) -> RingLayout { RingLayout.of(t.view) }
+fn Tape.layout(t: Tape) -> RingLayout { t.ring.layout(t.view) }
 
 /// Where a token is drawn, in CSS pixels.
 fn Tape.token_at(t: Tape, token: u64) -> (f32, f32) {
@@ -162,6 +162,165 @@ test "every token that shows can be taken, wherever a finger lands on it" {
         }
         assert tried >= 5
     }
+}
+
+/// A Ring that shows All.
+fn tape_of_all(view: stage.View, count: u8) -> Tape {
+    let t = tape(view, 0, 60.0)
+    t.ring.set(FAMILY_ALL, some_items(count))
+    t.play(1.0)
+    t
+}
+
+/// Taps every token that is well inside the window. Answers how many there were.
+fn Tape.take_all_in_sight(mut t: Tape) -> u32 {
+    let radius = t.layout().token
+    let tried: u32 = 0
+    for token in 0..t.ring.tokens.len() {
+        // Behind the player's back nothing is in sight.
+        if std.f32.abs(t.ring.offset(token)) > t.layout().reach() { continue }
+        let spot = t.token_at(token)
+        if spot.0 < 24.0 || spot.0 > t.view.width - 24.0 { continue }
+        for off in [(0.0f32, 0.0f32), (-0.6, 0.0), (0.6, 0.0), (0.0, -0.85), (0.3, 0.7)] {
+            t.acts.clear()
+            t.tap(spot.0 + off.0 * radius, spot.1 + off.1 * radius)
+            t.play(0.15)
+            let right = if t.acts[1] is .Take { item, .. } { item == t.ring.tokens[token].item } else { false }
+            if !right { return 0 }
+            t.play(0.5)
+        }
+        tried += 1
+    }
+    tried
+}
+
+test "on a phone All shows up to twelve things at once, each of them easy to take" {
+    // One row while that is enough, then two.
+    assert tape_of_all(phone(), 4).ring.rows == 1
+    assert tape_of_all(phone(), 5).ring.rows == 1
+    for count in [6u8, 7, 11, 12] {
+        let t = tape_of_all(phone(), count)
+        assert t.ring.rows == 2
+        assert !t.ring.spinner.loops
+        assert t.take_all_in_sight() == count.to_u32()
+    }
+    for size in [(360.0f32, 640.0f32), (390.0, 844.0), (430.0, 932.0)] {
+        let t = tape_of_all(window(size.0, size.1), 140)
+        assert t.ring.spinner.loops
+        assert t.take_all_in_sight() >= 10
+        // The Ring still leaves two thirds of the window to the island.
+        assert t.layout().high_y() - t.layout().token > size.1 * 0.55
+    }
+}
+
+test "a desktop window shows All in two rows, and every token in sight has its name" {
+    // The widths of a small and a usual window, a laptop, and big screens.
+    for size in [(1020.0f32, 804.0f32, 26u32), (1440.0, 900.0, 36), (1920.0, 1080.0, 36), (2560.0, 1300.0, 36)] {
+        let t = tape_of_all(window(size.0, size.1), 140)
+        assert t.ring.rows == 2
+        assert t.take_all_in_sight() >= size.2
+        let labels: Vec<stage.Label> = []
+        t.ring.labels(t.view, mut labels)
+        // `page` has room for 44.
+        assert labels.len() - FAMILY_STONES.to_u64() <= 44
+    }
+}
+
+test "All opens with A at the left edge, on any window" {
+    for size in [(390.0f32, 844.0f32), (1020.0, 804.0), (1440.0, 900.0)] {
+        let view = window(size.0, size.1)
+        let ring = Ring.new()
+        ring.set(FAMILY_ALL, some_items(140))
+        let told: Vec<stage.Happening> = []
+        ring.step(0.0, view, mut told)
+        let layout = ring.layout(view)
+        let .Some(first) = view.on_screen(view.hand_to_world(ring.token_place(0, layout, view))) else { assert false; return }
+        assert first.0 > layout.token * 0.8
+        assert first.0 < layout.place * 2.0
+    }
+}
+
+test "a low window keeps All in one row" {
+    let t = tape_of_all(window(844.0, 390.0), 140)
+    assert t.ring.rows == 1
+    assert t.take_all_in_sight() >= 8
+}
+
+test "four swipes in All reach any of 140 items, and a finger can stop it" {
+    let t = tape_of_all(phone(), 140)
+    let y = t.layout().token_y
+    let gone: f32 = 0.0
+    for _ in 0..4 {
+        let from = t.ring.spinner.at
+        t.swipe((290.0, y), (140.0, y), 0.1, wire.IN_UP)
+        t.play(2.4)
+        assert t.at_rest()
+        gone += std.f32.rem_euclid(t.ring.spinner.at - from, 70.0)
+    }
+    // Seventy places, and the farthest is half way round.
+    assert gone >= 35.0
+    t.swipe((290.0, y), (140.0, y), 0.1, wire.IN_UP)
+    t.play(0.3)
+    let at = t.ring.spinner.at
+    t.event(wire.IN_DOWN, 195.0, y, 0.001)
+    t.event(wire.IN_UP, 195.0, y, 0.1)
+    t.play(1.0)
+    assert t.at_rest()
+    assert near(t.ring.spinner.at, at, 1.5)
+}
+
+test "All turns to a new thing, but not under a finger" {
+    let t = tape_of_all(phone(), 60)
+    assert t.ring.show(41)
+    t.play(1.5)
+    assert t.at_rest()
+    assert near(t.token_at(41).0, 195.0, 2.0)
+    let y = t.layout().token_y
+    t.event(wire.IN_DOWN, 100.0, y, 0.001)
+    t.play(0.1)
+    let at = t.ring.spinner.at
+    assert t.ring.show(3)
+    t.play(0.5)
+    assert t.ring.spinner.held
+    assert t.ring.spinner.at == at
+}
+
+test "the last token of an odd number has an empty place below it" {
+    let t = tape_of_all(phone(), 11)
+    let spot = t.token_at(10)
+    let below = spot.1 + t.layout().token_y - t.layout().high_y()
+    t.acts.clear()
+    t.tap(spot.0, below)
+    t.play(0.3)
+    for act in t.acts { assert act == .Mine }
+    assert t.ring.tokens.len() == 11
+}
+
+test "turning a phone changes two rows into one and back" {
+    let t = tape_of_all(phone(), 40)
+    t.view = window(844.0, 390.0)
+    t.play(0.5)
+    assert t.ring.rows == 1
+    assert t.at_rest()
+    assert t.take_all_in_sight() >= 8
+    t.view = phone()
+    t.play(0.5)
+    assert t.ring.rows == 2
+    assert t.take_all_in_sight() >= 10
+}
+
+test "in All, holding something dims duds and lights families as anywhere else" {
+    let t = tape_of_all(phone(), 16)
+    let found = game.Found.initial().with(content.ITEM_MUD).with(content.ITEM_CLOUD).with(content.ITEM_SUN)
+    let tried = game.TriedPairs.empty()
+    tried.mark(content.ITEM_MUD, content.ITEM_CLOUD)
+    t.ring.set(FAMILY_ALL, game.all_items_ordered(found))
+    t.ring.know(found, tried, [content.ITEM_MUD])
+    t.play(1.0)
+    assert t.thing_of(content.ITEM_CLOUD).r < 130
+    assert t.thing_of(content.ITEM_FIRE).glow > 0
+    assert t.thing_of(content.ITEM_SUN).glow > 0
+    assert t.thing_of(content.ITEM_WATER).glow == 0
 }
 
 test "two ordinary swipes reach any item of the biggest family" {
@@ -529,22 +688,26 @@ test "holding something dims its known duds and makes families with a partner gl
     assert t.thing_of(content.ITEM_CLOUD).r > 250
 }
 
-test "families with nothing in them have no name and cannot be chosen" {
+test "families with nothing in them show a question mark and cannot be chosen" {
     let t = tape(phone(), 4, 60.0)
     t.ring.know(game.Found.initial(), game.TriedPairs.empty(), [])
     let labels: Vec<stage.Label> = []
     t.ring.labels(t.view, mut labels)
     let named: u32 = 0
-    for label in labels { if label.item >= STONE_LABEL { named += 1 } }
-    // Recent, and the four families the elements lead.
-    assert named == 5
+    let shut: u32 = 0
+    for label in labels {
+        if label.item >= SHUT_LABEL { shut += 1 } else if label.item >= STONE_LABEL { named += 1 }
+    }
+    assert named + shut == FAMILY_STONES
+    // All, Recent, and the four families the elements lead.
+    assert named == 6
     for i in 0..FAMILY_STONES {
         let family = STONE_FAMILIES[i.to_u64()]
         let spot = t.layout().stone(i)
         t.told.clear()
         t.tap(spot.0, spot.1)
         t.play(0.2)
-        assert t.told.contains(.Family { family }) == (family == FAMILY_RECENT || family < 4)
+        assert t.told.contains(.Family { family }) == (family == FAMILY_ALL || family == FAMILY_RECENT || family < 4)
     }
 }
 
@@ -599,8 +762,8 @@ test "a long pause does not disturb the Ring" {
     assert t.at_rest()
 }
 
-test "spinning 140 tokens takes no memory" {
-    let t = tape(phone(), 140, 60.0)
+test "spinning All with 140 tokens takes no memory" {
+    let t = tape_of_all(phone(), 140)
     let y = t.layout().token_y
     let things: Vec<stage.Thing> = Vec.with_capacity(256)
     let labels: Vec<stage.Label> = Vec.with_capacity(64)

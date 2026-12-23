@@ -26,7 +26,8 @@ The whole game is written in **Blood**. The plan is `docs/PLAN.md`: read section
 | `forms/`, `draw/` | Parts kit, meshes, light, camera, picking | C, Engine |
 | `hand/` | Gestures, held objects, physics, the clash (D); the Ring | D, Hand and Ring |
 | `sound/`, `page/`, `web/page.css` | Sounds and score; labels, settings and plain list mode | E, Sound and page |
-| `world/` | The full-size test island now; terrain, crowd and director in milestone 2 | World |
+| `world/` | Land, homes and everything that grows on it (World, Engine); people acting, boats, the homes' small things in `need_*.blood` (Rules) |  World, Rules |
+| `asks/` | What the island asks for: its patience, the Charm, the Keystone and the Turning, wishes | A, Asks |
 
 ## How the game talks to the browser
 
@@ -117,7 +118,7 @@ Also:
 | Words on screen | `OUT_LABEL_TEXT` when they change, `out.label_at(..)` when they move |
 | Page text | `OUT_REGION` with HTML made from our own tables, never from a player |
 
-Ids are yours to number, so packages never collide: meshes, batches and programs belong to `draw`; samples 0 to 127 and voices 1 to 15 to `sound`; label slots 0 to 27 (the Ring's names) and 28 to 31 (names in the air) to `page`. Plain list mode later gets a `page.Facts` value from `app`; thread E defines it.
+Ids are yours to number, so packages never collide: meshes, batches and programs belong to `draw`; samples 0 to 127 and voices 1 to 15 to `sound`; label slots 0 to 55 (the Ring's names) and 56 to 59 (names in the air) to `page`. Plain list mode later gets a `page.Facts` value from `app`; thread E defines it.
 
 Send meshes and programs once. Send them again when `app` tells you the graphics were lost.
 
