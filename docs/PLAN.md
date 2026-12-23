@@ -328,7 +328,7 @@ Each number is how many more people that discovery serves. "Alone" is how many m
 
 **It points without telling.** Hungry people hop around an empty bowl beside rows scratched in bare ground. Tap them for a line of text ("Berries again. If only something grew where we wanted it"). Tap again and one ingredient hops on the Ring. When the answer is more than one step away, the help is always for a step you can make right now.
 
-**Answering one is a small celebration (about 3 s, crafting never stops).** The new thing is carried from door to door on somebody's head, and each home brightens as it passes. The boats race in and people jump off. The Charm fills. Newcomers bring news, so the next wish starts with its first ingredient already showing. Once in a while two things are equally short; then the boat stays and simply changes its flag.
+**Answering one is a small celebration (about 3 s, crafting never stops).** The new thing is carried from door to door on somebody's head, and each home brightens as it passes. The boats race in and people jump off. The Charm fills as far as the answer goes, and a sentence says how far that is ("100 of 120"). Newcomers bring news, so the next wish starts with its first ingredient already showing. Once in a while two things are equally short; then the boat stays and simply changes its flag.
 
 ### People come first, and early
 
@@ -807,6 +807,14 @@ Two earlier scratch renders in JavaScript set the scale: the full island with 74
 
 When milestone 3 is over budget, the order of cuts is: people drawn, trees per plate, props per home. The number of people living there is never cut.
 
+### Second file after the start (not built)
+
+Not built while the whole game fits comfortably inside the 500 KB budget. If future models or combinations push past the size check, keep the first download fast by moving non-startup data into one static binary pack `extra-<hash>.pack` loaded right after the first frame:
+
+- **What moves (~45–65 KB compressed):** Oddities table (~5–7 KB), later-era/town building and traffic tables (~25–35 KB), and long plain-list descriptions/wish texts (~10–15 KB). First-minute meshes, core UI, Embers/Clay content and sounds stay inside `game.wasm`.
+- **How it arrives (100% Blood, ~180 B in `web/loader.js`):** Build `extra-<hash>.pack` during `./mc pack` with a Blood tool, export a fixed scratch slice from `game.wasm`, and let `loader.js` `fetch` it asynchronously after the first frame and deliver one `IN_PACK` event (byte offset + length). All parsing stays in Blood.
+- **No late pop-in & safe fallback:** The pack finishes within ~150 ms on 10 Mbps — long before a new player leaves Embers or opens Oddities. For a returning late-game save, `loader.js` fetches `extra` in parallel with `game.wasm` before frame 0. If the fetch fails or the player is offline, Blood detects `pack_loaded == false`, renders core fallback geometry/short names, and suppresses Oddities cleanly with no crash or missing items.
+
 ## 11. Saves
 
 - `game` turns the state into bytes and back; the loader only stores them in the browser (`localStorage`). Saved after every discovery, before its animation: found items, the era and when it began, tried pairs, Oddities, seed, settings. Land, homes, people and shortages are worked out from those, never saved. Under 10 KB.
@@ -1002,13 +1010,13 @@ After Grain nothing in this build can answer the next shortage, so nobody asks. 
 | 11 | Ocean | Lake + Water; Lake + Rain | The fog drains away over the horizon and blue water rolls in, with foam at the shore | "Wanted: deep blue all around the island. What is under this fog?" |
 | 12 | Stone | Magma + Water; Magma + Wind | Twelve boulders and slabs drop in around the lake, ridge and beach, each with a thud | "Wanted: something hard to sit on or build with. There is none here." |
 | 13 | Volcano | Hill + Magma | **Crag rises.** The ridge heaves into a cone 5 units high with a lava lake. It smokes, and burps sparks every minute | "Wanted: a peak that smokes and glows. The ridge is rumbling." |
-| 14 | Glass | Sand + Fire | Thirty bright pebbles glitter round a glass arch, 1 unit high, on the beach. Every later house has shining windows | "Wanted: something clear to look through. The beach would like to sparkle." |
+| 14 | Glass | Sand + Fire | Thirty bright pebbles glitter round a glass arch, 1 unit high, on the beach. Every later house has shining windows | "Wanted: something clear to look through. The beach could sparkle." |
 | 15 | Rain | Cloud + Water; Cloud + Cloud | A shower crosses at once, then every few minutes. Ground darkens, the lake shows rings, puddles stay for a while | "Wanted: drops from the sky. Everything down here is thirsty." |
 | 16 | Lightning | Cloud + Spark | A bolt strikes the highest point now, then about every two minutes, with a flash and a late rumble | "Wanted: a bright flash in the sky. Something up there is grumbling." |
 | 17 | Sprout | Rain + Mud; Rain + Earth | A wave of green runs outward from the lake: about 260 grass tufts on all soft ground | "Wanted: the first green shoot. The bare ground is waiting." |
 | 18 | Flower | Sprout + Water; Sprout + Rain; Sprout + Wind | Drifts of about 130 flowers open in the grass, in three colours chosen by this island's seed | "Wanted: petals and colour. The grass is only green." |
 | 19 | Tree | Sprout + Sun; Sprout + Earth | **Grove rises.** Twelve round trees pop up one by one on the left, each with a bounce and a note | "Wanted: shade to sit in. Nothing here grows tall." |
-| 20 | Life | Lake + Sun; Lightning + Lake; Lightning + Water; Lightning + Ocean; Lightning + Mud | A soft pulse crosses the island. The lake ripples from below, bushes rustle, eyes blink in dark places | "Wanted: the first living thing. The island feels lonely." |
+| 20 | Life | Lake + Sun; Lightning + Lake; Lightning + Water; Lightning + Ocean; Lightning + Mud | A soft pulse crosses the island. The lake ripples from below, bushes rustle, eyes blink in dark places | "Wanted: something alive that moves about. The island feels lonely." |
 | 21 | Brick | Mud + Fire; Mud + Sun | A slab of mud beside the lake bakes hard and cracks into neat blocks | "Wanted: hard red blocks for walls. Soft ones fall apart." |
 | 22 | Folk | Life + Mud; Life + Earth; Life + Fire | Three peg-people climb out of the mud, shake themselves clean and jump when tapped. **The Keystone rises by the lake.** Soon they hop round an empty bowl beside rows scratched in the ground. Arrives by raft if not made by discovery 15 | "Wanted: somebody to live here. Footprints, but no feet." |
 | 23 | House | Brick + Folk | People carry the bricks over, and a red-roofed house builds itself by the lake, with a smoking chimney. A homestead pops up on every other piece of land. Adds **rooms for 5**, and 4 for each homestead | "Wanted: a home with a roof and a door. They sleep outside." |
