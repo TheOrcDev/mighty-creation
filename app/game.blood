@@ -36,8 +36,7 @@ pub struct Game {
     labels: Vec<stage.Label>
     trial: SelfTest
     bench: Bench
-    finding: hand.Finding
-    finding_shown: bool = false
+    names: NamesTest
 }
 
 /// Longest step the game takes at once. After a pause it slows down instead of jumping.
@@ -60,7 +59,7 @@ pub fn Game.new(saves: [u8], flags: u32) -> Game {
         view: stage.View.looking(math.Vec3 { x: 0.0, y: 10.0, z: 14.0 }, math.Vec3.ZERO, 0.6, 9.0, 800.0, 600.0)
         told: Vec.with_capacity<stage.Happening>(64), asked: Vec.with_capacity<stage.Command>(16)
         things: Vec.with_capacity<stage.Thing>(256), labels: Vec.with_capacity<stage.Label>(32)
-        trial: SelfTest.new(saves, flags), bench: Bench.new(flags), finding: hand.Finding.new(flags + 13)
+        trial: SelfTest.new(saves, flags), bench: Bench.new(flags), names: NamesTest.new(flags)
     }
     if flags & wire.FLAG_NAMES_TEST != 0 { g.island.found = game.Found.all_core() }
     g.first_ring()
@@ -126,7 +125,7 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     g.page.step(mut g.out, g.told, g.labels, step)
     if g.trial.on { g.trial.step(mut g.out) }
     if g.bench.on { g.bench.report(mut g.out) }
-    if g.flags & wire.FLAG_NAMES_TEST != 0 { g.find_names(real_ms / 1000.0) }
+    if g.names.on && g.names.step(real_ms / 1000.0, now_ms, g.told, mut g.out) { g.empty_hands() }
 }
 
 fn Game.happened(mut g: Game, e: wire.Event) {
@@ -146,6 +145,7 @@ fn Game.happened(mut g: Game, e: wire.Event) {
     } else if e.kind == wire.IN_CRASH {
         assert false
     }
+    if g.names.on { g.names.touched(e) }
     g.hand.touched(e, g.view)
     g.page.touched(e, mut g.asked)
 }
@@ -166,7 +166,7 @@ fn Game.carry_out(mut g: Game, c: stage.Command) {
             g.save()
             g.tell_what_is_known()
         }
-        .PutBack => {}
+        .PutBack => g.empty_hands()
         .NewIsland => {
             g.island = game.SaveData.new_replacing(seed_from(g.now_ms), g.island.generation)
             g.save()
@@ -175,6 +175,12 @@ fn Game.carry_out(mut g: Game, c: stage.Command) {
             g.tell_what_is_known()
         }
     }
+}
+
+/// Everything in the air flies back to the Ring. For `hand`, Escape puts one thing back.
+fn Game.empty_hands(mut g: Game) {
+    let most = g.hand.active_body_count()
+    for _ in 0..most { g.hand.touched(wire.Event { kind: wire.IN_KEY, id: wire.KEY_ESCAPE }, g.view) }
 }
 
 /// Two held items met. The rules say what that makes; it is kept before anyone sees it.
@@ -233,14 +239,4 @@ fn Game.remember(mut g: Game, item: u8) {
     // Everything before it moves back one place.
     for step in 0..at { g.recent[at - step] = g.recent[at - step - 1] }
     g.recent[0] = item
-}
-
-/// The page `?names`: can people find an item among all of them?
-fn Game.find_names(mut g: Game, real_seconds: f32) {
-    let before = g.finding.report()
-    let first = !g.finding_shown
-    g.finding_shown = true
-    if g.finding.step(real_seconds, g.told) || first { g.out.text(wire.OUT_REGION, [wire.REGION_MESSAGE], "<p class=\"note\">${g.finding.text()}</p>") }
-    let after = g.finding.report()
-    if after != before { g.out.text(wire.OUT_REPORT, [], after) }
 }
