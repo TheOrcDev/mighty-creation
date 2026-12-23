@@ -3,7 +3,7 @@
 /// heard over the water, and the bell rings while it swings.
 namespace sound
 
-/// How loud each is in the middle of the picture, seen from near.
+/// How loud each is in the middle of the picture, seen from the working view.
 const PASSING_LOUDNESS: f32 = 0.14
 const MURMUR_LOUDNESS: f32 = 0.08
 const PUFF_LOUDNESS: f32 = 0.15
@@ -15,7 +15,11 @@ const SHIP_HORN: f32 = 0.55
 const FERRY_HORN: f32 = 0.92
 /// What was tapped answers this loud, near or far.
 const ANSWERED: f32 = 0.2
-/// What is less near than this is not heard. See `Ear.hears`.
+/// The working view shows this much of a grown island, in units. The view turns round the middle of
+/// the island and never moves over to a quarter, so whatever is in the picture must be heard.
+const TOWN_VIEW: f32 = 80.0
+const TOWN_FALLS: f32 = 1.6
+/// What is less near than this is not heard. See `town_near`.
 const FAR_OFF: f32 = 0.06
 /// Seconds without anybody passing after a find.
 const PEACE: f32 = 2.5
@@ -25,8 +29,8 @@ const STROKE_GAP: f32 = 0.449
 const FIRST_STROKE: f32 = 0.17
 
 /// After the noises of `stage.Noise`: a market and a school yard.
-const MARKET: u64 = 14
-const SCHOOL: u64 = 15
+const MARKET: u64 = 16
+const SCHOOL: u64 = 17
 const TRAIN: u64 = 4
 const SHIP: u64 = 5
 const BELL: u64 = 6
@@ -37,14 +41,16 @@ const FERRY: u64 = 10
 const MOORS: u64 = 11
 const SHIP_LEAVES: u64 = 12
 const FERRY_LEAVES: u64 = 13
+const TRAIN_BRAKES: u64 = 14
+const TRAIN_LEAVES: u64 = 15
 /// Those that take turns.
 const TURNS: [u64; 10] = [0, 1, 2, 3, WORKSHOP, INN, CRANE, FERRY, MARKET, SCHOOL]
 
 @derive(Copy, Eq)
 pub struct Town {
     /// How near the nearest of each is, and on which side.
-    near: [f32; 16] = [0.0; 16]
-    side: [f32; 16] = [0.0; 16]
+    near: [f32; 18] = [0.0; 18]
+    side: [f32; 18] = [0.0; 18]
     /// Who is being called, one bit each, and whose call was not answered yet.
     called: u32 = 0
     calls: u32 = 0
@@ -55,10 +61,19 @@ pub struct Town {
     horn: f32 = 8.0
 }
 
+/// How near a place in the town is to whoever looks from here: 1 in the middle, about 0.6 at the edge
+/// of the picture, and little beyond it.
+pub fn town_near(view: stage.View, place: math.Vec3) -> f32 { ear_of(view).near_in_town(place) }
+
+fn Ear.near_in_town(e: Ear, place: math.Vec3) -> f32 {
+    let far = std.f32.hypot(place.x - e.x, place.z - e.z) / e.across * TOWN_FALLS
+    std.f32.clamp(TOWN_VIEW / e.across, 0.45, 1.0) / (1.0 + far * far)
+}
+
 /// What makes a noise in the town now, and where. Call it before `step`, once a frame.
 pub fn Sound.town(mut s: Sound, heard: [stage.Heard], view: stage.View) {
     let ear = ear_of(view)
-    s.town.near = [0.0; 16]
+    s.town.near = [0.0; 18]
     let called: u32 = 0
     for h in heard {
         let i = h.noise.index()
@@ -72,7 +87,7 @@ pub fn Sound.town(mut s: Sound, heard: [stage.Heard], view: stage.View) {
 }
 
 fn Sound.comes_from(mut s: Sound, i: u64, place: math.Vec3, ear: Ear, view: stage.View) {
-    let near = ear.hears(place.x, place.z)
+    let near = ear.near_in_town(place)
     if !(near > s.town.near[i]) { return }
     s.town.near[i] = near
     s.town.side[i] = side_of(view, place)
@@ -98,13 +113,13 @@ fn Sound.step_town(mut s: Sound, seconds: f32, mut out: wire.Out) {
     s.town.rest -= seconds
     if s.town.rest > 0.0 { return }
     let all: f32 = 0.0
-    for i in TURNS { all += s.is_out(i) }
+    for i in TURNS { all += s.is_out(i) * s.is_out(i) }
     if all == 0.0 { return }
     s.town.rest = s.dice.between(1.8, 6.0) / s.day.lets(1.0, NIGHT_FOLK)
     // The nearer, the more often its turn.
     let pick = s.dice.between(0.0, all * 0.999)
     for i in TURNS {
-        pick -= s.is_out(i)
+        pick -= s.is_out(i) * s.is_out(i)
         if pick >= 0.0 { continue }
         s.town.rest += s.passes(i, s.town.near[i] * level, s.town.side[i], mut out)
         return
@@ -208,6 +223,36 @@ fn Sound.puffs(mut s: Sound, loud: f32, side: f32, mut out: wire.Out) {
     for n in 0..2u32 { s.play_behind(edge_id(.Wood), 0.7, loud * 0.35, side, 0.4 + n.to_f32() * 0.11, mut out) }
 }
 
+/// Its puffs come further and further apart, the wheels sing a little, and then it lets off steam.
+fn Sound.brakes(mut s: Sound, loud: f32, side: f32, mut out: wire.Out) {
+    let ends = s.slow_puffs(loud, 0.3, 1.17, side, 0.0, mut out)
+    s.play_behind(SAMPLE_CREAK, 2.3, loud * 0.35, side, ends * 0.45, mut out)
+    s.play_behind(SAMPLE_GUST, 3.4, loud * 0.9, side, ends - 0.2, mut out)
+    s.town.puff = ends + 1.0
+}
+
+/// One toot, unless one was heard a moment ago, and the first heavy puffs.
+fn Sound.rolls_out(mut s: Sound, near: f32, side: f32, mut out: wire.Out) {
+    if s.town.whistle <= 0.0 {
+        s.town.whistle = s.dice.between(25.0, 70.0) / s.day.lets(1.0, 0.5)
+        for n in [7i32, 12] { s.play_behind(SAMPLE_OCARINA, instrument_pitch(SAMPLE_OCARINA, n), WHISTLE_LOUDNESS * near, side, 0.0, mut out) }
+    }
+    s.town.puff = s.slow_puffs(PUFF_LOUDNESS * near, 0.62, 0.86, side, 0.5, mut out)
+}
+
+/// Six puffs, each gap so many times as long as the one before. Returns when the next is due.
+fn Sound.slow_puffs(mut s: Sound, loud: f32, first: f32, times: f32, side: f32, start: f32, mut out: wire.Out) -> f32 {
+    let when = start
+    let gap = first
+    for _ in 0..6u32 {
+        let pitch = s.dice.between(0.27, 0.32)
+        s.play_behind(SAMPLE_SHAKER, pitch, loud * s.dice.between(0.8, 1.0), side, when, mut out)
+        when += gap
+        gap *= times
+    }
+    when
+}
+
 /// A short and a long one, each of two notes of the music's own scale.
 fn Sound.whistles(mut s: Sound, loud: f32, side: f32, mut out: wire.Out) {
     for n in [(0.0f32, 7i32), (0.0, 12), (0.3, 7), (0.31, 12), (0.62, 7)] {
@@ -262,6 +307,8 @@ fn Sound.answer_calls(mut s: Sound, level: f32, mut out: wire.Out) {
             MOORS => s.moors(PASSING_LOUDNESS * s.town.near[i] * level, side, mut out)
             SHIP_LEAVES => s.horn(i, SHIP_HORN, level, mut out)
             FERRY_LEAVES => s.horn(i, FERRY_HORN, level * 0.7, mut out)
+            TRAIN_BRAKES => s.brakes(PUFF_LOUDNESS * s.town.near[i] * level, side, mut out)
+            TRAIN_LEAVES => s.rolls_out(s.town.near[i] * level, side, mut out)
             _ => {}
         }
     }

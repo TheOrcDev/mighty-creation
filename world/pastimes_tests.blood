@@ -1,0 +1,121 @@
+/// People at play: places that are free and dry, groups that come and go, and no memory taken.
+namespace world
+
+/// The first finds in the order of the table, with what most islands have by then.
+fn usual(finds: u8) -> game.Found {
+    let f = game.Found.initial()
+    for i in 4..finds { f.insert(i) }
+    for i in [content.ITEM_FOLK, content.ITEM_CLOTH, content.ITEM_TOOLS, content.ITEM_BOAT, content.ITEM_BREAD, content.ITEM_LAKE, content.ITEM_TIMBER] { f.insert(i) }
+    f
+}
+
+/// The room of another place to play.
+fn is_ours(o: Obstacle) -> bool {
+    for p in PASTIMES { if o.x == p.x && o.z == p.z { return true } }
+    false
+}
+
+fn living_at(era: u8, people: u32) -> World {
+    let w = World.living(5u32, people)
+    w.apply(game.plan(if era == 5u8 { game.Found.all_core() } else { usual(40u8 + era * 14u8) }, era, 5u32))
+    w
+}
+
+fn playing(c: Crowd) -> u64 {
+    let n: u64 = 0
+    for w in c.walkers { if w.there { n += 1 } }
+    n
+}
+
+test "from Clay on there are places to play, more in every era, and at the end all of them" {
+    let last: u64 = 0
+    for era in 2..6u8 {
+        let w = living_at(era, LAPTOP_PEOPLE_CAP)
+        let open: u64 = 0
+        for i in 0..ROWS { if w.crowd.fun.parties[i].open { open += 1 } }
+        if open < 6 || open < last { dbg("era $era open $open") }
+        assert open >= 6 && open >= last
+        last = open
+    }
+    if last != ROWS { dbg(last) }
+    assert last == ROWS
+}
+
+test "nothing stands on a place to play, and none lies on a street" {
+    for era in 2..6u8 {
+        let w = living_at(era, LAPTOP_PEOPLE_CAP)
+        for i in 0..ROWS {
+            if !w.crowd.fun.parties[i].open { continue }
+            let p = PASTIMES[i]
+            for o in w.obstacles.list {
+                if p.room == 0.0 && is_ours(o) || o.x == p.x && o.z == p.z { continue }
+                if std.f32.hypot(o.x - p.x, o.z - p.z) < o.radius + std.f32.max(0.2, p.room - 0.2) { dbg("era $era row $i hit ${o.x} ${o.z} ${o.radius}") }
+                assert std.f32.hypot(o.x - p.x, o.z - p.z) >= o.radius + std.f32.max(0.2, p.room - 0.2)
+            }
+            if w.roads.on_road(p.plate, p.x, p.z, p.room * 0.8) { dbg("era $era row $i on road") }
+            assert !w.roads.on_road(p.plate, p.x, p.z, p.room * 0.8)
+        }
+    }
+}
+
+test "by day many are at play, they come and go, and it takes no memory" {
+    for era in 2..6u8 {
+        let w = living_at(era, PHONE_PEOPLE_CAP)
+        let all = w.crowd.walkers.len()
+        assert playing(w.crowd) * 5 >= all
+        let before = std.perf.heap_allocs()
+        let least: u64 = all
+        let sum: u64 = 0
+        let seen: [bool; 13] = [false; 13]
+        for step in 0..8000u64 {
+            w.crowd.step_living(w.height_grid, w.obstacles, sky_at(0.45), true, 0.05)
+            if step % 40 != 0 { continue }
+            let n = playing(w.crowd)
+            least = std.num.min(least, n)
+            sum += n
+            for i in 0..ROWS { if w.crowd.fun.parties[i].here > 0u8 { seen[i] = true } }
+            assert w.crowd.at_play() <= all * 2 / 5
+        }
+        assert std.perf.heap_allocs() == before
+        let kinds: u64 = 0
+        let open: u64 = 0
+        for i in 0..ROWS {
+            if seen[i] { kinds += 1 }
+            if w.crowd.fun.parties[i].open && PASTIMES[i].from < 0.5 { open += 1 }
+        }
+        if sum / 200 * 6 < all || kinds < open { dbg("era $era all $all least $least mean ${sum / 200} kinds $kinds open $open") }
+        assert sum / 200 * 6 >= all
+        assert kinds == open
+    }
+}
+
+test "at dusk the bathers go home and people come to the fire" {
+    let w = living_at(4u8, LAPTOP_PEOPLE_CAP)
+    for _ in 0..1500 { w.crowd.step_living(w.height_grid, w.obstacles, sky_at(0.72), true, 0.05) }
+    let bathers: u32 = 0
+    let round_fire: u32 = 0
+    for i in 0..ROWS {
+        let here = w.crowd.fun.parties[i].here.to_u32()
+        if PASTIMES[i].from < 0.5 { bathers += here } else { round_fire += here }
+    }
+    assert bathers == 0
+    assert round_fire >= 3
+}
+
+test "nobody plays where people act something out, and a tap on a group makes them glad" {
+    let w = living_at(4u8, LAPTOP_PEOPLE_CAP)
+    for i in 0..w.crowd.walkers.len() {
+        let p = w.crowd.walkers[i]
+        if !p.there { continue }
+        let q = w.crowd.fun.spot(p.fun, w.crowd.time)
+        assert w.crowd.tap_pastime(math.Vec3 { x: q.x, y: 1.0, z: q.z })
+        assert w.crowd.fun.parties[(p.fun / PLACES_EACH).to_u64()].glad > 1.0
+        break
+    }
+    assert !w.crowd.tap_pastime(math.Vec3 { x: 90.0, y: 0.0, z: 90.0 })
+    w.crowd.keep_pastimes_from(-9.0, 16.5, 5.0)
+    for _ in 0..600 { w.crowd.step_living(w.height_grid, w.obstacles, sky_at(0.45), true, 0.05) }
+    let near: u32 = 0
+    for i in 0..ROWS { if std.f32.hypot(PASTIMES[i].x + 9.0, PASTIMES[i].z - 16.5) < 4.5 { near += w.crowd.fun.parties[i].here.to_u32() } }
+    assert near == 0
+}
