@@ -1,4 +1,5 @@
-/// The whole running game: one value, stepped once per frame.
+/// The whole running game: one value, stepped once per frame. It joins the packages, which never
+/// call each other, in the order AGENTS.md describes.
 namespace app
 
 pub struct Game {
@@ -9,64 +10,159 @@ pub struct Game {
     height: f32 = 600.0
     now_ms: f64 = 0.0
     started: bool = false
-    /// Everything on the graphics chip must be sent (again).
-    send_all: bool = true
-    toy: Toy
-    /// Only on the page `?selftest`.
+
+    /// What the player has found, and everything else worth keeping.
+    pub island: game.SaveData
+    /// The save slot written last.
+    slot: u8
+    /// The island was just made, so its seed is still to be chosen.
+    fresh: bool
+    /// Within reach: the elements, and what was made or used last.
+    pub shelf: Vec<u8>
+
+    hand: hand.Hand
+    scene: PlainScene
+    sound: sound.Sound
+    page: page.Page
+    view: stage.View
+
+    /// Lists handed around within a frame, kept so playing takes no memory.
+    told: Vec<stage.Happening>
+    asked: Vec<stage.Command>
+    things: Vec<stage.Thing>
+    labels: Vec<stage.Label>
     trial: SelfTest
 }
 
 /// Longest step the game takes at once. After a pause it slows down instead of jumping.
 const LONGEST_STEP: f32 = 0.05
+/// The elements, and one more.
+const SHELF: u64 = 5
 
+/// `saves` is text: save slot 0, save slot 1 and the link's code, one per line.
 pub fn Game.new(saves: [u8], flags: u32) -> Game {
-    Game {
-        out: wire.Out.new(), flags, toy: Toy.new()
+    let start = open_island(saves)
+    let g = Game {
+        out: wire.Out.new(), flags
+        slot: start.slot, fresh: start.fresh, island: move start.island
+        shelf: Vec.with_capacity<u8>(SHELF)
+        hand: hand.Hand.new(flags + 7), scene: PlainScene.new(), sound: sound.Sound.new(flags + 11), page: page.Page.new(flags)
+        view: stage.View.looking(math.Vec3 { x: 0.0, y: 10.0, z: 14.0 }, math.Vec3.ZERO, 0.6, 9.0, 800.0, 600.0)
+        told: Vec.with_capacity<stage.Happening>(64), asked: Vec.with_capacity<stage.Command>(16)
+        things: Vec.with_capacity<stage.Thing>(256), labels: Vec.with_capacity<stage.Label>(32)
         trial: SelfTest.new(saves, flags)
     }
+    g.fill_shelf()
+    g
 }
 
 /// Reads what happened, moves the world on, and fills the outbox.
 pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     g.out.clear()
+    g.told.clear()
+    g.asked.clear()
     let step: f32 = if g.started { std.f32.clamp(((now_ms - g.now_ms) / 1000.0).to_f32(), 0.0, LONGEST_STEP) } else { 0.0 }
+    if !g.started && g.fresh { g.island.seed = seed_from(now_ms) }
+    g.started = true
     g.now_ms = now_ms
-    if !g.started { g.begin() }
+
     for i in 0..wire.event_count(events) { g.happened(wire.event_at(events, i)) }
-    g.toy.step(step)
+    for i in 0..g.asked.len() { g.carry_out(g.asked[i]) }
+
+    g.view = g.scene.look(g.width, g.height, g.hand.looked(), g.hand.shake(), (now_ms / 1000.0).to_f32())
+    g.hand.step(step, g.view, stage.Ground {}, mut g.told)
+    // `told` grows no more in this loop: answers are told in a later frame.
+    for i in 0..g.told.len() { if g.told[i] is .Clash { a, b, .. } { g.clashed(a, b) } }
+
     if g.flags & wire.FLAG_NO_GRAPHICS == 0 {
-        if g.send_all {
-            send_toy(mut g.out)
-            g.send_all = false
-        }
-        draw_toy(mut g.out, g.toy, g.width, g.height)
+        g.things.clear()
+        g.hand.things(g.view, mut g.things)
+        g.scene.draw(mut g.out, g.view, g.things)
     }
+    g.labels.clear()
+    g.hand.labels(g.view, mut g.labels)
+    g.sound.step(mut g.out, g.told, g.view, step)
+    g.page.step(mut g.out, g.told, g.labels, step)
     if g.trial.on { g.trial.step(mut g.out) }
 }
 
-priv fn Game.begin(mut g: Game) {
-    g.started = true
-    toy_sounds(mut g.out)
-    g.out.text(wire.OUT_LABEL_TEXT, [0], "Stone")
-    if g.flags & wire.FLAG_RECOVERED != 0 {
-        g.out.text(wire.OUT_REGION, [wire.REGION_MESSAGE], "<p>The island hiccuped. Nothing was lost.</p>")
-    }
-}
-
-priv fn Game.happened(mut g: Game, e: wire.Event) {
+fn Game.happened(mut g: Game, e: wire.Event) {
     if e.kind == wire.IN_SIZE {
         g.width = std.f32.max(1.0, e.x)
         g.height = std.f32.max(1.0, e.y)
     } else if e.kind == wire.IN_GRAPHICS_LOST {
-        g.send_all = true
+        g.scene.lost()
         g.trial.graphics_back = true
     } else if e.kind == wire.IN_SOUND_READY {
+        g.sound.ready()
         g.trial.sound = true
     } else if e.kind == wire.IN_TIMING {
         g.trial.timing(e.x, e.y)
     } else if e.kind == wire.IN_CRASH {
         assert false
-    } else {
-        g.toy.touched(e, mut g.out)
     }
+    g.hand.touched(e, g.view)
+    g.page.touched(e, mut g.asked)
+}
+
+/// Does what the player asked for on the page.
+fn Game.carry_out(mut g: Game, c: stage.Command) {
+    match c {
+        .Take { item } => if g.island.found.has(item) { g.hand.take(item) }
+        .Mute { on } => {
+            g.sound.mute(on)
+            g.island.settings.muted = on
+            g.save()
+        }
+        .CopyIsland => g.out.text(wire.OUT_COPY, [], "#${game.encode_link(g.island)}")
+        .PlainList { on } => {
+            g.island.settings.list_mode = on
+            g.save()
+        }
+        .PutBack => {}
+        .NewIsland => {}
+    }
+}
+
+/// Two held items met. The rules say what that makes; it is kept before anyone sees it.
+fn Game.clashed(mut g: Game, a: u8, b: u8) {
+    let was = g.island.generation
+    let next = game.apply_clash(g.island, a, b)
+    let outcome = next.outcome
+    g.island = move next.state
+    match outcome {
+        .New(item) => {
+            g.reach_for(item)
+            g.hand.answer(.Some(item), true)
+        }
+        .Known(item) => {
+            g.reach_for(item)
+            g.hand.answer(.Some(item), false)
+        }
+        _ => g.hand.answer(.None, false)
+    }
+    if g.island.generation != was { g.save() }
+}
+
+// ---- What is within reach, until the Ring is here ------------------------------------------
+
+/// The elements and the newest discovery.
+fn Game.fill_shelf(mut g: Game) {
+    g.shelf.clear()
+    for e in 0..4u8 { g.shelf.push(e) }
+    for back in 1..=content.item_count() {
+        let item = (content.item_count() - back).to_u8()
+        if item > 3 && g.island.found.has(item) {
+            g.shelf.push(item)
+            break
+        }
+    }
+    g.hand.set_ring(10, g.shelf)
+}
+
+/// Puts what was just made beside the elements.
+fn Game.reach_for(mut g: Game, item: u8) {
+    if item < 4 { return }
+    if g.shelf.len() < SHELF { g.shelf.push(item) } else { g.shelf[SHELF - 1] = item }
+    g.hand.set_ring(10, g.shelf)
 }
