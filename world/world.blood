@@ -38,11 +38,19 @@ pub struct World {
     height_grid: HeightGrid
     pub obstacles: ObstacleGrid
     pub crowd: Crowd
+    /// Paved cobblestone road network linking built places and risen plates when Road is found.
+    pub roads: RoadNet
+    /// Living island creatures (14 animal species, Robot, and Peace doves) from `world/life.blood`.
+    pub life: LifeWorld
+    /// Moving vehicles & kinetic props (`Cart`, `Boat`, `Ship`, `Kite`, `Train`, `Balloon`, `Plane`).
+    pub motion: MotionWorld
+    /// Sky, weather, day/night clock, and world laws from `world/laws.blood`.
+    pub laws: LawsWorld
     /// Active home placements for sibling modules (need props, windows, roofs).
     pub home_anchors: Vec<HomeAnchor>
-    /// Moving creature/vehicle actors for discovered `Life` items (zero alloc per frame).
-    actors: Vec<LivingActor>
-    actor_time: f32 = 0.0
+    /// Latest section 4 asking state & home need dress mask.
+    asking_state: stage.Asking
+    home_dress_mask: HomeNeedMask
     /// Lazy foot-height cache for core item forms 0..139.
     item_feet: ItemFeet
     /// Section 4 people pantomime, >=40px floating sign, waiting/racing boats, and celebrations.
@@ -66,6 +74,7 @@ pub fn World.living(seed: u32, people_cap: u32) -> World {
     for i in 0..PLATE_COUNT {
         plate_cache.push(stage.Land { plate: i.to_u8(), middle: math.Vec3.ZERO, reach: 0.0, corners: [] })
     }
+    let creature_cap = if cap <= PHONE_PEOPLE_CAP { PHONE_CREATURE_CAP } else { LAPTOP_CREATURE_CAP }
     let w = World {
         kind: .Living
         plan: initial_plan.clone()
@@ -79,8 +88,13 @@ pub fn World.living(seed: u32, people_cap: u32) -> World {
         height_grid: HeightGrid.empty()
         obstacles: ObstacleGrid.build([])
         crowd: Crowd.empty()
+        roads: RoadNet.empty()
+        life: LifeWorld.new(seed, creature_cap)
+        motion: MotionWorld.new(seed)
+        laws: LawsWorld.new(seed)
         home_anchors: []
-        actors: []
+        asking_state: stage.Asking {}
+        home_dress_mask: HomeNeedMask {}
         item_feet: ItemFeet.new()
         needs: NeedShow.new()
         placed_mask: 0
@@ -176,8 +190,13 @@ pub fn World.dark_island(seed: u32) -> World {
         height_grid: HeightGrid.empty()
         obstacles: ObstacleGrid.build([])
         crowd: Crowd.empty()
+        roads: RoadNet.empty()
+        life: LifeWorld.new(seed, 0)
+        motion: MotionWorld.new(seed)
+        laws: LawsWorld.new(seed)
         home_anchors: []
-        actors: []
+        asking_state: stage.Asking {}
+        home_dress_mask: HomeNeedMask {}
         item_feet: ItemFeet.new()
         needs: NeedShow.new()
         placed_mask: 0
@@ -223,8 +242,13 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
         height_grid: move height_grid
         obstacles: move obstacles
         crowd: move crowd
+        roads: RoadNet.empty()
+        life: LifeWorld.new(seed, 0)
+        motion: MotionWorld.new(seed)
+        laws: LawsWorld.new(seed)
         home_anchors: []
-        actors: []
+        asking_state: stage.Asking {}
+        home_dress_mask: HomeNeedMask {}
         item_feet: ItemFeet.new()
         needs: NeedShow.new()
         placed_mask: 0
@@ -262,21 +286,66 @@ pub fn World.place(mut w: World, item: u8) {
     w.scenery_data.version += 1
 }
 
-/// Steps all moving island actors (walkers, boats, clouds, creatures) by `seconds`.
-/// Takes zero heap memory.
+/// Steps all moving island actors (walkers, boats, clouds, creatures, vehicles, sky laws) by
+/// `seconds`. Takes zero heap memory.
 pub fn World.step(mut w: World, seconds: f32) {
     if w.dark { return }
     if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
     let dt = std.f32.clamp(seconds, 0.0, 0.05)
-    w.actor_time += dt
     if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
         w.crowd.step(w.height_grid, w.obstacles, dt)
     }
+    if w.kind == .Living {
+        w.laws.step(dt)
+        let sky = w.laws.sky()
+        w.life.step(w.terrain, w.height_grid, w.obstacles, w.crowd.walkers, sky, dt)
+        w.motion.step(sky, dt)
+    }
 }
 
-/// Updates what the island is asking for right now (shortage pantomime, waiting boats, Keystone crowd).
+/// Current sky, weather, day/night hour, and law intensities for `draw.Scene.sky`.
+pub fn World.sky(w: World) -> stage.Sky {
+    w.laws.sky()
+}
+
+/// Handles a player tap at world-space `place` on creatures, kinetic props, or law landmarks.
+/// Returns true if something reacted to the tap.
+pub fn World.tap_spot(mut w: World, place: math.Vec3) -> bool {
+    if w.kind != .Living { return false }
+    if w.life.tap(place) { return true }
+    if w.motion.tap(place) { return true }
+    w.laws.tap(place)
+}
+
+/// Handles a player tap on the sky (e.g. night-sky Fireworks). Returns true if it triggered.
+pub fn World.tap_sky(mut w: World) -> bool {
+    if w.kind != .Living { return false }
+    w.laws.tap_sky()
+}
+
+/// Notifies world laws of a clash impact so Energy can pulse through ground and rock.
+pub fn World.on_clash(mut w: World, speed: f32) {
+    if w.kind != .Living { return }
+    w.laws.on_clash(speed)
+}
+
+/// Active camera ride gaze while riding the hot-air Balloon, or `.None`.
+pub fn World.balloon_gaze(w: World) -> Option<stage.Gaze> {
+    if w.kind != .Living { return .None }
+    w.motion.balloon_gaze()
+}
+
+/// Updates what the island is asking for right now (shortage pantomime, waiting boats, Keystone crowd,
+/// and per-home need dress props on active homes).
 pub fn World.asking(mut w: World, asking: stage.Asking) {
+    w.asking_state = asking
     w.needs.set_asking(asking, w.terrain, w.obstacles, w.dark)
+    if w.kind == .Living && w.home_anchors.len() > 0 {
+        let next_mask = home_need_mask(w.plan, asking)
+        if next_mask != w.home_dress_mask {
+            w.reconcile(w.plan.clone(), .None)
+        }
+    }
 }
 
 /// Feeds frame happenings into the world so `NeedAnswered` starts the 3 s door-to-door celebration
@@ -311,8 +380,10 @@ pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
         if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
             w.crowd.push_things(w.height_grid, mut things)
         }
-        if w.actors.len() > 0 {
-            push_living_actors(w.actors, w.actor_time, mut things)
+        if w.kind == .Living {
+            let sky = w.laws.sky()
+            w.life.push_things(w.terrain, w.height_grid, mut things)
+            w.motion.push_things(w.terrain, w.height_grid, sky, mut things)
         }
     }
     w.needs.push_things(w.terrain, mut things)
@@ -402,28 +473,31 @@ pub fn World.worst_case_draw_calls(w: World) -> u64 {
 /// Rebuilds only the plates whose hash changed, updates pools/signs/things/crowd, and bumps
 /// `scenery.version` once. Idempotent when `plan` matches the already-applied plan.
 priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown>) {
-    if w.scenery_data.version > 0 && w.plan == plan && grown.is_none() {
+    let next_mask = home_need_mask(plan, w.asking_state)
+    if w.scenery_data.version > 0 && w.plan == plan && next_mask == w.home_dress_mask && grown.is_none() {
         w.last_rebuilt_plates = 0
         return
     }
     w.seed = plan.seed
     let terrain = Terrain.from_plan(plan)
+    let roads = RoadNet.from_plan(terrain, plan)
 
-    // 1. Rebuild only the plate meshes whose terrain/neighbour hash changed.
+    // 1. Rebuild only the plate meshes whose terrain, neighbour, or road hash changed.
     let rebuilt: u64 = 0
     let need_walkers = plan.people > 0 || has_bit(plan.lives, LIFE_FOLK) || has_bit(plan.lives, LIFE_FAMILY)
+    let need_grid = need_walkers || plan.lives != 0u32
     let any_plate_changed = false
     for i in 0..PLATE_COUNT {
-        let h = terrain.plate_hash(i.to_u8())
+        let h = terrain.plate_hash_with_roads(i.to_u8(), roads.plate_sigs[i])
         if h != w.plate_hashes[i] {
             w.plate_hashes[i] = h
             any_plate_changed = true
             if h == 0u64 {
                 w.plate_cache[i] = stage.Land { plate: i.to_u8(), middle: math.Vec3.ZERO, reach: 0.0, corners: [] }
             } else {
-                w.plate_cache[i] = terrain.build_plate_mesh(i.to_u8())
+                w.plate_cache[i] = terrain.build_plate_mesh_with_roads(i.to_u8(), roads)
                 rebuilt += 1
-                if need_walkers {
+                if need_grid {
                     w.height_grid.update_plate(terrain, i.to_u8(), WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
                 }
             }
@@ -442,14 +516,23 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     // 2. Build inland water pools (Lake, River, Marsh, Waterfall, Ice). Sea stays empty so `draw` traces foam.
     let pools = terrain.build_pools()
 
-    // 3. Build static things, signs, obstacles, and home anchors.
-    let layout = build_living_layout(terrain, plan, mut w.item_feet)
+    // 3. Build static things (including home need dress props), signs, obstacles, and home anchors.
+    let layout = build_living_layout(terrain, plan, roads, next_mask, mut w.item_feet)
     let home_count = layout.home_count
     let site_count = layout.site_count
     let tree_count = layout.tree_count
     let prop_count = layout.prop_count
 
-    // 4. Update walkers if Folk or Family is present (lazily filling HeightGrid if Folk just arrived).
+    // Lazily populate HeightGrid across active plates if walkers or creatures just appeared.
+    if need_grid && w.height_grid.heights.len() == 0 {
+        for i in 0..PLATE_COUNT {
+            if w.plate_hashes[i] != 0u64 {
+                w.height_grid.update_plate(terrain, i.to_u8(), WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
+            }
+        }
+    }
+
+    // 4. Update walkers if Folk or Family is present.
     let want_people: u32 = if plan.people > 0 {
         plan.people
     } else if has_bit(plan.lives, LIFE_FOLK) || has_bit(plan.lives, LIFE_FAMILY) {
@@ -460,14 +543,6 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     }
     let capped_people = std.num.min(want_people, w.people_cap)
     if capped_people > 0 {
-        // If HeightGrid wasn't populated yet (Folk just arrived), fill all active plates once.
-        if w.height_grid.heights.len() == 0 {
-            for i in 0..PLATE_COUNT {
-                if w.plate_hashes[i] != 0u64 {
-                    w.height_grid.update_plate(terrain, i.to_u8(), WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
-                }
-            }
-        }
         w.crowd = Crowd.new_living(
             terrain,
             layout.obstacles,
@@ -481,11 +556,22 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
         w.crowd = Crowd.empty()
     }
 
-    // 5. Update moving creature & vehicle actors for discovered Life items.
-    w.actors = build_living_actors(terrain, plan, mut w.item_feet)
-    if grown.is_none() { w.actor_time = 0.0 }
+    // 5. Update sky/laws (`LawsWorld`), rich creatures (`LifeWorld`), and vehicles (`MotionWorld`).
+    match grown {
+        .Some(g) => {
+            w.laws.reveal(plan, terrain, g.item)
+            w.life.reveal(plan, terrain, layout.obstacles, g.item, g.place)
+            w.motion.reveal(plan, terrain, g.item)
+        }
+        .None => {
+            w.laws.apply(plan, terrain)
+            w.life.apply(plan, terrain, layout.obstacles)
+            w.motion.apply(plan, terrain)
+        }
+    }
 
     let LivingLayout { still, signs, obstacles, home_anchors, .. } = move layout
+    w.life.push_signs(mut signs)
     let next_ver = w.scenery_data.version + 1
     w.scenery_data = stage.Scenery {
         version: next_ver
@@ -499,6 +585,8 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
         grown
     }
     w.terrain = terrain
+    w.roads = move roads
+    w.home_dress_mask = next_mask
     w.plan = plan.clone()
     w.obstacles = move obstacles
     w.home_anchors = move home_anchors
