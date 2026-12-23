@@ -204,7 +204,7 @@ pub struct WildSkies {
     /// Seasons cycle (0 Spring blossom, 1 Summer green, 2 Autumn red & gold, 3 Winter frost).
     pub seasons_on: bool = false
     pub season: u8 = SEASON_SUMMER
-    pub season_dirty: bool = false
+    pub still_dirty: bool = false
     season_clock: f32 = 0.0
     season_days: u32 = 0
 
@@ -308,10 +308,10 @@ pub fn WildSkies.apply(
         w.season = SEASON_SPRING
         w.season_clock = 0.0
         w.season_days = 0
-        w.season_dirty = false
+        w.still_dirty = false
     } else if !w.seasons_on {
         w.season = SEASON_SUMMER
-        w.season_dirty = false
+        w.still_dirty = false
     }
 
     // 14. Treasure chest & sleeping dragon on Crag (site 89).
@@ -619,7 +619,7 @@ fn surf_zone(t: Terrain) -> Place {
 }
 
 /// Appends static Batch 4 models & signs: lily pads on the lake, Oasis & Canyon dioramas on Dunes,
-/// and glitter/spray signs for Treasure and Seals.
+/// High Crag Snowman, and glitter/spray signs for Treasure & Seals.
 pub fn WildSkies.push_stills(w: WildSkies, mut still: Vec<stage.Still>, mut signs: Vec<stage.Sign>) {
     for i in 0..w.lily_count {
         let lp = w.lilies[i]
@@ -664,6 +664,22 @@ pub fn WildSkies.push_stills(w: WildSkies, mut still: Vec<stage.Still>, mut sign
             }
         })
     }
+    if w.snowman.on {
+        let p = w.snowman
+        let size = site_size(content.ITEM_SNOWMAN, p.reach, 1.0)
+        still.push(stage.Still {
+            plate: content.PLATE_HIGH_CRAG
+            fine: false
+            thing: stage.Thing {
+                form: forms.FORM_SNOWMAN
+                place: math.Vec3 { x: p.x, y: p.y + w.snowman_foot * size.1, z: p.z }
+                turn: math.Quat.from_rotation_y(w.snowman_goal_yaw)
+                wide: size.0
+                tall: size.1
+                shadow: true
+            }
+        })
+    }
     if w.seal.on {
         signs.push(stage.Sign { kind: .Spray, place: math.Vec3 { x: w.seal.x + 0.5, y: w.seal.y + 0.35, z: w.seal.z + 0.5 }, size: 0.9 })
     }
@@ -698,7 +714,7 @@ pub fn WildSkies.step(mut w: WildSkies, sky: stage.Sky, seconds: f32) {
             if w.season_days >= SEASON_DAYS {
                 w.season_days = 0
                 w.season = (w.season + 1u8) % 4u8
-                w.season_dirty = true
+                w.still_dirty = true
             }
         }
     }
@@ -721,7 +737,7 @@ pub fn WildSkies.step(mut w: WildSkies, sky: stage.Sky, seconds: f32) {
         if w.season_clock >= SEASON_NO_TIME_S {
             w.season_clock -= SEASON_NO_TIME_S
             w.season = (w.season + 1u8) % 4u8
-            w.season_dirty = true
+            w.still_dirty = true
         }
     }
 
@@ -737,6 +753,8 @@ fn WildSkies.turn_snowman(mut w: WildSkies) {
     // Four distinct lookout angles across High Crag and the sea.
     let angles: [f32; 4] = [0.0, 1.15, -1.05, 2.35]
     w.snowman_goal_yaw = w.snowman.yaw + angles[(w.snowman_turns % 4u32).to_u64()]
+    w.snowman_yaw = w.snowman_goal_yaw
+    w.still_dirty = true
 }
 
 /// Interactive taps on Batch 4 finds: scatter crabs, hoot the owl, clap the seals, echo the canyon,
@@ -808,7 +826,6 @@ pub fn WildSkies.push_things(w: WildSkies, grid: HeightGrid, era: u8, pegs: u64,
     if w.oasis_on && (w.has_deer || w.has_sheep) { w.push_oasis_drinkers(grid, mut things) }
     if w.canyon_on { w.push_canyon_echo(mut things) }
     if w.wave_on && w.surf.on { w.push_waves(mut things) }
-    if w.snowman.on { w.push_snowman(mut things) }
     if w.seasons_on { w.push_season_flurry(grid, mut things) }
     if w.treasure.on { w.push_dragon_snooze(mut things) }
     w.push_pegs(grid, era, pegs, mut things)
@@ -892,10 +909,27 @@ fn WildSkies.push_owl(w: WildSkies, dark: bool, mut things: Vec<stage.Thing>) {
     })
 }
 
-/// Seals clap & bounce their ball when a boat passes (or on tap) and splash into the harbour water.
+/// Seals clap & bounce their ball when a boat passes (or on tap), and one slides into the harbour water.
 fn WildSkies.push_seal_show(w: WildSkies, mut things: Vec<stage.Thing>) {
     let cyc = std.f32.rem_euclid(w.time, SEAL_SHOW_EVERY)
     let active = w.seal_clap > 0.0 || (w.has_boat && cyc < SEAL_SHOW_FOR) || cyc < 2.2
+    let water = if w.seal_water.on { w.seal_water } else { w.seal }
+    // One playful seal slides off the flat rock into the harbour water and circles back.
+    let swim_u = std.f32.rem_euclid(w.time * 0.14, 1.0)
+    let out = there_and_back(swim_u, 0.36)
+    let sx = std.f32.lerp(w.seal.x + 0.35, water.x + 0.8 * std.f32.sin(w.time * 0.7), out)
+    let sz = std.f32.lerp(w.seal.z + 0.35, water.z + 0.8 * std.f32.cos(w.time * 0.7), out)
+    let sy = std.f32.lerp(w.seal.y + 0.18, SEA_LEVEL + 0.04 + 0.05 * std.f32.sin(w.time * 4.5), out)
+    let heading = std.f32.atan2(water.x - w.seal.x, water.z - w.seal.z)
+    let face = if swim_u > 0.68 { heading + std.f32.PI } else { heading }
+    things.push(stage.Thing {
+        form: forms.FORM_SEAL_ONE
+        place: math.Vec3 { x: sx, y: sy, z: sz }
+        turn: creature_turn(face, if out < 0.25 { -0.22 } else { 0.06 * std.f32.sin(w.time * 4.5) }, 0.0, true)
+        wide: 1.05
+        tall: 1.05
+        shadow: false
+    })
     if !active { return }
     let u = if w.seal_clap > 0.0 { 1.0 - w.seal_clap / SEAL_SHOW_FOR } else { cyc / SEAL_SHOW_FOR }
     // Bouncing red ball above the clapping seal.
@@ -903,7 +937,6 @@ fn WildSkies.push_seal_show(w: WildSkies, mut things: Vec<stage.Thing>) {
     let ball = w.seal.at(0.18, 0.10, 0.95 + bounce)
     things.push(puff(ball, 0.24, 0.24, (238, 76, 62)))
     // Sliding splash arcs into the harbour water beside the flat rock.
-    let water = if w.seal_water.on { w.seal_water } else { w.seal }
     for k in 0..4u32 {
         let ku = std.f32.fract(u * 2.0 + k.to_f32() * 0.25)
         let sp = math.Vec3 {
@@ -911,8 +944,8 @@ fn WildSkies.push_seal_show(w: WildSkies, mut things: Vec<stage.Thing>) {
             y: SEA_LEVEL + 0.15 + std.f32.sin(ku * std.f32.PI) * 0.45
             z: std.f32.lerp(w.seal.z, water.z, ku) + std.f32.cos(k.to_f32() * 2.1) * 0.28
         }
-        let sz = 0.22 * (1.0 - ku * 0.5)
-        things.push(puff(sp, sz, sz, (226, 246, 255)))
+        let sz_p = 0.22 * (1.0 - ku * 0.5)
+        things.push(puff(sp, sz_p, sz_p, (226, 246, 255)))
     }
 }
 
@@ -937,7 +970,7 @@ fn WildSkies.push_unicorn(w: WildSkies, grid: HeightGrid, mut things: Vec<stage.
         wide: UNICORN_SCALE
         tall: UNICORN_SCALE
         glow: if w.rain_or_wet > 0.08 { 35 } else { 0 }
-        shadow: true
+        shadow: false
     })
     // Trail of small pastel flowers blooming where the unicorn walked.
     let colors: [(u8, u8, u8); 5] = [
@@ -971,7 +1004,7 @@ fn WildSkies.push_dinosaur(w: WildSkies, grid: HeightGrid, mut things: Vec<stage
         turn: creature_turn(face, nibble_pitch, sway, false)
         wide: DINO_SCALE
         tall: DINO_SCALE
-        shadow: true
+        shadow: false
     })
     // Tiny green leaf crumbs fluttering down from the treetop while the long-neck nibbles!
     if nibbling {
@@ -987,9 +1020,8 @@ fn WildSkies.push_dinosaur(w: WildSkies, grid: HeightGrid, mut things: Vec<stage
     }
 }
 
-/// 14 tall sunflowers behind Meadow fields, all turning their faces steadily with the light.
+/// 14 tall sunflowers behind Meadow fields, all turning their faces continuously with the light.
 fn WildSkies.push_sunflowers(w: WildSkies, mut things: Vec<stage.Thing>) {
-    // Follow the sun across the sky: east (+1.05 rad) at dawn -> south (0.0) at noon -> west (-1.05) at dusk.
     let day_u = std.f32.clamp((w.hour - 0.22) / 0.56, 0.0, 1.0)
     let sun_yaw = std.f32.lerp(1.05, -1.05, day_u)
     for i in 0..w.sunflower_count {
@@ -1108,21 +1140,6 @@ fn WildSkies.push_waves(w: WildSkies, mut things: Vec<stage.Thing>) {
             things.push(puff(body, w_sz * 1.05, 0.18 + height * 0.7, (56, 152, 214)))
         }
     }
-}
-
-/// Snowman on High Crag turning smoothly to face a new direction every few days.
-fn WildSkies.push_snowman(w: WildSkies, mut things: Vec<stage.Thing>) {
-    let p = w.snowman
-    let size = site_size(content.ITEM_SNOWMAN, p.reach, 1.0)
-    let wiggle = std.f32.sin(w.time * 1.4) * 0.03
-    things.push(stage.Thing {
-        form: forms.FORM_SNOWMAN
-        place: math.Vec3 { x: p.x, y: p.y + w.snowman_foot * size.1, z: p.z }
-        turn: math.Quat.from_rotation_y(w.snowman_yaw).mul(math.Quat.from_rotation_z(wiggle))
-        wide: size.0
-        tall: size.1
-        shadow: true
-    })
 }
 
 /// Gentle drifting blossoms, golden summer motes, autumn leaves, or winter snow across the island.
@@ -1260,7 +1277,6 @@ fn WildSkies.push_pegs(w: WildSkies, grid: HeightGrid, era: u8, pegs: u64, mut t
 
 /// Applies the current season's foliage colour to trees on the island when `Seasons` is found.
 pub fn apply_season_to_trees(season: u8, mut still: Vec<stage.Still>) {
-    if season == SEASON_SUMMER { return }
     for i in 0..still.len() {
         let f = still[i].thing.form
         let is_deciduous = f == FORM_TREE || f == forms.FORM_OAK || f == forms.FORM_MAPLE || f == forms.FORM_BIRCH || f == forms.FORM_APPLE_TREE || f == forms.FORM_BLOSSOM || f == forms.FORM_POPLAR || f == forms.FORM_STREET_TREE
@@ -1273,7 +1289,17 @@ pub fn apply_season_to_trees(season: u8, mut still: Vec<stage.Still>) {
                     still[i].thing.r = 255
                     still[i].thing.g = 196
                     still[i].thing.b = 224
+                } else {
+                    still[i].thing.r = 255
+                    still[i].thing.g = 255
+                    still[i].thing.b = 255
                 }
+            }
+            1u8 => {
+                // Summer: deep lush green natural foliage.
+                still[i].thing.r = 255
+                still[i].thing.g = 255
+                still[i].thing.b = 255
             }
             2u8 => {
                 // Autumn: warm red & gold leaves on deciduous trees.
@@ -1287,6 +1313,10 @@ pub fn apply_season_to_trees(season: u8, mut still: Vec<stage.Still>) {
                         still[i].thing.g = 114
                         still[i].thing.b = 82
                     }
+                } else {
+                    still[i].thing.r = 255
+                    still[i].thing.g = 255
+                    still[i].thing.b = 255
                 }
             }
             3u8 => {
