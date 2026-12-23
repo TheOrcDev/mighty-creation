@@ -42,6 +42,156 @@ pub struct Walker {
     pub child: bool = false
 }
 
+/// Syncs an existing living crowd when a live discovery lands (`World.reveal`) without
+/// teleporting walkers who are already on the island. Updates waypoints, nudges anyone clipped
+/// by a new building, sends a few nearby walkers to visit `visit_new` within seconds, and
+/// appends only newly arrived walkers up to `people`.
+pub fn Crowd.sync_living(
+    mut c: Crowd,
+    t: Terrain,
+    obs: ObstacleGrid,
+    home_spots: [(u8, f32, f32)],
+    visit_spots: [(u8, f32, f32)],
+    seed: u32,
+    people: u32,
+    has_family: bool,
+    visit_new: Option<math.Vec3>,
+) {
+    let count = if people > LAPTOP_PEOPLE_CAP { LAPTOP_PEOPLE_CAP } else { people }
+    if count == 0 {
+        c.walkers.clear()
+        c.waypoints.clear()
+        return
+    }
+    if c.walkers.len() == 0 || count.to_u64() < c.walkers.len() {
+        c = Crowd.new_living(t, obs, home_spots, visit_spots, seed, count, has_family)
+        return
+    }
+
+    // Refresh walkable doorsteps & site waypoints from the latest layout.
+    let home_doors: Vec<Waypoint> = Vec.with_capacity<Waypoint>(home_spots.len() + 4)
+    for hs in home_spots {
+        if find_walkable_near(t, obs, hs.1, hs.2, 1.5, 4.2, mut c.rng) is .Some(pt) {
+            home_doors.push(Waypoint { plate: hs.0, x: pt.0, z: pt.1 })
+        }
+    }
+    if home_doors.len() == 0 {
+        let lake_ring: [(f32, f32); 4] = [(3.8, 2.2), (-3.8, 1.6), (1.8, 4.4), (-2.2, -3.2)]
+        for p in lake_ring {
+            if find_walkable_near(t, obs, p.0, p.1, 0.2, 2.5, mut c.rng) is .Some(pt) {
+                home_doors.push(Waypoint { plate: content.PLATE_HOME, x: pt.0, z: pt.1 })
+            }
+        }
+    }
+    let waypoints: Vec<Waypoint> = Vec.with_capacity<Waypoint>(visit_spots.len() + home_doors.len())
+    for vs in visit_spots {
+        if find_walkable_near(t, obs, vs.1, vs.2, 1.8, 4.8, mut c.rng) is .Some(pt) {
+            waypoints.push(Waypoint { plate: vs.0, x: pt.0, z: pt.1 })
+        }
+    }
+    for hd in home_doors { waypoints.push(hd) }
+    c.waypoints = move waypoints
+
+    // Keep every existing walker right where they stand; only nudge if a new building clipped them.
+    for i in 0..c.walkers.len() {
+        let w = c.walkers[i]
+        if has_family && (i % 4 == 3) { w.child = true }
+        if !is_walkable(t, obs, w.x, w.z) {
+            let safe = find_walkable_near(t, obs, w.x, w.z, 0.4, 4.5, mut c.rng)
+                ?? (if home_doors.len() > 0 { (home_doors[i % home_doors.len()].x, home_doors[i % home_doors.len()].z) } else { (3.5, 2.5) })
+            w.x = safe.0
+            w.z = safe.1
+        }
+        c.walkers[i] = w
+    }
+
+    // Send up to 4 nearby walkers to visit a newly discovered spot within seconds (PLAN.md sec 3).
+    if visit_new is .Some(vp) {
+        if find_walkable_near(t, obs, vp.x, vp.z, 1.4, 4.8, mut c.rng) is .Some(goal) {
+            let v_plate = t.nearest_plate(goal.0, goal.1)
+            let v_parent = content.PLATES[v_plate.to_u64()].parent
+            let sent: u32 = 0
+            for i in 0..c.walkers.len() {
+                if sent >= 4u32 { break }
+                let w = c.walkers[i]
+                let w_parent = content.PLATES[w.home_plate.to_u64()].parent
+                let near_plate = w.home_plate == v_plate || w.home_plate == v_parent || w_parent == v_plate
+                if near_plate {
+                    w.tx = goal.0
+                    w.tz = goal.1
+                    w.going_out = true
+                    w.wait = 0.0
+                    c.walkers[i] = w
+                    sent += 1
+                }
+            }
+        }
+    }
+
+    // Append only newly arrived walkers up to `count`.
+    let n_homes = home_doors.len()
+    let cur = c.walkers.len()
+    for i in cur..count.to_u64() {
+        let door = if n_homes > 0 {
+            home_doors[i % n_homes]
+        } else {
+            Waypoint { plate: 0, x: 3.5, z: 2.5 }
+        }
+        let start = find_walkable_near(t, obs, door.x, door.z, 0.2, 2.8, mut c.rng) ?? (door.x, door.z)
+        let goal = pick_goal(c.waypoints, door.plate, door.x, door.z, true, mut c.rng)
+        let is_child = has_family && (i % 4 == 3)
+        c.walkers.push(Walker {
+            x: start.0
+            z: start.1
+            tx: goal.0
+            tz: goal.1
+            home_x: door.x
+            home_z: door.z
+            home_plate: door.plate
+            facing: next_f32(mut c.rng) * std.f32.TAU
+            speed: (if is_child { 1.85 } else { 1.5 }) + next_f32(mut c.rng) * 1.0
+            phase: next_f32(mut c.rng) * std.f32.TAU
+            wait: next_f32(mut c.rng) * 0.8
+            outfit: (i % PERSON_OUTFIT_COUNT.to_u64()).to_u8()
+            going_out: true
+            child: is_child
+        })
+    }
+}
+
+/// Steps walkers with living world-law awareness (night calm after Time, joyful music bounce).
+/// Allocates zero heap memory.
+pub fn Crowd.step_living(mut c: Crowd, grid: HeightGrid, obs: ObstacleGrid, sky: stage.Sky, has_time: bool, seconds: f32) {
+    if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
+    let dt = std.f32.clamp(seconds, 0.0, MAX_STEP_S)
+    let is_night = has_time && (sky.hour < 0.22 || sky.hour > 0.78)
+    let music_on = sky.music > 0.25
+    // At night folk move calmly back toward home; in daylight they hop energetically.
+    let step_dt = if is_night { dt * 0.45 } else { dt }
+    c.step(grid, obs, step_dt)
+    if is_night {
+        for i in 0..c.walkers.len() {
+            let w = c.walkers[i]
+            if w.going_out {
+                w.going_out = false
+                w.tx = w.home_x
+                w.tz = w.home_z
+                c.walkers[i] = w
+            }
+        }
+    } else if music_on {
+        // Cheerful rhythmic idle bounce near the Home hearth / lake when Music is playing.
+        for i in 0..c.walkers.len() {
+            let w = c.walkers[i]
+            if w.wait > 0.0 && w.home_plate == content.PLATE_HOME {
+                w.phase += dt * 7.5
+                if w.phase > std.f32.TAU { w.phase -= std.f32.TAU }
+                c.walkers[i] = w
+            }
+        }
+    }
+}
+
 /// One offshore boat gently bobbing in open sea.
 @derive(Copy, Eq)
 pub struct Boat {
