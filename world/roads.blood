@@ -1,0 +1,195 @@
+/// Paved stone road network (PLAN.md section 15: "Paved roads link every built place; new
+/// buildings connect themselves").
+/// Paints crisp cobblestone strips directly onto terrain triangles (zero extra draw calls,
+/// zero extra triangles) and keeps scatter (trees, grass, flowers, rocks) clear of the roadway.
+namespace world
+
+/// Half-width of inter-plate spine roads, in world units.
+const ROAD_HIGHWAY_HALF_W: f32 = 0.88
+/// Half-width of site/home doorstep spur paths, in world units.
+const ROAD_SPUR_HALF_W: f32 = 0.72
+/// Half-width of Home's lakeside cobblestone loop, in world units.
+const ROAD_RING_HALF_W: f32 = 0.82
+/// Radius of Home's lakeside cobblestone loop around `(LAKE_CENTER_X, LAKE_CENTER_Z)`.
+const ROAD_LAKE_RING_R: f32 = LAKE_RADIUS + 1.08
+
+/// One straight paved road segment tagged with the plate it paints on.
+@derive(Copy, Eq)
+pub struct RoadSegment {
+    pub plate: u8
+    pub ax: f32
+    pub az: f32
+    pub bx: f32
+    pub bz: f32
+    pub half_w: f32
+}
+
+/// Complete deterministic road network for one `game.Plan`.
+pub struct RoadNet {
+    pub active: bool = false
+    pub segments: Vec<RoadSegment>
+    /// Per-plate FNV hash of the road segments touching each plate, for incremental mesh caching.
+    pub plate_sigs: [u64; 19]
+}
+
+pub fn RoadNet.empty() -> RoadNet {
+    RoadNet { active: false, segments: [], plate_sigs: [0u64; 19] }
+}
+
+/// Builds the paved road network linking every risen plate, Home's lake loop, and every active
+/// home and land site when `Road` (`TERRAIN_ROAD`) has been discovered.
+pub fn RoadNet.from_plan(t: Terrain, plan: game.Plan) -> RoadNet {
+    if !has_bit(plan.terrains, TERRAIN_ROAD) {
+        return RoadNet.empty()
+    }
+    let segs: Vec<RoadSegment> = Vec.with_capacity<RoadSegment>(192)
+
+    // 1. Home plate lakeside cobblestone ring (8 chords circling the Lake basin).
+    let ring_n: u64 = 8
+    for i in 0..ring_n {
+        let a0 = (i.to_f32() / ring_n.to_f32()) * std.f32.TAU
+        let a1 = ((i + 1).to_f32() / ring_n.to_f32()) * std.f32.TAU
+        let ax = LAKE_CENTER_X + std.f32.cos(a0) * ROAD_LAKE_RING_R
+        let az = LAKE_CENTER_Z + std.f32.sin(a0) * (ROAD_LAKE_RING_R / LAKE_Z_SQUASH)
+        let bx = LAKE_CENTER_X + std.f32.cos(a1) * ROAD_LAKE_RING_R
+        let bz = LAKE_CENTER_Z + std.f32.sin(a1) * (ROAD_LAKE_RING_R / LAKE_Z_SQUASH)
+        segs.push(RoadSegment { plate: content.PLATE_HOME, ax, az, bx, bz, half_w: ROAD_RING_HALF_W })
+    }
+
+    // 2. Inter-plate highways connecting each risen plate to its parent across the land bridge.
+    for pi in 1..PLATE_COUNT {
+        if t.plates[pi] <= 0.001 { continue }
+        let parent = content.PLATES[pi].parent
+        if parent == content.NO_PLATE || t.plates[parent.to_u64()] <= 0.001 { continue }
+        let p_id = pi.to_u8()
+        let cx = plate_cx(pi)
+        let cz = plate_cz(pi)
+        let px = plate_cx(parent.to_u64())
+        let pz = plate_cz(parent.to_u64())
+        // If parent is Home, terminate the highway at Home's lakeside ring rather than the lake center.
+        let end_pt = if parent == content.PLATE_HOME {
+            home_ring_point_toward(cx, cz)
+        } else {
+            (px, pz)
+        }
+        // Tag with both plates so triangles on either side of the plate boundary paint continuously.
+        segs.push(RoadSegment { plate: p_id, ax: cx, az: cz, bx: end_pt.0, bz: end_pt.1, half_w: ROAD_HIGHWAY_HALF_W })
+        segs.push(RoadSegment { plate: parent, ax: cx, az: cz, bx: end_pt.0, bz: end_pt.1, half_w: ROAD_HIGHWAY_HALF_W })
+    }
+
+    // 3. Doorstep spurs from every active home to its plate hub (or Home's lakeside ring).
+    for hi in 0..plan.homes.len() {
+        let slot_id = plan.homes[hi].to_u64()
+        if slot_id >= content.HOME_SLOT_COUNT { continue }
+        let slot = content.HOME_SLOTS[slot_id]
+        if t.plates[slot.plate.to_u64()] <= 0.001 { continue }
+        let x = slot.x_centi.to_f32() / 100.0
+        let z = slot.z_centi.to_f32() / 100.0
+        let hub = plate_hub_for(slot.plate, x, z)
+        segs.push(RoadSegment { plate: slot.plate, ax: x, az: z, bx: hub.0, bz: hub.1, half_w: ROAD_SPUR_HALF_W })
+    }
+
+    // 4. Doorstep spurs from every active land site (excluding Keystone, House, Skyscraper, NO_PLATE).
+    for si in 0..plan.sites.len() {
+        let site_id = plan.sites[si]
+        if site_id == content.SITE_KEYSTONE { continue }
+        let idx = site_id.to_u64()
+        if idx >= content.SITE_SPOT_COUNT { continue }
+        let spot = content.SITE_SPOTS[idx]
+        if spot.plate == content.NO_PLATE || spot.item == content.ITEM_HOUSE || spot.item == content.ITEM_SKYSCRAPER {
+            continue
+        }
+        if t.plates[spot.plate.to_u64()] <= 0.001 { continue }
+        let x = spot.x_centi.to_f32() / 100.0
+        let z = spot.z_centi.to_f32() / 100.0
+        let hub = plate_hub_for(spot.plate, x, z)
+        segs.push(RoadSegment { plate: spot.plate, ax: x, az: z, bx: hub.0, bz: hub.1, half_w: ROAD_SPUR_HALF_W })
+    }
+
+    // Compute per-plate signatures so adding a building only rebuilds its own plate mesh.
+    let plate_sigs: [u64; 19] = [0u64; 19]
+    for s in segs {
+        let pi = s.plate.to_u64()
+        if pi < PLATE_COUNT {
+            plate_sigs[pi] = mix_road_sig(plate_sigs[pi], s)
+        }
+    }
+
+    RoadNet { active: true, segments: move segs, plate_sigs }
+}
+
+/// True when `(x, z)` lies on a paved road belonging to `plate_id` (expanded by `extra_pad`),
+/// while staying strictly outside the Lake, Volcano crater, Keystone spot, and the 3 Home wish circles.
+pub fn RoadNet.on_road(net: RoadNet, plate_id: u8, x: f32, z: f32, extra_pad: f32) -> bool {
+    if !net.active { return false }
+    if plate_id == content.PLATE_HOME {
+        if lake_distance(x, z) < LAKE_RADIUS + 0.15 { return false }
+        if hits_wish_circle(x, z, 0.0) { return false }
+        // Keep the Keystone spot (-5.55, 4.22, radius 1.35) clear of roads too.
+        let ks = content.SITE_SPOTS[content.SITE_KEYSTONE.to_u64()]
+        let kdx = x - ks.x_centi.to_f32() / 100.0
+        let kdz = z - ks.z_centi.to_f32() / 100.0
+        if kdx * kdx + kdz * kdz < 1.35 * 1.35 { return false }
+    }
+    if plate_id == content.PLATE_CRAG && volcano_distance(x, z) < VOLCANO_CRATER_RADIUS + 1.8 {
+        return false
+    }
+    for s in net.segments {
+        if s.plate != plate_id { continue }
+        let w = s.half_w + extra_pad
+        if point_seg_dist2(x, z, s.ax, s.az, s.bx, s.bz) <= w * w {
+            return true
+        }
+    }
+    false
+}
+
+// ---- Internal helpers ----------------------------------------------------------------------
+
+priv fn home_ring_point_toward(tx: f32, tz: f32) -> (f32, f32) {
+    let dx = tx - LAKE_CENTER_X
+    let dz = tz - LAKE_CENTER_Z
+    let len = std.f32.hypot(dx, dz)
+    if len < 0.001 { return (LAKE_CENTER_X, LAKE_CENTER_Z + ROAD_LAKE_RING_R) }
+    (
+        LAKE_CENTER_X + (dx / len) * ROAD_LAKE_RING_R,
+        LAKE_CENTER_Z + (dz / len) * (ROAD_LAKE_RING_R / LAKE_Z_SQUASH),
+    )
+}
+
+priv fn plate_hub_for(plate: u8, x: f32, z: f32) -> (f32, f32) {
+    if plate == content.PLATE_HOME {
+        return home_ring_point_toward(x, z)
+    }
+    (plate_cx(plate.to_u64()), plate_cz(plate.to_u64()))
+}
+
+@inline
+priv fn point_seg_dist2(px: f32, pz: f32, ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
+    let abx = bx - ax
+    let abz = bz - az
+    let apx = px - ax
+    let apz = pz - az
+    let len2 = abx * abx + abz * abz
+    let t: f32 = if len2 > 0.0001 {
+        std.f32.clamp((apx * abx + apz * abz) / len2, 0.0, 1.0)
+    } else {
+        0.0
+    }
+    let dx = px - (ax + abx * t)
+    let dz = pz - (az + abz * t)
+    dx * dx + dz * dz
+}
+
+@overflow(wrap)
+priv fn mix_road_sig(acc: u64, s: RoadSegment) -> u64 {
+    let h = if acc == 0u64 { 0xcbf29ce484222325u64 } else { acc }
+    let qax = std.f32.round(s.ax * 100.0).to_i64().to_u64()
+    let qaz = std.f32.round(s.az * 100.0).to_i64().to_u64()
+    let qbx = std.f32.round(s.bx * 100.0).to_i64().to_u64()
+    let qbz = std.f32.round(s.bz * 100.0).to_i64().to_u64()
+    h = (h ^ qax) * 0x100000001b3u64
+    h = (h ^ qaz) * 0x100000001b3u64
+    h = (h ^ qbx) * 0x100000001b3u64
+    (h ^ qbz) * 0x100000001b3u64
+}
