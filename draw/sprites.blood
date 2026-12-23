@@ -1,0 +1,180 @@
+/// Everything that is light or air: sparks, dust, flashes, halos and the soft shadows under
+/// people. All are flat pictures that face the player, drawn from one pool that never grows.
+namespace draw
+
+/// What a sprite looks like. The shader draws it from this number.
+@derive(Copy, Eq)
+pub enum Look {
+    /// A soft round light.
+    Glow
+    /// A sharp sliver that stretches along its flight.
+    Spark
+    /// A puff of dust or steam.
+    Dust
+    /// Spikes of light round a white middle.
+    Flash
+    /// A thin circle that grows.
+    Hoop
+    /// A dark spot on the ground, lying flat.
+    Blob
+    /// A Hoop that lies on the ground.
+    Ripple
+}
+
+/// How a sprite moves.
+@derive(Copy, Eq)
+enum Flight {
+    /// Flies on, slowed by the air and pulled down by `fall`.
+    Free
+    /// Starts at `place + speed` and is drawn into `place`.
+    Home
+}
+
+@derive(Copy, Eq)
+pub struct Sprite {
+    look: Look
+    flight: Flight = .Free
+    place: math.Vec3
+    speed: math.Vec3 = math.Vec3.ZERO
+    /// Units a second, each second.
+    fall: f32 = 0.0
+    /// Below 0 it has not begun yet.
+    age: f32 = 0.0
+    life: f32
+    /// Size at the start and at the end, in units.
+    size: f32
+    grown: f32
+    color: [u8; 3]
+    strength: f32 = 1.0
+    in_hand: bool = true
+}
+
+/// The pool of section 9 of the plan.
+pub const SPRITES_MOST: u64 = 600
+/// How much of its speed a flying sprite keeps after a second.
+const AIR: f32 = 0.12
+
+pub struct Sprites {
+    all: Vec<Sprite>
+    /// Where the next one goes once the pool is full: over the oldest.
+    next: u64 = 0
+    luck: u32 = 7771
+}
+
+pub fn Sprites.new() -> Sprites { Sprites { all: Vec.with_capacity<Sprite>(SPRITES_MOST) } }
+
+pub fn Sprites.count(p: Sprites) -> u64 { p.all.len() }
+
+pub fn Sprites.add(mut p: Sprites, s: Sprite) {
+    if p.all.len() < SPRITES_MOST {
+        p.all.push(s)
+    } else {
+        p.all[p.next] = s
+        p.next = (p.next + 1) % SPRITES_MOST
+    }
+}
+
+/// The next chance, from 0 to 1.
+@overflow(wrap)
+pub fn Sprites.chance(mut p: Sprites) -> f32 {
+    p.luck = p.luck * 1664525 + 1013904223
+    (p.luck >> 8).to_f32() / 16777216.0
+}
+
+/// A direction of length 1, any way with the same chance.
+pub fn Sprites.any_way(mut p: Sprites) -> math.Vec3 {
+    let y = p.chance() * 2.0 - 1.0
+    let a = p.chance() * std.f32.TAU
+    let r = std.f32.sqrt(1.0 - y * y)
+    math.Vec3 { x: std.f32.cos(a) * r, y, z: std.f32.sin(a) * r }
+}
+
+/// Moves every sprite on and drops those whose life is over.
+pub fn Sprites.step(mut p: Sprites, seconds: f32) {
+    let slow = std.f32.pow(AIR, seconds)
+    let i: u64 = 0
+    while i < p.all.len() {
+        let s = p.all[i]
+        s.age += seconds
+        if s.age >= s.life {
+            let last = p.all.len() - 1
+            p.all[i] = p.all[last]
+            p.all.truncate(last)
+            p.next = 0
+            continue
+        }
+        if s.age > 0.0 && s.flight == .Free {
+            s.speed = s.speed.scale(slow)
+            s.speed.y -= s.fall * seconds
+            s.place = s.place.add(s.speed.scale(seconds))
+        }
+        p.all[i] = s
+        i += 1
+    }
+}
+
+/// Forgets what was about to be drawn into a point: the pair turned out to make nothing.
+pub fn Sprites.drop_homing(mut p: Sprites) { for s in mut p.all { if s.flight == .Home { s.age = s.life } } }
+
+/// Dust is mixed over the picture; everything else adds light to it.
+pub fn Look.adds(l: Look) -> bool { l != .Dust && l != .Blob }
+
+/// Writes the sprites that are alive in one group, and answers how many. Groups 0 and 1 are on
+/// the island, 2 and 3 in the hand; the odd ones add light.
+pub fn Sprites.write(p: Sprites, mut out: wire.Out, group: u32) -> u32 {
+    let n: u32 = 0
+    let in_hand = group >= 2
+    let adds = group % 2 == 1
+    for s in p.all {
+        if s.age < 0.0 || s.age >= s.life || s.in_hand != in_hand || s.look.adds() != adds { continue }
+        write_sprite(mut out, s)
+        n += 1
+    }
+    n
+}
+
+priv fn write_sprite(mut out: wire.Out, s: Sprite) {
+    let t = s.age / s.life
+    let place = s.place
+    let along = s.speed
+    if s.flight == .Home {
+        place = s.place.add(s.speed.scale(1.0 - t * t))
+        along = s.speed.scale(-2.0 * t)
+    }
+    // Quick to appear, slow to go.
+    let shown = std.f32.min(1.0, t * 12.0) * (1.0 - t * t) * s.strength
+    let speed = along.length()
+    let way = along.normalize_or_zero()
+    let size = std.f32.lerp(s.size, s.grown, 1.0 - (1.0 - t) * (1.0 - t))
+    out.instance(wire.Instance {
+        x: place.x, y: place.y, z: place.z
+        qx: way.x, qy: way.y, qz: way.z, qw: std.f32.clamp(speed / 12.0, 0.0, 1.0)
+        wide: size, tall: size
+        r: s.color[0], g: s.color[1], b: s.color[2]
+        alpha: (std.f32.clamp(shown, 0.0, 1.0) * 255.0).to_u8()
+        phase: s.look.number()
+    })
+}
+
+/// A sprite that stays for one frame only: a halo, or the shadow under somebody.
+pub fn still_sprite(mut out: wire.Out, look: Look, place: math.Vec3, size: f32, color: [u8; 3], alpha: u8) {
+    out.instance(wire.Instance {
+        x: place.x, y: place.y, z: place.z
+        qx: 0.0, qy: 0.0, qz: 0.0, qw: 0.0
+        wide: size, tall: size
+        r: color[0], g: color[1], b: color[2], alpha
+        phase: look.number()
+    })
+}
+
+priv fn Look.number(l: Look) -> u8 {
+    match l {
+        .Glow => 0
+        .Spark => 1
+        .Dust => 2
+        .Flash => 3
+        .Hoop => 4
+        .Blob => 5
+        .Ripple => 6
+    }
+}
