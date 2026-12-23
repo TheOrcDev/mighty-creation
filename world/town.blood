@@ -39,47 +39,42 @@ pub fn town_houses(t: Terrain, plan: game.Plan, phone: bool) -> Vec<TownHouse> {
     out
 }
 
-/// A model on a lot: its form, how much of the lot's width one unit of it takes, its height for
-/// one storey, and whether its tint paints the walls.
-@derive(Copy, Eq)
-struct Look {
-    form: u16
-    wide: f32
-    tall: f32
-}
+/// Every model for rows is this wide: as wide as a lot in town, so that rows close.
+const ROW_WIDE: f32 = 1.70
 
-/// What a house looks like. Everything here is as fixed as the map: it depends on the lot alone.
-fn look_of(h: TownHouse, luck: u32) -> Look {
-    let floors = content.LOTS[h.lot.to_u64()].floors.to_f32()
-    let grow = 0.92 + 0.2 * hash_f32(luck, 11)
+const BELL_ROW: [u16; 4] = [forms.FORM_TIMBER_ROW, forms.FORM_TIMBER_TALL, forms.FORM_ROW_LOW, forms.FORM_ROW_MANSARD]
+const UPTOWN_ROW: [u16; 5] = [forms.FORM_ROW_LOW, forms.FORM_ROW_STEPS, forms.FORM_ROW_TALL, forms.FORM_ROW_MANSARD, forms.FORM_TIMBER_TALL]
+const BRASS_ROW: [u16; 5] = [forms.FORM_BRICK_HOUSE, forms.FORM_ROW_STEPS, forms.FORM_BRICK_VILLA, forms.FORM_ROW_TALL, forms.FORM_BRICK_HOUSE]
+const SHOPS: [u16; 3] = [forms.FORM_ROW_SHOP, forms.FORM_ROW_CAFE, forms.FORM_ROW_MANSARD]
+const COTTAGES: [u16; 3] = [forms.FORM_COTTAGE, forms.FORM_FARMHOUSE, FORM_HOMESTEAD]
+const BLOCKS: [u16; 4] = [forms.FORM_BLOCK_BRICK, forms.FORM_OFFICE_GLASS, forms.FORM_ROW_CAFE, forms.FORM_ROW_TALL]
+const HIGH: [u16; 4] = [forms.FORM_CITY_SLAB, forms.FORM_OFFICE, forms.FORM_CITY_HALL_TOWER, forms.FORM_OFFICE_GLASS]
+
+/// Which model stands on a lot. It depends on the lot alone, so it is as fixed as the map. Neighbours
+/// in a row have numbers side by side, and so never look alike.
+fn form_of(h: TownHouse) -> u16 {
+    let n = h.lot.to_u64()
     match h.kind {
-        .Cottage | .Garden => Look { form: FORM_HOMESTEAD, wide: 0.94, tall: grow }
-        .Workshop | .Warehouse => Look { form: FORM_BARN, wide: 0.72, tall: 0.8 * grow }
-        .Shop => Look { form: FORM_TIMBER_HOUSE, wide: 0.84, tall: 0.72 * grow }
-        .Inn => Look { form: FORM_TIMBER_HOUSE, wide: 0.88, tall: 0.95 * grow }
-        .RowHouse => if h.plate == content.PLATE_BELL_QUARTER || (h.plate == content.PLATE_UPTOWN && luck % 3 != 0) {
-            Look { form: FORM_TIMBER_HOUSE, wide: 0.88, tall: 0.86 * grow }
+        .Cottage | .Garden => COTTAGES[n % 3]
+        .Shop => SHOPS[n % 3]
+        .Inn => if has_plots(h.plate) { forms.FORM_ROW_MANSARD } else { forms.FORM_TIMBER_TALL }
+        .Workshop => if has_plots(h.plate) { forms.FORM_ROW_LOW } else { FORM_BARN }
+        .Warehouse => FORM_BARN
+        .RowHouse => if h.plate == content.PLATE_BELL_QUARTER {
+            BELL_ROW[n % 4]
+        } else if h.plate == content.PLATE_BRASS_TERRACES {
+            BRASS_ROW[n % 5]
         } else {
-            Look { form: FORM_BRICK_TERRACE, wide: 0.86, tall: 0.86 * grow }
+            UPTOWN_ROW[n % 5]
         }
-        .Office => if h.plate == content.PLATE_CITY_SHELF || h.plate == content.PLATE_FAR_POINT || h.plate == content.PLATE_STAR_GARDENS {
-            Look { form: FORM_CITY_TOWER, wide: 0.92, tall: (0.18 + 0.082 * floors) * grow }
-        } else {
-            Look { form: FORM_BRICK_TERRACE, wide: 0.9, tall: 1.12 * grow }
+        .Office => {
+            let floors = content.LOTS[n].floors
+            if floors >= 8 {
+                return if n % 2 == 0 { forms.FORM_TOWER_GLASS } else { forms.FORM_TOWER_STEPPED }
+            }
+            if floors >= 5 { HIGH[n % 4] } else { BLOCKS[n % 4] }
         }
     }
-}
-
-const ROOFS: [(u8, u8, u8); 8] = [
-    (206, 92, 66), (226, 138, 70), (120, 146, 176), (166, 88, 74), (92, 140, 122), (214, 166, 92), (142, 112, 152), (184, 116, 82)
-]
-const WALLS: [(u8, u8, u8); 6] = [
-    (255, 255, 255), (255, 238, 214), (236, 246, 255), (255, 226, 206), (238, 255, 236), (250, 240, 255)
-]
-
-fn tint_of(form: u16, luck: u32) -> (u8, u8, u8) {
-    let pick = hash_u32(luck, 5)
-    if forms.coats(form).is_some() { ROOFS[pick.to_u64() % ROOFS.len()] } else { WALLS[pick.to_u64() % WALLS.len()] }
 }
 
 /// Puts the models of all full lots on the island.
@@ -91,22 +86,24 @@ priv fn push_town(houses: Vec<TownHouse>, t: Terrain, plan: game.Plan, mut still
             push_garden(h, luck, t, plan, mut still)
             continue
         }
-        let look = look_of(h, luck)
-        let tint = tint_of(look.form, luck)
+        let form = form_of(h)
+        let barn = form == FORM_BARN
+        let wide = if barn { 0.72 } else { std.f32.min(1.04, (h.wide + 0.02) / ROW_WIDE) }
+        // Roofs of one row do not line up.
+        let tall = (if barn { 0.8 } else { 1.0 }) * (0.94 + 0.12 * hash_f32(luck, 11))
         still.push(stage.Still {
             plate: h.plate
             thing: stage.Thing {
-                form: look.form
+                form
                 place: h.place
                 turn: math.Quat.from_rotation_y(h.yaw)
-                wide: look.wide
-                tall: look.tall
-                r: tint.0, g: tint.1, b: tint.2
+                wide
+                tall
                 shadow: true
             }
         })
         if (h.kind == .Inn || h.kind == .Workshop) && smoking < 8 {
-            signs.push(stage.Sign { kind: .Smoke, place: h.at(0.4, -0.2, 2.0 * look.tall), size: 0.7 })
+            signs.push(stage.Sign { kind: .Smoke, place: h.at(0.4, -0.2, 2.0 * tall), size: 0.7 })
             smoking += 1
         }
     }
