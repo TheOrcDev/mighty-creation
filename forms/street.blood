@@ -1,0 +1,398 @@
+/// Builds a whole house from one line: walls, rows of windows, ground floor, roof, what stands on it.
+/// Shops and workshops may use it too: fill in a `House`.
+namespace forms
+
+/// The stones a house stands on, the ground floor and the ones above, in units.
+const FOOT_HIGH: f32 = 0.08
+const GROUND_HIGH: f32 = 0.92
+const STOREY_HIGH: f32 = 0.7
+/// How much smaller each next tier of a tower is.
+const TIER: f32 = 0.78
+/// Window glass by day. After dark some of the panes light up.
+const PANE_BLUE: [u8; 3] = [98, 134, 164]
+
+/// Window panes have these glows: each number is another moment in the evening to light the lamp, and
+/// the last three stay dark. `draw` gives every house its own.
+pub const PANE: u8 = 2
+pub const PANES: u8 = 16
+
+/// Turns the pen to one side of the house: 0 the front, 1 the right, 2 the back, 3 the left.
+priv fn Mesh.face_to(mut m: Mesh, side: u32, up: f32) {
+    m.pen.at = vec(0.0, up, 0.0)
+    m.pen.turn = math.Quat.from_rotation_y(side.to_f32() * std.f32.HALF_PI)
+}
+
+fn Mesh.pane(mut m: Mesh, x: f32, y: f32, z: f32, wide: f32, high: f32, kind: u32, near: bool) {
+    let was = m.pen.glow
+    m.pen.glow = PANE + (kind % PANES.to_u32()).to_u8()
+    let half = wide * 0.5
+    if near {
+        // The sky lies across the upper half of the glass.
+        m.dip(PANE_BLUE, 1.22)
+        m.triangle(vec(x + half, y + high, z), vec(x - half, y + high, z), vec(x - half, y, z))
+        m.dip(PANE_BLUE, 0.88)
+        m.triangle(vec(x - half, y, z), vec(x + half, y, z), vec(x + half, y + high, z))
+    } else {
+        m.dip(PANE_BLUE, 1.0)
+        m.patch(x, y, z, wide, high)
+    }
+    m.pen.glow = was
+}
+
+/// Something that sticks out of a wall: only its front and its top, which is what is seen.
+priv fn Mesh.ledge(mut m: Mesh, x: f32, y: f32, z: f32, wide: f32, high: f32, out: f32) {
+    let half = wide * 0.5
+    m.patch(x, y, z + out, wide, high)
+    m.quad(vec(x - half, y + high, z + out), vec(x + half, y + high, z + out), vec(x + half, y + high, z), vec(x - half, y + high, z))
+}
+
+/// One window with its frame, two panes and a sill.
+priv fn Mesh.plain_window(mut m: Mesh, x: f32, y: f32, z: f32, wide: f32, high: f32, trim: [u8; 3], kind: u32, near: bool, sill: bool) {
+    if !near {
+        m.pane(x, y, z + 0.015, wide, high, kind, false)
+        return
+    }
+    m.dip(trim, 1.0)
+    m.patch(x, y - 0.035, z + 0.01, wide + 0.08, high + 0.075)
+    let half = (wide - 0.03) * 0.5
+    m.pane(x - (half + 0.03) * 0.5, y, z + 0.02, half, high, kind, true)
+    m.pane(x + (half + 0.03) * 0.5, y, z + 0.02, half, high, kind, true)
+    if !sill { return }
+    m.dip(trim, 0.92)
+    m.ledge(x, y - 0.08, z, wide + 0.14, 0.05, 0.07)
+}
+
+priv fn Mesh.shutters(mut m: Mesh, x: f32, y: f32, z: f32, paint: [u8; 3]) {
+    m.dip(paint, 0.95)
+    m.patch(x - 0.225, y - 0.03, z + 0.022, 0.12, 0.47)
+    m.dip(paint, 1.06)
+    m.patch(x + 0.225, y - 0.03, z + 0.022, 0.12, 0.47)
+}
+
+/// Dark timber on the upper storeys: posts between the windows, a beam under each floor, and a brace
+/// at both ends.
+priv fn Mesh.beams(mut m: Mesh, across: f32, low: f32, high: f32, z: f32, bays: u32, front: bool, near: bool) {
+    m.dip(Paint.Bark.rgb(), 1.0)
+    let floors = std.f32.round((high - low) / STOREY_HIGH).to_u32()
+    for f in 0..=floors {
+        let y = low - 0.05 + f.to_f32() * STOREY_HIGH - (if f == floors { 0.03 } else { 0.0 })
+        if near { m.ledge(0.0, y, z, across, 0.08, 0.03) } else { m.patch(0.0, y, z + 0.02, across, 0.09) }
+    }
+    if !near && !front { return }
+    for i in 0..=bays {
+        let x = (i.to_f32() / bays.to_f32() - 0.5) * (across - 0.08)
+        m.patch(x, low, z + 0.022, 0.065, high - low)
+    }
+    if !near || !front { return }
+    let sides: [f32; 2] = [1.0, -1.0]
+    for s in sides {
+        let a = s * (across * 0.5 - 0.06)
+        let b = a - s * 0.13
+        let from = vec(a, low, z + 0.024)
+        let to = vec(b, low + STOREY_HIGH * 0.94, z + 0.024)
+        let thick = vec(0.055, 0.0, 0.0)
+        m.quad(from.sub(thick), from.add(thick), to.add(thick), to.sub(thick))
+    }
+}
+
+/// Cloth in stripes over a shop front.
+fn Mesh.awning(mut m: Mesh, x: f32, y: f32, z: f32, wide: f32, cloth: Paint, near: bool) {
+    let n: u32 = if near { (wide / 0.24).to_u32() | 1 } else { 1 }
+    let out: f32 = 0.36
+    let drop: f32 = 0.2
+    for i in 0..n {
+        m.dip(if i % 2 == 0 { cloth.rgb() } else { Paint.White.rgb() }, 1.0)
+        let a = x + (i.to_f32() / n.to_f32() - 0.5) * wide
+        let b = x + ((i + 1).to_f32() / n.to_f32() - 0.5) * wide
+        m.quad(vec(a, y - drop, z + out), vec(b, y - drop, z + out), vec(b, y, z), vec(a, y, z))
+        m.quad(vec(a, y - drop - 0.07, z + out), vec(b, y - drop - 0.07, z + out), vec(b, y - drop, z + out), vec(a, y - drop, z + out))
+    }
+}
+
+/// The ground floor of the front. The pen looks at it already.
+priv fn Mesh.ground_floor(mut m: Mesh, h: House, wide: f32, z: f32, near: bool) {
+    let trim = h.trim.rgb()
+    let bays = h.bays.to_f32()
+    let bay = (wide - 0.12) / bays
+    match h.ground {
+        .Home => {
+            for i in 1..h.bays.to_u32() { m.plain_window((i.to_f32() + 0.5) * bay - wide * 0.5 + 0.06, 0.3, z, 0.27, 0.42, trim, i * 5, near, true) }
+            let was = m.pen
+            m.pen.at = was.at.add(was.turn.mul_vec3(vec(bay * 0.5 - wide * 0.5 + 0.08, -FOOT_HIGH, z + 0.01)))
+            m.pen.base = toned(trim, 0.95)
+            m.pen.tip = h.accent.rgb()
+            m.door(vec(0.42, 0.84, 0.08), near)
+            m.pen = was
+        }
+        .Shop => {
+            let door: f32 = 0.4
+            m.dip(h.accent.rgb(), 0.72)
+            m.patch(0.0, 0.0, z + 0.012, wide - 0.1, 0.84)
+            let shown = wide - 0.24 - door
+            let n: u32 = if near { std.num.max(2u32, h.bays.to_u32() - 1) } else { 1 }
+            for i in 0..n { m.pane((i.to_f32() + 0.5) / n.to_f32() * shown - wide * 0.5 + 0.09, 0.16, z + 0.022, shown / n.to_f32() - 0.05, 0.44, i + 1, near) }
+            m.dip(Paint.Bark.rgb(), 1.0)
+            m.patch(wide * 0.5 - 0.09 - door * 0.5, 0.0, z + 0.024, door - 0.04, 0.62)
+            if near { m.pane(wide * 0.5 - 0.09 - door * 0.5, 0.2, z + 0.034, door - 0.18, 0.34, 2, true) }
+            m.dip(trim, 1.0)
+            m.ledge(0.0, 0.76, z, wide - 0.06, 0.13, 0.05)
+            m.awning(0.0, 0.8, z + 0.03, wide - 0.16, h.accent, near)
+        }
+        .Office => {
+            m.dip(h.accent.rgb(), 0.8)
+            m.patch(0.0, 0.0, z + 0.012, wide - 0.12, 0.8)
+            let n: u32 = if near { h.bays.to_u32() } else { 1 }
+            for i in 0..n { m.pane(((i.to_f32() + 0.5) / n.to_f32() - 0.5) * (wide - 0.16), 0.06, z + 0.022, (wide - 0.16) / n.to_f32() - 0.07, 0.68, i, near) }
+            m.dip(trim, 1.0)
+            m.ledge(0.0, 0.76, z, wide * 0.44, 0.07, 0.3)
+        }
+        .Gate => {
+            m.dip(h.accent.rgb(), 0.8)
+            m.patch(0.0, -FOOT_HIGH, z + 0.012, wide * 0.52, 0.9)
+            let n: u32 = if near { 4 } else { 1 }
+            for i in 0..n {
+                m.dip(h.accent.rgb(), 1.0 + UNEVEN * uneven(i, 3))
+                m.patch(((i.to_f32() + 0.5) / n.to_f32() - 0.5) * (wide * 0.52 - 0.1), -FOOT_HIGH, z + 0.022, (wide * 0.52 - 0.1) / n.to_f32() - 0.02, 0.84)
+            }
+            m.dip(trim, 0.95)
+            m.ledge(0.0, 0.82, z, wide * 0.58, 0.08, 0.05)
+        }
+    }
+}
+
+/// The walls of one tier, `up` units above the ground, with the windows of all its storeys.
+priv fn Mesh.storeys(mut m: Mesh, h: House, wide: f32, deep: f32, up: f32, first: bool, near: bool) -> f32 {
+    let trim = h.trim.rgb()
+    let above = if first { (h.storeys - 1).to_f32() } else { h.storeys.to_f32() }
+    let low: f32 = if first { GROUND_HIGH } else { 0.0 }
+    let high = low + above * STOREY_HIGH
+    m.face_to(0, up)
+    m.pen.tall = high
+    m.pen.base = h.wall.rgb()
+    m.pen.tip = m.pen.base
+    if h.coat == .Walls { m.pen.glow = COAT }
+    m.wall(vec(wide, high, deep), near)
+    m.pen.under = 0.0
+    m.pen.glow = 0
+    let rows = above.to_u32()
+    for side in 0..4u32 {
+        if side % 2 == 1 && !h.free { continue }
+        m.face_to(side, up)
+        let across = if side % 2 == 0 { wide } else { deep }
+        let z = (if side % 2 == 0 { deep } else { wide }) * 0.5
+        let n = if side % 2 == 0 { h.bays.to_u32() } else { std.num.max(2u32, (deep / 0.46).to_u32()) }
+        if first && side == 0 { m.ground_floor(h, wide, z, near) }
+        let bay = (across - 0.12) / n.to_f32()
+        let lowest: u32 = if first && side != 0 { 0 } else { 1 }
+        for r in lowest..=rows {
+            // Row 0 is the ground floor of the sides that have no door.
+            let y = if r == 0 { 0.3 } else { low + (r - 1).to_f32() * STOREY_HIGH + 0.14 }
+            if h.glass && !near {
+                m.pane(0.0, y, z + 0.015, across - 0.16, 0.44, r * 7 + side * 3, false)
+                continue
+            }
+            for i in 0..n {
+                let x = (i.to_f32() + 0.5) * bay - across * 0.5 + 0.06
+                let kind = r * 7 + i * 5 + side * 3 + i * r
+                if h.glass { m.pane(x, y, z + 0.015, bay - 0.05, 0.46, kind, true) } else {
+                    m.plain_window(x, y, z, 0.27, 0.42, trim, kind, near, side == 0 && h.storeys < 6)
+                    if near && side == 0 && h.extras & WITH_SHUTTERS != 0 { m.shutters(x, y, z, h.accent.rgb()) }
+                }
+            }
+            if near && r > 0 && r <= rows && (h.glass || h.extras & WITH_COURSE != 0) && (h.glass || r == 1) {
+                m.dip(trim, 0.96)
+                m.ledge(0.0, y - 0.18, z, across + 0.02, 0.06, 0.035)
+            }
+        }
+        if h.extras & WITH_BEAMS != 0 { m.beams(across, low, high, z, n, side == 0, near) }
+        if near && first && side == 0 && h.extras & WITH_BALCONY != 0 { m.balcony(((h.bays / 2).to_f32() + 0.5) * bay - across * 0.5 + 0.06, low + 0.1, z, 0.62, trim, h.accent) }
+    }
+    up + high
+}
+
+/// A slab to stand on, a rail around it, and flowers.
+priv fn Mesh.balcony(mut m: Mesh, x: f32, y: f32, z: f32, wide: f32, trim: [u8; 3], flowers: Paint) {
+    m.dip(trim, 0.9)
+    m.box_at(x, y - 0.05, z + 0.12, vec(wide, 0.05, 0.26), 0.0)
+    m.dip(Paint.Coal.rgb(), 1.1)
+    m.box_at(x, y + 0.2, z + 0.24, vec(wide, 0.03, 0.025), 0.0)
+    for i in 0..4u32 { m.patch(x + (i.to_f32() / 3.0 - 0.5) * (wide - 0.03), y, z + 0.25, 0.028, 0.2) }
+    m.dip(Paint.Leaf.rgb(), 1.0)
+    m.box_at(x, y + 0.02, z + 0.2, vec(wide * 0.7, 0.13, 0.07), 0.0)
+    m.dip(if flowers == .Red { Paint.Pink.rgb() } else { Paint.Red.rgb() }, 1.0)
+    m.patch(x - wide * 0.18, y + 0.1, z + 0.24, 0.1, 0.06)
+    m.patch(x + wide * 0.14, y + 0.09, z + 0.24, 0.1, 0.06)
+}
+
+/// A steep roof on all four sides with a flat top, and a window in it over each bay.
+priv fn Mesh.mansard(mut m: Mesh, h: House, wide: f32, deep: f32, up: f32, near: bool) {
+    let roof = h.roof.rgb()
+    let rows: u32 = if near { 3 } else { 1 }
+    let high: f32 = 0.62
+    m.face_to(0, up)
+    m.dip(h.trim.rgb(), 0.95)
+    m.box_at(0.0, -0.04, 0.0, vec(wide + 0.02, 0.09, deep + 0.14), 0.0)
+    for side in 0..4u32 {
+        m.face_to(side, up + 0.05)
+        // It leans in on the street and the yard, and stands upright against the neighbours.
+        let along = side % 2 == 0
+        for r in 0..rows {
+            let a = r.to_f32() / rows.to_f32()
+            let b = (r + 1).to_f32() / rows.to_f32()
+            m.dip(roof, 0.9 + 0.09 * r.to_f32())
+            if along {
+                m.quad(vec(-wide * 0.5, a * high, deep * 0.5 + 0.05 - a * 0.26), vec(wide * 0.5, a * high, deep * 0.5 + 0.05 - a * 0.26), vec(wide * 0.5, b * high, deep * 0.5 + 0.02 - b * 0.26), vec(-wide * 0.5, b * high, deep * 0.5 + 0.02 - b * 0.26))
+            } else {
+                m.quad(vec(-deep * 0.5 - 0.05 + a * 0.26, a * high, wide * 0.5), vec(deep * 0.5 + 0.05 - a * 0.26, a * high, wide * 0.5), vec(deep * 0.5 + 0.02 - b * 0.26, b * high, wide * 0.5), vec(-deep * 0.5 - 0.02 + b * 0.26, b * high, wide * 0.5))
+            }
+        }
+        if !along { continue }
+        for i in 0..h.bays.to_u32() {
+            let x = (i.to_f32() + 0.5) * (wide - 0.12) / h.bays.to_f32() - wide * 0.5 + 0.06
+            if near {
+                m.dip(h.trim.rgb(), 1.0)
+                m.box_at(x, 0.08, deep * 0.5 - 0.14, vec(0.3, 0.38, 0.3), 0.0)
+                m.dip(roof, 1.1)
+                m.box_at(x, 0.45, deep * 0.5 - 0.12, vec(0.37, 0.05, 0.36), 0.0)
+            }
+            m.pane(x, 0.13, deep * 0.5 + (if near { 0.02 } else { 0.0 }), 0.2, 0.28, i * 5 + side + 3, near)
+        }
+    }
+    m.face_to(0, up + 0.05 + high)
+    m.dip(roof, 1.16)
+    m.quad(vec(-wide * 0.5, 0.0, deep * 0.5 - 0.24), vec(wide * 0.5, 0.0, deep * 0.5 - 0.24), vec(wide * 0.5, 0.0, 0.24 - deep * 0.5), vec(-wide * 0.5, 0.0, 0.24 - deep * 0.5))
+}
+
+/// A flat roof: an edge that sticks out, a low wall around it, and gravel inside.
+priv fn Mesh.flat_roof(mut m: Mesh, h: House, wide: f32, deep: f32, up: f32, near: bool) {
+    let trim = h.trim.rgb()
+    m.face_to(0, up)
+    m.dip(trim, 1.0)
+    if !near {
+        m.box_at(0.0, 0.0, 0.0, vec(wide + 0.06, 0.16, deep + 0.06), 0.0)
+        return
+    }
+    m.box_at(0.0, -0.02, 0.0, vec(wide + (if h.free { 0.12 } else { 0.01 }), 0.09, deep + 0.12), 0.0)
+    let x = wide * 0.5
+    let z = deep * 0.5
+    let low: f32 = 0.07
+    let top: f32 = 0.2
+    let thick: f32 = 0.08
+    m.dip(Paint.Pave.rgb(), 0.82)
+    m.quad(vec(-x, low + 0.02, z), vec(x, low + 0.02, z), vec(x, low + 0.02, -z), vec(-x, low + 0.02, -z))
+    for side in 0..4u32 {
+        m.face_to(side, up)
+        let a = if side % 2 == 0 { x } else { z }
+        let b = if side % 2 == 0 { z } else { x }
+        m.dip(trim, 0.94)
+        m.patch(0.0, low, b, a * 2.0, top - low)
+        m.dip(trim, 1.05)
+        m.quad(vec(-a, top, b), vec(a, top, b), vec(a - thick, top, b - thick), vec(thick - a, top, b - thick))
+        m.dip(trim, 0.7)
+        m.quad(vec(a - thick, low, b - thick), vec(thick - a, low, b - thick), vec(thick - a, top, b - thick), vec(a - thick, top, b - thick))
+    }
+}
+
+/// A roof of tiles with its ridge along the street, or towards it.
+priv fn Mesh.pitched(mut m: Mesh, h: House, wide: f32, deep: f32, up: f32, near: bool) {
+    let along = h.top == .Long
+    let span = if along { deep } else { wide }
+    let length = if along { wide } else { deep }
+    // Neighbours stand wall to wall, so tiles hang over the street and the yard only.
+    let over: f32 = if along || h.free { 0.14 } else { 0.0 }
+    // Roofs that show their gable to the street are steeper.
+    let rise = span * (if h.top == .Front { 0.56 } else { 0.42 }) + 0.1
+    let sunk = over * rise / (span * 0.5 + over)
+    m.face_to(if along { 1 } else { 0 }, up - sunk)
+    let painted = h.coat == .Village || h.coat == .Town
+    let roof = if painted { Paint.Pave.rgb() } else { h.roof.rgb() }
+    m.pen.base = roof
+    m.pen.tip = toned(roof, 0.8)
+    if painted { m.pen.glow = COAT }
+    m.tiles(vec(span + over * 2.0, rise, length + (if along && !h.free { 0.0 } else { 0.18 })), near)
+    m.pen.glow = 0
+    m.face_to(if along { 1 } else { 0 }, up)
+    m.dip(h.wall.rgb(), 0.92)
+    if h.coat == .Walls { m.pen.glow = COAT }
+    m.cutout(vec(span - 0.03, rise - sunk - 0.04, length - 0.03), GABLE, 0.0)
+    m.pen.glow = 0
+    if h.free && h.top == .Front { m.plain_window(0.0, 0.12, length * 0.5 - 0.01, 0.22, 0.26, h.trim.rgb(), 9, near, true) }
+}
+
+/// Something that stands on the roof, in units; the kit's own pieces.
+priv fn Mesh.on_top(mut m: Mesh, piece: Piece, x: f32, y: f32, z: f32, size: math.Vec3, paint: Paint, tip: Paint, detail: Detail) {
+    m.part(Part {
+        piece, paint, tip
+        size: [(size.x * 100.0).to_i16(), (size.y * 100.0).to_i16(), (size.z * 100.0).to_i16()]
+        at: [(x * 100.0).to_i16(), (y * 100.0).to_i16(), (z * 100.0).to_i16()]
+    }, detail)
+}
+
+/// Builds the whole house.
+pub fn Mesh.house_of(mut m: Mesh, h: House, detail: Detail) {
+    let near = detail == .Near
+    let wide = h.wide.to_f32() / 100.0
+    let deep = h.deep.to_f32() / 100.0
+    m.pen = Pen {}
+    m.dip(Paint.Rock.rgb(), 1.0)
+    m.box_at(0.0, 0.0, 0.0, vec(wide + (if h.free { 0.06 } else { 0.0 }), FOOT_HIGH, deep + 0.08), 0.0)
+    let up = FOOT_HIGH
+    let w = wide
+    let d = deep
+    for t in 0..h.tiers.to_u32() {
+        if t > 0 {
+            w = w * TIER
+            d = d * TIER
+        }
+        up = m.storeys(h, w, d, up, t == 0, near)
+        match h.top {
+            .Flat => m.flat_roof(h, w, d, up, near)
+            .Mansard => m.mansard(h, w, d, up, near)
+            .Long | .Front => m.pitched(h, w, d, up, near)
+            .Steps => {
+                m.pitched(h, w - 0.1, d - 0.12, up, near)
+                for i in 0..3u32 {
+                    let across = w * (0.94 - 0.27 * i.to_f32())
+                    m.face_to(0, up + 0.26 * i.to_f32())
+                    m.dip(h.wall.rgb(), 1.0)
+                    m.box_at(0.0, 0.0, d * 0.5 - 0.07, vec(across, 0.26, 0.16), 0.0)
+                    m.dip(h.trim.rgb(), 1.0)
+                    if near { m.box_at(0.0, 0.24, d * 0.5 - 0.07, vec(across + 0.05, 0.05, 0.2), 0.0) }
+                }
+                m.face_to(0, up)
+                m.plain_window(0.0, 0.16, d * 0.5 + 0.01, 0.24, 0.3, h.trim.rgb(), 4, near, true)
+            }
+        }
+    }
+    if h.extras & WITH_CHIMNEY != 0 {
+        let y = up + (if h.top == .Mansard { 0.5 } else { 0.24 })
+        m.on_top(.Box, w * 0.32, y, -d * 0.16, vec(0.26, 0.62, 0.26), .Brick, .Clay, detail)
+        if near {
+            m.on_top(.Block, w * 0.32, y + 0.58, -d * 0.16, vec(0.33, 0.07, 0.33), .Slate, .Slate, detail)
+            m.on_top(.Pole, w * 0.32, y + 0.64, -d * 0.16, vec(0.12, 0.14, 0.12), .Clay, .Clay, detail)
+        }
+    }
+    if h.extras & WITH_TANK != 0 {
+        if near { for i in 0..4u32 { m.on_top(.Block, w * 0.2 + (if i % 2 == 0 { -0.16 } else { 0.16 }), up + 0.08, (if i < 2 { -0.3 } else { 0.02 }), vec(0.05, 0.34, 0.05), .Bark, .Bark, detail) } }
+        m.on_top(.Drum, w * 0.2, up + 0.4, -0.14, vec(0.54, 0.5, 0.54), .Wood, .Clay, detail)
+        m.on_top(.Hat, w * 0.2, up + 0.88, -0.14, vec(0.62, 0.26, 0.62), .Slate, .Slate, detail)
+    }
+    if h.extras & WITH_VENTS != 0 {
+        m.on_top(.Block, -w * 0.24, up + 0.06, -d * 0.16, vec(0.5, 0.42, 0.44), .Cream, .White, detail)
+        if near {
+            m.on_top(.Block, -w * 0.24, up + 0.46, -d * 0.16, vec(0.56, 0.05, 0.5), .Slate, .Slate, detail)
+            m.on_top(.Box, w * 0.2, up + 0.06, d * 0.12, vec(0.34, 0.2, 0.26), .Metal, .White, detail)
+            m.on_top(.Drum, w * 0.26, up + 0.06, -d * 0.24, vec(0.18, 0.3, 0.18), .Metal, .White, detail)
+        }
+    }
+    if h.extras & WITH_GARDEN != 0 {
+        m.on_top(.Block, 0.0, up + 0.06, 0.0, vec(w - 0.24, 0.1, d - 0.24), .Leaf, .Grass, detail)
+        m.on_top(.Boulder, -w * 0.2, up + 0.1, -d * 0.12, vec(0.5, 0.46, 0.48), .Pine, .Leaf, detail)
+        m.on_top(.Boulder, w * 0.22, up + 0.1, d * 0.1, vec(0.38, 0.32, 0.36), .Leaf, .Lime, detail)
+    }
+    if h.extras & WITH_ANTENNA != 0 {
+        m.on_top(.Box, 0.0, up + 0.1, 0.0, vec(w * 0.4, 0.3, d * 0.4), .Metal, .White, detail)
+        m.on_top(.Pole, 0.0, up + 0.36, 0.0, vec(0.09, 1.1, 0.09), .Metal, .White, detail)
+        m.part(Part { piece: .Bead, size: [12, 12, 12], at: [0, ((up + 1.44) * 100.0).to_i16(), 0], paint: .Red, glow: 120 }, detail)
+    }
+}

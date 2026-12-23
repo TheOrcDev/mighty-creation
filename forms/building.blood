@@ -1,0 +1,194 @@
+/// Pieces for buildings. One line in a table gives a roof with its rows of tiles, a window with
+/// panes, sill and shutters, or a wall of stones, each stone a little different from the next.
+///
+/// Colours: a part's `paint` is the main one, and `tip` is what each piece says below.
+namespace forms
+
+/// How much tiles, planks and stones differ from their neighbours in brightness.
+const UNEVEN: f32 = 0.11
+/// How much darker a wall is right under its roof, and how far down that reaches, as a share of it.
+const UNDER_EAVES: f32 = 0.34
+pub const EAVES_REACH: f32 = 0.32
+/// The usual length of a tile and of a stone, in units.
+const TILE: f32 = 0.3
+const STONE_WIDE: f32 = 0.27
+const STONE_HIGH: f32 = 0.17
+
+fn toned(c: [u8; 3], light: f32) -> [u8; 3] { [mixed(c[0], c[0], 0.0, light), mixed(c[1], c[1], 0.0, light), mixed(c[2], c[2], 0.0, light)] }
+
+/// The same number for the same place, -1 to 1.
+fn uneven(i: u32, k: u32) -> f32 { std.f32.sin(i.to_f32() * 12.9 + k.to_f32() * 7.3 + 1.7) }
+
+fn Mesh.dip(mut m: Mesh, color: [u8; 3], light: f32) {
+    m.pen.base = toned(color, light)
+    m.pen.tip = m.pen.base
+}
+
+/// A box beside the others of the same piece.
+fn Mesh.box_at(mut m: Mesh, x: f32, y: f32, z: f32, size: math.Vec3, bevel: f32) {
+    let was = m.pen
+    m.pen.at = was.at.add(was.turn.mul_vec3(vec(x, y, z)))
+    m.pen.tall = size.y
+    m.box(size, bevel)
+    m.pen = was
+}
+
+/// A flat patch that looks to the front.
+fn Mesh.patch(mut m: Mesh, x: f32, y: f32, z: f32, wide: f32, high: f32) {
+    let half = wide * 0.5
+    m.quad(vec(x - half, y, z), vec(x + half, y, z), vec(x + half, y + high, z), vec(x - half, y + high, z))
+}
+
+/// Four walls without floor or ceiling, with their corners cut. They lean in a little toward the top.
+fn Mesh.wall(mut m: Mesh, size: math.Vec3, near: bool) {
+    m.pen.under = UNDER_EAVES
+    let heights: [f32; 4] = [0.0, 0.3, 1.0 - EAVES_REACH, 1.0]
+    m.begin_rings()
+    for h in heights {
+        let x = size.x * (0.5 - 0.02 * h)
+        let z = size.z * (0.5 - 0.02 * h)
+        let cut: f32 = if near { 0.05 } else { 0.0 }
+        let ring: [(f32, f32); 8] = [
+            (x - cut, z), (x, z - cut), (x, cut - z), (x - cut, -z), (cut - x, -z), (-x, cut - z), (-x, z - cut), (cut - x, z)
+        ]
+        for p in ring { m.ring_point(vec(p.0, h * size.y, p.1)) }
+    }
+    m.end_rings(8, false)
+}
+
+/// Stones or bricks in rows, each its own shade; `tip` is the colour of every fifth.
+fn Mesh.masonry(mut m: Mesh, size: math.Vec3, near: bool) {
+    m.pen.under = if size.y > 1.0 { UNDER_EAVES } else { 0.0 }
+    let base = m.pen.base
+    let odd = m.pen.tip
+    let rows: u32 = if near { std.f32.clamp(std.f32.round(size.y / STONE_HIGH), 1.0, 7.0).to_u32() } else { 1 }
+    for side in 0..4u32 {
+        let wide = if side % 2 == 0 { size.x } else { size.z }
+        let deep = (if side % 2 == 0 { size.z } else { size.x }) * 0.5
+        let stones: u32 = if near { std.f32.clamp(std.f32.round(wide / STONE_WIDE), 1.0, 6.0).to_u32() } else { 1 }
+        let turn = math.Quat.from_rotation_y(side.to_f32() * std.f32.HALF_PI)
+        for r in 0..rows {
+            let low = r.to_f32() / rows.to_f32() * size.y
+            let high = (r + 1).to_f32() / rows.to_f32() * size.y
+            // Every other row begins with half a stone.
+            let half: f32 = if r % 2 == 1 && stones > 1 { 0.5 } else { 0.0 }
+            let count = stones + (if half > 0.0 { 1 } else { 0 })
+            for k in 0..count {
+                let from = std.f32.max(0.0, k.to_f32() - half) / stones.to_f32() - 0.5
+                let to = std.f32.min(stones.to_f32(), (k + 1).to_f32() - half) / stones.to_f32() - 0.5
+                let pick = r * 7 + k * 3 + side * 5
+                m.dip(if near && pick % 5 == 0 { odd } else { base }, 1.0 + UNEVEN * uneven(pick, side))
+                let a = turn.mul_vec3(vec(from * wide, low, deep))
+                let b = turn.mul_vec3(vec(to * wide, low, deep))
+                let up = vec(0.0, high - low, 0.0)
+                m.quad(a, b, b.add(up), a.add(up))
+            }
+        }
+    }
+    m.dip(base, 1.06)
+    let x = size.x * 0.5
+    let z = size.z * 0.5
+    m.quad(vec(-x, size.y, z), vec(x, size.y, z), vec(x, size.y, -z), vec(-x, size.y, -z))
+}
+
+/// Where a roof's slope is at `t`, 0 at the eaves and 1 at the ridge: (out, up). Flatter at the eaves.
+priv fn slope(size: math.Vec3, t: f32) -> math.Vec2 { math.Vec2 { x: size.x * 0.5 * (1.0 - t), y: size.y * t * (0.8 + 0.2 * t) } }
+
+/// Four corners of one side of a roof, `s` 1 for the right one and -1 for the left.
+priv fn Mesh.sided(mut m: Mesh, s: f32, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) {
+    let flip = vec(s, 1.0, 1.0)
+    if s > 0.0 { m.quad(a, b, c, d) } else { m.quad(d.mul(flip), c.mul(flip), b.mul(flip), a.mul(flip)) }
+}
+
+/// A pointed roof with overlapping rows of tiles. The ridge runs front to back, and `tip` is the
+/// colour of the ridge.
+fn Mesh.tiles(mut m: Mesh, size: math.Vec3, near: bool) {
+    let base = m.pen.base
+    let ridge = m.pen.tip
+    let rows: u32 = if near { std.f32.clamp(std.f32.round(std.f32.hypot(size.x * 0.5, size.y) / TILE), 3.0, 5.0).to_u32() } else { 2 }
+    let across: u32 = if near { std.f32.clamp(std.f32.round(size.z / TILE), 3.0, 7.0).to_u32() } else { 1 }
+    let thick: f32 = 0.085
+    let end = size.z * 0.5
+    let sides: [f32; 2] = [1.0, -1.0]
+    for s in sides {
+        for r in 0..rows {
+            let a = slope(size, r.to_f32() / rows.to_f32())
+            let b = slope(size, (r + 1).to_f32() / rows.to_f32())
+            let out = math.Vec2 { x: b.y - a.y, y: a.x - b.x }.normalize_or_zero()
+            let low = a.add(out.scale(thick))
+            let high = b.add(out.scale(thick * 0.3))
+            for k in 0..across {
+                let front = end - k.to_f32() / across.to_f32() * size.z
+                let back = end - (k + 1).to_f32() / across.to_f32() * size.z
+                m.dip(base, 0.94 + 0.03 * r.to_f32() + (if near { UNEVEN * uneven(r * 5 + k * 3, k + (if s > 0.0 { 1 } else { 9 })) } else { 0.0 }))
+                m.sided(s, vec(low.x, low.y, front), vec(low.x, low.y, back), vec(high.x, high.y, back), vec(high.x, high.y, front))
+            }
+            // The edge of the row, and its two ends.
+            m.dip(base, 0.72)
+            let foot = if r == 0 { a } else { a.add(out.scale(thick * 0.3)) }
+            m.sided(s, vec(foot.x, foot.y, end), vec(foot.x, foot.y, -end), vec(low.x, low.y, -end), vec(low.x, low.y, end))
+            m.dip(base, 0.86)
+            m.sided(s, vec(a.x, a.y, end), vec(low.x, low.y, end), vec(high.x, high.y, end), vec(b.x, b.y, end))
+            m.sided(s, vec(b.x, b.y, -end), vec(high.x, high.y, -end), vec(low.x, low.y, -end), vec(a.x, a.y, -end))
+        }
+        m.dip(base, 0.5)
+        let eaves = slope(size, 0.0)
+        m.sided(s, vec(eaves.x, eaves.y, -end), vec(eaves.x, eaves.y, end), vec(0.0, size.y, end), vec(0.0, size.y, -end))
+    }
+    if near {
+        m.dip(ridge, 0.9)
+        m.box_at(0.0, size.y - 0.035, 0.0, vec(0.13, 0.1, size.z + 0.03), 0.025)
+    }
+}
+
+/// A window that looks to the front: frame, four panes that shine at night, a sill, and shutters in
+/// the colour of `tip` when it has one.
+fn Mesh.window(mut m: Mesh, size: math.Vec3, near: bool, shutters: bool) {
+    let frame = m.pen.base
+    let wood = m.pen.tip
+    m.dip(frame, 1.0)
+    m.box(size, 0.0)
+    if shutters {
+        let wide = size.x * 0.46
+        m.dip(wood, 0.95)
+        m.box_at(-(size.x + wide) * 0.5, 0.0, -size.z * 0.1, vec(wide, size.y, size.z * 0.7), 0.0)
+        m.dip(wood, 1.05)
+        m.box_at((size.x + wide) * 0.5, 0.0, -size.z * 0.1, vec(wide, size.y, size.z * 0.7), 0.0)
+    }
+    if near {
+        m.dip(frame, 0.92)
+        m.box_at(0.0, -0.045, 0.02, vec(size.x * 1.3, 0.05, size.z + 0.06), 0.0)
+    }
+    let front = size.z * 0.5 + 0.006
+    let n: u32 = if near { 2 } else { 1 }
+    let bar: f32 = 0.032
+    let wide = (size.x - bar * (n + 1).to_f32()) / n.to_f32()
+    let high = (size.y - bar * (n + 1).to_f32()) / n.to_f32()
+    // The panes of one window belong to one room.
+    let room = ((size.x + size.y) * 100.0).to_u32()
+    for i in 0..n {
+        for k in 0..n { m.pane((i.to_f32() - (n - 1).to_f32() * 0.5) * (wide + bar), bar + k.to_f32() * (high + bar), front, wide, high, room, near) }
+    }
+}
+
+/// A door that looks to the front: a frame, planks in the colour of `tip`, a knob, and a stone step.
+fn Mesh.door(mut m: Mesh, size: math.Vec3, near: bool) {
+    let frame = m.pen.base
+    let wood = m.pen.tip
+    m.dip(frame, 1.0)
+    m.box(size, 0.0)
+    let front = size.z * 0.5 + 0.006
+    let n: u32 = if near { 3 } else { 1 }
+    let inside = size.x - 0.1
+    for i in 0..n {
+        m.dip(wood, 1.0 + UNEVEN * (if i % 2 == 0 { -0.6 } else { 0.8 }))
+        m.patch((i.to_f32() - (n - 1).to_f32() * 0.5) * inside / n.to_f32(), 0.02, front, inside / n.to_f32(), size.y - 0.08)
+    }
+    if !near { return }
+    m.dip(frame, 1.12)
+    m.box_at(0.0, size.y - 0.01, 0.02, vec(size.x * 1.2, 0.07, size.z + 0.05), 0.0)
+    m.dip(Paint.Sun.rgb(), 0.95)
+    m.box_at(inside * 0.33, size.y * 0.42, front, vec(0.045, 0.045, 0.04), 0.0)
+    m.dip(Paint.Rock.rgb(), 1.1)
+    m.box_at(0.0, 0.0, size.z * 0.5 + 0.1, vec(size.x * 1.25, 0.07, 0.24), 0.02)
+}
