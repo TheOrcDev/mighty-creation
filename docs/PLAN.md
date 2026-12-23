@@ -167,7 +167,7 @@ Low things go in front and tall things at the back, so nothing hides behind anyt
 | Places already there | A plate or spot never moves or shrinks once released. New content gets new plates or free spots |
 | Old saves | A save stores what was found and the era, not where things are. A test opens every saved example from every earlier version and fails if anything moved, disappeared, or if fewer people live there |
 | The hand | Crafting floats in front of the camera, not over a fixed spot, so its size and feel never change |
-| The camera | Two views. The **working view** follows what you last changed and stays the same size all game: 45 units across on a phone, 70 on a laptop. Pinch out, or double-tap the sea, for the **whole-island view**, which fits the island at any size |
+| The camera | Two views. The **working view** follows what you last changed: 45 units across on a phone, 70 on a laptop. While the whole island is smaller than that, it shows the whole island instead; after that it stays the same size all game. Pinch out, or double-tap the sea, for the **whole-island view**, which fits the island at any size |
 | A phone screen | Working view first. In the whole-island view, people become dots and districts read by shape and colour: tents, thatch, blue roofs, brick, white towers |
 | Things landing far away | The camera glides there in 0.6 s, and only when the spot is off screen |
 | Speed | Cost follows what is in view. Plates out of view are skipped, and distant ones use a simpler version (section 10) |
