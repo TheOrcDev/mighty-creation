@@ -9,6 +9,8 @@ namespace app
 
 const PHONE_CALL_LIMIT: u32 = 120
 const PHONE_TRIANGLE_LIMIT: u32 = 350_000
+const LAPTOP_CALL_LIMIT: u32 = 200
+const LAPTOP_TRIANGLE_LIMIT: u32 = 900_000
 
 @overflow(wrap)
 priv fn pt_rand(mut state: u32) -> u32 {
@@ -562,6 +564,64 @@ test "joined game clashes items taken by key or list in low windows" {
             for _ in 0..20u64 { g.frame([], g.now_ms + ms) }
         }
     }
+}
+
+/// Starts a laptop-sized game (`1280 x 800`, non-touch) from `saves`.
+priv fn laptop_game(saves: str) -> Game {
+    let g = Game.new(std.bytes.of_str(saves), 0)
+    g.frame(
+        wire.encode_events([
+            wire.Event { kind: wire.IN_SIZE, x: 1280.0, y: 800.0, a: (2.0f32).to_bits(), b: (16.0f32).to_bits() }
+        ]),
+        1000.25,
+    )
+    g
+}
+
+test "the bench flies over the full island inside laptop draw-call and triangle limits" {
+    let g = Game.new([], wire.FLAG_BENCH)
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: 1280.0, y: 800.0, a: (2.0f32).to_bits(), b: (16.0f32).to_bits() }]), 950.0)
+    let words = ""
+    let turned = false
+    for i in 0..340u64 {
+        g.frame([], 1000.0 + i.to_f64() * 200.0)
+        if g.stone.on { turned = true }
+        for r in wire.records(g.out.words) { if r.op == wire.OUT_REPORT { words = "$words${wire.text_of(g.out.words, r, 0)?}\n" } }
+    }
+    assert words.contains("bench finished")
+    assert words.contains("10 clashes")
+    assert turned && g.island.era == content.ERA_STARS && g.island.found.has(LAST_LAND)
+    assert g.bench.draws <= LAPTOP_CALL_LIMIT && g.bench.triangles <= LAPTOP_TRIANGLE_LIMIT
+}
+
+test "pinned saves and finished island stay inside laptop limits with zero allocations" {
+    // Late Era 4 save (115/140 -> 111 discoveries, 86 people) must always keep every find and its people.
+    let late = laptop_game("\n\nAV2kAAAERv________________9_AAAAOZLVXQ")
+    for _ in 0..10u64 {
+        late.frame([], late.now_ms + 16.6667)
+        assert late.scene.drawn.calls <= LAPTOP_CALL_LIMIT
+        assert late.scene.drawn.triangles <= LAPTOP_TRIANGLE_LIMIT
+    }
+    assert !late.fresh
+    assert late.island.found.discovery_count() == 111
+    assert game.people(late.island.found, late.island.era) >= 86
+
+    // Finished 136-find Stars-era island on laptop: within budget and zero per-frame allocations.
+    let cp = pure_checkpoint(true, 101, 136)
+    let state = move cp.0
+    state.final_era_celebrated = true
+    let g = laptop_game("${game.encode_save_text(state)}\n\n")
+    assert g.island.found.discovery_count() == 136
+    assert g.island.era == content.ERA_STARS
+    assert game.people(g.island.found, g.island.era) == 300
+    for _ in 0..115u64 { g.frame([], g.now_ms + 50.0) }
+    let before = std.perf.heap_allocs()
+    for _ in 0..60u64 {
+        g.frame([], g.now_ms + 16.6667)
+        assert g.scene.drawn.calls <= LAPTOP_CALL_LIMIT
+        assert g.scene.drawn.triangles <= LAPTOP_TRIANGLE_LIMIT
+    }
+    assert std.perf.heap_allocs() == before
 }
 
 test "in the plain list a find is told before the island answers it, New World's rocket too" {
