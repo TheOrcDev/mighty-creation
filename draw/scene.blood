@@ -38,8 +38,10 @@ const BATCH_LIGHT: u32 = 4118
 /// Opaque tokens in the hand and on the Ring, joined in hand space so they draw (and cast shadows) in one call.
 const MESH_HAND_TOKENS: u32 = 663
 const BATCH_HAND_TOKENS: u32 = 4119
-/// Fewer than this many distinct opaque hand token forms keep their own instanced batches.
+/// Fewer than this many distinct opaque Ring token forms keep their own instanced batches.
 const HAND_OWN_KINDS: u32 = 6
+/// Hand-space tokens below this share of the crafting plane height sit on the Ring and join into one mesh.
+const HAND_RING_TOP: f32 = -0.08
 /// Batches for people (and their gear) close enough to show their finer mesh.
 const PERSON_SLOTS: u32 = forms.PERSON_OUTFITS.to_u32() + 1
 const BATCH_PERSON_NEAR: u32 = 4130
@@ -631,6 +633,10 @@ priv fn is_hand_token_form(form: u16) -> bool {
     form != forms.FORM_RING && form != forms.FORM_FAMILY_STONE && (form < forms.FORM_CAPITAL || form > forms.FORM_CAPITAL_FIR)
 }
 
+priv fn is_ring_token(t: stage.Thing, view: stage.View) -> bool {
+    t.in_hand && t.alpha == 255 && is_hand_token_form(known(t.form)) && view.world_to_hand(t.place).y < HAND_RING_TOP * view.plane_height
+}
+
 /// Sorts this frame's things into one batch for each form and layer, and sends them.
 fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
     for layer in LAYER_WORLD..=LAYER_HAND_CLEAR { s.clear_layer(layer) }
@@ -657,6 +663,7 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
             for t in s.all {
                 if known(t.form) == form && layer_of(t) == layer {
                     if layer == LAYER_WORLD && has_limbs(form) && s.person_near(t.place) { continue }
+                    if layer == LAYER_HAND && s.hand_tokens_triangles > 0 && is_ring_token(t, view) { continue }
                     write(mut out, t)
                 }
             }
@@ -674,12 +681,29 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
     }
 }
 
-/// Joins many opaque hand/Ring tokens into one hand-space mesh so they draw and cast shadows in a single call.
+/// On phones, joins many opaque Ring tokens into one hand-space mesh so they draw and cast shadows
+/// in a single call. Anchored to the first token's y so a smoothly sinking Ring needs no rebuild.
 fn Scene.send_hand_tokens(mut s: Scene, mut out: wire.Out, view: stage.View) {
+    if s.flags & wire.FLAG_TOUCH == 0 {
+        s.hand_tokens_triangles = 0
+        s.hand_tokens_key = 0
+        return
+    }
     let kinds: u32 = 0
-    for f in 0..FORMS {
-        let form = f.to_u16()
-        if s.counts[slot(LAYER_HAND, form)] > 0 && is_hand_token_form(form) { kinds += 1 }
+    let base_y: f32 = 0.0
+    let have_base = false
+    for f in 0..FORMS.to_u64() { s.light[f] = false }
+    for t in s.all {
+        if !is_ring_token(t, view) { continue }
+        let f = known(t.form).to_u64()
+        if !s.light[f] {
+            s.light[f] = true
+            kinds += 1
+        }
+        if !have_base {
+            base_y = view.world_to_hand(t.place).y
+            have_base = true
+        }
     }
     if kinds <= HAND_OWN_KINDS {
         s.hand_tokens_triangles = 0
@@ -688,61 +712,63 @@ fn Scene.send_hand_tokens(mut s: Scene, mut out: wire.Out, view: stage.View) {
     }
     let ht = view.hand_turn()
     let inv = ht.conjugate()
-    let key = hand_tokens_hash(s.all, view, inv)
+    let key = hand_tokens_hash(s.all, view, inv, base_y)
     if key != s.hand_tokens_key {
         let tris: u32 = 0
         out.begin_mesh(MESH_HAND_TOKENS)
         for f in 0..FORMS {
+            if !s.light[f.to_u64()] { continue }
             let form = f.to_u16()
-            let n = s.counts[slot(LAYER_HAND, form)]
-            if n == 0 || !is_hand_token_form(form) { continue }
             let shape = s.mesh.build(form, .Near)
             s.shapes[f.to_u64()] = shape
-            tris += shape.triangles * n
             for t in s.all {
-                if known(t.form) == form && layer_of(t) == LAYER_HAND { bake_hand_thing(mut out, s.mesh, t, view, inv) }
+                if known(t.form) == form && is_ring_token(t, view) {
+                    bake_hand_thing(mut out, s.mesh, t, view, inv, base_y)
+                    tris += shape.triangles
+                }
             }
         }
         out.end()
         s.hand_tokens_triangles = tris
         s.hand_tokens_key = key
     }
-    for f in 0..FORMS {
-        let form = f.to_u16()
-        if is_hand_token_form(form) { s.counts[slot(LAYER_HAND, form)] = 0 }
+    for t in s.all {
+        if is_ring_token(t, view) { s.counts[slot(LAYER_HAND, known(t.form))] -= 1 }
     }
+    let anchor = view.middle.add(view.up.scale(base_y))
     out.begin_batch(BATCH_HAND_TOKENS, MESH_HAND_TOKENS)
     out.instance(wire.Instance {
-        x: view.middle.x, y: view.middle.y, z: view.middle.z
+        x: anchor.x, y: anchor.y, z: anchor.z
         qx: ht.x, qy: ht.y, qz: ht.z, qw: ht.w
         wide: 1.0, tall: 1.0, r: 255, g: 255, b: 255, alpha: 255
     })
     out.end()
 }
 
-/// Hash of all opaque hand/Ring tokens in hand space, so a quiet Ring never rebuilds its joined mesh.
-fn hand_tokens_hash(things: Vec<stage.Thing>, view: stage.View, inv: math.Quat) -> u32 {
+/// Hash of all opaque Ring tokens in hand space relative to `base_y`, so a quiet or sinking Ring never rebuilds.
+fn hand_tokens_hash(things: Vec<stage.Thing>, view: stage.View, inv: math.Quat, base_y: f32) -> u32 {
     let h: u32 = 1
     for t in things {
-        if !t.in_hand || t.alpha < 255 || !is_hand_token_form(known(t.form)) { continue }
+        if !is_ring_token(t, view) { continue }
         let p = view.world_to_hand(t.place)
         let q = inv.mul(t.turn).canon()
-        for n in [p.x * 64.0, p.y * 64.0, p.z * 64.0, q.x * 64.0, q.y * 64.0, q.z * 64.0, q.w * 64.0, t.wide * 64.0, t.tall * 64.0] { h = stirred(h, std.f32.round(n).to_i32().to_u32()) }
+        for n in [p.x * 64.0, (p.y - base_y) * 64.0, p.z * 64.0, q.x * 64.0, q.y * 64.0, q.z * 64.0, q.w * 64.0, t.wide * 64.0, t.tall * 64.0] { h = stirred(h, std.f32.round(n).to_i32().to_u32()) }
         h = stirred(h, t.form.to_u32() | (t.r.to_u32() << 10) | (t.g.to_u32() << 18) | (t.b.to_u32() << 24))
         h = stirred(h, t.glow.to_u32())
     }
     if h == 0 { 1 } else { h }
 }
 
-/// Bakes one hand/Ring token into hand space so `BATCH_HAND_TOKENS` carries it with `view.middle` and `view.hand_turn()`.
-priv fn bake_hand_thing(mut out: wire.Out, m: forms.Mesh, t: stage.Thing, view: stage.View, inv: math.Quat) {
+/// Bakes one Ring token into hand space relative to `base_y` so `BATCH_HAND_TOKENS` carries it with one instance.
+priv fn bake_hand_thing(mut out: wire.Out, m: forms.Mesh, t: stage.Thing, view: stage.View, inv: math.Quat, base_y: f32) {
     let coated = forms.coats(t.form).is_some()
     let tint = tint_of(t)
     let glow = (t.glow.to_f32() / 1.5).to_u8()
     let local_place = view.world_to_hand(t.place)
+    let anchored = math.Vec3 { x: local_place.x, y: local_place.y - base_y, z: local_place.z }
     for c in m.corners {
         let p = t.turn.mul_vec3(corner_place(c))
-        let v = local_place.add(inv.mul_vec3(math.Vec3 { x: p.x * t.wide, y: p.y * t.tall, z: p.z * t.wide }))
+        let v = anchored.add(inv.mul_vec3(math.Vec3 { x: p.x * t.wide, y: p.y * t.tall, z: p.z * t.wide }))
         let n = inv.mul_vec3(t.turn.mul_vec3(math.Vec3 { x: c.nx, y: c.ny, z: c.nz }))
         let plain = coated && c.glow != forms.COAT
         out.vertex(wire.Vertex {
