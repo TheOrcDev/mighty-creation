@@ -11,6 +11,13 @@ pub const TURN_MOST: f32 = 1.2217
 /// The working view, in units across the middle of the picture (section 3 of the plan).
 pub const SPAN_PHONE: f32 = 45.0
 pub const SPAN_LAPTOP: f32 = 70.0
+/// An island that all but fits is shown whole, up to this much farther away.
+const STRETCH_PHONE: f32 = 1.2
+const STRETCH_LAPTOP: f32 = 1.4
+/// Sky left free above the island, in units, for the sun and the clouds.
+const ROOM_ABOVE: f32 = 3.0
+/// The island sits this much lower than the middle of the free part of the screen, for the same reason.
+const LOWERED: f32 = 0.5
 const SPAN_LEAST: f32 = 14.0
 const SPAN_MOST: f32 = 150.0
 /// Units of the crafting plane that always fit: across on a phone, up on a laptop.
@@ -37,6 +44,8 @@ pub struct Camera {
     /// Width and depth of the island, in units.
     pub island: math.Vec2 = math.Vec2 { x: 20.0, y: 20.0 }
     pub middle: math.Vec3 = math.Vec3.ZERO
+    /// The top of its highest mountain.
+    pub peak: math.Vec3 = math.Vec3.ZERO
     /// Set while the camera flies a path of its own.
     pub gaze: Option<stage.Gaze> = .None
     /// Set while land rises: the whole island is in the picture until it stands.
@@ -87,7 +96,7 @@ pub fn Camera.follow(mut c: Camera, look: stage.Look, aspect: f32) {
             c.span_goal = c.span_home
         } else {
             c.span_goal = c.whole_span(aspect)
-            c.focus_goal = c.middle
+            c.focus_goal = c.whole_focus()
         }
     }
 }
@@ -95,16 +104,36 @@ pub fn Camera.follow(mut c: Camera, look: stage.Look, aspect: f32) {
 /// How much to take in so the whole island fits: across, and up in the part of the screen that the
 /// Ring leaves free.
 pub fn Camera.whole_span(c: Camera, aspect: f32) -> f32 {
-    let up = c.island.y * std.f32.sin(TILT) * aspect / RING_LEAVES
+    let ends = c.ends()
+    // What lies farther back looks smaller, so a little less is enough.
+    let up = (ends.1 - ends.0 + ROOM_ABOVE) * 0.9 * aspect / RING_LEAVES
     std.f32.clamp(std.f32.max(c.island.x * 1.06, up), SPAN_LEAST, SPAN_MOST)
+}
+
+/// Where to look so that the front beach and the mountains behind both fit.
+fn Camera.whole_focus(c: Camera) -> math.Vec3 {
+    let ends = c.ends()
+    let above = c.whole_span(c.aspect) / c.aspect * ((1.0 - RING_LEAVES) * 0.5 - RAISED) * LOWERED
+    math.Vec3 { x: c.middle.x, y: 0.0, z: (above - (ends.0 + ends.1) * 0.5) / std.f32.sin(TILT) }
+}
+
+/// The lowest and the highest point of the island as seen on the screen, in units up and down from
+/// the origin: its front beach, and its back beach or the top of a mountain.
+fn Camera.ends(c: Camera) -> (f32, f32) {
+    let half = c.island.y * 0.5
+    let back = -(c.middle.z - half) * std.f32.sin(TILT)
+    let top = c.peak.y * std.f32.cos(TILT) - c.peak.z * std.f32.sin(TILT)
+    (-(c.middle.z + half) * std.f32.sin(TILT), std.f32.max(back, top))
 }
 
 /// The working view: the plan's fixed size, or the whole island while it is smaller than that.
 pub fn Camera.come_home(mut c: Camera, aspect: f32) {
-    c.span_home = std.f32.min(c.whole_span(aspect), if aspect < 1.0 { SPAN_PHONE } else { SPAN_LAPTOP })
+    let usual = if aspect < 1.0 { SPAN_PHONE } else { SPAN_LAPTOP }
+    let whole = c.whole_span(aspect)
+    c.span_home = if whole <= usual * (if aspect < 1.0 { STRETCH_PHONE } else { STRETCH_LAPTOP }) { whole } else { usual }
     c.span_goal = c.span_home
     // An island that fits is seen whole, a bigger one from its first lake.
-    if c.span_home >= c.whole_span(aspect) - 0.5 { c.focus_goal = c.middle }
+    if c.span_home >= c.whole_span(aspect) - 0.5 { c.focus_goal = c.whole_focus() }
 }
 
 /// Goes there at once, for the first frame and for reduced motion.
@@ -132,7 +161,7 @@ pub fn Camera.step(mut c: Camera, seconds: f32) {
     if c.showing {
         let slow: f32 = 1.0 - std.f32.exp(-PULL_BACK * seconds)
         c.span += (std.f32.max(c.span_goal, c.whole_span(c.aspect)) - c.span) * slow
-        c.focus = c.focus.lerp(c.middle, slow)
+        c.focus = c.focus.lerp(c.whole_focus(), slow)
         return
     }
     c.span += (c.span_goal - c.span) * t
