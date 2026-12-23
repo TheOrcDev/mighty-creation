@@ -18,6 +18,8 @@ const STAYS_MORE: f32 = 45.0
 /// How long a place lies empty then.
 const EMPTY: f32 = 4.0
 const EMPTY_MORE: f32 = 9.0
+/// Nobody sets out any more when it is over in this many seconds.
+const WORTH_COMING: f32 = 30.0
 /// Something is decided this often, in seconds.
 const DECIDES: f32 = 0.4
 /// After a tap a group is glad for this long, in seconds.
@@ -77,7 +79,7 @@ struct Pastime {
 }
 
 /// Where what is done. A row that has no land yet, or no water before it, waits.
-const PASTIMES: [Pastime; 14] = [
+const PASTIMES: [Pastime; 13] = [
     // The bathing beach in the front bay.
     Pastime { doing: .Swim, plate: content.PLATE_LONG_BEACH, x: -9.4, z: 17.9, people: 4, any: [content.ITEM_LAKE, content.ITEM_OCEAN] }
     Pastime { doing: .Towels, plate: content.PLATE_LONG_BEACH, x: -9.2, z: 17.2, people: 4, room: 1.7, any: [content.ITEM_CLOTH, content.ITEM_SUN] }
@@ -91,13 +93,12 @@ const PASTIMES: [Pastime; 14] = [
     // From the shore.
     Pastime { doing: .Angle, plate: content.PLATE_LONG_BEACH, x: -4.9, z: 19.0, people: 2, any: [content.ITEM_TOOLS, content.ITEM_BOAT] }
     // The meadow between the lake and the bay.
-    Pastime { doing: .Picnic, plate: content.PLATE_HOME, x: -8.3, z: 12.4, people: 4, room: 1.4, any: [content.ITEM_BREAD, content.ITEM_CLOTH] }
-    Pastime { doing: .Ball, plate: content.PLATE_HOME, x: -6.2, z: 9.3, people: 4, room: 1.9, any: [content.ITEM_CLOTH, content.ITEM_FAMILY] }
-    Pastime { doing: .Kite, plate: content.PLATE_HOME, x: 4.6, z: -8.6, people: 2, room: 1.7, any: [content.ITEM_KITE, content.ITEM_KITE] }
+    Pastime { doing: .Picnic, plate: content.PLATE_HOME, x: -8.0, z: 12.6, people: 4, room: 1.3, any: [content.ITEM_BREAD, content.ITEM_CLOTH] }
+    Pastime { doing: .Ball, plate: content.PLATE_HOME, x: -5.6, z: 9.0, people: 4, room: 1.7, any: [content.ITEM_CLOTH, content.ITEM_FAMILY] }
+    Pastime { doing: .Kite, plate: content.PLATE_HOME, x: 5.2, z: -9.5, people: 2, room: 1.6, any: [content.ITEM_KITE, content.ITEM_KITE] }
     Pastime { doing: .Campfire, plate: content.PLATE_LONG_BEACH, x: -12.7, z: 17.1, people: 5, room: 1.4, any: [content.ITEM_TIMBER, content.ITEM_HEARTH], from: 0.66, until: 0.93 }
-    Pastime { doing: .Ball, plate: content.PLATE_BRASS_TERRACES, x: 20.5, z: 17.6, people: 4, room: 1.9, any: [content.ITEM_CLOTH, content.ITEM_FAMILY], era: 4 }
 ]
-const ROWS: u64 = 14
+const ROWS: u64 = 13
 
 /// Things that stand there or fly about: numbers of `forms/details.blood`.
 const FORM_PARASOL: u16 = 406
@@ -131,7 +132,7 @@ struct Party {
 }
 
 pub struct Pastimes {
-    parties: [Party; 14] = [Party {}; 14]
+    parties: [Party; 13] = [Party {}; 13]
     clock: f32 = 0.0
     next: u64 = 0
 }
@@ -212,6 +213,7 @@ fn push_pastime_stills(t: Terrain, plan: game.Plan, mut still: Vec<stage.Still>)
 const TOWEL_COATS: [(u8, u8, u8); 4] = [(255, 116, 96), (92, 190, 255), (255, 214, 84), (150, 224, 130)]
 
 fn Pastime.stands(p: Pastime, t: Terrain, form: u16, u: f32, v: f32, turn: f32, coat: (u8, u8, u8), shadow: bool, mut still: Vec<stage.Still>) {
+    if form >= forms.DETAILS_END { return }
     let q = p.at(u, v)
     still.push(stage.Still { plate: p.plate, fine: false, thing: stage.Thing {
         form, place: math.Vec3 { x: q.0, y: t.height(q.0, q.1), z: q.1 }
@@ -231,12 +233,13 @@ fn Crowd.know_pastimes(mut c: Crowd, plan: game.Plan, t: Terrain, grid: HeightGr
         for e in 0..EDGES { c.fun.parties[i].edges[e] = if p.needs_sea() { p.sea_from(t, e.to_f32() - 5.0) } else { 0.35 } }
         // From behind if one can, or else from the side.
         let found = false
-        for k in 0..72u32 {
+        for k in 0..144u32 {
             let side: f32 = if k % 2u32 == 0u32 { 1.0 } else { -1.0 }
             let a = std.f32.PI + side * ((k % 12u32 + 1u32) / 2u32).to_f32() * 0.5
-            let r = p.room + 0.6 + (k / 12u32).to_f32() * 0.9
+            let r = p.room + 0.6 + (k % 72u32 / 12u32).to_f32() * 0.9
             let q = p.at(std.f32.sin(a) * r, std.f32.cos(a) * r)
-            if !is_walkable_fast(grid, obs, q.0, q.1) { continue }
+            // Rather where there is room all round than between two houses.
+            if !is_walkable_fast(grid, obs, q.0, q.1) || (k < 72u32 && obs.hits(q.0, q.1, 0.9)) { continue }
             c.fun.parties[i].enter_x = q.0
             c.fun.parties[i].enter_z = q.1
             found = true
@@ -267,32 +270,44 @@ fn Crowd.begin_one(mut c: Crowd, hour: f32, has_time: bool, now: bool) {
         let s = c.fun.parties[i]
         if !s.open || s.on || s.blocked || s.left > 0.0 || !may_play(p, hour, has_time) || busy + p.people.to_u64() > most { continue }
         c.fun.next = (i + 1) % ROWS
-        let came: u32 = 0
-        for k in 0..p.people {
-            let who = c.nearest_free(s.enter_x, s.enter_z, p.wants_child(k))
-            if who >= c.walkers.len() { break }
-            c.end_errand(who)
-            c.at_kerb[who] = false
-            let w = c.walkers[who]
-            w.fun = i.to_u8() * PLACES_EACH + k
-            w.there = now
-            w.into = if now { 1.0 } else { 0.0 }
-            w.tx = s.enter_x
-            w.tz = s.enter_z
-            if now {
-                w.x = s.enter_x
-                w.z = s.enter_z
-            }
-            w.wait = 0.0
-            w.tool = false
-            w.going_out = true
-            c.walkers[who] = w
-            came += 1
-        }
+        let came = c.call_people(i, now)
         c.fun.parties[i].on = came > 0
         c.fun.parties[i].left = if came > 0 { (if now { 0.3 } else { 1.0 }) * STAYS + next_f32(mut c.rng) * STAYS_MORE } else { EMPTY }
         return
     }
+}
+
+/// Somebody for every place of a row that nobody has. Answers how many were found.
+fn Crowd.call_people(mut c: Crowd, row: u64, now: bool) -> u32 {
+    let p = PASTIMES[row]
+    let s = c.fun.parties[row]
+    let came: u32 = 0
+    for k in 0..p.people {
+        let place = row.to_u8() * PLACES_EACH + k
+        let taken = false
+        for w in c.walkers { if w.fun == place { taken = true } }
+        if taken { continue }
+        let who = c.nearest_free(s.enter_x, s.enter_z, p.wants_child(k))
+        if who >= c.walkers.len() { break }
+        c.end_errand(who)
+        c.at_kerb[who] = false
+        let w = c.walkers[who]
+        w.fun = place
+        w.there = now
+        w.into = if now { 1.0 } else { 0.0 }
+        w.tx = s.enter_x
+        w.tz = s.enter_z
+        if now {
+            w.x = s.enter_x
+            w.z = s.enter_z
+        }
+        w.wait = 0.0
+        w.tool = false
+        w.going_out = true
+        c.walkers[who] = w
+        came += 1
+    }
+    came
 }
 
 fn Pastime.wants_child(p: Pastime, k: u8) -> bool {
@@ -357,6 +372,9 @@ fn Crowd.step_pastimes(mut c: Crowd, hour: f32, has_time: bool, dt: f32) {
             if s.on && (s.left <= 0.0 || s.blocked || !s.open || !may_play(PASTIMES[i], hour, has_time)) {
                 c.fun.parties[i].on = false
                 c.fun.parties[i].left = EMPTY + next_f32(mut c.rng) * EMPTY_MORE
+            } else if s.on && s.left > WORTH_COMING {
+                // Somebody did not find the way: another comes.
+                let _ = c.call_people(i, false)
             }
         }
     }
@@ -459,10 +477,10 @@ fn Pastimes.spot(f: Pastimes, fun: u8, time: f32) -> Spot {
     match p.doing {
         .Swim => {
             let a = time * 0.30 + k * 1.75
-            let u = std.f32.cos(a) * 2.6
-            let q = p.at(u, s.edge(u) + 2.5 + std.f32.sin(a) * 0.9)
-            let v = std.f32.cos(a + 0.05) * 2.6
-            let next = p.at(v, s.edge(v) + 2.5 + std.f32.sin(a + 0.05) * 0.9)
+            let u = std.f32.cos(a) * 3.2 - 0.6
+            let q = p.at(u, s.edge(u) + 3.2 + std.f32.sin(a) * 1.3)
+            let v = std.f32.cos(a + 0.05) * 3.2 - 0.6
+            let next = p.at(v, s.edge(v) + 3.2 + std.f32.sin(a + 0.05) * 1.3)
             Spot { x: q.0, z: q.1, facing: std.f32.atan2(next.0 - q.0, next.1 - q.1), act: stage.pose(stage.CRAWL, stage.SWIM), beat: std.f32.fract(time * 0.9 + k * 0.3), afloat: true }
         }
         .Splash => {
@@ -496,8 +514,8 @@ fn Pastimes.spot(f: Pastimes, fun: u8, time: f32) -> Spot {
             let a = time * 0.085
             let u = to_and_fro(a) * 3.6
             let ahead = to_and_fro(a + 0.004) * 3.6
-            let q = p.at(u, s.edge(u) - 0.55 - k * 0.55)
-            let next = p.at(ahead, s.edge(ahead) - 0.55 - k * 0.55)
+            let q = p.at(u, s.edge(u) - 0.5 - k * 0.7)
+            let next = p.at(ahead, s.edge(ahead) - 0.5 - k * 0.7)
             Spot { x: q.0, z: q.1, facing: std.f32.atan2(next.0 - q.0, next.1 - q.1), act: stage.pose(if k > 0.5 { stage.CHAT } else { stage.HANG }, stage.WALK), beat: std.f32.fract(u * STRIDE / std.f32.TAU + 8.0) }
         }
         .Angle => {
@@ -569,8 +587,9 @@ fn Pastimes.person_at(f: Pastimes, i: u64, w: Walker, era: u8, time: f32, grid: 
     let glad = std.f32.max(joy, if s.glad > 0.0 { 1.0 } else { 0.0 })
     if glad > 0.3 && w.into >= 1.0 {
         // They stay where they are and throw up their arms.
-        act = stage.pose(if i % 2 == 0 { stage.CHEER } else { stage.WAVE }, if (act >> 4u8) == stage.LIE { stage.SIT } else { act >> 4u8 })
-        if (act >> 4u8) == stage.STAND { y += std.f32.abs(std.f32.sin(time * 8.5 + i.to_f32() * 1.7)) * 0.3 }
+        let legs = (act >> 4u8) & 7u8
+        act = stage.pose(if i % 2 == 0 { stage.CHEER } else { stage.WAVE }, if legs == stage.LIE { stage.SIT } else { legs })
+        if legs == stage.STAND { y += std.f32.abs(std.f32.sin(time * 8.5 + i.to_f32() * 1.7)) * 0.3 }
     }
     let t = person(i.to_u32(), era, w.child, math.Vec3 { x, y, z }, math.Quat.from_rotation_y(facing), act, beat * std.f32.TAU)
     match doing {
@@ -598,9 +617,11 @@ fn Pastimes.push_props(f: Pastimes, time: f32, grid: HeightGrid, mut things: Vec
                 let x = std.f32.lerp(from.0, to.0, along)
                 let z = std.f32.lerp(from.1, to.1, along)
                 let floor = if p.doing == .WaterBall { SEA_LEVEL - 0.25 } else { grid.height(x, z) + 0.45 }
-                things.push(stage.Thing { form: FORM_BALL, place: math.Vec3 { x, y: floor + 0.45 + BALL_UP * 4.0 * flown * (1.0 - flown), z }, turn: math.Quat.from_rotation_x(time * 4.0) })
+                let size: f32 = if FORM_BALL < forms.DETAILS_END { 1.0 } else { 0.45 }
+                things.push(stage.Thing { form: FORM_BALL, wide: size, tall: size, place: math.Vec3 { x, y: floor + 0.45 + BALL_UP * 4.0 * flown * (1.0 - flown), z }, turn: math.Quat.from_rotation_x(time * 4.0) })
             }
             .Splash => {
+                if FORM_SWIM_RING >= forms.DETAILS_END { continue }
                 let q = p.at(0.9 + std.f32.sin(time * 0.5) * 0.12, s.edge(0.0) + 1.7)
                 things.push(stage.Thing { form: FORM_SWIM_RING, place: math.Vec3 { x: q.0, y: SEA_LEVEL + 0.06 + std.f32.sin(time * 1.9) * 0.04, z: q.1 }, turn: math.Quat.from_rotation_y(time * 0.3), shadow: false })
             }
