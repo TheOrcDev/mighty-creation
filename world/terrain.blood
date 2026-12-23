@@ -495,6 +495,12 @@ pub fn Terrain.normal(t: Terrain, x: f32, z: f32) -> math.Vec3 {
     math.Vec3 { x: -hx, y: 2.0 * NORMAL_STEP, z: -hz }.normalize_or_zero()
 }
 
+/// True when (x, z) falls inside the carved Dunes Oasis pond or Canyon gorge.
+fn Terrain.dune_cut(t: Terrain, x: f32, z: f32) -> bool {
+    if t.bare || t.plates[content.PLATE_DUNES.to_u64()] <= 0.5 { return false }
+    (t.oasis > 0.5 && oasis_distance(x, z) < OASIS_RADIUS - 0.15) || (t.canyon > 0.5 && canyon_metric(x, z) < 0.92)
+}
+
 /// Whether (x, z) is dry land above sea level and outside the lake hollow and volcano crater.
 pub fn Terrain.is_dry_land(t: Terrain, x: f32, z: f32) -> bool {
     if !std.f32.is_finite(x) || !std.f32.is_finite(z) { return false }
@@ -504,9 +510,7 @@ pub fn Terrain.is_dry_land(t: Terrain, x: f32, z: f32) -> bool {
     if !t.bare && t.plates[content.PLATE_QUIET_LAKE.to_u64()] > 0.5 && std.f32.hypot(x + 48.0, z + 6.0) < 3.45 { return false }
     if !t.bare && t.plates[content.PLATE_HIGH_MEADOW.to_u64()] > 0.5 && std.f32.hypot(x + 13.4, z + 37.8) < 2.05 { return false }
     if !t.bare && t.volcano > 0.5 && t.plates[1] > 0.5 && volcano_distance(x, z) < VOLCANO_CRATER_RADIUS + 0.45 { return false }
-    if !t.bare && t.oasis > 0.5 && t.plates[content.PLATE_DUNES.to_u64()] > 0.5 && oasis_distance(x, z) < OASIS_RADIUS - 0.15 { return false }
-    if !t.bare && t.canyon > 0.5 && t.plates[content.PLATE_DUNES.to_u64()] > 0.5 && canyon_metric(x, z) < 0.92 { return false }
-    true
+    !t.dune_cut(x, z)
 }
 
 /// Axis-aligned bounding box of all active plates: (min_x, min_z, max_x, max_z) in world units.
@@ -981,9 +985,6 @@ pub fn HeightGrid.update_plate(mut g: HeightGrid, t: Terrain, plate_id: u8, min_
     // Pass 2: derive walkability in O(1) from the cached heights (zero extra `t.height` calls).
     g.pond = pond_of(t)
     let has_volc = !t.bare && t.volcano > 0.5 && t.plates[1] > 0.5
-    let has_oasis = !t.bare && t.oasis > 0.5 && t.plates[content.PLATE_DUNES.to_u64()] > 0.5
-    let has_canyon = !t.bare && t.canyon > 0.5 && t.plates[content.PLATE_DUNES.to_u64()] > 0.5
-    let oasis_lim2 = (OASIS_RADIUS - 0.15) * (OASIS_RADIUS - 0.15)
     let volc_lim = std.f32.max(volcano_clear, VOLCANO_CRATER_RADIUS + 0.45)
     let volc_lim2 = volc_lim * volc_lim
     let max_grad2 = (1.0 / (min_slope * min_slope)) - 1.0
@@ -1001,7 +1002,7 @@ pub fn HeightGrid.update_plate(mut g: HeightGrid, t: Terrain, plate_id: u8, min_
                 g.walkable[idx] = 1u8
                 continue
             }
-            if h < DRY_LAND_Y {
+            if h < DRY_LAND_Y || t.dune_cut(x, z) {
                 g.walkable[idx] = 0u8
                 continue
             }
@@ -1012,18 +1013,6 @@ pub fn HeightGrid.update_plate(mut g: HeightGrid, t: Terrain, plate_id: u8, min_
                     g.walkable[idx] = 0u8
                     continue
                 }
-            }
-            if has_oasis {
-                let odx = x - OASIS_X
-                let odz = z - OASIS_Z
-                if odx * odx + odz * odz < oasis_lim2 {
-                    g.walkable[idx] = 0u8
-                    continue
-                }
-            }
-            if has_canyon && canyon_metric(x, z) < 0.92 {
-                g.walkable[idx] = 0u8
-                continue
             }
             let cl = if c > 0 { c - 1 } else { 0 }
             let cr = if c + 1 < HGRID_COLS { c + 1 } else { HGRID_COLS - 1 }
@@ -1047,9 +1036,6 @@ pub fn HeightGrid.build(t: Terrain, min_slope: f32, volcano_clear: f32) -> Heigh
     let walkable: Vec<u8> = Vec.filled(n, 0u8)
     let pond = pond_of(t)
     let has_volc = !t.bare && t.volcano > 0.5 && t.plates[1] > 0.5
-    let has_oasis = !t.bare && t.oasis > 0.5 && t.plates[content.PLATE_DUNES.to_u64()] > 0.5
-    let has_canyon = !t.bare && t.canyon > 0.5 && t.plates[content.PLATE_DUNES.to_u64()] > 0.5
-    let oasis_lim2 = (OASIS_RADIUS - 0.15) * (OASIS_RADIUS - 0.15)
     let volc_lim = std.f32.max(volcano_clear, VOLCANO_CRATER_RADIUS + 0.45)
     let volc_lim2 = volc_lim * volc_lim
     let max_grad2 = (1.0 / (min_slope * min_slope)) - 1.0
@@ -1062,18 +1048,12 @@ pub fn HeightGrid.build(t: Terrain, min_slope: f32, volcano_clear: f32) -> Heigh
             let idx = row_off + c
             let x = HGRID_X0 + c.to_f32()
             if in_pond(x, z, pond) { walkable[idx] = 1u8; continue }
-            if heights[idx] < DRY_LAND_Y { continue }
+            if heights[idx] < DRY_LAND_Y || t.dune_cut(x, z) { continue }
             if has_volc {
                 let vdx = x - VOLCANO_X
                 let vdz = z - VOLCANO_Z
                 if vdx * vdx + vdz * vdz < volc_lim2 { continue }
             }
-            if has_oasis {
-                let odx = x - OASIS_X
-                let odz = z - OASIS_Z
-                if odx * odx + odz * odz < oasis_lim2 { continue }
-            }
-            if has_canyon && canyon_metric(x, z) < 0.92 { continue }
             let cl = if c > 0 { c - 1 } else { 0 }
             let cr = if c + 1 < HGRID_COLS { c + 1 } else { HGRID_COLS - 1 }
             let hx = (heights[row_off + cr] - heights[row_off + cl]) * 0.5
@@ -1388,24 +1368,10 @@ priv fn Terrain.paint(t: Terrain, plate_id: u8, middle: math.Vec3, slope: f32, l
             return (c.0, c.1, c.2, 0)
         }
     }
-    if plate_id == 12 && t.canyon > 0.5 {
-        let cm = canyon_metric(x, z)
-        if cm < 1.55 {
-            // Striped red-rock sandstone walls: clay, flame, straw, and deep red bands by elevation.
-            let stripe = ((std.f32.floor(middle.y * 5.2).to_i32() % 4) + 4) % 4
-            let red_c: (u8, u8, u8) = (206, 76, 62)
-            let flame_c: (u8, u8, u8) = (238, 126, 68)
-            let c = if stripe == 0 {
-                blend_rgb(red_c, clay, 0.30 * luck)
-            } else if stripe == 1 {
-                blend_rgb(flame_c, clay, 0.25 * luck)
-            } else if stripe == 2 {
-                blend_rgb(clay, sand, 0.35 * luck)
-            } else {
-                blend_rgb(red_c, bark, 0.22 * luck)
-            }
-            return (c.0, c.1, c.2, 0)
-        }
+    if plate_id == 12 && t.canyon > 0.5 && canyon_metric(x, z) < 1.55 {
+        let bands: [(u8, u8, u8); 4] = [(206, 76, 62), (238, 126, 68), (228, 162, 108), (186, 82, 68)]
+        let c = bands[(((std.f32.floor(middle.y * 5.2).to_i32() % 4) + 4) % 4).to_u64()]
+        return (c.0, c.1, c.2, 0)
     }
     if plate_id == 12 && t.desert > 0.5 {
         let c = blend_rgb(sand, clay, 0.18 * luck)
