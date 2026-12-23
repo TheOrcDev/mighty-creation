@@ -101,6 +101,12 @@ pub fn FleetUnlocks.from_plan(plan: game.Plan, is_phone: bool) -> FleetUnlocks {
     }
 }
 
+/// Where the jetty of Green shore reaches into the sea, in radians from the right to the front: clear of the
+/// raft of Swimming to its left and of the net to its right.
+const GREEN_SHORE_JETTY: f32 = 1.95
+/// A steamer, a cargo ship and the ferry stay so much farther from the finds at sea than a small boat, in units.
+const BIG_SHIP_KEEPS: f32 = 1.8
+
 /// One active moving vessel in the coastal fleet (Copy, 56 bytes).
 @derive(Copy, Eq)
 pub struct FleetVessel {
@@ -149,6 +155,8 @@ pub struct FleetWorld {
     pub horn_timer: f32
     pub count: u64
     pub vessels: [FleetVessel; 10]
+    /// Places of the finds at sea, each with how far a boat stays from it as its height (0: nothing there).
+    pub keeps_off: [math.Vec3; 4]
     /// Cached two-jetty moorings for the Batch 2 RampFerry: `(jx, jz, yaw)` for Jetty A (west) and Jetty B (east).
     pub ferry_a: (f32, f32, f32)
     pub ferry_b: (f32, f32, f32)
@@ -170,6 +178,7 @@ pub fn FleetWorld.new(seed: u32, is_phone: bool, crew_cap: u32) -> FleetWorld {
         horn_timer: 0.0
         count: 0
         vessels: [empty_vessel(); 10]
+        keeps_off: [math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }; 4]
         ferry_a: (-12.0, 48.0, 0.80)
         ferry_b: (16.0, 46.0, 2.55)
         ferry_foot: 0.5
@@ -182,7 +191,7 @@ pub fn FleetWorld.apply(mut fw: FleetWorld, plan: game.Plan, t: Terrain) {
     let same = next == fw.unlocks && fw.count > 0
     fw.unlocks = next
     fw.ferry_a = coastal_jetty_pose(t, plan.plates, content.PLATE_FISHER_SHORE, 1.48, -14.0, 34.0)
-    fw.ferry_b = coastal_jetty_pose(t, plan.plates, content.PLATE_GREEN_SHORE, 2.55, 16.0, 34.0)
+    fw.ferry_b = coastal_jetty_pose(t, plan.plates, content.PLATE_GREEN_SHORE, GREEN_SHORE_JETTY, 16.0, 34.0)
     if same {
         fw.update_positions(t)
         return
@@ -417,6 +426,64 @@ priv fn FleetWorld.update_positions(mut fw: FleetWorld, t: Terrain) {
             }
         }
     }
+    // Last, so that nobody pushes a boat onto the raft, the lagoon, the wreck or the marina.
+    for i in 0..fw.count {
+        let at = fw.give_way(fw.vessels[i].x, fw.vessels[i].z, is_big(fw.vessels[i].kind))
+        fw.vessels[i].x = at.0
+        fw.vessels[i].z = at.1
+    }
+}
+
+fn is_big(kind: VesselKind) -> bool { kind == .CargoShip || kind == .Steamer || kind == .RampFerry }
+
+/// The nearest place for a boat outside of all finds at sea.
+fn FleetWorld.give_way(fw: FleetWorld, from_x: f32, from_z: f32, big: bool) -> (f32, f32) {
+    let to_x = from_x
+    let to_z = from_z
+    // Twice, because the way round one may lead into the next.
+    for n in 0..fw.keeps_off.len() * 2 {
+        let p = fw.keeps_off[n % fw.keeps_off.len()]
+        if p.y == 0.0 { continue }
+        let least = p.y + (if big { BIG_SHIP_KEEPS } else { 0.0 })
+        let x = to_x - p.x
+        let z = to_z - p.z
+        let away = std.f32.hypot(x, z)
+        if away < 0.001 || away >= least { continue }
+        if big {
+            // Straight out to sea: a big ship does not fit between two of them.
+            let far = std.f32.max(0.001, std.f32.hypot(to_x, to_z))
+            let out_x = to_x / far
+            let out_z = to_z / far
+            let along = x * out_x + z * out_z
+            let more = std.f32.sqrt(std.f32.max(0.0, along * along - away * away + least * least)) - along
+            to_x += out_x * more
+            to_z += out_z * more
+        } else {
+            to_x = p.x + x / away * least
+            to_z = p.z + z / away * least
+        }
+    }
+    (to_x, to_z)
+}
+
+/// Where boat `i` is at `u` (0 to 1) of its round, and whether it is a big ship. `.None` for the boat on the lake.
+pub fn FleetWorld.on_course(fw: FleetWorld, t: Terrain, i: u64, u: f32) -> Option<(f32, f32, bool)> {
+    let v = fw.vessels[i]
+    if i >= fw.count || !v.active || v.lane == 4u8 { return .None }
+    let big = is_big(v.kind)
+    if v.lane == 5u8 {
+        let f = eval_ramp_ferry(fw.ferry_a, fw.ferry_b, u)
+        let at = fw.give_way(f.0, f.1, big)
+        return .Some((at.0, at.1, big))
+    }
+    let box = t.bounds()
+    let p = eval_vessel_point(
+        t, (box.0 + box.2) * 0.5, (box.1 + box.3) * 0.5
+        std.f32.max(10.5, (box.2 - box.0) * 0.5), std.f32.max(10.5, (box.3 - box.1) * 0.5)
+        v, u, fw.unlocks.has_rail
+    )
+    let at = fw.give_way(p.0, p.1, big)
+    .Some((at.0, at.1, big))
 }
 
 /// Computes the exact coastal jetty position `(jx, jz, yaw)` on `plate` along `az`, or returns
@@ -454,7 +521,7 @@ pub fn push_coastal_jetties(
     let spots: [(u8, f32); 3] = [
         (content.PLATE_QUIET_LAKE, 1.40)
         (content.PLATE_FISHER_SHORE, 1.48)
-        (content.PLATE_GREEN_SHORE, 2.55)
+        (content.PLATE_GREEN_SHORE, GREEN_SHORE_JETTY)
     ]
     for k in 0..3u64 {
         let sp = spots[k]
@@ -462,17 +529,7 @@ pub fn push_coastal_jetties(
         let jp = coastal_jetty_pose(t, plan.plates, sp.0, sp.1, 0.0, 0.0)
         if jp.0 == 0.0 && jp.1 == 0.0 { continue }
         if has_rail && content.from_rails(jp.0, jp.1) < 2.2 { continue }
-        still.push(stage.Still {
-            plate: sp.0
-            fine: false
-            thing: stage.Thing {
-                form: forms.FORM_JETTY
-                place: math.Vec3 { x: jp.0, y: SEA_LEVEL + 0.02, z: jp.1 }
-                turn: math.Quat.from_rotation_y(jp.2)
-                wide: 0.88, tall: 0.88
-                shadow: false
-            }
-        })
+        stage.set(mut still, sp.0, false, forms.FORM_JETTY, jp.0, SEA_LEVEL + 0.02, jp.1, jp.2, 0.88, 0.88, 0xFFFFFF, 0, false)
         prop_count += 1
     }
 }
@@ -521,14 +578,7 @@ pub fn FleetWorld.push_things(
             .Rowboat => {
                 let on_pond = v.lane == 4u8
                 let row_sc: f32 = if on_pond { 0.80 } else { 1.08 }
-                things.push(stage.Thing {
-                    form: forms.FORM_ROWBOAT
-                    place: boat_pos
-                    turn
-                    wide: row_sc, tall: row_sc * 0.98
-                    glow: light
-                    shadow: false
-                })
+                stage.put_turned(mut things, forms.FORM_ROWBOAT, boat_pos.x, boat_pos.y, boat_pos.z, turn, row_sc, row_sc * 0.98, 0xFFFFFF, light, false)
                 // Twin 1.24 u wooden oars (`FORM_SCENE_BLOCK` Y-axis rotated outward from rowlocks!)
                 // sweeping & dipping in sync with the seated rower's `stage.ROW` beat.
                 let oar_phase = beat(fw.time + fi * 0.7, 2.2)
@@ -541,41 +591,19 @@ pub fn FleetWorld.push_things(
                     let right_lock = boat_pos.add(turn.mul_vec3(math.Vec3 { x: lock_x, y: 0.32, z: -0.02 }))
                     let left_turn = turn.mul(math.Quat.from_rotation_y(-1.5708 + sweep)).mul(math.Quat.from_rotation_x(1.78 + dip))
                     let right_turn = turn.mul(math.Quat.from_rotation_y(1.5708 - sweep)).mul(math.Quat.from_rotation_x(1.78 + dip))
-                    things.push(stage.Thing {
-                        form: forms.FORM_SCENE_BLOCK
-                        place: left_lock
-                        turn: left_turn
-                        wide: 0.13, tall: oar_len
-                        r: 244, g: 224, b: 178
-                        shadow: false
-                    })
-                    things.push(stage.Thing {
-                        form: forms.FORM_SCENE_BLOCK
-                        place: right_lock
-                        turn: right_turn
-                        wide: 0.13, tall: oar_len
-                        r: 244, g: 224, b: 178
-                        shadow: false
-                    })
+                    stage.put_turned(mut things, forms.FORM_SCENE_BLOCK, left_lock.x, left_lock.y, left_lock.z, left_turn, 0.13, oar_len, 0xF4E0B2, 0, false)
+                    stage.put_turned(mut things, forms.FORM_SCENE_BLOCK, right_lock.x, right_lock.y, right_lock.z, right_turn, 0.13, oar_len, 0xF4E0B2, 0, false)
                 }
                 if crew_emitted < peg_budget {
                     let seat = boat_pos.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: if on_pond { 0.22 } else { 0.28 }, z: -0.06 }))
                     let act = if v.react > 0.0 { stage.pose(stage.WAVE, stage.SIT) } else { stage.pose(stage.ROW, stage.SIT) }
-                    things.push(scaled_crew(person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, seat, turn, act, oar_phase), 0.80))
+                    stage.show(mut things, scaled_crew(person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, seat, turn, act, oar_phase), 0.80))
                     crew_emitted += 1
                 }
             }
             .FishingSkiff => {
                 // Wide flat warm log-raft / fishing skiff!
-                things.push(stage.Thing {
-                    form: forms.FORM_ROWBOAT
-                    place: boat_pos
-                    turn
-                    wide: 1.24, tall: 0.78
-                    r: 198, g: 156, b: 112
-                    glow: light
-                    shadow: false
-                })
+                stage.put_turned(mut things, forms.FORM_ROWBOAT, boat_pos.x, boat_pos.y, boat_pos.z, turn, 1.24, 0.78, 0xC69C70, light, false)
                 if crew_emitted < peg_budget {
                     let seat = boat_pos.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: 0.24, z: 0.12 }))
                     let cyc = wrap_unit(fw.time * 0.12 + fi * 0.3)
@@ -590,32 +618,18 @@ pub fn FleetWorld.push_things(
                     }
                     let ph = beat(fw.time, 1.8)
                     let p = wearing(person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, seat, turn, act, ph), stage.WEAR_FISHER)
-                    things.push(scaled_crew(p, 0.78))
+                    stage.show(mut things, scaled_crew(p, 0.78))
                     crew_emitted += 1
                 }
             }
             .Trawler => {
                 // Larger wooden net-fishing trawler so the fisher on deck reads in natural ship scale.
-                things.push(stage.Thing {
-                    form: forms.FORM_FISHING_BOAT
-                    place: boat_pos
-                    turn
-                    wide: 1.32, tall: 1.24
-                    glow: light
-                    shadow: false
-                })
+                stage.put_turned(mut things, forms.FORM_FISHING_BOAT, boat_pos.x, boat_pos.y, boat_pos.z, turn, 1.32, 1.24, 0xFFFFFF, light, false)
                 let fishing_now = v.u >= 0.26 && v.u <= 0.72
                 // Cast trailing brown fishing net & circling white sea gulls while offshore!
                 if fishing_now {
                     if !phone_tight {
-                        things.push(stage.Thing {
-                            form: forms.FORM_SCENE_BLOCK
-                            place: math.Vec3 { x: v.x - fx * 1.95, y: SEA_LEVEL + 0.02, z: v.z - fz * 1.95 }
-                            turn: math.Quat.from_rotation_y(v.facing)
-                            wide: 1.05, tall: 0.05
-                            r: 168, g: 138, b: 102
-                            shadow: false
-                        })
+                        stage.put(mut things, forms.FORM_SCENE_BLOCK, v.x - fx * 1.95, SEA_LEVEL + 0.02, v.z - fz * 1.95, v.facing, 1.05, 0.05, 0xA88A66, 0, false)
                     }
                     let gull_count: u64 = if fw.is_phone { 1u64 } else { 2u64 }
                     for g in 0..gull_count {
@@ -624,14 +638,7 @@ pub fn FleetWorld.push_things(
                         let gz = v.z - fz * 1.65 + std.f32.sin(ga) * 1.65
                         let gy = SEA_LEVEL + 2.55 + std.f32.sin(ga * 2.0) * 0.28
                         let gyaw = std.f32.atan2(-std.f32.sin(ga), std.f32.cos(ga))
-                        things.push(stage.Thing {
-                            form: content.ITEM_BIRD.to_u16()
-                            place: math.Vec3 { x: gx, y: gy, z: gz }
-                            turn: math.Quat.from_rotation_y(gyaw)
-                            wide: 0.36, tall: 0.36
-                            r: 252, g: 252, b: 255
-                            shadow: false
-                        })
+                        stage.put(mut things, content.ITEM_BIRD.to_u16(), gx, gy, gz, gyaw, 0.36, 0.36, 0xFCFCFF, 0, false)
                     }
                 }
                 if crew_emitted < peg_budget {
@@ -644,7 +651,7 @@ pub fn FleetWorld.push_things(
                         stage.pose(stage.FISH, stage.STAND)
                     }
                     let p = wearing(person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, deck, turn, act, beat(fw.time, 2.0)), stage.WEAR_FISHER)
-                    things.push(scaled_crew(p, 0.66))
+                    stage.show(mut things, scaled_crew(p, 0.66))
                     crew_emitted += 1
                 }
             }
@@ -655,66 +662,36 @@ pub fn FleetWorld.push_things(
                     2u8 => (255, 222, 206)
                     _ => (228, 252, 224)
                 }
-                things.push(stage.Thing {
-                    form: forms.FORM_SAILBOAT
-                    place: boat_pos
-                    turn
-                    wide: 1.36, tall: 1.40
-                    r: col.0, g: col.1, b: col.2
-                    glow: light
-                    shadow: false
-                })
+                stage.put_turned(mut things, forms.FORM_SAILBOAT, boat_pos.x, boat_pos.y, boat_pos.z, turn, 1.36, 1.40, stage.rgb(col.0, col.1, col.2), light, false)
                 if crew_emitted < peg_budget {
                     let seat = boat_pos.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: 0.32, z: -0.46 }))
                     let act = if v.react > 0.0 { stage.pose(stage.WAVE, stage.SIT) } else { stage.pose(stage.POINT, stage.SIT) }
-                    things.push(scaled_crew(person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, seat, turn, act, fw.time), 0.76))
+                    stage.show(mut things, scaled_crew(person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, seat, turn, act, fw.time), 0.76))
                     crew_emitted += 1
                 }
             }
             .Steamer => {
                 // Proper ship hull proportions sailing far out on the open ocean!
-                things.push(stage.Thing {
-                    form: forms.FORM_STEAMER_SHIP
-                    place: boat_pos
-                    turn
-                    wide: 1.56, tall: 1.50
-                    glow: if is_night { 120u8 } else { 0u8 }
-                    shadow: false
-                })
+                stage.put_turned(mut things, forms.FORM_STEAMER_SHIP, boat_pos.x, boat_pos.y, boat_pos.z, turn, 1.56, 1.50, 0xFFFFFF, if is_night { 120u8 } else { 0u8 }, false)
                 // Rising low-poly funnel steam puffs (opaque so they never open a translucent draw call!).
                 if !fw.is_phone {
                     for sp in 0..2u64 {
                         let age = wrap_unit(fw.time * 0.55 + sp.to_f32() * 0.50)
                         let p_pos = boat_pos.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: 2.52 + age * 1.35, z: -1.15 - age * 0.85 }))
                         let sc = 0.40 * (1.0 - age * 0.72)
-                        things.push(stage.Thing {
-                            form: forms.FORM_SCENE_PUFF
-                            place: p_pos
-                            turn: math.Quat.from_rotation_y(fw.time + sp.to_f32())
-                            wide: sc, tall: sc * 0.85
-                            r: 242, g: 246, b: 252
-                            shadow: false
-                        })
+                        stage.put(mut things, forms.FORM_SCENE_PUFF, p_pos.x, p_pos.y, p_pos.z, fw.time + sp.to_f32(), sc, sc * 0.85, 0xF2F6FC, 0, false)
                     }
                 }
                 if crew_emitted < peg_budget {
                     let deck = boat_pos.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: 0.82, z: 0.72 }))
                     let act = if v.react > 0.0 { stage.pose(stage.WAVE, stage.STAND) } else { stage.pose(stage.POINT, stage.STAND) }
-                    things.push(scaled_crew(person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, deck, turn, act, fw.time), 0.56))
+                    stage.show(mut things, scaled_crew(person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, deck, turn, act, fw.time), 0.56))
                     crew_emitted += 1
                 }
             }
             .CargoShip => {
                 // Large modern container freighter cruising far out at sea with properly proportioned crew!
-                things.push(stage.Thing {
-                    form: forms.FORM_STEAMER_SHIP
-                    place: boat_pos
-                    turn
-                    wide: 1.82, tall: 1.66
-                    r: 235, g: 242, b: 252
-                    glow: if is_night { 125u8 } else { 0u8 }
-                    shadow: false
-                })
+                stage.put_turned(mut things, forms.FORM_STEAMER_SHIP, boat_pos.x, boat_pos.y, boat_pos.z, turn, 1.82, 1.66, 0xEBF2FC, if is_night { 125u8 } else { 0u8 }, false)
                 // Colourful shipping containers riding on the cargo ship's forward deck!
                 if !phone_tight {
                     let deck_boxes: [(f32, f32, u8, u8, u8); 2] = [
@@ -723,33 +700,19 @@ pub fn FleetWorld.push_things(
                     ]
                     for db in deck_boxes {
                         let cpos = boat_pos.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: db.1, z: db.0 }))
-                        things.push(stage.Thing {
-                            form: forms.FORM_CONTAINER
-                            place: cpos
-                            turn: turn.mul(math.Quat.from_rotation_y(1.5708))
-                            wide: 1.12, tall: 1.08
-                            r: db.2, g: db.3, b: db.4
-                            shadow: false
-                        })
+                        stage.put_turned(mut things, forms.FORM_CONTAINER, cpos.x, cpos.y, cpos.z, turn.mul(math.Quat.from_rotation_y(1.5708)), 1.12, 1.08, stage.rgb(db.2, db.3, db.4), 0, false)
                     }
                 }
                 if crew_emitted < peg_budget {
                     let deck = boat_pos.add(turn.mul_vec3(math.Vec3 { x: 0.0, y: 0.92, z: 1.75 }))
-                    things.push(scaled_crew(person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, deck, turn, stage.pose(stage.WAVE, stage.STAND), fw.time * 1.5), 0.54))
+                    stage.show(mut things, scaled_crew(person(FLEET_CREW_ID_BASE + i.to_u32(), era, false, deck, turn, stage.pose(stage.WAVE, stage.STAND), fw.time * 1.5), 0.54))
                     crew_emitted += 1
                 }
             }
             .RampFerry => {
                 // Batch 2 flat white ramp ferry sailing between Fisher Shore & Green Shore jetties!
                 let f_sc: f32 = 1.95
-                things.push(stage.Thing {
-                    form: content.shape(content.ITEM_FERRY)
-                    place: math.Vec3 { x: v.x, y: SEA_LEVEL + fw.ferry_foot * f_sc - 0.14 + bob * 0.7, z: v.z }
-                    turn
-                    wide: f_sc, tall: f_sc
-                    glow: if is_night { 110u8 } else { 0u8 }
-                    shadow: false
-                })
+                stage.put_turned(mut things, content.shape(content.ITEM_FERRY), v.x, SEA_LEVEL + fw.ferry_foot * f_sc - 0.14 + bob * 0.7, v.z, turn, f_sc, f_sc, 0xFFFFFF, if is_night { 110u8 } else { 0u8 }, false)
                 // People getting on and off at each jetty while docked (`u < 0.18` at A, `0.50..0.68` at B),
                 // and riding/waving aboard across the bay!
                 let at_a = v.u < 0.18
@@ -770,12 +733,12 @@ pub fn FleetWorld.push_things(
                         let pz = jp.1 + jdz * along - jdx * side
                         let walk_yaw = if pk == 0 { jp.2 + std.f32.PI } else { jp.2 }
                         let p = person(pid, era, false, math.Vec3 { x: px, y: SEA_LEVEL + 0.52, z: pz }, math.Quat.from_rotation_y(walk_yaw), stage.pose(stage.HANG, stage.WALK), fw.time * 5.2 + pk.to_f32())
-                        things.push(scaled_crew(p, 0.72))
+                        stage.show(mut things, scaled_crew(p, 0.72))
                     } else {
                         let side: f32 = if pk == 0 { -0.42 } else { 0.42 }
                         let deck = boat_pos.add(turn.mul_vec3(math.Vec3 { x: side, y: 0.42, z: 0.25 - pk.to_f32() * 0.45 }))
                         let act = if pk == 0 { stage.pose(stage.WAVE, stage.STAND) } else { stage.pose(stage.POINT, stage.STAND) }
-                        things.push(scaled_crew(person(pid, era, false, deck, turn, act, fw.time * 2.2 + pk.to_f32()), 0.68))
+                        stage.show(mut things, scaled_crew(person(pid, era, false, deck, turn, act, fw.time * 2.2 + pk.to_f32()), 0.68))
                     }
                     crew_emitted += 1
                 }
@@ -790,30 +753,12 @@ pub fn FleetWorld.push_things(
             let spread: f32 = if v.kind == .CargoShip { 0.85 } else { 0.68 }
             let w_scale = (if v.kind == .CargoShip { 1.45 } else { 1.20 }) * (0.92 + 0.10 * std.f32.sin(fw.time * 4.5 + fi))
             for side in [-1.0f32, 1.0f32] {
-                things.push(stage.Thing {
-                    form: forms.FORM_SCENE_WAKE
-                    place: math.Vec3 {
-                        x: v.x - fx * back + rx_side * side * spread
-                        y: SEA_LEVEL + 0.02
-                        z: v.z - fz * back + rz_side * side * spread
-                    }
-                    turn: math.Quat.from_rotation_y(v.facing + side * 0.24)
-                    wide: w_scale
-                    tall: 0.85
-                    shadow: false
-                })
+                stage.put(mut things, forms.FORM_SCENE_WAKE, v.x - fx * back + rx_side * side * spread, SEA_LEVEL + 0.02, v.z - fz * back + rz_side * side * spread, v.facing + side * 0.24, w_scale, 0.85, 0xFFFFFF, 0, false)
             }
         } else if !phone_tight {
             let back: f32 = if v.kind == .CargoShip { 3.45 } else if v.kind == .Steamer { 2.85 } else if v.kind == .RampFerry { 2.05 } else if v.kind == .Trawler { 1.85 } else { 1.25 }
             let w_scale = (if v.kind == .Steamer || v.kind == .CargoShip || v.kind == .RampFerry { 1.10 } else { 0.72 }) * (0.90 + 0.14 * std.f32.sin(fw.time * 5.0 + fi))
-            things.push(stage.Thing {
-                form: forms.FORM_SCENE_WAKE
-                place: math.Vec3 { x: v.x - fx * back, y: v.water_y + 0.02, z: v.z - fz * back }
-                turn: math.Quat.from_rotation_y(v.facing)
-                wide: w_scale
-                tall: 0.68
-                shadow: false
-            })
+            stage.put(mut things, forms.FORM_SCENE_WAKE, v.x - fx * back, v.water_y + 0.02, v.z - fz * back, v.facing, w_scale, 0.68, 0xFFFFFF, 0, false)
         }
     }
 }
