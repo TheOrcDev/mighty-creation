@@ -202,7 +202,7 @@ Each begins with "Wanted: ", has under 80 characters, and never names the find o
 | Satellite | Wanted: an eye high above us that sees the weather coming. |
 | Treasure | Wanted: a chest full of shiny things. An old map has an X on it. |
 
-**7 old clues must be reworded**, because they use a word that is now the name of a find. All 7 belong to the approved part; the 36 need none.
+**Five old clues must be reworded**, because they use a word that is now the name of a find: Geyser, Bridge and Kite with batch 1, Lake with batch 3, Fish with batch 4. Ice and Gold name no find; their new wording is only clearer and may wait. All seven belong to the approved part; the 36 need none.
 
 | Old find | Clue today | New clue |
 | --- | --- | --- |
