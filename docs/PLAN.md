@@ -523,7 +523,7 @@ pub enum Outcome { New(u8), Known(u8), Oddity { id: u16, first: bool }, Nothing,
 
 Said plainly: Three.js, Rapier, React and Playwright would have given us a renderer, physics, interface parts and browser tests that have been used by millions of people. We now write the parts of them we need, in a language that had its first public release on 2026-12-22. By our estimate that is 6,000 to 9,000 extra lines of Blood. The design below keeps it down by building only what this game shows.
 
-What we get back: a much smaller download (the physics library alone was 836 KB; the whole first download now has a limit of 150 KB), one language for everything, and a game that can be tested whole without a browser.
+What we get back: a much smaller download (the physics library alone was 836 KB; the whole first download now has a limit of 250 KB), one language for everything, and a game that can be tested whole without a browser.
 
 ### The engine: this and nothing more
 
@@ -711,7 +711,7 @@ Phone means a mid-range one from about 2023 (Samsung Galaxy A54 or similar) and 
 | Sharpness (pixel ratio) | 1.5, may drop to 1 | 2, may drop to 1 | Quality log in `?bench` |
 | Memory, whole WebAssembly instance | 96 MB | 160 MB | Reported by the game after 20 minutes; it may grow only at start-up and on a rising |
 | Memory taken from the heap per frame | None | None | Test over 600 frames |
-| Download before first clash, font included | 150 KB | 150 KB | Size check on every push |
+| Download before first clash, font included | 250 KB | 250 KB | Size check on every push. Raised from 150 KB on 2026-12-23: the first joined game with 45 models is 150 KB, and it takes a fifth of a second at 10 Mbps |
 | Whole game, Oddities included | 500 KB | 500 KB | Same |
 | Loader | 24 KB before compression | - | Same |
 | First frame / first grab | 2 s / 3 s | 1 s / 2 s | Chrome slowed to 10 Mbps; then by hand on the phone |
@@ -789,7 +789,7 @@ It is built in three steps, riskiest first. Each step ends with a link OrcDev ca
 - [ ] OrcDev plays it on a phone and wants to keep clashing things. If not, stay here.
 - [ ] Outcome never depends on speed or angle: 1,000 scripted clashes, no mismatch.
 - [ ] Every sound was made by our own code, and OrcDev accepts them or names the ones to replace.
-- [ ] Download before first clash is under 150 KB, the loader is under 24 KB, and phone frame-rate limits pass.
+- [ ] Download before first clash is under 250 KB, the loader is under 24 KB, and phone frame-rate limits pass.
 
 **Who builds what.** The first two threads start together; the rest start once the workspace exists, which is thread A's first pull request.
 

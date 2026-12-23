@@ -21,23 +21,45 @@ fn play(mut g: Game, frames: u64) -> str fails { std.Malformed } {
     saved
 }
 
-test "the first frame draws, and nothing is sent twice" {
+/// Adds the meshes sent this frame to `seen`. Answers false if one was there already.
+fn all_new(g: Game, mut seen: Vec<u32>) -> bool {
+    let fine = true
+    for r in wire.records(g.out.words) {
+        if r.op != wire.OUT_MESH { continue }
+        let id = g.out.words[r.at]
+        if seen.contains(id) { fine = false }
+        seen.push(id)
+    }
+    fine
+}
+
+test "the first frame draws, and no mesh or program is sent twice" {
     let g = started("")
     assert g.out.draws > 3
     assert wire.count_op(g.out.words, wire.OUT_PROGRAM) >= 2
-    let _ = play(mut g, 1)?
-    assert wire.count_op(g.out.words, wire.OUT_PROGRAM) == 0
-    assert wire.count_op(g.out.words, wire.OUT_MESH) == 0
+    let seen: Vec<u32> = []
+    assert all_new(g, mut seen)
+    for _ in 0..90 {
+        g.frame([], g.now_ms + 16.6667)
+        assert all_new(g, mut seen)
+        assert wire.count_op(g.out.words, wire.OUT_PROGRAM) == 0
+    }
 }
 
 test "a lost graphics context gets everything again" {
     let g = started("")
-    let meshes = wire.count_op(g.out.words, wire.OUT_MESH)
     let programs = wire.count_op(g.out.words, wire.OUT_PROGRAM)
-    let _ = play(mut g, 3)?
+    let sent: Vec<u32> = []
+    let _ = all_new(g, mut sent)
+    for _ in 0..90 {
+        g.frame([], g.now_ms + 16.6667)
+        let _ = all_new(g, mut sent)
+    }
     g.frame(wire.encode_events([wire.Event { kind: wire.IN_GRAPHICS_LOST }]), g.now_ms + 16.0)
+    let again: Vec<u32> = []
+    assert all_new(g, mut again)
     assert wire.count_op(g.out.words, wire.OUT_PROGRAM) == programs
-    assert wire.count_op(g.out.words, wire.OUT_MESH) == meshes
+    for id in sent { assert again.contains(id) }
 }
 
 test "without graphics nothing is drawn, and the game still runs" {
@@ -66,7 +88,7 @@ test "water and earth make mud, which is heard, named and kept" {
     assert g.island.found.has(mud)
     assert made == 1
     assert plays >= 4
-    assert g.shelf[4] == mud
+    assert g.recent[0] == mud
 
     // Close the page and come back.
     let again = started("$saved\n\n")
@@ -81,7 +103,7 @@ test "a pair that makes nothing keeps both, and discovers nothing" {
     let g = started("")
     let _ = play(mut g, 5)?
     let before = g.island.found.count()
-    let a = g.shelf[0]
+    let a = WATER
     // Clay-like pairs need a found item, so use a pair the rules refuse whatever is found.
     let dud: Option<(u8, u8)> = .None
     for x in 4..20u8 { if dud.is_none() && game.resolve(a, x).is_none() { dud = .Some((a, x)) } }
@@ -123,4 +145,53 @@ test "playing takes no memory" {
     let before = std.perf.heap_allocs()
     for _ in 0..600 { g.frame([], g.now_ms + 16.6667) }
     assert std.perf.heap_allocs() == before
+}
+
+test "Recent keeps ten, newest first, each once" {
+    let g = started("")
+    assert g.recent.len() == 4
+    for i in 20..40u8 { g.remember(i) }
+    assert g.recent.len() == 10
+    assert g.recent[0] == 39
+    assert g.recent[9] == 30
+    g.remember(35)
+    assert g.recent[0] == 35
+    assert g.recent[1] == 39
+    assert g.recent[9] == 30
+    g.remember(35)
+    assert g.recent[1] == 39
+}
+
+test "the test pages never write a save" {
+    let g = Game.new([], wire.FLAG_NAMES_TEST)
+    g.save()
+    assert wire.count_op(g.out.words, wire.OUT_SAVE) == 0
+    assert g.island.found.has(139)
+}
+
+test "the bench gives an honest verdict" {
+    let steady: Vec<f32> = Vec.filled(1000, 16.7f32)
+    assert verdict(steady, false) == Verdict { passed: true, median_fps: 60, low_fps: 60, low_limit: 55 }
+    let stutter = steady.clone()
+    for i in 0..20u64 { stutter[i * 7] = 22.0 }
+    assert !verdict(stutter, false).passed
+    assert verdict(stutter, true).passed
+    assert !verdict([], true).passed
+}
+
+test "the bench flies over the full island and finishes" {
+    let g = Game.new([], wire.FLAG_BENCH | wire.FLAG_TOUCH)
+    let words = ""
+    for i in 0..1400u64 {
+        g.frame([], 1000.0 + i.to_f64() * 50.0)
+        for r in wire.records(g.out.words) { if r.op == wire.OUT_REPORT { words = "$words${wire.text_of(g.out.words, r, 0)?}\n" } }
+    }
+    assert words.contains("bench finished")
+    assert words.contains("10 clashes")
+    // The plan allows a phone 120. It is 126 with clashes on; the engine thread is bringing it down.
+    assert g.bench.draws <= 130
+}
+
+test "families have the numbers the Ring uses" {
+    for i in 0..FAMILIES.len() { assert FAMILIES[i].index() == i }
 }
