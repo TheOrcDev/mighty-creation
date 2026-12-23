@@ -15,6 +15,10 @@ const RAIL_MAX_STEP_S: f32 = 0.05
 const RAIL_TAP_REACH: f32 = 4.6
 /// Track surface height in world units (`content.RAIL_HEIGHT_CENTI / 100.0`).
 pub const RAIL_Y: f32 = 1.58
+/// Sea-wall stone edge colours matching `world/seawall.blood` so cobbled towns and the railway
+/// read as one continuous coastal line where `seawall.blood` leaves a gap near `RAILS`.
+const RAIL_WALL_STONE: (u8, u8, u8) = (178, 168, 160)
+const RAIL_WALL_COPING: (u8, u8, u8) = (248, 240, 224)
 const RAIL_SEG_COUNT: u64 = 125
 const RAIL_VIADUCT_GAP: f32 = 0.32
 const RAIL_CRUISE_SPEED: f32 = 6.8
@@ -331,6 +335,9 @@ pub fn push_railway_stills(
     // 1. Closed-loop track (`FORM_TRACK_SEG`) and open dark timber trestles (`FORM_VIADUCT_ARCH`)
     // stepping at fixed 2.40 u spacing from Works Slope so unchanged quarters stay at identical
     // coordinates (zero unnecessary re-baking or stirring when a new quarter rises!).
+    // Cobbled towns (`has_sea_wall(plate)`) also receive a matching stone sea-wall edge on the
+    // sea-facing side of the track where `world/seawall.blood` leaves a gap near `RAILS`.
+    let town_cobbled = plan.people > 0 && (has_bit(plan.terrains, TERRAIN_ROAD) || era_of_land(plan.plates) >= 3u8)
     let seg_count = std.num.clamp(std.f32.round(total / 2.40).to_u64(), 36u64, RAIL_SEG_COUNT)
     let d: f32 = 1.20
     for _ in 0..seg_count {
@@ -363,6 +370,9 @@ pub fn push_railway_stills(
             })
         }
         prop_count += 1
+        if town_cobbled {
+            push_rail_sea_wall(t, plate, p.0, p.1, p.2, u.stations_mask, mut still, mut prop_count)
+        }
     }
 
     // 2. Authored Stations (`content.STATIONS[0..5]`): placed only when their quarter has risen
@@ -542,6 +552,86 @@ pub fn push_railway_stills(
         }
         prop_count += 1
     }
+}
+
+/// Emits a baked low stone sea-wall edge (`STONE` below, `COPING` on top, ~0.44 u high) along the
+/// sea-facing side of a coastal track segment bordering a cobbled town quarter (`Bell Quarter`,
+/// `Brass Terraces`, `Uptown`, `Star Gardens`), so `world/seawall.blood` and the railway read as
+/// one continuous stone line around the town with 0 extra draw calls.
+fn push_rail_sea_wall(
+    t: Terrain,
+    plate: u8,
+    px: f32,
+    pz: f32,
+    yaw: f32,
+    stations_mask: u8,
+    mut still: Vec<stage.Still>,
+    mut prop_count: u64,
+) {
+    // Keep station platforms clear of stone wall curbs.
+    for si in 0..5u64 {
+        if ((stations_mask >> si.to_u8()) & 1u8) == 0u8 { continue }
+        let sx_st = content.STATIONS[si].x_centi.to_f32() / 100.0
+        let sz_st = content.STATIONS[si].z_centi.to_f32() / 100.0
+        if std.f32.hypot(px - sx_st, pz - sz_st) < 2.2 { return }
+    }
+
+    let fx = std.f32.sin(yaw)
+    let fz = std.f32.cos(yaw)
+    let rx = fz
+    let rz = -fx
+    let shore_r = t.shore(px + rx * 2.2, pz + rz * 2.2)
+    let far_r = t.shore(px + rx * 4.6, pz + rz * 4.6)
+    let shore_l = t.shore(px - rx * 2.2, pz - rz * 2.2)
+    let far_l = t.shore(px - rx * 4.6, pz - rz * 4.6)
+    let use_right = (shore_r + far_r) >= (shore_l + far_l)
+    let sx = if use_right { rx } else { -rx }
+    let sz = if use_right { rz } else { -rz }
+    let sea_near = if use_right { shore_r } else { shore_l }
+    let sea_far = if use_right { far_r } else { far_l }
+    let inland_shore = t.shore(px - sx * 1.6, pz - sz * 1.6)
+
+    // Only on sea-facing edges of cobbled town quarters (`has_sea_wall`), with dry town ground
+    // behind and open beach/sea in front (matching `world/seawall.blood`).
+    let in_plate = t.nearest_plate(px - sx * 1.4, pz - sz * 1.4)
+    if !has_sea_wall(plate) && !has_sea_wall(in_plate) { return }
+    if sea_near <= -1.6 || sea_far <= -0.25 || inland_shore >= -0.5 || sea_near <= inland_shore + 0.35 { return }
+
+    let wall_plate = if has_sea_wall(plate) { plate } else { in_plate }
+    let turn = math.Quat.from_rotation_y(yaw)
+
+    // Warm stone retaining wall (`~0.36 u` tall on flat ground, grounded smoothly into the sand
+    // where the beach slopes down) — single 12-triangle `FORM_RAIL_CURB` scaled in vertical Y!
+    let wall_top = RAIL_Y - 0.10
+    let foot = std.f32.min(wall_top - 0.36, t.height(px + sx * 0.68, pz + sz * 0.68) - 0.12)
+    let wall_h = std.f32.clamp(wall_top - foot, 0.36, 1.45)
+    still.push(stage.Still {
+        plate: wall_plate
+        fine: false
+        thing: stage.Thing {
+            form: forms.FORM_RAIL_CURB
+            place: math.Vec3 { x: px + sx * 0.52, y: wall_top - wall_h, z: pz + sz * 0.52 }
+            turn
+            wide: 1.0, tall: wall_h
+            r: RAIL_WALL_STONE.0, g: RAIL_WALL_STONE.1, b: RAIL_WALL_STONE.2
+            shadow: false
+        }
+    })
+
+    // Crisp pale stone coping cap on top (`0.085 u` thick, slight `0.027 u` seaward overhang).
+    still.push(stage.Still {
+        plate: wall_plate
+        fine: false
+        thing: stage.Thing {
+            form: forms.FORM_RAIL_CURB
+            place: math.Vec3 { x: px + sx * 0.54, y: wall_top, z: pz + sz * 0.54 }
+            turn
+            wide: 1.04, tall: 0.085
+            r: RAIL_WALL_COPING.0, g: RAIL_WALL_COPING.1, b: RAIL_WALL_COPING.2
+            shadow: false
+        }
+    })
+    prop_count += 2
 }
 
 /// Appends the moving locomotive, passenger coach, two loaded goods flatcars, and waiting
