@@ -120,13 +120,30 @@ pub fn spawn_gull(slot: u64, total: u64, plates: u32, t: Terrain, obs: ObstacleG
 
 /// Spawns a pond duck on any active terrain pond (`Terrain.ponds()`: Home Lake, Quiet Lake,
 /// High Meadow tarn, etc.) or a sheltered coastal cove before ponds exist.
-pub fn spawn_duck(slot: u64, total: u64, _plates: u32, t: Terrain, _has_lake: bool, mut rng: u32) -> Creature {
+/// On a small island (before Bells), keeps the first 2-3 ducks at the front (+z) of Home Lake.
+pub fn spawn_duck(slot: u64, total: u64, plates: u32, t: Terrain, _has_lake: bool, mut rng: u32) -> Creature {
+    let small_island = era_of_land(plates) <= content.ERA_CLAY
     let frac = (slot.to_f32() + 0.5) / std.f32.max(1.0, total.to_f32())
-    let ang = frac * std.f32.TAU
     let ponds = t.ponds()
     if ponds.len() > 0 {
         let p = ponds[slot % ponds.len()]
-        let rad = std.f32.min(std.f32.max(0.35, p.radius - 0.9), 0.75 + (slot % 3).to_f32() * 0.42)
+        if small_island && slot < 3 {
+            for cand in ponds {
+                if cand.plate == content.PLATE_HOME { p = cand; break }
+            }
+        }
+        let front_home = small_island && p.plate == content.PLATE_HOME
+        let ang = if front_home {
+            // Cluster visibly along the front (+z) half of Home Lake (0.22*PI .. 0.78*PI).
+            std.f32.PI * (0.22 + (slot % 3).to_f32() * 0.28)
+        } else {
+            frac * std.f32.TAU
+        }
+        let rad = if front_home {
+            std.f32.min(std.f32.max(0.35, p.radius - 0.80), 0.78 + (slot % 3).to_f32() * 0.22)
+        } else {
+            std.f32.min(std.f32.max(0.35, p.radius - 0.9), 0.75 + (slot % 3).to_f32() * 0.42)
+        }
         let px = p.x + std.f32.cos(ang) * rad
         let pz = p.z + std.f32.sin(ang) * rad
         return Creature {
@@ -137,13 +154,14 @@ pub fn spawn_duck(slot: u64, total: u64, _plates: u32, t: Terrain, _has_lake: bo
             x: px, y: p.y, z: pz
             tx: px, tz: pz
             home_x: p.x, home_z: p.z
-            facing: ang + std.f32.HALF_PI
+            facing: if front_home { 0.35 - (slot % 3).to_f32() * 0.35 } else { ang + std.f32.HALF_PI }
             phase: next_life_f32(mut rng) * std.f32.TAU
             timer: 4.0 + slot.to_f32() * 1.6 + next_life_f32(mut rng) * 4.0
             extra: 0.52 + next_life_f32(mut rng) * 0.25
             react: 0.0
         }
     }
+    let ang = frac * std.f32.TAU
     let cove = find_duck_cove(t, slot, total)
     Creature {
         species: .Duck
@@ -246,7 +264,7 @@ pub fn step_gull(
 pub fn step_duck(
     mut c: Creature,
     t: Terrain,
-    _has_lake: bool,
+    small_island: bool,
     walkers: [Walker],
     dt: f32,
     mut rng: u32,
@@ -287,13 +305,17 @@ pub fn step_duck(
         return
     }
 
-    // State 0: calm gliding paddle inside pond/lake water.
+    // State 0: calm gliding paddle inside pond/lake water (staying in the front half of Home Lake on small islands).
     c.facing += std.f32.sin(c.phase * 0.65 + c.tag.to_f32()) * dt * 0.55
     let nx = c.x + std.f32.sin(c.facing) * c.extra * dt
     let nz = c.z + std.f32.cos(c.facing) * c.extra * dt
-    if is_valid_duck_water(t, in_pond, nx, nz) {
+    let keep_front = in_pond && small_island && c.plate == content.PLATE_HOME
+    if is_valid_duck_water(t, in_pond, nx, nz) && (!keep_front || nz >= c.home_z - 0.08) {
         c.x = nx
         c.z = nz
+    } else if keep_front {
+        let aim_z = c.home_z + 0.85
+        c.facing = std.f32.atan2(c.home_x - c.x, aim_z - c.z) + (next_life_f32(mut rng) - 0.5) * 0.7
     } else {
         // Turn gently back toward the middle of the pond!
         c.facing = std.f32.atan2(c.home_x - c.x, c.home_z - c.z) + (next_life_f32(mut rng) - 0.5) * 0.7
@@ -393,7 +415,7 @@ pub fn step_fish_jumping(
         }
         if c.timer >= 1.15 {
             c.state = 0u8
-            c.timer = 3.0 + next_life_f32(mut rng) * 4.8
+            c.timer = 2.1 + next_life_f32(mut rng) * 3.4
         }
         return
     }
@@ -401,7 +423,8 @@ pub fn step_fish_jumping(
     c.facing += std.f32.sin(c.phase * 0.8 + c.tag.to_f32()) * dt * 0.85
     let nx = c.x + std.f32.sin(c.facing) * c.extra * dt
     let nz = c.z + std.f32.cos(c.facing) * c.extra * dt
-    if wild_fish_water(t, has_lake, c.tag, nx, nz) {
+    let near_home = c.tag == 1u8 || std.f32.hypot(nx - c.home_x, nz - c.home_z) < 6.5
+    if wild_fish_water(t, has_lake, c.tag, nx, nz) && near_home {
         c.x = nx
         c.z = nz
     } else {
