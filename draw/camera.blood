@@ -1,0 +1,137 @@
+/// The camera: a fixed tilt, a turn of 70 degrees either way, and how much of the island it takes in.
+/// Everything it does is a spring toward a goal, so it never jumps.
+namespace draw
+
+/// How far it looks down, in radians. The art direction says about 35 degrees.
+const TILT: f32 = 0.63
+/// The full upright angle of the lens. Narrow, so the island looks like a model on a table.
+const LENS: f32 = 0.6
+/// The farthest it turns either way: 70 degrees.
+pub const TURN_MOST: f32 = 1.2217
+/// The working view, in units across the middle of the picture (section 3 of the plan).
+pub const SPAN_PHONE: f32 = 45.0
+pub const SPAN_LAPTOP: f32 = 70.0
+const SPAN_LEAST: f32 = 14.0
+const SPAN_MOST: f32 = 150.0
+/// Units of the crafting plane that always fit: across on a phone, up on a laptop.
+const PLANE_ACROSS: f32 = 7.0
+const PLANE_UP: f32 = 12.5
+/// The share of the screen's height above the Ring.
+const RING_LEAVES: f32 = 0.72
+/// How quickly it follows its goal, per second.
+const FOLLOW: f32 = 5.5
+/// Where the middle of the island sits on the screen: this far above the middle, as a share of
+/// its height, because the Ring covers the bottom.
+const RAISED: f32 = 0.07
+
+@derive(Eq)
+pub struct Camera {
+    pub turn: f32 = 0.0
+    pub span: f32 = 24.0
+    pub focus: math.Vec3 = math.Vec3.ZERO
+    pub turn_goal: f32 = 0.0
+    pub span_goal: f32 = 24.0
+    pub focus_goal: math.Vec3 = math.Vec3.ZERO
+    /// What a second double-tap comes back to.
+    pub span_home: f32 = 24.0
+    /// Width and depth of the island, in units.
+    pub island: math.Vec2 = math.Vec2 { x: 20.0, y: 20.0 }
+    pub middle: math.Vec3 = math.Vec3.ZERO
+    /// Set while the camera flies a path of its own.
+    pub gaze: Option<stage.Gaze> = .None
+}
+
+pub fn Camera.turn_by(mut c: Camera, angle: f32) {
+    c.turn_goal = std.f32.clamp(c.turn_goal + angle, -TURN_MOST, TURN_MOST)
+}
+
+/// `factor` above 1 takes in more.
+pub fn Camera.zoom_by(mut c: Camera, factor: f32) {
+    c.span_goal = std.f32.clamp(c.span_goal * factor, SPAN_LEAST, SPAN_MOST)
+}
+
+pub fn Camera.go_to(mut c: Camera, focus: math.Vec3, span: f32) {
+    c.focus_goal = focus
+    c.span_goal = std.f32.clamp(span, SPAN_LEAST, SPAN_MOST)
+}
+
+/// Does what the fingers asked: turn, zoom, and the whole island or back.
+pub fn Camera.follow(mut c: Camera, look: stage.Look, aspect: f32) {
+    if look.turn != 0.0 { c.turn_by(look.turn) }
+    if look.zoom != 1.0 { c.zoom_by(look.zoom) }
+    if look.whole {
+        if c.span_goal > c.span_home * 1.2 {
+            c.span_goal = c.span_home
+        } else {
+            c.span_goal = c.whole_span(aspect)
+            c.focus_goal = c.middle
+        }
+    }
+}
+
+/// How much to take in so the whole island fits: across, and up in the part of the screen that the
+/// Ring leaves free.
+pub fn Camera.whole_span(c: Camera, aspect: f32) -> f32 {
+    let up = c.island.y * std.f32.sin(TILT) * aspect / RING_LEAVES
+    std.f32.clamp(std.f32.max(c.island.x * 1.06, up), SPAN_LEAST, SPAN_MOST)
+}
+
+/// The working view: the plan's fixed size, or the whole island while it is smaller than that.
+pub fn Camera.come_home(mut c: Camera, aspect: f32) {
+    c.span_home = std.f32.min(c.whole_span(aspect), if aspect < 1.0 { SPAN_PHONE } else { SPAN_LAPTOP })
+    c.span_goal = c.span_home
+}
+
+/// Goes there at once, for the first frame and for reduced motion.
+pub fn Camera.settle(mut c: Camera) {
+    c.turn = c.turn_goal
+    c.span = c.span_goal
+    c.focus = c.focus_goal
+}
+
+/// Leans a little toward a spot where something is about to happen.
+pub fn Camera.lean_to(mut c: Camera, place: math.Vec3) {
+    c.focus_goal = c.focus_goal.lerp(math.Vec3 { x: place.x, y: 0.0, z: place.z }, LEAN)
+}
+const LEAN: f32 = 0.25
+
+pub fn Camera.step(mut c: Camera, seconds: f32) {
+    let t: f32 = 1.0 - std.f32.exp(-FOLLOW * seconds)
+    c.turn += (c.turn_goal - c.turn) * t
+    c.span += (c.span_goal - c.span) * t
+    c.focus = c.focus.lerp(c.focus_goal, t)
+}
+
+/// The spot on the island it looks at.
+pub fn Camera.aim(c: Camera) -> math.Vec3 { if c.gaze is .Some(g) { g.target } else { c.focus } }
+
+/// The view from here. `shake` moves the camera sideways by up to that many units.
+pub fn Camera.view(c: Camera, width: f32, height: f32, shake: f32, time: f32) -> stage.View {
+    let aspect = width / height
+    let span = if c.gaze is .Some(g) { g.across } else { c.span }
+    let around = if c.gaze is .Some(g) { g.turn } else { c.turn }
+    let focus = c.aim()
+    let half_up = std.f32.tan(LENS * 0.5)
+    let away = span * 0.5 / (half_up * aspect)
+    let toward = math.Vec3 {
+        x: std.f32.sin(around) * std.f32.cos(TILT)
+        y: std.f32.sin(TILT)
+        z: std.f32.cos(around) * std.f32.cos(TILT)
+    }
+    let right = math.Vec3 { x: std.f32.cos(around), y: 0.0, z: -std.f32.sin(around) }
+    let up = toward.cross(right)
+    let jolt = right.scale(std.f32.sin(time * 91.0) * shake).add(up.scale(std.f32.sin(time * 77.0 + 1.0) * shake))
+    let target = focus.sub(up.scale(away * half_up * 2.0 * RAISED)).add(jolt)
+    let eye = target.add(toward.scale(away))
+    let pixels = std.f32.min(width / PLANE_ACROSS, height / PLANE_UP)
+    let plane_height = height / pixels
+    let reach = plane_height * 0.5 / half_up
+    let camera = math.Mat4.perspective_rh_no(LENS, aspect, std.f32.min(2.0, away * 0.2), away * 2.4 + 60.0)
+        .mul(math.Mat4.look_at_rh(eye, target, math.Vec3.Y))
+    stage.View {
+        width, height, camera, eye, right, up, toward
+        middle: eye.sub(toward.scale(reach))
+        plane_width: width / pixels
+        plane_height
+    }
+}
