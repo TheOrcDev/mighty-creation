@@ -1,0 +1,203 @@
+/// Pure island Plan: builds the entire island state from (found, era, seed) with no replay.
+/// Order of discovery never matters; same save always produces the same Plan.
+namespace game
+
+@derive(Eq)
+pub struct Plan {
+    pub plates: u32
+    pub terrains: u32
+    pub sites: Vec<u8>
+    pub scatters: u32
+    pub evolves: u8
+    pub dresses: u32
+    pub lives: u32
+    pub laws: u32
+    pub homes: Vec<u8>
+    pub people: u32
+    pub full: bool
+    pub supplies: Vec<Supply>
+    pub steps: Vec<u8>
+    pub waiting: u32
+    pub seed: u32
+    pub flower_palette: u8
+    pub statue_subject: u8
+}
+
+/// Active site ids (0..49 for discovered site items, plus SITE_KEYSTONE = 50 once Folk exists).
+pub fn active_sites(found: Found) -> Vec<u8> {
+    let present: [bool; 51] = [false; 51]
+    for i in content.ELEMENT_COUNT..content.ITEM_COUNT {
+        if found.has(i.to_u8()) {
+            if content.ITEMS[i].effect is .Site { site } {
+                present[site.to_u64()] = true
+            }
+        }
+    }
+    if found.has(content.ITEM_FOLK) {
+        present[content.SITE_KEYSTONE.to_u64()] = true
+    }
+    let out: Vec<u8> = []
+    for s in 0..content.SITE_SPOT_COUNT {
+        if present[s] {
+            out.push(s.to_u8())
+        }
+    }
+    out
+}
+
+/// Active permanent home slot ids (0..73) for the given found set and era.
+/// Matches PLAN.md sections 3 & 4: 74 total homes when every discovery and era is reached.
+pub fn active_homes(found: Found, era: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let plates_mask = land(found, era)
+    let has_house = found.has(content.ITEM_HOUSE)
+    let has_village = found.has(content.ITEM_VILLAGE)
+    let has_town = found.has(content.ITEM_TOWN)
+    let has_city = found.has(content.ITEM_CITY)
+    let has_skyscraper = found.has(content.ITEM_SKYSCRAPER)
+
+    for i in 0..content.HOME_SLOTS.len() {
+        let slot = content.HOME_SLOTS[i]
+        let active = match slot.kind {
+            .FirstHouse => has_house
+            .Homestead => has_house && plate_is_risen(plates_mask, slot.plate)
+            .VillageHome => has_village
+            .TownHome => has_town
+            .CityTower => has_city
+            .Skyscraper => has_skyscraper
+            .ClayHut => era >= content.ERA_CLAY
+            .TimberHouse => era >= content.ERA_BELLS
+            .BrickHome => era >= content.ERA_BRASS
+            .StarTower => era >= content.ERA_STARS
+        }
+        if active {
+            out.push(slot.id)
+        }
+    }
+    out
+}
+
+/// Pure function returning the whole island for a given (found, era, seed).
+/// When `slice_only` is true (vertical slice build), shortage steps only consider slice recipes
+/// so once no slice answer remains, `steps` is empty and nobody asks.
+pub fn plan_with_mode(found: Found, era: u8, seed: u32, slice_only: bool) -> Plan {
+    let clamped_era = if content.is_valid_era(era) { era } else { content.ERA_STARS }
+    let plates_mask = land(found, clamped_era)
+    let terrains: u32 = 0u32
+    let scatters: u32 = 0u32
+    let evolves: u8 = 0u8
+    let dresses: u32 = 0u32
+    let lives: u32 = 0u32
+    let laws: u32 = 0u32
+
+    for i in content.ELEMENT_COUNT..content.ITEM_COUNT {
+        if found.has(i.to_u8()) {
+            match content.ITEMS[i].effect {
+                .Element => {}
+                .Terrain { layer } => { terrains = terrains | (1u32 << layer.to_u32()) }
+                .Site { .. } => {}
+                .Scatter { form, .. } => { scatters = scatters | (1u32 << form.to_u32()) }
+                .Evolve { stage, .. } => {
+                    if stage > 0u8 && stage <= 8u8 {
+                        evolves = evolves | (1u8 << (stage - 1u8))
+                    }
+                }
+                .Dress { detail, .. } => { dresses = dresses | (1u32 << detail.to_u32()) }
+                .Life { actor, .. } => { lives = lives | (1u32 << actor.to_u32()) }
+                .Law(law_id) => { laws = laws | (1u32 << law_id.to_u32()) }
+            }
+        }
+    }
+
+    let sites = active_sites(found)
+    let homes = active_homes(found, clamped_era)
+    let pop = people(found, clamped_era)
+    let full_now = is_full(found, clamped_era)
+    let ranked_supplies = supplies(found, clamped_era)
+    let steps = shortage_steps(found, clamped_era, slice_only)
+    let waiting = waiting_people(found, clamped_era)
+    let flower_palette = (seed % 12u32).to_u8()
+    let statue_subject = ((seed >> 8u32) % 16u32).to_u8()
+
+    Plan {
+        plates: plates_mask
+        terrains
+        sites
+        scatters
+        evolves
+        dresses
+        lives
+        laws
+        homes
+        people: pop
+        full: full_now
+        supplies: ranked_supplies
+        steps
+        waiting
+        seed
+        flower_palette
+        statue_subject
+    }
+}
+
+/// Pure function returning the whole island for a given (found, era, seed).
+/// Order of discovery does not matter; live growth animates the difference between two Plans.
+pub fn plan(found: Found, era: u8, seed: u32) -> Plan {
+    plan_with_mode(found, era, seed, false)
+}
+
+/// Vertical-slice Plan: shortage steps consider only slice recipes (PLAN.md section 14).
+pub fn plan_slice(found: Found, era: u8, seed: u32) -> Plan {
+    plan_with_mode(found, era, seed, true)
+}
+
+@overflow(wrap)
+priv fn fnv_u32(h: u32, v: u32) -> u32 {
+    let next = (h ^ (v & 0xFFu32)) * 0x01000193u32
+    next = (next ^ ((v >> 8u32) & 0xFFu32)) * 0x01000193u32
+    next = (next ^ ((v >> 16u32) & 0xFFu32)) * 0x01000193u32
+    (next ^ ((v >> 24u32) & 0xFFu32)) * 0x01000193u32
+}
+
+@overflow(wrap)
+priv fn fnv_u8(h: u32, v: u8) -> u32 {
+    (h ^ v.to_u32()) * 0x01000193u32
+}
+
+/// Deterministic FNV-32 checksum over every field of a Plan.
+/// Used by the 1,000-case golden check and invariance tests.
+@overflow(wrap)
+pub fn plan_checksum(p: Plan) -> u32 {
+    let h: u32 = 0x811c9dc5u32
+    h = fnv_u32(h, p.plates)
+    h = fnv_u32(h, p.terrains)
+    h = fnv_u32(h, p.sites.len().to_u32())
+    for s in p.sites {
+        h = fnv_u8(h, s)
+    }
+    h = fnv_u32(h, p.scatters)
+    h = fnv_u8(h, p.evolves)
+    h = fnv_u32(h, p.dresses)
+    h = fnv_u32(h, p.lives)
+    h = fnv_u32(h, p.laws)
+    h = fnv_u32(h, p.homes.len().to_u32())
+    for home in p.homes {
+        h = fnv_u8(h, home)
+    }
+    h = fnv_u32(h, p.people)
+    h = fnv_u8(h, if p.full { 1u8 } else { 0u8 })
+    h = fnv_u32(h, p.supplies.len().to_u32())
+    for sup in p.supplies {
+        h = fnv_u8(h, sup.need)
+        h = fnv_u32(h, sup.capacity)
+    }
+    h = fnv_u32(h, p.steps.len().to_u32())
+    for step in p.steps {
+        h = fnv_u8(h, step)
+    }
+    h = fnv_u32(h, p.waiting)
+    h = fnv_u32(h, p.seed)
+    h = fnv_u8(h, p.flower_palette)
+    h = fnv_u8(h, p.statue_subject)
+    h
+}

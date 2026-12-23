@@ -1,0 +1,170 @@
+/// The few ways a sound is made here: ringing tones, bending tones, breathing noise and grit.
+/// Each adds itself to a buffer of samples; `finish` makes the result safe to play.
+namespace sound
+
+/// Samples a second, for everything we make.
+pub const RATE: u32 = 44100
+const RATE_F: f32 = 44100.0
+/// How many samples the loudness of a sound is measured over: 30 ms.
+const LOUDNESS_WINDOW: u64 = 1323
+/// How loud every finished sound is over its loudest 30 ms, unless its peak gets in the way.
+const EVEN_LOUDNESS: f32 = 0.24
+const HIGHEST_PEAK: f32 = 0.95
+/// Every sound fades in over 1 ms and out over 12 ms, so neither end clicks.
+const FADE_IN: u64 = 44
+const FADE_OUT: u64 = 529
+
+/// Random numbers that are the same on every machine.
+@derive(Copy, Eq)
+pub struct Dice { priv bits: u32 }
+
+pub fn Dice.new(seed: u32) -> Dice { Dice { bits: if seed == 0 { 0x9E3779B9 } else { seed } } }
+
+@inline
+@overflow(wrap)
+pub fn Dice.next(mut d: Dice) -> u32 {
+    let b = d.bits
+    b = b ^ (b << 13)
+    b = b ^ (b >> 17)
+    b = b ^ (b << 5)
+    d.bits = b
+    b
+}
+
+/// From `low` to `high`.
+@inline
+pub fn Dice.between(mut d: Dice, low: f32, high: f32) -> f32 {
+    low + (high - low) * ((d.next() >> 8).to_f32() / 16777215.0)
+}
+
+/// Seconds as a number of samples.
+pub fn samples_in(seconds: f32) -> u64 { std.f32.round(std.f32.max(0.0, seconds) * RATE_F).to_u64() }
+
+/// What each sample is multiplied by so a tone falls to a thousandth in `seconds`.
+fn fall(seconds: f32) -> f32 { std.f32.exp(-6.9078 / (std.f32.max(0.002, seconds) * RATE_F)) }
+
+/// One steady tone that is struck at `start` and dies away over `seconds`.
+pub fn ring(mut to: [f32], start: f32, hz: f32, loud: f32, seconds: f32) {
+    if hz >= RATE_F * 0.45 { return }
+    let first = samples_in(start)
+    let last = std.num.min(to.len(), first + samples_in(seconds))
+    // Turning a point round a circle is a sine, and shrinking the circle is its decay.
+    let shrink = fall(seconds)
+    let turn = std.f32.sin_cos(hz / RATE_F * std.f32.TAU)
+    let step_sin = turn.0 * shrink
+    let step_cos = turn.1 * shrink
+    let x: f32 = 0.0
+    let y: f32 = loud
+    for i in first..last {
+        to[i] += x
+        let next = x * step_cos + y * step_sin
+        y = y * step_cos - x * step_sin
+        x = next
+    }
+}
+
+/// One tone that slides from `from_hz` to `to_hz`: a drop of water, a drum skin, a pop.
+/// `rise` is how long it takes to reach full loudness.
+pub fn slide(mut to: [f32], start: f32, from_hz: f32, to_hz: f32, loud: f32, rise: f32, seconds: f32) {
+    let first = samples_in(start)
+    let count = samples_in(seconds)
+    let last = std.num.min(to.len(), first + count)
+    let shrink = fall(seconds)
+    let per_sample = std.f32.pow(to_hz / from_hz, 1.0 / count.to_f32())
+    let rising = 1.0 / std.f32.max(1.0, rise * RATE_F)
+    let turn: f32 = 0.0
+    let speed: f32 = from_hz / RATE_F
+    let level: f32 = loud
+    let opening: f32 = 0.0
+    for i in first..last {
+        to[i] += std.f32.sin(turn * std.f32.TAU) * level * opening
+        turn += speed
+        if turn >= 1.0 { turn -= 1.0 }
+        speed *= per_sample
+        level *= shrink
+        opening = std.f32.min(1.0, opening + rising)
+    }
+}
+
+/// Noise as if blown through a gap: only pitches near a middle that glides from `from_hz` to
+/// `to_hz` get through. `narrow` is 0.5 for a wide hiss and 8 for a whistle.
+pub fn breath(mut to: [f32], mut dice: Dice, start: f32, from_hz: f32, to_hz: f32, narrow: f32, loud: f32, rise: f32, seconds: f32) {
+    let first = samples_in(start)
+    let count = samples_in(seconds)
+    let last = std.num.min(to.len(), first + count)
+    let shrink = fall(std.f32.max(0.004, seconds - rise))
+    let rising = 1.0 / std.f32.max(1.0, rise * RATE_F)
+    let per_block = std.f32.pow(to_hz / from_hz, 32.0 / count.to_f32())
+    let damp = 1.0 / narrow
+    let hz: f32 = from_hz
+    let g: f32 = 0.0
+    let scale: f32 = 0.0
+    let low: f32 = 0.0
+    let band: f32 = 0.0
+    let opening: f32 = 0.0
+    let level: f32 = loud * 2.0
+    for i in first..last {
+        if (i - first) % 32 == 0 {
+            g = std.f32.tan(std.f32.PI * std.f32.min(hz, RATE_F * 0.45) / RATE_F)
+            scale = 1.0 / (1.0 + g * (g + damp))
+            hz *= per_block
+        }
+        let high = (dice.between(-1.0, 1.0) - low - (g + damp) * band) * scale
+        let middle = band + g * high
+        low += g * (band + middle)
+        band = middle + g * high
+        to[i] += middle * damp * level * opening
+        if opening < 1.0 { opening = std.f32.min(1.0, opening + rising) } else { level *= shrink }
+    }
+}
+
+/// Little separate snaps at uneven times, thinning out: a fire crackling, chips falling.
+pub fn grit(mut to: [f32], mut dice: Dice, start: f32, snaps: u32, low_hz: f32, high_hz: f32, loud: f32, seconds: f32) {
+    for _ in 0..snaps {
+        let place = dice.between(0.0, 1.0)
+        let at = start + place * place * seconds
+        let size = loud * dice.between(0.25, 1.0) * (1.0 - place * 0.7)
+        let hz = dice.between(low_hz, high_hz)
+        ring(mut to, at, hz, size, dice.between(0.006, 0.018))
+        ring(mut to, at, hz * 1.71, size * 0.6, dice.between(0.003, 0.009))
+    }
+}
+
+/// Takes out any standing offset, evens the loudness, and closes both ends.
+pub fn finish(mut to: [f32], level: f32) {
+    let count = to.len()
+    // A gentle high-pass at about 25 Hz: phones cannot play less, and it wastes room.
+    let before: f32 = 0.0
+    let kept: f32 = 0.0
+    for i in 0..count {
+        let now = to[i]
+        kept = 0.9965 * (kept + now - before)
+        before = now
+        to[i] = kept
+    }
+    for i in 0..std.num.min(FADE_IN, count) { to[i] *= i.to_f32() / FADE_IN.to_f32() }
+    for i in 0..std.num.min(FADE_OUT, count) { to[count - 1 - i] *= i.to_f32() / FADE_OUT.to_f32() }
+    let loudness = loudest_stretch(to)
+    let peak: f32 = 0.0
+    for i in 0..count { peak = std.f32.max(peak, std.f32.abs(to[i])) }
+    if peak <= 0.0 || loudness <= 0.0 { return }
+    let gain = std.f32.min(EVEN_LOUDNESS * level / loudness, HIGHEST_PEAK / peak)
+    for i in 0..count { to[i] *= gain }
+}
+
+/// The root of the mean square over the loudest 30 ms.
+pub fn loudest_stretch(of: [f32]) -> f32 {
+    let best: f32 = 0.0
+    let sum: f32 = 0.0
+    let seen: u64 = 0
+    for i in 0..of.len() {
+        sum += of[i] * of[i]
+        seen += 1
+        if seen == LOUDNESS_WINDOW || i + 1 == of.len() {
+            best = std.f32.max(best, sum / LOUDNESS_WINDOW.to_f32())
+            sum = 0.0
+            seen = 0
+        }
+    }
+    std.f32.sqrt(best)
+}

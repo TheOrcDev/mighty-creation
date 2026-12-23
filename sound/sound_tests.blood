@@ -1,0 +1,284 @@
+namespace sound
+
+fn view() -> stage.View {
+    stage.View.looking(math.Vec3 { x: 0.0, y: 9.0, z: 14.0 }, math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, 0.7, 8.0, 390.0, 844.0)
+}
+
+const HERE: math.Vec3 = math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+const WATER: u8 = 0
+const EARTH: u8 = 1
+const FIRE: u8 = 3
+const MUD: u8 = 4
+
+/// A game that has been running for a second, so every sample is there.
+fn playing() -> (Sound, wire.Out) {
+    let s = Sound.new(7)
+    let out = wire.Out.new()
+    s.ready()
+    for _ in 0..60 {
+        out.clear()
+        s.step(mut out, [], view(), 0.0167)
+    }
+    out.clear()
+    (move s, move out)
+}
+
+/// One sound the game asked for.
+@derive(Copy, Eq)
+struct Played { sample: u32, voice: u32, pitch: f32, loudness: f32, side: f32, delay: f32 }
+
+fn played(out: wire.Out) -> Vec<Played> {
+    let list: Vec<Played> = []
+    for r in wire.records(out.words) {
+        if r.op != wire.OUT_PLAY { continue }
+        list.push(Played {
+            sample: out.words[r.at], voice: out.words[r.at + 1]
+            pitch: std.f32.from_bits(out.words[r.at + 2]), loudness: std.f32.from_bits(out.words[r.at + 3])
+            side: std.f32.from_bits(out.words[r.at + 4]), delay: std.f32.from_bits(out.words[r.at + 5])
+        })
+    }
+    list
+}
+
+fn total_loudness(list: [Played]) -> f32 {
+    let sum: f32 = 0.0
+    for p in list { sum += p.loudness }
+    sum
+}
+
+fn has(list: [Played], sample: u32) -> bool {
+    for p in list { if p.sample == sample { return true } }
+    false
+}
+
+fn knock(speed: f32) -> stage.Happening { .Knock { a: WATER, b: EARTH, speed, place: HERE } }
+
+/// One finished sample.
+fn made(id: u32) -> Vec<f32> {
+    let samples = Vec.filled(samples_in(seconds_of(id)), 0.0f32)
+    let to = samples.items.slice_mut(0, samples.len())
+    render(id, mut to)
+    samples
+}
+
+/// The highest point when these are played together, the way the browser mixes them.
+fn mixed_peak(list: [Played]) -> f32 {
+    let mix = Vec.filled(RATE.to_u64() * 2, 0.0f32)
+    for p in list {
+        let sample = made(p.sample)
+        let start = samples_in(p.delay)
+        let length = (sample.len().to_f32() / p.pitch).to_u64()
+        for i in 0..std.num.min(length, mix.len() - start) {
+            mix[start + i] += sample[std.num.min((i.to_f32() * p.pitch).to_u64(), sample.len() - 1)] * p.loudness
+        }
+    }
+    let peak: f32 = 0.0
+    for v in mix { peak = std.f32.max(peak, std.f32.abs(v)) }
+    peak
+}
+
+/// Runs `told` for one frame and lists what was played.
+fn hear(mut s: Sound, mut out: wire.Out, told: [stage.Happening]) -> Vec<Played> {
+    out.clear()
+    s.step(mut out, told, view(), 0.0167)
+    played(out)
+}
+
+test "every sample is finite, in range, audible, and closed at both ends" {
+    for id in 0..SAMPLES {
+        let to = made(id)
+        let last = to.len() - 1
+        assert to[0] == 0.0
+        assert to[last] == 0.0
+        for i in 0..to.len() {
+            assert std.f32.is_finite(to[i])
+            assert std.f32.abs(to[i]) <= 0.951
+        }
+        // No click: the first and last half a millisecond stay near silence.
+        for i in 0..22u64 {
+            assert std.f32.abs(to[i]) < 0.55
+            assert std.f32.abs(to[last - i]) < 0.02
+        }
+        assert loudest_stretch(to) > 0.09
+    }
+}
+
+test "the three strikes of a material differ" {
+    for m in MATERIALS {
+        for pair in [(0u32, 1u32), (1, 2), (0, 2)] {
+            let a = made(strike_id(m, pair.0))
+            let b = made(strike_id(m, pair.1))
+            for i in 0..a.len() { a[i] -= b[i] }
+            assert loudest_stretch(a) > 0.05
+        }
+    }
+}
+
+test "samples are sent once each, one a frame, all within a second" {
+    let s = Sound.new(1)
+    let out = wire.Out.new()
+    let seen = [0u32; 43]
+    for _ in 0..60 {
+        out.clear()
+        s.step(mut out, [], view(), 0.0167)
+        assert wire.count_op(out.words, wire.OUT_SAMPLE) <= 1
+        for r in wire.records(out.words) {
+            assert out.words[r.at + 1] == RATE
+            seen[out.words[r.at].to_u64()] += 1
+        }
+    }
+    assert s.is_complete()
+    for n in seen { assert n == 1 }
+}
+
+test "no sample is long enough to hold up a frame, and all together stay small" {
+    let sum: f32 = 0.0
+    for id in 0..SAMPLES {
+        assert seconds_of(id) <= 1.2
+        sum += seconds_of(id)
+    }
+    // At 44,100 numbers of 4 bytes a second this is under 4 MB in the browser.
+    assert sum < 22.0
+}
+
+test "a harder knock is louder, brighter and heavier" {
+    let (s, out) = playing()
+    let soft = hear(mut s, mut out, [knock(1.2)])
+    for _ in 0..10 { hear(mut s, mut out, []) }
+    let hard = hear(mut s, mut out, [knock(12.0)])
+    assert soft.len() >= 2
+    assert !has(soft, edge_id(.Water))
+    assert has(hard, edge_id(.Water)) && has(hard, edge_id(.Stone))
+    assert total_loudness(hard) > total_loudness(soft) * 3.0
+}
+
+test "the hardest hit of any two things does not distort, and is not timid" {
+    let (s, out) = playing()
+    for a in 0..14u8 {
+        for b in 0..=a {
+            for _ in 0..5 { hear(mut s, mut out, []) }
+            let peak = mixed_peak(hear(mut s, mut out, [.Knock { a, b, speed: 30.0, place: HERE }]))
+            assert peak < 1.0
+            assert peak > 0.25
+        }
+    }
+}
+
+test "a discovery does not distort" {
+    let (s, out) = playing()
+    for item in 4..14u8 { assert mixed_peak(hear(mut s, mut out, [.Made { item, first: true, place: HERE }])) < 1.0 }
+}
+
+test "the same knock never sounds the same twice running" {
+    let (s, out) = playing()
+    let before: Vec<Played> = []
+    for _ in 0..200 {
+        let now = hear(mut s, mut out, [knock(6.0)])
+        assert now.len() == 5
+        for p in now { assert std.f32.abs(p.pitch - 1.0) <= PITCH_SHIFT + 0.0001 }
+        if before.len() > 0 {
+            assert now[0].sample != before[0].sample
+            assert now[1].sample != before[1].sample
+            assert now[0].pitch != before[0].pitch
+        }
+        before = move now
+        for _ in 0..4 { hear(mut s, mut out, []) }
+    }
+}
+
+test "resting, rattling and nonsense stay quiet" {
+    let (s, out) = playing()
+    assert hear(mut s, mut out, [knock(0.1)]).is_empty()
+    assert hear(mut s, mut out, [knock(std.f32.NAN)]).is_empty()
+    assert hear(mut s, mut out, [knock(4.0), knock(4.0), knock(4.0)]).len() == 5
+    assert hear(mut s, mut out, [knock(4.0)]).is_empty()
+    // A much harder one is heard at once.
+    assert hear(mut s, mut out, [knock(9.0)]).len() == 5
+}
+
+test "a sound comes from where it happened" {
+    let (s, out) = playing()
+    let left = hear(mut s, mut out, [.Knock { a: WATER, b: stage.GROUND, speed: 8.0, place: math.Vec3 { x: -2.0, y: 1.0, z: 0.0 } }])
+    for p in left { assert p.side < -0.1 && p.side >= -WIDEST }
+}
+
+/// Seconds from a clash to its sound, at this many seconds a frame.
+fn heard_after(frame: f32) -> f32 {
+    let (s, out) = playing()
+    out.clear()
+    s.step(mut out, [.Clash { a: WATER, b: EARTH, speed: 9.0, place: HERE }], view(), frame)
+    let waited = frame
+    while played(out).is_empty() && waited < 1.0 {
+        out.clear()
+        s.step(mut out, [], view(), frame)
+        waited += frame
+    }
+    let now = played(out)
+    if has(now, SAMPLE_GATHER) { waited + now[0].delay } else { 9.0 }
+}
+
+test "a clash is heard when its freeze ends, whatever the frame rate" {
+    for frame in [0.0083f32, 0.0167, 0.0333, 0.05] { assert std.f32.abs(heard_after(frame) - 0.06) < 0.045 }
+}
+
+test "a discovery stops the gathering and sings three rising notes" {
+    let (s, out) = playing()
+    hear(mut s, mut out, [.Clash { a: WATER, b: EARTH, speed: 9.0, place: HERE }])
+    for _ in 0..40 { hear(mut s, mut out, []) }
+    let now = hear(mut s, mut out, [.Made { item: MUD, first: true, place: HERE }])
+    assert wire.count_op(out.words, wire.OUT_STOP) == 1
+    assert now.len() == 4
+    assert now[0].sample == SAMPLE_POP
+    assert now[3].pitch > now[1].pitch
+    assert now[1].delay < now[2].delay && now[2].delay < now[3].delay
+}
+
+test "a known thing only pops, and more quietly" {
+    let (s, out) = playing()
+    let first = hear(mut s, mut out, [.Made { item: MUD, first: true, place: HERE }])
+    let again = hear(mut s, mut out, [.Made { item: MUD, first: false, place: HERE }])
+    assert again.len() == 2
+    assert total_loudness(again) < total_loudness(first) * 0.5
+}
+
+test "a dud is dull, and nothing gathers" {
+    let (s, out) = playing()
+    hear(mut s, mut out, [.Clash { a: WATER, b: FIRE, speed: 9.0, place: HERE }])
+    let all = hear(mut s, mut out, [.Dud { a: WATER, b: FIRE, place: HERE }])
+    for _ in 0..60 { for p in hear(mut s, mut out, []) { all.push(p) } }
+    assert has(all, SAMPLE_DUD)
+    assert !has(all, SAMPLE_GATHER)
+    assert !has(all, edge_id(.Water)) && !has(all, edge_id(.Fire))
+}
+
+test "the first ten discoveries have ten different tunes" {
+    for a in 4..14u8 {
+        for b in 4..a { assert notes_of(a) != notes_of(b) }
+        for n in notes_of(a) { assert note_pitch(n) >= 0.5 && note_pitch(n) <= 2.0 }
+    }
+    for item in 0..=255u8 { assert notes_of(item)[2] > notes_of(item)[0] }
+}
+
+test "nothing plays before the browser allows it, or when muted" {
+    let s = Sound.new(3)
+    let out = wire.Out.new()
+    assert hear(mut s, mut out, [knock(9.0)]).is_empty()
+    s.ready()
+    for _ in 0..5 { hear(mut s, mut out, []) }
+    assert !hear(mut s, mut out, [knock(9.0)]).is_empty()
+    for _ in 0..5 { hear(mut s, mut out, []) }
+    s.mute(true)
+    assert hear(mut s, mut out, [knock(9.0), .Made { item: MUD, first: true, place: HERE }]).is_empty()
+}
+
+test "playing takes no memory" {
+    let (s, out) = playing()
+    let v = view()
+    let told: [stage.Happening; 4] = [knock(9.0), .Clash { a: WATER, b: EARTH, speed: 5.0, place: HERE }, .Made { item: MUD, first: true, place: HERE }, .RingStep { way: 1 }]
+    let before = std.perf.heap_allocs()
+    for _ in 0..600 {
+        out.clear()
+        s.step(mut out, told, v, 0.0167)
+    }
+    assert std.perf.heap_allocs() == before
+}

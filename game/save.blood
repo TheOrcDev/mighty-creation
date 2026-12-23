@@ -1,0 +1,611 @@
+/// Binary save encoding/decoding, two-slot recovery, legacy migration, and island links.
+/// Never trusts input bytes: damaged, truncated, oversized, or hostile data returns an error,
+/// never traps (PLAN.md section 11).
+namespace game
+
+pub const SAVE_MAGIC_0: u8 = 0x4Du8 // 'M'
+pub const SAVE_MAGIC_1: u8 = 0x43u8 // 'C'
+pub const MAX_SAVE_BYTES: u64 = 10240
+pub const MAX_ODDITIES_IN_SAVE: u64 = 1024
+pub const LINK_VERSION: u8 = 1u8
+pub const LINK_CORE_PAYLOAD_BYTES: u64 = 24
+pub const LINK_CORE_RAW_BYTES: u64 = 28 // 24 payload + 4 CRC-32 -> 38 base64url chars
+
+@derive(Copy, Eq)
+pub enum SaveError {
+    TooShort
+    TooLong
+    BadMagic
+    UnsupportedVersion(u8)
+    BadChecksum
+    CorruptPayload
+    InvalidLinkCharacter
+    BothSlotsDamaged
+}
+
+@derive(Eq)
+pub struct SlotLoad {
+    pub state: SaveData
+    pub slot_index: u8
+    pub used_backup: bool
+}
+
+/// Standard IEEE 802.3 CRC-32 over raw[0..len]. Pure integer, no lookup table.
+@overflow(wrap)
+pub fn crc32(raw: [u8], len: u64) -> u32 {
+    let crc: u32 = 0xFFFFFFFFu32
+    let limit = if len < raw.len() { len } else { raw.len() }
+    for i in 0..limit {
+        crc = crc ^ raw[i].to_u32()
+        for _ in 0..8 {
+            if (crc & 1u32) == 1u32 {
+                crc = (crc >> 1u32) ^ 0xEDB88320u32
+            } else {
+                crc = crc >> 1u32
+            }
+        }
+    }
+    crc ^ 0xFFFFFFFFu32
+}
+
+priv fn push_u16_le(mut out: Vec<u8>, v: u16) {
+    out.push((v & 0xFFu16).to_u8())
+    out.push(((v >> 8u16) & 0xFFu16).to_u8())
+}
+
+priv fn push_u32_le(mut out: Vec<u8>, v: u32) {
+    out.push((v & 0xFFu32).to_u8())
+    out.push(((v >> 8u32) & 0xFFu32).to_u8())
+    out.push(((v >> 16u32) & 0xFFu32).to_u8())
+    out.push(((v >> 24u32) & 0xFFu32).to_u8())
+}
+
+priv fn read_u16_le(raw: [u8], off: u64) -> u16 {
+    raw[off].to_u16() | (raw[off + 1].to_u16() << 8u16)
+}
+
+priv fn read_u32_le(raw: [u8], off: u64) -> u32 {
+    raw[off].to_u32()
+        | (raw[off + 1].to_u32() << 8u32)
+        | (raw[off + 2].to_u32() << 16u32)
+        | (raw[off + 3].to_u32() << 24u32)
+}
+
+/// Ensures loaded or migrated saves always satisfy core invariants without ever revoking an era.
+priv fn sanitize_loaded(move state: SaveData) -> SaveData {
+    // Starting four elements are always present.
+    state.found.bits[0] = state.found.bits[0] | 0x0Fu32
+    // Clear bits above core item count only if version <= current; keep valid core bits intact.
+    if state.era >= content.ERA_EMBERS && !state.found.has(content.ITEM_FOLK) {
+        state.found.insert(content.ITEM_FOLK)
+    }
+    if state.era == content.ERA_BEFORE_PEOPLE && state.found.has(content.ITEM_FOLK) {
+        state.era = content.ERA_EMBERS
+    }
+    let disc = state.found.discovery_count()
+    if state.era_started_at > disc {
+        state.era_started_at = disc
+    }
+    state.version = CURRENT_SAVE_VERSION
+    state
+}
+
+/// Trims trailing zero bytes from tried pairs so early saves stay compact.
+priv fn trimmed_tried_len(tried: TriedPairs) -> u64 {
+    let limit = if tried.bytes.len() < PAIR_STORAGE_BYTES {
+        tried.bytes.len()
+    } else {
+        PAIR_STORAGE_BYTES
+    }
+    let last_nonzero: u64 = 0
+    for i in 0..limit {
+        if tried.bytes[i] != 0u8 {
+            last_nonzero = i + 1
+        }
+    }
+    last_nonzero
+}
+
+/// Encodes a full SaveData into versioned, CRC-32 protected bytes (always under 10 KB).
+pub fn encode_save(state: SaveData) -> Vec<u8> {
+    let tried_len = trimmed_tried_len(state.tried)
+    let oddity_len = if state.oddities.len() < MAX_ODDITIES_IN_SAVE {
+        state.oddities.len()
+    } else {
+        MAX_ODDITIES_IN_SAVE
+    }
+    let total_len = 18 + (FOUND_WORD_COUNT * 4) + 2 + tried_len + 2 + (oddity_len * 2) + 4
+    let out: Vec<u8> = Vec.with_capacity(total_len)
+
+    out.push(SAVE_MAGIC_0)
+    out.push(SAVE_MAGIC_1)
+    out.push(CURRENT_SAVE_VERSION)
+    let flags: u8 = if state.final_era_celebrated { 1u8 } else { 0u8 }
+    out.push(flags)
+    push_u32_le(mut out, state.generation)
+    push_u32_le(mut out, state.seed)
+    out.push(state.era)
+    let started_u16 = if state.era_started_at > 65535u32 {
+        65535u16
+    } else {
+        state.era_started_at.to_u16()
+    }
+    push_u16_le(mut out, started_u16)
+    push_u16_le(mut out, state.settings.to_bits())
+    out.push(FOUND_WORD_COUNT.to_u8())
+    for w in 0..FOUND_WORD_COUNT {
+        push_u32_le(mut out, state.found.bits[w])
+    }
+    push_u16_le(mut out, tried_len.to_u16())
+    for i in 0..tried_len {
+        out.push(state.tried.bytes[i])
+    }
+    push_u16_le(mut out, oddity_len.to_u16())
+    for i in 0..oddity_len {
+        push_u16_le(mut out, state.oddities[i])
+    }
+    let chk = crc32(out.view_of(), out.len())
+    push_u32_le(mut out, chk)
+    out
+}
+
+/// Decodes a legacy v0 save: [magic:2][ver=0:1][seed:4][era:1][era_started_at:1][found:5*4][crc32:4] = 33 bytes.
+priv fn decode_save_v0(raw: [u8]) -> Result<SaveData, SaveError> {
+    if raw.len() != 33 {
+        return .Err(.CorruptPayload)
+    }
+    let seed = read_u32_le(raw, 3)
+    let era = raw[7]
+    if !content.is_valid_era(era) {
+        return .Err(.CorruptPayload)
+    }
+    let era_started_at = raw[8].to_u32()
+    let bits: [u32; 5] = [0u32; 5]
+    for w in 0..FOUND_WORD_COUNT {
+        bits[w] = read_u32_le(raw, 9 + w * 4)
+    }
+    let state = SaveData {
+        version: CURRENT_SAVE_VERSION
+        generation: 0u32
+        seed
+        era
+        era_started_at
+        final_era_celebrated: false
+        found: Found { bits }
+        tried: TriedPairs.empty()
+        oddities: []
+        settings: Settings.default()
+    }
+    .Ok(sanitize_loaded(move state))
+}
+
+/// Decodes a v1 save after magic and CRC-32 have already been verified.
+priv fn decode_save_v1(raw: [u8]) -> Result<SaveData, SaveError> {
+    // Minimum v1 payload: 18 header + 4 found (1 word) + 2 tried_len + 2 oddity_len + 4 crc = 30
+    if raw.len() < 30 {
+        return .Err(.TooShort)
+    }
+    let payload_end = raw.len() - 4
+    let flags = raw[3]
+    if (flags & 0xFEu8) != 0u8 {
+        return .Err(.CorruptPayload)
+    }
+    let generation = read_u32_le(raw, 4)
+    let seed = read_u32_le(raw, 8)
+    let era = raw[12]
+    if !content.is_valid_era(era) {
+        return .Err(.CorruptPayload)
+    }
+    let era_started_at = read_u16_le(raw, 13).to_u32()
+    let settings = Settings.from_bits(read_u16_le(raw, 15))
+    let word_count = raw[17].to_u64()
+    if word_count == 0 || word_count > 16 {
+        return .Err(.CorruptPayload)
+    }
+    let pos: u64 = 18
+    if pos + word_count * 4 + 2 > payload_end {
+        return .Err(.CorruptPayload)
+    }
+    let bits: [u32; 5] = [0u32; 5]
+    for w in 0..word_count {
+        let val = read_u32_le(raw, pos + w * 4)
+        if w < FOUND_WORD_COUNT {
+            bits[w] = val
+        }
+    }
+    pos += word_count * 4
+
+    let tried_len = read_u16_le(raw, pos).to_u64()
+    pos += 2
+    if tried_len > PAIR_STORAGE_BYTES || pos + tried_len + 2 > payload_end {
+        return .Err(.CorruptPayload)
+    }
+    let tried = TriedPairs.from_bytes(raw[pos..(pos + tried_len)])
+    pos += tried_len
+
+    let oddity_len = read_u16_le(raw, pos).to_u64()
+    pos += 2
+    if oddity_len > MAX_ODDITIES_IN_SAVE || pos + oddity_len * 2 != payload_end {
+        return .Err(.CorruptPayload)
+    }
+    let oddities: Vec<u16> = Vec.with_capacity(oddity_len)
+    for i in 0..oddity_len {
+        oddities.push(read_u16_le(raw, pos + i * 2))
+    }
+
+    let state = SaveData {
+        version: CURRENT_SAVE_VERSION
+        generation
+        seed
+        era
+        era_started_at
+        final_era_celebrated: (flags & 1u8) != 0u8
+        found: Found { bits }
+        tried
+        oddities
+        settings
+    }
+    .Ok(sanitize_loaded(move state))
+}
+
+/// Decodes raw bytes from storage into SaveData. Supports v0 (migrated) and v1.
+pub fn decode_save(raw: [u8]) -> Result<SaveData, SaveError> {
+    if raw.len() < 7 {
+        return .Err(.TooShort)
+    }
+    if raw.len() > MAX_SAVE_BYTES {
+        return .Err(.TooLong)
+    }
+    if raw[0] != SAVE_MAGIC_0 || raw[1] != SAVE_MAGIC_1 {
+        return .Err(.BadMagic)
+    }
+    let want_crc = crc32(raw, raw.len() - 4)
+    let got_crc = read_u32_le(raw, raw.len() - 4)
+    if want_crc != got_crc {
+        return .Err(.BadChecksum)
+    }
+    let ver = raw[2]
+    if ver == 0u8 {
+        decode_save_v0(raw)
+    } else if ver == CURRENT_SAVE_VERSION {
+        decode_save_v1(raw)
+    } else {
+        .Err(.UnsupportedVersion(ver))
+    }
+}
+
+/// Two-slot save recovery (PLAN.md section 11): picks the newest valid copy; falls back to
+/// the older valid copy when the newest is damaged.
+pub fn load_best_slot(slot0: [u8], slot1: [u8]) -> Result<SlotLoad, SaveError> {
+    let r0 = decode_save(slot0)
+    let r1 = decode_save(slot1)
+    match (move r0, move r1) {
+        (.Ok(s0), .Ok(s1)) => {
+            if s1.generation > s0.generation {
+                .Ok(SlotLoad { state: move s1, slot_index: 1u8, used_backup: false })
+            } else {
+                .Ok(SlotLoad { state: move s0, slot_index: 0u8, used_backup: false })
+            }
+        }
+        (.Ok(s0), .Err(_)) => {
+            .Ok(SlotLoad { state: move s0, slot_index: 0u8, used_backup: slot1.len() > 0 })
+        }
+        (.Err(_), .Ok(s1)) => {
+            .Ok(SlotLoad { state: move s1, slot_index: 1u8, used_backup: slot0.len() > 0 })
+        }
+        (.Err(_), .Err(_)) => .Err(.BothSlotsDamaged)
+    }
+}
+
+pub fn next_save_slot(last_slot: u8) -> u8 {
+    if last_slot == 0u8 { 1u8 } else { 0u8 }
+}
+
+/// Highest generation found across both binary save slots (0 if neither slot is valid).
+/// Pass this to `SaveData.new_replacing` or `decode_link_replacing` when starting over or
+/// continuing an island from a link so the new save supersedes any older backup slot.
+pub fn max_stored_generation(slot0: [u8], slot1: [u8]) -> u32 {
+    let g0: u32 = match decode_save(slot0) {
+        .Ok(s) => s.generation
+        .Err(_) => 0u32
+    }
+    let g1: u32 = match decode_save(slot1) {
+        .Ok(s) => s.generation
+        .Err(_) => 0u32
+    }
+    if g1 > g0 { g1 } else { g0 }
+}
+
+/// Highest generation found across both base64url text save slots (0 if neither is valid).
+pub fn max_stored_generation_text(slot0: str, slot1: str) -> u32 {
+    let g0: u32 = match decode_save_text(slot0) {
+        .Ok(s) => s.generation
+        .Err(_) => 0u32
+    }
+    let g1: u32 = match decode_save_text(slot1) {
+        .Ok(s) => s.generation
+        .Err(_) => 0u32
+    }
+    if g1 > g0 { g1 } else { g0 }
+}
+
+/// Decodes an island link and sets its generation strictly above `after_generation` so saving
+/// the adopted island supersedes any older island sitting in the other slot.
+pub fn decode_link_replacing(link: str, after_generation: u32) -> Result<SaveData, SaveError> {
+    let state = decode_link(link)?
+    state.adopt_generation(after_generation)
+    .Ok(move state)
+}
+
+/// Encodes a full SaveData as a base64url ASCII string for text storage (localStorage / OUT_SAVE).
+pub fn encode_save_text(state: SaveData) -> str {
+    let raw = encode_save(state)
+    base64url_encode(raw.view_of())
+}
+
+/// Decodes a base64url ASCII save string back into SaveData.
+pub fn decode_save_text(text: str) -> Result<SaveData, SaveError> {
+    let bytes = std.bytes.of_str(text)
+    if bytes.len() == 0 {
+        return .Err(.TooShort)
+    }
+    if bytes.len() > 14000 {
+        return .Err(.TooLong)
+    }
+    let raw = base64url_decode(bytes.view_of())?
+    decode_save(raw.view_of())
+}
+
+/// Two-slot recovery over base64url text slots (matching OUT_SAVE / localStorage strings).
+pub fn load_best_slot_text(slot0: str, slot1: str) -> Result<SlotLoad, SaveError> {
+    let r0 = decode_save_text(slot0)
+    let r1 = decode_save_text(slot1)
+    match (move r0, move r1) {
+        (.Ok(s0), .Ok(s1)) => {
+            if s1.generation > s0.generation {
+                .Ok(SlotLoad { state: move s1, slot_index: 1u8, used_backup: false })
+            } else {
+                .Ok(SlotLoad { state: move s0, slot_index: 0u8, used_backup: false })
+            }
+        }
+        (.Ok(s0), .Err(_)) => {
+            .Ok(SlotLoad { state: move s0, slot_index: 0u8, used_backup: !slot1.is_empty() })
+        }
+        (.Err(_), .Ok(s1)) => {
+            .Ok(SlotLoad { state: move s1, slot_index: 1u8, used_backup: !slot0.is_empty() })
+        }
+        (.Err(_), .Err(_)) => .Err(.BothSlotsDamaged)
+    }
+}
+
+// ── Base64url (RFC 4648 URL-safe, unpadded) for compact island links ──────────
+
+priv const B64_ALPHABET: [u8; 64] = [
+    65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80,
+    81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 97, 98, 99, 100, 101, 102,
+    103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118,
+    119, 120, 121, 122, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 45, 95
+]
+
+priv fn b64_decode_char(c: u8) -> i32 {
+    if c >= 65u8 && c <= 90u8 { return (c - 65u8).to_i32() }
+    if c >= 97u8 && c <= 122u8 { return (c - 97u8 + 26u8).to_i32() }
+    if c >= 48u8 && c <= 57u8 { return (c - 48u8 + 52u8).to_i32() }
+    if c == 45u8 { return 62 } // '-'
+    if c == 95u8 { return 63 } // '_'
+    -1
+}
+
+priv fn base64url_encode(raw: [u8]) -> str {
+    let out_len = (raw.len() * 4 + 2) / 3
+    let out: Vec<u8> = Vec.with_capacity(out_len)
+    let i: u64 = 0
+    while i < raw.len() {
+        let b0 = raw[i].to_u32()
+        let has1 = i + 1 < raw.len()
+        let has2 = i + 2 < raw.len()
+        let b1 = if has1 { raw[i + 1].to_u32() } else { 0u32 }
+        let b2 = if has2 { raw[i + 2].to_u32() } else { 0u32 }
+        let triple = (b0 << 16u32) | (b1 << 8u32) | b2
+        out.push(B64_ALPHABET[((triple >> 18u32) & 63u32).to_u64()])
+        out.push(B64_ALPHABET[((triple >> 12u32) & 63u32).to_u64()])
+        if has1 {
+            out.push(B64_ALPHABET[((triple >> 6u32) & 63u32).to_u64()])
+        }
+        if has2 {
+            out.push(B64_ALPHABET[(triple & 63u32).to_u64()])
+        }
+        i += 3
+    }
+    // B64_ALPHABET contains only ASCII bytes, so UTF-8 validation always succeeds.
+    std.text.from_utf8(out) ?? ""
+}
+
+priv fn base64url_decode(src: [u8]) -> Result<Vec<u8>, SaveError> {
+    if src.len() == 0 {
+        return .Err(.TooShort)
+    }
+    // Unpadded base64url cannot have length % 4 == 1.
+    if src.len() % 4 == 1 {
+        return .Err(.InvalidLinkCharacter)
+    }
+    let out_len = (src.len() * 3) / 4
+    let out: Vec<u8> = Vec.with_capacity(out_len)
+    let i: u64 = 0
+    while i < src.len() {
+        let rem = src.len() - i
+        let v0 = b64_decode_char(src[i])
+        let v1 = b64_decode_char(src[i + 1])
+        if v0 < 0 || v1 < 0 {
+            return .Err(.InvalidLinkCharacter)
+        }
+        if rem >= 4 {
+            let v2 = b64_decode_char(src[i + 2])
+            let v3 = b64_decode_char(src[i + 3])
+            if v2 < 0 || v3 < 0 {
+                return .Err(.InvalidLinkCharacter)
+            }
+            let triple = (v0.to_u32() << 18u32)
+                | (v1.to_u32() << 12u32)
+                | (v2.to_u32() << 6u32)
+                | v3.to_u32()
+            out.push(((triple >> 16u32) & 0xFFu32).to_u8())
+            out.push(((triple >> 8u32) & 0xFFu32).to_u8())
+            out.push((triple & 0xFFu32).to_u8())
+            i += 4
+        } else if rem == 3 {
+            let v2 = b64_decode_char(src[i + 2])
+            if v2 < 0 || (v2 & 3) != 0 {
+                return .Err(.InvalidLinkCharacter)
+            }
+            let triple = (v0.to_u32() << 18u32) | (v1.to_u32() << 12u32) | (v2.to_u32() << 6u32)
+            out.push(((triple >> 16u32) & 0xFFu32).to_u8())
+            out.push(((triple >> 8u32) & 0xFFu32).to_u8())
+            i += 3
+        } else {
+            // rem == 2
+            if (v1 & 15) != 0 {
+                return .Err(.InvalidLinkCharacter)
+            }
+            let triple = (v0.to_u32() << 18u32) | (v1.to_u32() << 12u32)
+            out.push(((triple >> 16u32) & 0xFFu32).to_u8())
+            i += 2
+        }
+    }
+    .Ok(move out)
+}
+
+/// Encodes an island into a shareable URL fragment token (38 base64url chars without Oddities:
+/// 24-byte core payload + 4-byte CRC-32).
+pub fn encode_link(state: SaveData) -> str {
+    let oddity_len = if state.oddities.len() < MAX_ODDITIES_IN_SAVE {
+        state.oddities.len()
+    } else {
+        MAX_ODDITIES_IN_SAVE
+    }
+    let has_oddities = oddity_len > 0
+    let cap = if has_oddities {
+        LINK_CORE_RAW_BYTES + 2 + oddity_len * 2
+    } else {
+        LINK_CORE_RAW_BYTES
+    }
+    let raw: Vec<u8> = Vec.with_capacity(cap)
+
+    let header = LINK_VERSION
+        | (if state.final_era_celebrated { 0x10u8 } else { 0u8 })
+        | (if has_oddities { 0x20u8 } else { 0u8 })
+    raw.push(header)
+    push_u32_le(mut raw, state.seed)
+    raw.push(state.era)
+    let started = if state.era_started_at > 255u32 { 255u8 } else { state.era_started_at.to_u8() }
+    raw.push(started)
+
+    // Pack the 136 discovery bits (items 4..139) into 17 bytes.
+    for b in 0..17u64 {
+        let byte_val: u8 = 0u8
+        for bit in 0..8u64 {
+            let item = (content.ELEMENT_COUNT + b * 8 + bit).to_u8()
+            if state.found.has(item) {
+                byte_val = byte_val | (1u8 << bit.to_u8())
+            }
+        }
+        raw.push(byte_val)
+    }
+
+    if has_oddities {
+        push_u16_le(mut raw, oddity_len.to_u16())
+        for i in 0..oddity_len {
+            push_u16_le(mut raw, state.oddities[i])
+        }
+    }
+
+    let chk = crc32(raw.view_of(), raw.len())
+    push_u32_le(mut raw, chk)
+    base64url_encode(raw.view_of())
+}
+
+/// Decodes a shareable island link (with or without a leading '#') into SaveData.
+pub fn decode_link(link: str) -> Result<SaveData, SaveError> {
+    let bytes = std.bytes.of_str(link)
+    let start: u64 = if bytes.len() > 0 && bytes[0] == 35u8 { 1 } else { 0 } // optional '#'
+    let token_len = bytes.len() - start
+    if token_len == 0 {
+        return .Err(.TooShort)
+    }
+    if token_len > 4096 {
+        return .Err(.TooLong)
+    }
+    let raw = base64url_decode(bytes.view_of()[start..bytes.len()])?
+    if raw.len() < LINK_CORE_RAW_BYTES {
+        return .Err(.TooShort)
+    }
+    let payload_end = raw.len() - 4
+    let want_crc = crc32(raw.view_of(), payload_end)
+    let got_crc = read_u32_le(raw.view_of(), payload_end)
+    if want_crc != got_crc {
+        return .Err(.BadChecksum)
+    }
+
+    let header = raw[0]
+    let ver = header & 0x0Fu8
+    if ver != LINK_VERSION {
+        return .Err(.UnsupportedVersion(ver))
+    }
+    if (header & 0xC0u8) != 0u8 {
+        return .Err(.CorruptPayload)
+    }
+    let final_era_celebrated = (header & 0x10u8) != 0u8
+    let has_oddities = (header & 0x20u8) != 0u8
+
+    let seed = read_u32_le(raw.view_of(), 1)
+    let era = raw[5]
+    if !content.is_valid_era(era) {
+        return .Err(.CorruptPayload)
+    }
+    let era_started_at = raw[6].to_u32()
+
+    let found = Found.initial()
+    for b in 0..17u64 {
+        let byte_val = raw[7 + b]
+        for bit in 0..8u64 {
+            if ((byte_val >> bit.to_u8()) & 1u8) == 1u8 {
+                let item = (content.ELEMENT_COUNT + b * 8 + bit).to_u8()
+                found.insert(item)
+            }
+        }
+    }
+
+    let oddities: Vec<u16> = []
+    if has_oddities {
+        if LINK_CORE_PAYLOAD_BYTES + 2 > payload_end {
+            return .Err(.CorruptPayload)
+        }
+        let oddity_len = read_u16_le(raw.view_of(), LINK_CORE_PAYLOAD_BYTES).to_u64()
+        if oddity_len == 0
+            || oddity_len > MAX_ODDITIES_IN_SAVE
+            || LINK_CORE_PAYLOAD_BYTES + 2 + oddity_len * 2 != payload_end
+        {
+            return .Err(.CorruptPayload)
+        }
+        oddities.reserve(oddity_len)
+        for i in 0..oddity_len {
+            oddities.push(read_u16_le(raw.view_of(), LINK_CORE_PAYLOAD_BYTES + 2 + i * 2))
+        }
+    } else if payload_end != LINK_CORE_PAYLOAD_BYTES {
+        return .Err(.CorruptPayload)
+    }
+
+    let state = SaveData {
+        version: CURRENT_SAVE_VERSION
+        generation: 0u32
+        seed
+        era
+        era_started_at
+        final_era_celebrated
+        found
+        tried: TriedPairs.empty()
+        oddities
+        settings: Settings.default()
+    }
+    .Ok(sanitize_loaded(move state))
+}
