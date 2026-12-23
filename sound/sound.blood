@@ -48,6 +48,18 @@ pub struct Sound {
     last_speed: f32 = 0.0
     /// A clash still frozen. It waits because a dud, told a moment later, sounds different.
     frozen: Option<Frozen> = .None
+    score: Score = Score {}
+    around: Around = Around {}
+    moments: Moments = Moments {}
+    /// What the island is, as `know` was last told.
+    found: game.Found
+    people: u32 = 0
+    is_told: bool = false
+    /// The Keystone is ready and hums; it is in the player's hand.
+    hums: bool = false
+    in_hand: bool = false
+    /// The master volume has to be sent again.
+    volume_stale: bool = false
     /// Where one sample is made. As long as the longest.
     bench: Vec<f32>
 }
@@ -65,8 +77,8 @@ priv struct Frozen {
 /// `seed` only decides small differences between strikes.
 pub fn Sound.new(seed: u32) -> Sound {
     let longest: u64 = 0
-    for id in 0..SAMPLES { longest = std.num.max(longest, samples_in(seconds_of(id))) }
-    Sound { dice: Dice.new(seed), bench: Vec.filled(longest, 0.0f32) }
+    for id in 0..SAMPLES { longest = std.num.max(longest, room_for(id)) }
+    Sound { dice: Dice.new(seed), found: game.Found.initial(), bench: Vec.filled(longest, 0.0f32) }
 }
 
 /// Every sample has been made and sent.
@@ -76,13 +88,34 @@ pub fn Sound.is_complete(s: Sound) -> bool { s.made == ORDER.len() }
 pub fn Sound.ready(mut s: Sound) { s.allowed = true }
 
 /// The player's mute button.
-pub fn Sound.mute(mut s: Sound, on: bool) { s.muted = on }
+pub fn Sound.mute(mut s: Sound, on: bool) {
+    s.volume_stale = s.volume_stale || s.muted != on
+    s.muted = on
+}
+
+/// The island, after it was opened and after every change. What is on it decides who plays in the
+/// score and what is heard around.
+pub fn Sound.know(mut s: Sound, state: game.SaveData) {
+    // More than one new thing at once is an island being opened, not a discovery.
+    let is_same = s.is_told && s.found.is_subset_of(state.found) && state.found.count() <= s.found.count() + 2
+    s.is_told = true
+    s.found = state.found
+    s.people = game.people(state.found, state.era)
+    s.hums = game.can_turn(state.found, state.era, state.era_started_at)
+    s.score.earn(voices_of(state.found, state.era), is_same)
+    if !is_same { s.moments = Moments {} }
+}
 
 /// Call once a frame. Makes at most one sample a frame until all are sent, and plays what
 /// happened. `view` says where on the screen it was, so it is heard from there.
 pub fn Sound.step(mut s: Sound, mut out: wire.Out, told: [stage.Happening], view: stage.View, seconds: f32) {
     s.rest = std.f32.max(0.0, s.rest - seconds)
     if !s.is_complete() { s.make_next(mut out) }
+    if s.volume_stale {
+        s.volume_stale = false
+        out.record(wire.OUT_LOUDNESS, [0, (if s.muted { 0.0f32 } else { 1.0 }).to_bits(), (0.1f32).to_bits()])
+    }
+    s.step_moments(seconds, mut out)
     for h in told {
         match h {
             .Knock { a, b, speed, place } => s.knock(a, b, speed, side_of(view, place), mut out)
@@ -97,7 +130,8 @@ pub fn Sound.step(mut s: Sound, mut out: wire.Out, told: [stage.Happening], view
             .PutBack { item } => s.hit(material_of(item), .Stone, 0.12, 0.0, 0.0, mut out)
             .RingStep { .. } => s.tick(0.05, mut out)
             .Family { .. } => s.tick(0.12, mut out)
-            _ => {}
+            .LetGo { .. } => {}
+            _ => s.tell(h, view, mut out)
         }
     }
     if s.frozen is .Some(clash) {
@@ -105,17 +139,20 @@ pub fn Sound.step(mut s: Sound, mut out: wire.Out, told: [stage.Happening], view
         // Within a frame of the end: play it now, and let the browser place it exactly.
         if left <= 0.017 { s.thaw(std.f32.max(0.0, left), mut out) } else { s.frozen = .Some(Frozen { wait: left, ..clash }) }
     }
+    s.listen_around(view, seconds, mut out)
+    s.play_score(seconds, mut out)
 }
 
 priv fn Sound.make_next(mut s: Sound, mut out: wire.Out) {
     let id = ORDER[s.made]
-    let length = samples_in(seconds_of(id))
-    let to = s.bench.items.slice_mut(0, length)
-    for i in 0..length { to[i] = 0.0 }
+    let length = length_of(id)
+    let room = room_for(id)
+    let to = s.bench.items.slice_mut(0, room)
+    for i in 0..room { to[i] = 0.0 }
     render(id, mut to)
     out.begin(wire.OUT_SAMPLE)
     out.word(id)
-    out.word(RATE)
+    out.word(rate_of(id))
     for i in 0..length { out.float(to[i]) }
     out.end()
     s.made += 1
@@ -180,7 +217,7 @@ priv fn Sound.made_something(mut s: Sound, item: u8, first: bool, side: f32, mut
 }
 
 /// The layers of one hit: both materials, their bright edges when it is hard, and the weight.
-priv fn Sound.hit(mut s: Sound, first: Material, second: Material, force: f32, side: f32, delay: f32, mut out: wire.Out) {
+fn Sound.hit(mut s: Sound, first: Material, second: Material, force: f32, side: f32, delay: f32, mut out: wire.Out) {
     let loud = std.f32.pow(force, 0.75)
     // The second answers a moment later: two things are never struck in the same instant.
     let answer = delay + s.dice.between(0.002, 0.009)
@@ -203,7 +240,7 @@ priv fn Sound.hit(mut s: Sound, first: Material, second: Material, force: f32, s
 }
 
 /// One material's strike.
-priv fn Sound.strike(mut s: Sound, m: Material, force: f32, loud: f32, side: f32, delay: f32, mut out: wire.Out) {
+fn Sound.strike(mut s: Sound, m: Material, force: f32, loud: f32, side: f32, delay: f32, mut out: wire.Out) {
     let variant = s.other_strike(m)
     let pitch = s.pitch(force)
     s.play(strike_id(m, variant), pitch, STRIKE_LOUDNESS * loud, side, delay, mut out)
@@ -228,9 +265,9 @@ priv fn Sound.pitch(mut s: Sound, force: f32) -> f32 {
     1.0 + PITCH_SHIFT * (s.dice.between(-0.7, 0.7) + (force - 0.5) * 0.6)
 }
 
-priv fn Sound.is_heard(s: Sound) -> bool { s.allowed && !s.muted }
+fn Sound.is_heard(s: Sound) -> bool { s.allowed && !s.muted }
 
-priv fn Sound.play(s: Sound, sample: u32, pitch: f32, loudness: f32, side: f32, delay: f32, mut out: wire.Out) {
+fn Sound.play(s: Sound, sample: u32, pitch: f32, loudness: f32, side: f32, delay: f32, mut out: wire.Out) {
     if s.is_heard() { out.play(sample, pitch, loudness, side, delay) }
 }
 
@@ -240,7 +277,7 @@ priv fn another(last: u32, mut dice: Dice) -> u32 {
 }
 
 /// Where a place is heard from: -1 left, 1 right.
-priv fn side_of(view: stage.View, place: math.Vec3) -> f32 {
+fn side_of(view: stage.View, place: math.Vec3) -> f32 {
     let .Some(spot) = view.on_screen(place) else { return 0.0 }
     let side = (spot.0 / view.width * 2.0 - 1.0) * WIDEST
     if std.f32.is_finite(side) { std.f32.clamp(side, -WIDEST, WIDEST) } else { 0.0 }

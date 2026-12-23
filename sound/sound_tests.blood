@@ -10,12 +10,12 @@ const EARTH: u8 = 1
 const FIRE: u8 = 3
 const MUD: u8 = 4
 
-/// A game that has been running for a second, so every sample is there.
+/// A game that has been running for a moment, so every sample is there.
 fn playing() -> (Sound, wire.Out) {
     let s = Sound.new(7)
     let out = wire.Out.new()
     s.ready()
-    for _ in 0..60 {
+    for _ in 0..100 {
         out.clear()
         s.step(mut out, [], view(), 0.0167)
     }
@@ -55,11 +55,14 @@ fn knock(speed: f32) -> stage.Happening { .Knock { a: WATER, b: EARTH, speed, pl
 
 /// One finished sample.
 fn made(id: u32) -> Vec<f32> {
-    let samples = Vec.filled(samples_in(seconds_of(id)), 0.0f32)
+    let samples = Vec.filled(room_for(id), 0.0f32)
     let to = samples.items.slice_mut(0, samples.len())
     render(id, mut to)
+    samples.truncate(length_of(id))
     samples
 }
+
+fn goes_round(id: u32) -> bool { make_of(id) is .Some(m) && m.loops }
 
 /// The highest point when these are played together, the way the browser mixes them.
 fn mixed_peak(list: [Played]) -> f32 {
@@ -77,29 +80,49 @@ fn mixed_peak(list: [Played]) -> f32 {
     peak
 }
 
-/// Runs `told` for one frame and lists what was played.
+/// Runs `told` for one frame and lists what was played, except the sea and the wind, which come
+/// when they like.
 fn hear(mut s: Sound, mut out: wire.Out, told: [stage.Happening]) -> Vec<Played> {
     out.clear()
     s.step(mut out, told, view(), 0.0167)
-    played(out)
+    played(out).filter { p => p.sample != SAMPLE_WAVE && p.sample != SAMPLE_WAVE_FAR && p.sample != SAMPLE_GUST }
 }
 
 test "every sample is finite, in range, audible, and closed at both ends" {
     for id in 0..SAMPLES {
         let to = made(id)
         let last = to.len() - 1
-        assert to[0] == 0.0
-        assert to[last] == 0.0
         for i in 0..to.len() {
             assert std.f32.is_finite(to[i])
             assert std.f32.abs(to[i]) <= 0.951
         }
+        assert loudest_stretch(to) > 0.045
+        if goes_round(id) { continue }
+        assert to[0] == 0.0
+        assert to[last] == 0.0
         // No click: the first and last half a millisecond stay near silence.
         for i in 0..22u64 {
             assert std.f32.abs(to[i]) < 0.55
             assert std.f32.abs(to[last - i]) < 0.02
         }
-        assert loudest_stretch(to) > 0.09
+    }
+}
+
+test "what goes round has no seam" {
+    for id in 0..SAMPLES {
+        if !goes_round(id) { continue }
+        let to = made(id)
+        // The step from the last number to the first is no bigger than the steps inside.
+        let biggest: f32 = 0.0
+        for i in 1..to.len() { biggest = std.f32.max(biggest, std.f32.abs(to[i] - to[i - 1])) }
+        assert std.f32.abs(to[0] - to[to.len() - 1]) <= biggest
+        // And it is as loud where it closes as anywhere else.
+        let near = Vec.with_capacity<f32>(4000)
+        for i in 0..2000u64 { near.push(to[to.len() - 2000 + i]) }
+        for i in 0..2000u64 { near.push(to[i]) }
+        let there = loudest_stretch(near)
+        let all = loudest_stretch(to)
+        assert there > all * 0.35 && there <= all * 1.25
     }
 }
 
@@ -114,16 +137,17 @@ test "the three strikes of a material differ" {
     }
 }
 
-test "samples are sent once each, one a frame, all within a second" {
+test "samples are sent once each, one a frame, all within two seconds" {
     let s = Sound.new(1)
     let out = wire.Out.new()
-    let seen = [0u32; 53]
-    for _ in 0..60 {
+    let seen = [0u32; 95]
+    for _ in 0..100 {
         out.clear()
         s.step(mut out, [], view(), 0.0167)
         assert wire.count_op(out.words, wire.OUT_SAMPLE) <= 1
         for r in wire.records(out.words) {
-            assert out.words[r.at + 1] == RATE
+            assert out.words[r.at + 1] == rate_of(out.words[r.at])
+            assert r.size == length_of(out.words[r.at]) + 2
             seen[out.words[r.at].to_u64()] += 1
         }
     }
@@ -132,13 +156,13 @@ test "samples are sent once each, one a frame, all within a second" {
 }
 
 test "no sample is long enough to hold up a frame, and all together stay small" {
-    let sum: f32 = 0.0
+    let sum: u64 = 0
     for id in 0..SAMPLES {
-        assert seconds_of(id) <= 1.2
-        sum += seconds_of(id)
+        assert length_of(id) <= samples_in(2.6)
+        sum += length_of(id)
     }
-    // At 44,100 numbers of 4 bytes a second this is about 5 MB in the browser.
-    assert sum < 30.0
+    // Four bytes each in the browser: 13 MB at most.
+    assert sum < 3250000
 }
 
 test "a harder knock is louder, brighter and heavier" {
@@ -289,6 +313,192 @@ test "playing takes no memory" {
     let (s, out) = playing()
     let v = view()
     let told: [stage.Happening; 4] = [knock(9.0), .Clash { a: WATER, b: EARTH, speed: 5.0, place: HERE }, .Made { item: MUD, first: true, place: HERE }, .RingStep { way: 1 }]
+    let before = std.perf.heap_allocs()
+    for _ in 0..600 {
+        out.clear()
+        s.step(mut out, told, v, 0.0167)
+    }
+    assert std.perf.heap_allocs() == before
+}
+
+// ---- The living island ----------------------------------------------------------------------
+
+fn island(items: [u8], era: u8) -> game.SaveData {
+    let state = game.SaveData.new(5)
+    for item in items { state.found.insert(item) }
+    state.era = era
+    state
+}
+
+/// Everything played in so many seconds without a happening.
+fn listen(mut s: Sound, mut out: wire.Out, seconds: f32) -> Vec<Played> {
+    let all: Vec<Played> = []
+    for _ in 0..(seconds / 0.0167).to_u64() {
+        out.clear()
+        s.step(mut out, [], view(), 0.0167)
+        for p in played(out) { all.push(p) }
+    }
+    all
+}
+
+fn plays_score(list: [Played]) -> bool {
+    for p in list { if p.sample >= SAMPLE_PAD || p.sample == SAMPLE_BAR || p.sample == SAMPLE_NOTE { return true } }
+    false
+}
+
+test "at first there is only sea and wind, and it is quiet" {
+    let (s, out) = playing()
+    s.know(island([], 0))
+    let all = listen(mut s, mut out, 60.0)
+    assert has(all, SAMPLE_WAVE) && has(all, SAMPLE_GUST)
+    for p in all {
+        assert p.sample == SAMPLE_WAVE || p.sample == SAMPLE_WAVE_FAR || p.sample == SAMPLE_GUST
+        assert p.loudness < 0.2
+    }
+}
+
+test "every family, every era and Music each bring a voice of their own" {
+    let voices = voices_of(game.Found.initial(), 0)
+    assert voices == 0
+    for item in [content.ITEM_LAKE, content.ITEM_HILL, content.ITEM_CLOUD, content.ITEM_MAGMA, content.ITEM_TREE, content.ITEM_BIRD, content.ITEM_LOVE, content.ITEM_CLOTH, content.ITEM_ENGINE, content.ITEM_VILLAGE, content.ITEM_MUSIC] {
+        assert voices_of(game.Found.initial().with(item), 0) != 0
+        voices = voices | voices_of(game.Found.initial().with(item), 0)
+    }
+    assert (1u32 << VOICE_ERA) - 1 & voices == (1u32 << VOICE_ERA) - 1
+    assert voices & (1u32 << VOICE_MELODY) != 0
+    for era in 1..=5u8 { assert voices_of(game.Found.initial(), era) == ((1u32 << era.to_u32()) - 1) << VOICE_ERA }
+}
+
+test "a first discovery starts the music, after it was seen" {
+    let (s, out) = playing()
+    s.know(island([], 0))
+    let _ = listen(mut s, mut out, 5.0)
+    s.know(island([content.ITEM_HILL], 0))
+    assert !plays_score(listen(mut s, mut out, VOICE_WAITS - 0.2))
+    assert plays_score(listen(mut s, mut out, 6.0))
+}
+
+test "a finished island plays for half an hour without a phrase of the score crowding the next" {
+    let s = Sound.new(3)
+    let out = wire.Out.new()
+    s.ready()
+    s.know(island([content.ITEM_LAKE, content.ITEM_HILL, content.ITEM_CLOUD, content.ITEM_MAGMA, content.ITEM_TREE, content.ITEM_BIRD, content.ITEM_LOVE, content.ITEM_CLOTH, content.ITEM_ENGINE, content.ITEM_VILLAGE, content.ITEM_MUSIC], content.ERA_STARS))
+    let last: u32 = 0
+    let same: u32 = 0
+    let v = view()
+    for _ in 0..(1800.0f32 / 0.05).to_u64() {
+        out.clear()
+        s.step(mut out, [], v, 0.05)
+        assert wire.count_op(out.words, wire.OUT_PLAY) <= 24
+        let heard: u32 = 0
+        for i in 0..VOICE_ERA { if s.score.playing & (1u32 << i) != 0 { heard += 1 } }
+        // A voice that just joined may make one more.
+        assert heard <= MOST_TOGETHER + 1
+        if s.score.phrase != last {
+            same = same + 1
+            last = s.score.phrase
+        }
+    }
+    assert same > 120
+}
+
+/// Plays `told` and the seconds after it, and returns the highest point of the mix.
+fn moment_peak(told: [stage.Happening]) -> f32 {
+    let (s, out) = playing()
+    let now = hear(mut s, mut out, told)
+    assert !now.is_empty()
+    mixed_peak(now)
+}
+
+test "every moment is heard, and none distorts" {
+    let p = HERE
+    let moments: [stage.Happening; 27] = [
+        .GreenWave { place: p, reach: 10.0, seconds: 2.0 }, .Sprouted { place: p, size: 1.0 }, .Built { place: p, size: 1.7 }
+        .LandRises { plate: 1, place: p, seconds: 3.0 }, .LandStands { plate: 1, place: p }
+        .BoatComes { place: p }, .BoatLands { people: 40, place: p }, .NeedAnswered { need: 0, place: p }
+        .Hinted { item: 3 }, .GemLit { gem: 1, place: p }, .GemLit { gem: 3, place: p }, .StoneLifted { place: p }, .StoneLowered { place: p }
+        .StoneSmashed { era: 2, place: p }, .EraNamed { era: 2, place: p }, .EraNamed { era: 6, place: p }, .StoneReturned { place: p }
+        .WishShows { item: 4, place: p }
+        .NeedAsked { need: 0, place: p }, .NeedAsked { need: 1, place: p }, .NeedAsked { need: 2, place: p }, .NeedAsked { need: 3, place: p }
+        .NeedAsked { need: 5, place: p }, .NeedAsked { need: 6, place: p }, .NeedAsked { need: 7, place: p }
+        .WishCalls { item: 4, place: p }, .WishGranted { item: 4, place: p }
+    ]
+    for m in moments { assert moment_peak([m]) < 1.0 }
+}
+
+test "each era's homes play that era's tune to its end, and it ends at home" {
+    for e in [(content.ERA_CLAY, 7u64), (content.ERA_BELLS, 9), (content.ERA_BRASS, 11), (content.ERA_STARS, 9)] {
+        let (s, out) = playing()
+        let _ = hear(mut s, mut out, [.StoneSmashed { era: e.0, place: HERE }])
+        for i in 0..e.1 {
+            let now = hear(mut s, mut out, [.Built { place: HERE, size: 1.6 }])
+            let pitch: f32 = 0.0
+            for p in now { if p.sample == SAMPLE_NOTE { pitch = p.pitch } }
+            assert pitch == note_pitch(tune_note(e.0, i))
+            for _ in 0..10 { let _ = hear(mut s, mut out, []) }
+        }
+        assert tune_note(e.0, e.1 - 1) == 12
+    }
+}
+
+test "a whole forest sprouting is a patter, not a roar" {
+    let (s, out) = playing()
+    let sum: u64 = 0
+    for _ in 0..60 {
+        let told: Vec<stage.Happening> = []
+        for _ in 0..10 { told.push(.Sprouted { place: HERE, size: 1.0 }) }
+        for p in hear(mut s, mut out, told) { if p.sample == SAMPLE_SPROUT { sum += 1 } }
+    }
+    assert sum > 8 && sum < 30
+}
+
+test "the music falls silent for the smash and comes back with the era's name, or by itself" {
+    for is_named in [true, false] {
+        let (s, out) = playing()
+        s.know(island([content.ITEM_HILL, content.ITEM_LAKE, content.ITEM_TREE], content.ERA_EMBERS))
+        let _ = listen(mut s, mut out, 4.0)
+        s.know(island([content.ITEM_HILL, content.ITEM_LAKE, content.ITEM_TREE], content.ERA_CLAY))
+        let _ = hear(mut s, mut out, [.StoneSmashed { era: content.ERA_CLAY, place: HERE }])
+        assert !plays_score(listen(mut s, mut out, 6.0))
+        assert s.score.voices & (1u32 << (VOICE_ERA + 1)) == 0
+        if is_named { let _ = hear(mut s, mut out, [.EraNamed { era: content.ERA_CLAY, place: HERE }]) }
+        assert plays_score(listen(mut s, mut out, if is_named { 5.0 } else { 14.0 }))
+        assert s.score.voices & (1u32 << (VOICE_ERA + 1)) != 0
+    }
+}
+
+test "muting turns everything down, the endless sounds too" {
+    let (s, out) = playing()
+    s.know(island([], 0))
+    let _ = listen(mut s, mut out, 1.0)
+    s.mute(true)
+    out.clear()
+    s.step(mut out, [], view(), 0.0167)
+    let is_silent = false
+    for r in wire.records(out.words) {
+        if r.op == wire.OUT_LOUDNESS && out.words[r.at] == 0 { is_silent = std.f32.from_bits(out.words[r.at + 1]) == 0.0 }
+    }
+    assert is_silent
+    assert listen(mut s, mut out, 20.0).is_empty()
+}
+
+test "a place is louder the nearer it is, and all of it is quieter from high above" {
+    let near = Ear { x: 0.0, z: 0.0, across: 40.0, close: 1.0 }
+    assert near.hears(0.0, 0.0) == 1.0
+    assert near.hears(10.0, 0.0) < 0.6 && near.hears(40.0, 0.0) < 0.1
+    let low = ear_of(stage.View.looking(math.Vec3 { x: 5.0, y: 30.0, z: 42.0 }, math.Vec3 { x: 5.0, y: 0.0, z: 0.0 }, 0.6, 9.0, 1650.0, 962.0))
+    assert std.f32.abs(low.x - 5.0) < 0.1 && std.f32.abs(low.z) < 0.1
+    let high = ear_of(stage.View.looking(math.Vec3 { x: 5.0, y: 120.0, z: 160.0 }, math.Vec3 { x: 5.0, y: 0.0, z: 0.0 }, 0.6, 9.0, 1650.0, 962.0))
+    assert high.close < low.close * 0.7
+}
+
+test "a busy island takes no memory" {
+    let (s, out) = playing()
+    let everything: Vec<u8> = []
+    for i in 4..140u8 { everything.push(i) }
+    s.know(island(everything, content.ERA_STARS))
+    let v = view()
+    let told: [stage.Happening; 6] = [.Sprouted { place: HERE, size: 1.0 }, .Built { place: HERE, size: 2.0 }, .BoatLands { people: 9, place: HERE }, .NeedAsked { need: 7, place: HERE }, .EraNamed { era: 5, place: HERE }, .GreenWave { place: HERE, reach: 9.0, seconds: 2.0 }]
     let before = std.perf.heap_allocs()
     for _ in 0..600 {
         out.clear()

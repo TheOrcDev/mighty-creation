@@ -222,7 +222,10 @@ test "a desktop window shows All in two rows, and every token in sight has its n
         let labels: Vec<stage.Label> = []
         t.ring.labels(t.view, mut labels)
         // `page` has room for 44.
-        assert labels.len() - FAMILY_STONES.to_u64() <= 44
+        let names: u32 = 0
+        for label in labels { if label.letter == 0 && label.item < STONE_LABEL { names += 1 } }
+        assert names >= size.2
+        assert names <= 44
     }
 }
 
@@ -237,6 +240,118 @@ test "All opens with A at the left edge, on any window" {
         let .Some(first) = view.on_screen(view.hand_to_world(ring.token_place(0, layout, view))) else { assert false; return }
         assert first.0 > layout.token * 0.8
         assert first.0 < layout.place * 2.0
+    }
+}
+
+/// A Ring with everything there is, from A to Z.
+fn tape_of_everything(view: stage.View) -> Tape {
+    let t = tape_of_all(view, 0)
+    t.ring.set(FAMILY_ALL, game.all_items_ordered(game.Found.all_core()))
+    t.play(1.0)
+    t
+}
+
+test "a tap on a letter brings what begins with it to the middle" {
+    for size in [(360.0f32, 640.0f32), (390.0, 844.0), (844.0, 390.0), (1020.0, 804.0), (1440.0, 900.0)] {
+        let t = tape_of_everything(window(size.0, size.1))
+        assert t.ring.letters == 20
+        for i in 0..t.ring.letters {
+            let spot = t.layout().letter(i, t.ring.letters)
+            assert spot.0 > 8.0 && spot.0 < size.0 - 8.0
+            t.acts.clear()
+            // While the finger is down, its own letter is the big one.
+            t.event(wire.IN_DOWN, spot.0 - 5.0, spot.1, 0.001)
+            t.play(0.3)
+            let labels: Vec<stage.Label> = []
+            t.ring.labels(t.view, mut labels)
+            for label in labels { if label.size == LIFTED_LETTER { assert label.letter == t.ring.letter_is[i.to_u64()] } }
+            t.event(wire.IN_UP, spot.0 - 5.0, spot.1, 0.001)
+            t.play(1.4)
+            for act in t.acts { assert act == .Mine }
+            assert t.at_rest()
+            // The first with this letter is in the middle place, in one row or the other.
+            let place = t.ring.place_at(0.0)
+            let found = false
+            for row in 0..t.ring.rows {
+                let token = (place * t.ring.rows + row).to_u64()
+                if token < t.ring.tokens.len() && first_letter(t.ring.tokens[token].item) == t.ring.letter_is[i.to_u64()] { found = true }
+            }
+            assert found
+        }
+    }
+}
+
+test "a finger that slides along the letters goes through everything, and lets go gently" {
+    let t = tape_of_everything(phone())
+    let from = t.layout().letter(0, 20)
+    let to = t.layout().letter(19, 20)
+    t.swipe((from.0 - 8.0, from.1), (to.0 + 8.0, to.1 - 60.0), 2.0, wire.IN_UP)
+    let last = t.ring.spinner.at
+    let gone: f32 = 0.0
+    for _ in 0..180 {
+        t.play(t.frame)
+        gone += std.f32.abs(t.ring.spinner.at - last)
+        last = t.ring.spinner.at
+    }
+    assert gone > 60.0
+    assert t.at_rest()
+    for act in t.acts { assert act == .Mine }
+    let middle = t.ring.middle() ?? 0
+    assert first_letter(middle) == 'W'
+}
+
+test "few things, and a family, have no letters" {
+    assert tape_of_all(phone(), 12).ring.letters == 0
+    assert tape(phone(), 16, 60.0).ring.letters == 0
+    let t = tape_of_everything(phone())
+    t.ring.set(4, some_items(16))
+    assert t.ring.letters == 0
+}
+
+test "a hint turns the Ring to its token, which hops, and then all is quiet" {
+    let t = tape_of_everything(phone())
+    t.ring.calm = true
+    assert t.ring.hint(content.ITEM_SHEEP)
+    t.play(0.7)
+    let token = find(t.ring.tokens, content.ITEM_SHEEP).to_u64()
+    assert std.f32.abs(t.ring.offset(token)) < 0.5
+    let still = t.layout().spot(t.view, t.ring.offset(token), t.layout().row_up(token)).y
+    let highest: f32 = 0.0
+    for _ in 0..80 {
+        t.play(t.frame)
+        highest = std.f32.max(highest, t.ring.token_place(token, t.layout(), t.view).y - still)
+    }
+    assert highest > t.view.units(25.0)
+    t.play(1.0)
+    assert t.ring.tokens[token].hop <= 0.0
+    let few = tape(phone(), 5, 60.0)
+    assert !few.ring.hint(77)
+}
+
+test "tokens hop by themselves now and then, but not for who wants calm" {
+    for calm in [false, true] {
+        let t = tape(phone(), 5, 60.0)
+        t.ring.calm = calm
+        let hops: u32 = 0
+        for _ in 0..1200 {
+            t.play(t.frame)
+            for token in t.ring.tokens { if token.hop > 0.0 { hops += 1 } }
+        }
+        assert (hops > 40) != calm
+        assert hops < 300
+    }
+}
+
+test "the Charm's place on the shoulder is free, and the same whatever the Ring shows" {
+    for size in [(360.0f32, 640.0f32), (390.0, 844.0), (844.0, 390.0), (1020.0, 804.0), (1440.0, 900.0)] {
+        let view = window(size.0, size.1)
+        let charm = RingLayout.shoulder(view)
+        assert charm.0 >= 28.0 && charm.1 >= 28.0
+        for t in [tape(view, 5, 60.0), tape_of_everything(view)] {
+            for dx in [-28.0f32, 0.0, 28.0] { for dy in [-28.0f32, 0.0, 28.0, 46.0] {
+                assert !t.ring.covers(charm.0 + dx, charm.1 + dy, view)
+            } }
+        }
     }
 }
 

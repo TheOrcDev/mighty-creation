@@ -1,0 +1,399 @@
+/// Offshore waiting and racing boats for island shortages and Turnings (PLAN.md section 4).
+/// Up to three wooden boats wait in open sea flying the missing need as a flag, filled with
+/// colourful peg newcomers. When a need is answered (or at 4 s of a Turning), they race in with
+/// white foaming wakes, emit `BoatComes` / `BoatLands`, and passengers leap onto dry land.
+/// Zero heap allocations per frame.
+namespace world
+
+/// Maximum number of offshore waiting boats shown at once (PLAN.md section 4: one to three).
+pub const MAX_NEED_BOATS: u64 = 3
+/// Number of colourful peg passengers carried in each boat (matches look A & Turning beat).
+const BOAT_PASSENGERS: u64 = 5
+/// Default duration for a racing boat to cross from its offshore mooring to the beach, in seconds.
+const BOAT_RACE_DEFAULT_S: f32 = 2.0
+/// Duration for landed newcomers to hop off the bow onto the beach and cheer, in seconds.
+const BOAT_LAND_HOP_S: f32 = 1.1
+/// Seaward distance from the beach landing point to the waiting mooring, in world units.
+const BOAT_OFFSHORE_DIST: f32 = 11.5
+/// Distance above sea level where a boat's hull floats, in world units.
+const BOAT_FLOAT_Y: f32 = 0.08
+/// Height above the boat's hull where the missing-need flag hangs on the mast, in world units.
+const BOAT_FLAG_Y: f32 = 2.15
+/// Scale of the 3D need sign flying on a boat's mast, in world units.
+const BOAT_FLAG_SCALE: f32 = 0.62
+
+/// Life cycle stage of one shortage/newcomer boat.
+@derive(Copy, Eq)
+pub enum BoatPhase {
+    /// Not shown (nobody is waiting and no arrival is in flight).
+    Hidden
+    /// Bobbing gently offshore, flying the missing need sign as a flag.
+    Waiting
+    /// Racing straight toward dry shore with a foaming white wake.
+    Racing
+    /// Beached while newcomers leap joyfully onto dry land.
+    Landing
+}
+
+/// One offshore shortage boat with deterministic mooring, beach landing point, and animation clock.
+@derive(Copy, Eq)
+pub struct NeedBoat {
+    pub phase: BoatPhase = .Hidden
+    /// Offshore waiting position in world units.
+    pub wait_x: f32 = 0.0
+    pub wait_z: f32 = 16.0
+    /// Beach landing position (just offshore of dry land) in world units.
+    pub shore_x: f32 = 0.0
+    pub shore_z: f32 = 8.0
+    /// Dry beach point where newcomers land when jumping off the bow, in world units.
+    pub land_x: f32 = 0.0
+    pub land_z: f32 = 6.8
+    pub land_y: f32 = 0.6
+    /// Heading yaw toward the shore, in radians.
+    pub yaw: f32 = 3.1415927
+    /// Current interpolated position for queries and `BoatComes`/`BoatLands` events.
+    pub x: f32 = 0.0
+    pub z: f32 = 16.0
+    /// Seconds elapsed in the current Racing or Landing phase.
+    pub timer: f32 = 0.0
+    /// Target travel time for the current race (2.0 s normal, 1.6 s during Turning BEAT_HOMES..BEAT_BOATS).
+    pub race_s: f32 = BOAT_RACE_DEFAULT_S
+    /// Wave bob phase offset, in radians.
+    pub bob_phase: f32 = 0.0
+    /// Need id shown on this boat's flag (`0..8`, or `stage.NO_NEED`).
+    pub flag_need: u8 = stage.NO_NEED
+    /// How many newcomers this boat represents when it lands.
+    pub carrying: u32 = 3
+    /// Outfit seed for its 3 onboard peg passengers.
+    pub outfit_seed: u8 = 0
+}
+
+/// Flat fixed-size fleet of up to three shortage/newcomer boats. Takes zero memory per frame.
+@derive(Eq)
+pub struct NeedFleet {
+    pub boats: [NeedBoat; 3]
+    pub time: f32 = 0.0
+    /// Desired number of waiting boats (0..3) from `stage.Asking.waiting`.
+    pub want_count: u64 = 0
+    /// Current need id (`0..8` or `stage.NO_NEED`) flown by waiting boats.
+    pub flag_need: u8 = stage.NO_NEED
+    /// Total waiting newcomers last reported by `stage.Asking`.
+    pub waiting_people: u32 = 0
+    /// True once mooring spots have been fitted to the island terrain.
+    pub anchored: bool = false
+}
+
+/// How many offshore boats (0..3) correspond to `waiting` people offshore.
+pub fn boat_count_for_waiting(era: u8, waiting: u32) -> u64 {
+    if era == 0u8 || waiting == 0u32 { return 0 }
+    if waiting <= 15u32 { return 1 }
+    if waiting <= 45u32 { return 2 }
+    3
+}
+
+/// Creates an empty fleet ready to be anchored onto any island terrain.
+pub fn NeedFleet.new() -> NeedFleet {
+    NeedFleet {
+        boats: [
+            NeedBoat { wait_x: -6.5, wait_z: 18.5, shore_x: -3.2, shore_z: 9.2, land_x: -2.4, land_z: 7.4, yaw: 0.35, bob_phase: 0.0, outfit_seed: 0 }
+            NeedBoat { wait_x: 11.5, wait_z: 20.5, shore_x: 6.2, shore_z: 10.6, land_x: 4.8, land_z: 8.6, yaw: -0.45, bob_phase: 2.1, outfit_seed: 2 }
+            NeedBoat { wait_x: -18.5, wait_z: 14.5, shore_x: -10.2, shore_z: 8.0, land_x: -8.6, land_z: 6.6, yaw: 0.85, bob_phase: 4.2, outfit_seed: 4 }
+        ]
+    }
+}
+
+/// Fits the three boat moorings and beach landing points to the current `terrain` shoreline so
+/// waiting boats always float in open sea and racing boats always beach on real dry shore.
+pub fn NeedFleet.anchor(mut f: NeedFleet, t: Terrain) {
+    // Three front-facing approach rays (south-west, south-east, west-south) visible in working view.
+    let dirs: [(f32, f32); 3] = [
+        (-0.34, 0.94)
+        (0.46, 0.89)
+        (-0.76, 0.65)
+    ]
+    for i in 0..MAX_NEED_BOATS {
+        let dx = dirs[i].0
+        let dz = dirs[i].1
+        // March outward from Home centre until we cross from dry land into open sea.
+        let last_dry_x: f32 = dx * 5.0
+        let last_dry_z: f32 = dz * 5.0
+        let r: f32 = 4.0
+        while r < 52.0 {
+            let px = dx * r
+            let pz = dz * r
+            if t.is_dry_land(px, pz) {
+                last_dry_x = px
+                last_dry_z = pz
+            }
+            r += 1.2
+        }
+        // Beach landing point sits 1.8 units seaward of the outermost dry point along this ray.
+        let shore_x = last_dry_x + dx * 1.8
+        let shore_z = last_dry_z + dz * 1.8
+        let wait_x = shore_x + dx * BOAT_OFFSHORE_DIST
+        let wait_z = shore_z + dz * BOAT_OFFSHORE_DIST
+        // Make sure waiting spot is genuinely in sea even if a side plate bulges near the ray.
+        let push: f32 = 0.0
+        while push < 20.0 && t.is_dry_land(wait_x, wait_z) {
+            wait_x += dx * 2.0
+            wait_z += dz * 2.0
+            push += 2.0
+        }
+        let b = f.boats[i]
+        b.land_x = last_dry_x
+        b.land_z = last_dry_z
+        b.land_y = std.f32.max(DRY_LAND_Y, t.height(last_dry_x, last_dry_z))
+        b.shore_x = shore_x
+        b.shore_z = shore_z
+        b.wait_x = wait_x
+        b.wait_z = wait_z
+        b.yaw = std.f32.atan2(-dx, -dz)
+        if b.phase == .Hidden || b.phase == .Waiting {
+            b.x = wait_x
+            b.z = wait_z
+        }
+        f.boats[i] = b
+    }
+    f.anchored = true
+}
+
+/// Syncs the fleet to the latest `stage.Asking` snapshot. Waiting boats keep flying `asking.need`
+/// even when `asking.acted` is false or `asking.quiet` is true.
+pub fn NeedFleet.sync(mut f: NeedFleet, asking: stage.Asking) {
+    let want = boat_count_for_waiting(asking.era, asking.waiting)
+    f.want_count = want
+    f.flag_need = asking.need
+    f.waiting_people = asking.waiting
+    let per_boat: u32 = if want > 0 { std.num.max(1u32, asking.waiting / want.to_u32()) } else { 0u32 }
+    for i in 0..MAX_NEED_BOATS {
+        let b = f.boats[i]
+        if b.phase == .Racing || b.phase == .Landing {
+            // Let in-flight arrivals finish cleanly before returning to waiting or hiding.
+            f.boats[i] = b
+            continue
+        }
+        if i < want {
+            b.phase = .Waiting
+            b.x = b.wait_x
+            b.z = b.wait_z
+            b.flag_need = asking.need
+            b.carrying = per_boat
+        } else {
+            b.phase = .Hidden
+            b.flag_need = stage.NO_NEED
+        }
+        f.boats[i] = b
+    }
+}
+
+/// Launches waiting boats toward the shore (called when a need is answered or at BEAT_HOMES of a Turning).
+/// `race_s` sets travel duration so Turning boats land right at `stage.BEAT_BOATS`.
+/// Emits `stage.Happening.BoatComes` for each launched boat into `told`.
+pub fn NeedFleet.launch(mut f: NeedFleet, people_arriving: u32, race_s: f32, mut told: Vec<stage.Happening>) {
+    let dur = std.f32.max(0.4, race_s)
+    let launched: u64 = 0
+    for i in 0..MAX_NEED_BOATS {
+        if f.boats[i].phase == .Waiting {
+            launched += 1
+        }
+    }
+    // Always launch at least one boat when called with newcomers (e.g. a Turning always brings >= 10).
+    let target_launch: u64 = if launched > 0 { launched } else if people_arriving > 0u32 { 1 } else { 0 }
+    if target_launch == 0 { return }
+    let each_people: u32 = std.num.max(1u32, people_arriving / target_launch.to_u32())
+
+    let sent: u64 = 0
+    for i in 0..MAX_NEED_BOATS {
+        let b = f.boats[i]
+        let should_go = b.phase == .Waiting || (launched == 0 && sent < target_launch && b.phase == .Hidden)
+        if should_go {
+            b.phase = .Racing
+            b.timer = 0.0
+            b.race_s = dur
+            b.x = b.wait_x
+            b.z = b.wait_z
+            b.carrying = if b.carrying > 0u32 { b.carrying } else { each_people }
+            f.boats[i] = b
+            told.push(stage.Happening.BoatComes { place: math.Vec3 { x: b.x, y: SEA_LEVEL, z: b.z } })
+            sent += 1
+        }
+    }
+}
+
+/// Steps all boats by `seconds`, emitting `stage.Happening.BoatLands` when a racing boat hits shore.
+/// Allocates zero heap memory.
+pub fn NeedFleet.step(mut f: NeedFleet, seconds: f32, mut told: Vec<stage.Happening>) {
+    if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
+    let dt = std.f32.clamp(seconds, 0.0, 0.05)
+    f.time += dt
+
+    for i in 0..MAX_NEED_BOATS {
+        let b = f.boats[i]
+        match b.phase {
+            .Hidden => {}
+            .Waiting => {
+                b.x = b.wait_x
+                b.z = b.wait_z
+            }
+            .Racing => {
+                b.timer += dt
+                let dur = std.f32.max(0.4, b.race_s)
+                let u = std.f32.clamp(b.timer / dur, 0.0, 1.0)
+                // Smooth ease-in-out surge so boats accelerate crisply then glide onto the sand.
+                let e = u * u * (3.0 - 2.0 * u)
+                b.x = std.f32.lerp(b.wait_x, b.shore_x, e)
+                b.z = std.f32.lerp(b.wait_z, b.shore_z, e)
+                if b.timer >= dur {
+                    b.phase = .Landing
+                    b.timer = 0.0
+                    b.x = b.shore_x
+                    b.z = b.shore_z
+                    told.push(stage.Happening.BoatLands {
+                        people: std.num.max(1u32, b.carrying)
+                        place: math.Vec3 { x: b.land_x, y: b.land_y, z: b.land_z }
+                    })
+                }
+            }
+            .Landing => {
+                b.timer += dt
+                if b.timer >= BOAT_LAND_HOP_S {
+                    // Return to Waiting if the island still has people waiting offshore; else hide.
+                    if i < f.want_count {
+                        b.phase = .Waiting
+                        b.timer = 0.0
+                        b.x = b.wait_x
+                        b.z = b.wait_z
+                        b.flag_need = f.flag_need
+                    } else {
+                        b.phase = .Hidden
+                        b.timer = 0.0
+                    }
+                }
+            }
+        }
+        f.boats[i] = b
+    }
+}
+
+/// Appends every active waiting/racing boat, its onboard peg passengers, its missing-need mast flag,
+/// and foaming wakes while racing into `things`. Allocates zero heap memory.
+pub fn NeedFleet.push_things(f: NeedFleet, mut things: Vec<stage.Thing>) {
+    for i in 0..MAX_NEED_BOATS {
+        let b = f.boats[i]
+        if b.phase == .Hidden { continue }
+
+        let bob = std.f32.sin(f.time * 2.1 + b.bob_phase) * 0.08
+        let rock = std.f32.sin(f.time * 1.5 + b.bob_phase) * 0.07
+        let pitch: f32 = if b.phase == .Racing { -0.14 } else { 0.0 }
+        let hull_y = SEA_LEVEL + BOAT_FLOAT_Y + bob
+        let boat_turn = math.Quat.from_rotation_y(b.yaw)
+            .mul(math.Quat.from_rotation_x(pitch))
+            .mul(math.Quat.from_rotation_z(rock))
+
+        // Wooden hull & sail.
+        things.push(stage.Thing {
+            form: FORM_BOAT
+            place: math.Vec3 { x: b.x, y: hull_y, z: b.z }
+            turn: boat_turn
+            shadow: false
+        })
+
+        let fwd_x = std.f32.sin(b.yaw)
+        let fwd_z = std.f32.cos(b.yaw)
+        let right_x = fwd_z
+        let right_z = -fwd_x
+
+        // Missing-need flag high on the mast while waiting (stays visible even when acted == false).
+        if b.phase == .Waiting && b.flag_need < content.NEED_COUNT.to_u8() {
+            let sway = std.f32.sin(f.time * 2.8 + b.bob_phase) * 0.14
+            let flag_turn = math.Quat.from_rotation_y(b.yaw + f.time * 0.5)
+                .mul(math.Quat.from_rotation_z(sway))
+            let ft = need_sign_tint(b.flag_need)
+            things.push(stage.Thing {
+                form: need_sign_form(b.flag_need)
+                place: math.Vec3 { x: b.x, y: hull_y + BOAT_FLAG_Y, z: b.z }
+                turn: flag_turn
+                wide: BOAT_FLAG_SCALE
+                tall: BOAT_FLAG_SCALE
+                r: ft.0, g: ft.1, b: ft.2
+                glow: 35
+                shadow: false
+            })
+        }
+
+        // Five colourful little peg passengers standing in the boat (or leaping onto dry shore!).
+        for p in 0..BOAT_PASSENGERS {
+            let pf = p.to_f32()
+            let outfit = ((b.outfit_seed.to_u64() + p) % PERSON_OUTFIT_COUNT.to_u64()).to_u16()
+            let seat_fwd = -0.52 + pf * 0.26
+            let seat_side: f32 = if p % 2 == 0 { -0.15 } else { 0.15 }
+            let bx = b.x + fwd_x * seat_fwd + right_x * seat_side
+            let bz = b.z + fwd_z * seat_fwd + right_z * seat_side
+            let by = hull_y + 0.16
+
+            if b.phase == .Landing {
+                // Joyful parabolic leap from boat bow onto the dry beach, staggered per passenger.
+                let delay = pf * 0.09
+                let u = std.f32.clamp((b.timer - delay) / (BOAT_LAND_HOP_S - 0.36), 0.0, 1.0)
+                let spread = (pf - 2.0) * 0.48
+                let dst_x = b.land_x + right_x * spread
+                let dst_z = b.land_z + right_z * spread
+                let px = std.f32.lerp(bx, dst_x, u)
+                let pz = std.f32.lerp(bz, dst_z, u)
+                let arc = 4.0 * u * (1.0 - u) * 1.15
+                let py = std.f32.lerp(by, b.land_y, u) + arc
+                let spin = b.yaw + u * std.f32.TAU
+                things.push(stage.Thing {
+                    form: FORM_PERSON_0 + outfit
+                    place: math.Vec3 { x: px, y: py, z: pz }
+                    turn: math.Quat.from_rotation_y(spin)
+                    wide: 0.85
+                    tall: 0.85 + arc * 0.12
+                    shadow: false
+                })
+            } else {
+                // Eager bobbing inside the hull.
+                let eager: f32 = if b.phase == .Racing {
+                    std.f32.abs(std.f32.sin(f.time * 10.0 + pf * 1.3)) * 0.16
+                } else {
+                    std.f32.abs(std.f32.sin(f.time * 3.2 + pf * 1.7 + b.bob_phase)) * 0.05
+                }
+                things.push(stage.Thing {
+                    form: FORM_PERSON_0 + outfit
+                    place: math.Vec3 { x: bx, y: by + eager, z: bz }
+                    turn: math.Quat.from_rotation_y(b.yaw)
+                    wide: 0.74
+                    tall: 0.74
+                    shadow: false
+                })
+            }
+        }
+
+        // White foaming V-wake plumes trailing behind racing boats (just like look A).
+        if b.phase == .Racing {
+            for w in 0..4u64 {
+                let wf = w.to_f32() + 1.0
+                let back = 0.85 + wf * 0.65
+                let side = 0.22 + wf * 0.24
+                let pulse = std.f32.sin(f.time * 12.0 - wf * 1.4) * 0.05
+                let alpha = (210u32 - w.to_u32() * 38u32).to_u8()
+                let wake_scale = 0.24 + wf * 0.08
+                for sgn in [-1.0f32, 1.0f32] {
+                    let wx = b.x - fwd_x * back + right_x * (side * sgn)
+                    let wz = b.z - fwd_z * back + right_z * (side * sgn)
+                    things.push(stage.Thing {
+                        form: need_wake_form()
+                        place: math.Vec3 { x: wx, y: SEA_LEVEL + 0.06 + pulse, z: wz }
+                        turn: math.Quat.from_rotation_y(b.yaw + sgn * 0.32)
+                        wide: wake_scale
+                        tall: 0.10
+                        r: 235, g: 248, b: 255
+                        alpha
+                        glow: 40
+                        shadow: false
+                    })
+                }
+            }
+        }
+    }
+}

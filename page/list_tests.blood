@@ -190,14 +190,14 @@ test "the same news twice is read twice" {
 
 test "wishes give one ingredient, then both, and then have nothing more to do" {
     let d = desk(wire.FLAG_NO_GRAPHICS)?
-    let wish = d.page.list.wishes[0]
+    let wish = d.page.list.wishing.wishes[0]
     assert list_text(d).contains(content.ITEMS[wish.item.to_u64()].wish)
     d.press(BUTTON_WISH)?
-    assert list_text(d).contains("${name_of(wish.first_ingredient)} and what?")
+    assert list_text(d).contains("${name_of(wish.first)} and what?")
     d.press(BUTTON_WISH)?
-    assert list_text(d).contains("${name_of(wish.first_ingredient)} and ${name_of(wish.second_ingredient)}")
-    d.press(wish.first_ingredient.to_u32())?
-    d.press(wish.second_ingredient.to_u32())?
+    assert list_text(d).contains("${name_of(wish.first)} and ${name_of(wish.second)}")
+    d.press(wish.first.to_u32())?
+    d.press(wish.second.to_u32())?
     assert list_text(d).contains("New: <b>${name_of(wish.item)}</b>")
 }
 
@@ -208,7 +208,7 @@ test "supplies are shown as text once people live here" {
     d.state.era = 1
     d.page.know(d.state)
     d.frame([])?
-    assert list_text(d).contains("3 people live here.")
+    assert list_text(d).contains("3 people live here, and this era has room for 15.")
     assert list_text(d).contains("Food for 3: no more room")
 }
 
@@ -315,6 +315,46 @@ test "a page where nothing happens writes nothing and takes no memory" {
     assert std.perf.heap_allocs() == before
 }
 
+test "the reset button appears only while items are out, hides in plain list, and handles a double press" {
+    let d = desk(0)?
+    // 0 items out: hidden.
+    assert !d.has_button(BUTTON_RESET)
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_RESET }, mut d.asked)
+    assert d.asked.is_empty()
+
+    // 1 item out: visible with "Reset" label.
+    d.frame([.Taken { item: 0, place: NOWHERE }])?
+    d.held.push(0)
+    assert d.has_button(BUTTON_RESET)
+    assert corner_text(d).contains("Reset")
+    assert corner_text(d).contains("class=\"reset\"")
+
+    // Double press in one frame is harmless and hides the button.
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_RESET }, mut d.asked)
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_RESET }, mut d.asked)
+    d.carry_out()?
+    assert !d.has_button(BUTTON_RESET)
+    assert spoken_text(d).starts_with("Water put back.")
+
+    // Several items out: all return and screen reader announces the count.
+    d.frame([.Taken { item: 0, place: NOWHERE }, .Taken { item: 1, place: NOWHERE }, .Taken { item: 2, place: NOWHERE }])?
+    d.held.push(0); d.held.push(1); d.held.push(2)
+    assert d.has_button(BUTTON_RESET)
+    d.press(BUTTON_RESET)?
+    assert !d.has_button(BUTTON_RESET)
+    assert spoken_text(d).starts_with("3 items put back.")
+
+    // In plain list mode, the floating Reset button stays hidden because "Put back" is in the list.
+    let list = desk(wire.FLAG_NO_GRAPHICS)?
+    list.frame([.Taken { item: 0, place: NOWHERE }, .Taken { item: 1, place: NOWHERE }])?
+    list.held.push(0); list.held.push(1)
+    assert !list.has_button(BUTTON_RESET)
+    assert list_text(list).contains("In hand: <b>Water</b>, <b>Earth</b>")
+    list.press(BUTTON_PUT_BACK)?
+    assert list_text(list).contains("Your hands are empty.")
+    assert spoken_text(list).starts_with("2 items put back.")
+}
+
 test "the list opens with All, its first button, and everything found from A to Z" {
     let d = desk(wire.FLAG_NO_GRAPHICS)?
     for found in [game.Found.initial(), game.Found.all_slice(), game.Found.all_core()] {
@@ -334,6 +374,150 @@ test "the list opens with All, its first button, and everything found from A to 
             seen += 1
         }
         assert seen == found.count()
+        // The four elements still have much to make, and on a finished island nothing rests.
+        if found.remaining_core() == 0 || found.discovery_count() == 0 { assert !html.contains("resting") }
     }
     assert desk(wire.FLAG_NO_GRAPHICS)?.page.list.family == ALL
+}
+
+/// An island in list mode with these things found, and told so.
+fn settled(items: [u8]) -> Desk fails { std.Malformed } {
+    let d = desk(wire.FLAG_NO_GRAPHICS)?
+    d.state.era = content.ERA_EMBERS
+    for item in items { d.state.found.insert(item) }
+    d.page.know(d.state)
+    d.page.asking(asking_from(d.state))
+    d.frame([])?
+    d
+}
+
+const FIRST_VILLAGE: [u8; 8] = [content.ITEM_MUD, content.ITEM_LAKE, content.ITEM_SUN, content.ITEM_LIFE, content.ITEM_BRICK, content.ITEM_FOLK, content.ITEM_HILL, content.ITEM_STONE]
+
+test "the list says who lives here, what is short, and helps with it one step at a time" {
+    let d = settled(FIRST_VILLAGE)?
+    let text = list_text(d)
+    assert text.contains("people live here")
+    assert text.contains("Food is short. Berries again.")
+    assert text.contains("Keystone")
+    assert !d.has_button(BUTTON_SMASH)
+    d.press(BUTTON_NEED_HINT)?
+    assert list_text(d).contains(" and what?")
+    d.press(BUTTON_NEED_HINT)?
+    assert !list_text(d).contains(" and what?</button>")
+}
+
+test "newcomers, new land and a shortage are news, in the list and aloud" {
+    let d = settled(FIRST_VILLAGE)?
+    assert !list_text(d).contains("News")
+    let before = d.page.list.asking
+    d.state.found.insert(content.ITEM_FARM)
+    d.page.know(d.state)
+    d.page.asking(stage.Asking { people: before.people + 3, need: content.NEED_HOMES, acted: true, ..before })
+    d.frame([])?
+    for what in ["New land rises from the sea: Meadow.", "3 newcomers jump ashore.", "Homes are short."] {
+        assert list_text(d).contains(what)
+        assert spoken_text(d).contains(what)
+    }
+    // Hearing the same thing again changes nothing.
+    let same = d.page.list.asking
+    d.page.asking(same)
+    d.out.clear()
+    d.page.step(mut d.out, [], [], FRAME)
+    assert d.out.words.is_empty()
+}
+
+test "an island just opened has no news" {
+    let d = settled(FIRST_VILLAGE)?
+    assert spoken_text(d) == ""
+    // Another island from a link, with an earlier era and fewer people.
+    d.state = game.SaveData.new(9)
+    d.page.know(d.state)
+    d.page.asking(stage.Asking {})
+    d.frame([])?
+    assert !list_text(d).contains("News")
+    assert !list_text(d).contains("The island</h2>")
+}
+
+test "the Keystone can be smashed with a button, only when it is ready, and the keyboard keeps a place" {
+    let d = settled(FIRST_VILLAGE)?
+    let now = d.page.list.asking
+    d.page.asking(stage.Asking { gems: 3, ..now })
+    d.frame([])?
+    assert !d.has_button(BUTTON_SMASH)
+    d.page.asking(stage.Asking { gems: 3, ready: true, ..now })
+    for _ in 0..60 { d.frame([])? }
+    assert spoken_text(d).contains("The Keystone hums.")
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_SMASH }, mut d.asked)
+    assert d.asked.len() == 1 && d.asked[0] is .SmashKeystone
+    d.page.asking(stage.Asking { era: content.ERA_CLAY, gems: 0, ready: false, ..now })
+    d.frame([])?
+    assert !d.has_button(BUTTON_SMASH)
+    assert d.has_button(std.num.parse_u32(std.text.strip_prefix(d.focus, "b")?)?)
+    assert list_text(d).contains("The Clay era begins.")
+}
+
+test "a line at the top is shown, read aloud, replaced by the next, and leaves" {
+    let d = desk(0)?
+    let line = wire.REGION_WISH.to_u64()
+    d.page.line("33 people. Food for 33. A boat is waiting.")
+    d.frame([])?
+    assert d.regions[line].contains("Food for 33")
+    assert spoken_text(d).contains("Food for 33")
+    d.page.line("Everything here is so flat.")
+    d.frame([])?
+    assert !d.regions[line].contains("33")
+    for _ in 0..300 { d.frame([])? }
+    assert d.regions[line].contains("so flat")
+    for _ in 0..120 { d.frame([])? }
+    assert d.regions[line] == ""
+}
+
+test "things said close together are all read aloud, one after the other" {
+    let d = desk(0)?
+    d.frame([.LandRises { plate: 2, place: NOWHERE, seconds: 3.0 }])?
+    assert spoken_text(d).contains("Grove")
+    d.frame([.BoatLands { people: 4, place: NOWHERE }])?
+    d.frame([.EraNamed { era: content.ERA_CLAY, place: NOWHERE }])?
+    assert spoken_text(d).contains("Grove")
+    for _ in 0..60 { d.frame([])? }
+    assert spoken_text(d).contains("4 newcomers jump ashore. The Clay era begins.")
+}
+
+test "quiet people is a switch that says whether it is on" {
+    let d = desk(0)?
+    d.press(BUTTON_GEAR)?
+    assert corner_text(d).contains("aria-pressed=\"false\"")
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_QUIET }, mut d.asked)
+    assert d.asked.len() == 1 && d.asked[0] is .QuietPeople { on: true }
+    d.asked.clear()
+    d.frame([])?
+    assert corner_text(d).contains("aria-pressed=\"true\"")
+    d.state.settings.quiet_people = false
+    d.page.know(d.state)
+    d.frame([])?
+    assert corner_text(d).contains("aria-pressed=\"false\"")
+}
+
+test "wishes come from the island once it tells them, and a press asks the island" {
+    let d = desk(wire.FLAG_NO_GRAPHICS)?
+    let told = stage.Wishing {}
+    told.wishes[1] = stage.Wish { item: content.ITEM_SPROUT, first: content.ITEM_RAIN, second: content.ITEM_MUD }
+    d.page.wishing(told)
+    d.frame([])?
+    assert !d.has_button(BUTTON_WISH) && d.has_button(BUTTON_WISH + 1)
+    assert list_text(d).contains(content.ITEMS[content.ITEM_SPROUT.to_u64()].wish)
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_WISH + 1 }, mut d.asked)
+    // Once for the sentence, which can already be read, and once for the ingredient.
+    assert d.asked.len() == 2 && d.asked[1] is .AskWish { place: 1 }
+    told.wishes[1].taps = 2
+    d.page.wishing(told)
+    d.frame([])?
+    assert list_text(d).contains("Rain and what?")
+    d.asked.clear()
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_WISH + 1 }, mut d.asked)
+    assert d.asked.len() == 1
+    told.wishes[1].taps = 3
+    d.page.wishing(told)
+    d.frame([])?
+    assert list_text(d).contains("Rain and Mud")
 }

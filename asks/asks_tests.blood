@@ -1,0 +1,179 @@
+namespace asks
+
+const SPOT: (f32, f32) = (38.0, 457.0)
+
+/// An island in its first era with people, and these finds besides.
+fn island(items: [u8]) -> game.SaveData {
+    let state = game.SaveData.new_replacing(7, 1)
+    state.found.insert(content.ITEM_FOLK)
+    for item in items { state.found.insert(item) }
+    state.era = content.ERA_EMBERS
+    state.era_started_at = state.found.discovery_count()
+    state
+}
+
+fn hear(mut a: Asks, state: game.SaveData) { a.know(state, game.plan(state.found, state.era, state.seed)) }
+
+/// Lets time pass, sixty steps a second, and returns everything that was told.
+fn wait(mut a: Asks, seconds: f32) -> Vec<stage.Happening> {
+    let told: Vec<stage.Happening> = []
+    for _ in 0..(seconds * 60.0).to_u64() { a.step(1.0 / 60.0, SPOT, math.Vec3.ZERO, mut told) }
+    told
+}
+
+fn count_asked(told: [stage.Happening]) -> u32 {
+    let n: u32 = 0
+    for t in told { if t is .NeedAsked { .. } { n += 1 } }
+    n
+}
+
+fn finger(kind: u32, x: f32, y: f32) -> wire.Event { wire.Event { kind, id: 1, x, y } }
+
+/// A tap on the Charm.
+fn tap(mut a: Asks) {
+    assert a.touched(finger(wire.IN_DOWN, SPOT.0, SPOT.1))
+    assert a.touched(finger(wire.IN_UP, SPOT.0, SPOT.1))
+}
+
+fn things(a: Asks) -> Vec<stage.Thing> {
+    let view = stage.View.looking(math.Vec3 { x: 0.0, y: 10.0, z: 14.0 }, math.Vec3.ZERO, 0.6, 9.0, 390.0, 844.0)
+    let out: Vec<stage.Thing> = []
+    a.things(view, mut out)
+    out
+}
+
+test "before there are people there is no Charm, and it takes no finger" {
+    let a = Asks.new(0)
+    hear(mut a, game.SaveData.new_replacing(7, 1))
+    let _ = wait(mut a, 2.0)
+    assert things(a).is_empty()
+    assert !a.touched(finger(wire.IN_DOWN, SPOT.0, SPOT.1))
+}
+
+test "the first people look about them, then ask for food once" {
+    let a = Asks.new(0)
+    hear(mut a, game.SaveData.new_replacing(7, 1))
+    hear(mut a, island([]))
+    assert count_asked(wait(mut a, FIRST_BREATH_SECONDS - 0.5)) == 0
+    assert count_asked(wait(mut a, 2.0)) == 1
+    assert a.asking().acted
+    assert a.asking().need == content.NEED_FOOD
+    assert things(a).len() > 2
+}
+
+test "with Quiet people nobody asks, and the Charm stays" {
+    let a = Asks.new(0)
+    let state = island([])
+    state.settings.quiet_people = true
+    hear(mut a, state)
+    assert count_asked(wait(mut a, 90.0)) == 0
+    assert !a.asking().acted
+    assert !things(a).is_empty()
+}
+
+test "an answer is told once, newcomers are counted in, and nobody asks during the breath" {
+    let a = Asks.new(0)
+    hear(mut a, island([content.ITEM_HOUSE, content.ITEM_HEARTH]))
+    let _ = wait(mut a, FIRST_BREATH_SECONDS + 1.0)
+    let before = a.asking().people
+    hear(mut a, island([content.ITEM_HOUSE, content.ITEM_HEARTH, content.ITEM_FARM]))
+    assert a.asking().people > before
+    assert a.patience.shown() == before
+    let told = wait(mut a, 30.0)
+    let answered: u32 = 0
+    for t in told { if t is .NeedAnswered { need, .. } { if need == content.NEED_FOOD { answered += 1 } } }
+    assert answered == 1
+    assert count_asked(told) == 0
+    assert a.patience.shown() == a.asking().people
+}
+
+test "one tap says how it is, the second what they say with one ingredient, the third the other" {
+    let a = Asks.new(0)
+    let state = island([])
+    hear(mut a, state)
+    let _ = wait(mut a, 1.0)
+    tap(mut a)
+    assert a.line == "3 people. Food for\u{a0}3. Boats are waiting."
+    assert a.gaze(math.Vec3.ZERO, 0.46).is_some()
+    let hinted: Vec<u8> = []
+    for _ in 0..2 {
+        let _ = wait(mut a, 1.0)
+        tap(mut a)
+        assert a.line == content.NEEDS[content.NEED_FOOD.to_u64()].line
+        for t in wait(mut a, 0.1) { if t is .Hinted { item } { hinted.push(item) } }
+    }
+    assert hinted.len() == 2
+    for item in hinted { assert state.found.has(item) }
+    // What was hinted makes something new that is on the way to food.
+    let .Some(made) = game.resolve(hinted[0], hinted[1]) else { assert false; return }
+    assert !state.found.has(made)
+}
+
+test "the camera is given back after a while, or at once to any other finger" {
+    let a = Asks.new(0)
+    hear(mut a, island([]))
+    let _ = wait(mut a, 1.0)
+    tap(mut a)
+    let _ = wait(mut a, LOOKS + 0.1)
+    assert a.gaze(math.Vec3.ZERO, 0.46).is_none()
+    tap(mut a)
+    assert !a.touched(wire.Event { kind: wire.IN_DOWN, id: 2, x: 300.0, y: 200.0 })
+    assert a.gaze(math.Vec3.ZERO, 0.46).is_none()
+}
+
+test "a finger that slides off, is taken away or is forgotten in a pause is not a tap" {
+    let a = Asks.new(0)
+    hear(mut a, island([]))
+    let _ = wait(mut a, 1.0)
+    assert a.touched(finger(wire.IN_DOWN, SPOT.0, SPOT.1))
+    let _ = a.touched(finger(wire.IN_UP, 300.0, 100.0))
+    assert a.line == ""
+    assert a.touched(finger(wire.IN_DOWN, SPOT.0, SPOT.1))
+    let _ = a.touched(finger(wire.IN_CANCEL, SPOT.0, SPOT.1))
+    assert a.line == ""
+    assert a.touched(finger(wire.IN_DOWN, SPOT.0, SPOT.1))
+    let _ = a.touched(wire.Event { kind: wire.IN_HIDDEN })
+    tap(mut a)
+    assert a.line != ""
+}
+
+test "after eight finds that did not help, people stop asking and the Charm stays bare" {
+    let a = Asks.new(0)
+    let state = island([])
+    hear(mut a, state)
+    let _ = wait(mut a, FIRST_BREATH_SECONDS + 1.0)
+    assert a.asking().acted
+    let made: u32 = 0
+    for item in 4..content.item_count().to_u8() {
+        let more = state.found.with(item)
+        let plan = game.plan(more, state.era, state.seed)
+        // Only finds that change nothing for the people.
+        if made == IGNORED_MOST || state.found.has(item) || plan.people != 3 || plan.supplies[0].capacity != 3 || plan.steps.is_empty() { continue }
+        state.found = more
+        made += 1
+        hear(mut a, state)
+        let _ = wait(mut a, 0.2)
+        assert a.asking().acted == (made < IGNORED_MOST)
+    }
+    assert made == IGNORED_MOST
+    assert !things(a).is_empty()
+}
+
+test "an opened island with many finds is not news" {
+    let a = Asks.new(0)
+    let state = island([])
+    state.found = game.Found.all_core()
+    hear(mut a, state)
+    assert a.patience.shown() == a.asking().people
+    for t in wait(mut a, 1.0) { assert !(t is .NeedAnswered { .. }) }
+}
+
+test "people call out to a player who is stuck, but only while they ask" {
+    let a = Asks.new(0)
+    hear(mut a, island([]))
+    assert !a.call_out()
+    let _ = wait(mut a, FIRST_BREATH_SECONDS + 1.0)
+    assert a.call_out()
+    assert a.line == content.NEEDS[content.NEED_FOOD.to_u64()].line
+    assert count_asked(wait(mut a, 1.0)) == 1
+}

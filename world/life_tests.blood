@@ -1,0 +1,146 @@
+/// Tests for island creatures (world/life.blood): every species spawns in the right habitat,
+/// moves charmingly, stays out of buildings and forbidden water, respects phone/laptop caps,
+/// waits for rising plates, reacts to taps, stays deterministic, and allocates zero memory per frame.
+namespace world
+
+test "full island spawns all 14 creature species plus peace doves within phone and laptop caps" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let layout = build_full_layout(t, DEFAULT_SEED)
+    let phone = LifeWorld.full_island(DEFAULT_SEED, PHONE_CREATURE_CAP, t, layout.obstacles)
+    let laptop = LifeWorld.full_island(DEFAULT_SEED, LAPTOP_CREATURE_CAP, t, layout.obstacles)
+
+    assert phone.creatures.len() <= PHONE_CREATURE_CAP.to_u64()
+    assert phone.creatures.len() >= 15
+    assert laptop.creatures.len() <= LAPTOP_CREATURE_CAP.to_u64()
+    assert laptop.creatures.len() >= 45
+
+    // Every single one of the 15 species (14 creatures + Peace dove) must be represented on phone too!
+    let seen: [bool; 15] = [false; 15]
+    for c in phone.creatures {
+        seen[c.species.index()] = true
+    }
+    for i in 0..15u64 {
+        assert seen[i]
+    }
+}
+
+test "ground creatures never enter water or buildings and water creatures stay in water over 360 frames" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let grid = HeightGrid.build(t, WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
+    let layout = build_full_layout(t, DEFAULT_SEED)
+    let lw = LifeWorld.full_island(DEFAULT_SEED, LAPTOP_CREATURE_CAP, t, layout.obstacles)
+    let sky = stage.Sky { sun: 1.0, wind: 0.6, music: 0.7, moon: 1.0, hour: 0.45 }
+    let empty_walkers: Vec<Walker> = []
+
+    let start_x: Vec<f32> = []
+    let start_z: Vec<f32> = []
+    for c in lw.creatures {
+        start_x.push(c.x)
+        start_z.push(c.z)
+    }
+
+    for _ in 0..360u64 {
+        lw.step(t, grid, layout.obstacles, empty_walkers, sky, 1.0 / 60.0)
+        for c in lw.creatures {
+            assert std.f32.is_finite(c.x) && std.f32.is_finite(c.y) && std.f32.is_finite(c.z)
+            if c.species.is_ground() {
+                assert t.is_dry_land(c.x, c.z)
+                assert !layout.obstacles.hits(c.x, c.z, CREATURE_RADIUS - 0.04)
+            } else if c.species == .Whale {
+                assert t.shore(c.x, c.z) > 2.5
+            } else if c.species == .Fish {
+                if c.tag == 1u8 {
+                    assert lake_distance(c.x, c.z) < LAKE_RADIUS
+                } else {
+                    assert t.shore(c.x, c.z) > 0.8
+                }
+            }
+        }
+    }
+
+    // Confirm creatures actually move around instead of freezing in place.
+    let moved: u64 = 0
+    for i in 0..lw.creatures.len() {
+        let d = std.f32.hypot(lw.creatures[i].x - start_x[i], lw.creatures[i].z - start_z[i])
+        if d > 0.15 { moved += 1 }
+    }
+    assert moved > lw.creatures.len() / 2
+}
+
+test "same seed and finds always produce the exact same creatures" {
+    let t = Terrain.full_island(777)
+    let layout = build_full_layout(t, 777)
+    let a = LifeWorld.full_island(777, PHONE_CREATURE_CAP, t, layout.obstacles)
+    let b = LifeWorld.full_island(777, PHONE_CREATURE_CAP, t, layout.obstacles)
+    assert a.creatures.len() == b.creatures.len()
+    for i in 0..a.creatures.len() {
+        assert a.creatures[i] == b.creatures[i]
+    }
+}
+
+test "creatures stay off newly rising plates until settled and react to taps" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let grid = HeightGrid.build(t, WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
+    let layout = build_full_layout(t, DEFAULT_SEED)
+    let lw = LifeWorld.new(DEFAULT_SEED, PHONE_CREATURE_CAP)
+
+    // First apply Home-only plan, then reveal Meadow + Sheep so Meadow is rising!
+    let base_found = game.Found.initial()
+    let base_plan = game.plan(base_found, content.ERA_BEFORE_PEOPLE, DEFAULT_SEED)
+    lw.apply(base_plan, t, layout.obstacles)
+
+    let next_found = game.Found.all_core()
+    let next_plan = game.plan(next_found, content.ERA_STARS, DEFAULT_SEED)
+    lw.reveal(next_plan, t, layout.obstacles, content.ITEM_SHEEP, math.Vec3 { x: 16.5, y: 1.0, z: -7.0 })
+
+    // Ground creatures on newly risen plates do not emit things until plate_wait drains.
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(64)
+    lw.push_things(t, grid, mut things)
+    let rising_count = things.len()
+
+    let sky = stage.Sky { sun: 1.0 }
+    let empty_walkers: Vec<Walker> = []
+    for _ in 0..100u64 {
+        lw.step(t, grid, layout.obstacles, empty_walkers, sky, 0.05)
+    }
+    things.clear()
+    lw.push_things(t, grid, mut things)
+    assert things.len() > rising_count
+
+    // Tap near Cat: tiny lazy ignore twitch (<= 0.2s), whereas tapping near Bird scatters it!
+    let cat_pos = math.Vec3.ZERO
+    let bird_pos = math.Vec3.ZERO
+    for c in lw.creatures {
+        if c.species == .Cat { cat_pos = math.Vec3 { x: c.x, y: c.y, z: c.z } }
+        if c.species == .Bird { bird_pos = math.Vec3 { x: c.x, y: c.y, z: c.z } }
+    }
+    assert lw.tap(cat_pos)
+    assert lw.tap(bird_pos)
+    for c in lw.creatures {
+        if c.species == .Cat { assert c.react > 0.0 && c.react <= 0.20 }
+    }
+}
+
+test "stepping and collecting creature things allocates zero memory per frame" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let grid = HeightGrid.build(t, WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
+    let layout = build_full_layout(t, DEFAULT_SEED)
+    let lw = LifeWorld.full_island(DEFAULT_SEED, LAPTOP_CREATURE_CAP, t, layout.obstacles)
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(128)
+    let empty_walkers: Vec<Walker> = []
+    let sky = stage.Sky { sun: 1.0, wind: 0.5, music: 0.5 }
+
+    // Warm up one step.
+    lw.step(t, grid, layout.obstacles, empty_walkers, sky, 1.0 / 60.0)
+    things.clear()
+    lw.push_things(t, grid, mut things)
+    assert things.len() == lw.creatures.len()
+
+    let before = std.perf.heap_allocs()
+    for _ in 0..600u64 {
+        lw.step(t, grid, layout.obstacles, empty_walkers, sky, 1.0 / 60.0)
+        things.clear()
+        lw.push_things(t, grid, mut things)
+    }
+    assert std.perf.heap_allocs() == before
+}

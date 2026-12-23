@@ -42,8 +42,9 @@ A floating stone ring circles the island. Its near edge fills the bottom quarter
 
 - The Ring shows **everything found, or one family at a time**. Swipe to spin it. Tokens are at least 64 CSS px wide, so five fit across a 390 px phone. **Each visible token has its name under it**, because nobody can tell Dream from Story by shape alone.
 - Below the tokens, twelve stones in two rows of six choose the family. Each is at least 58 x 48 px and faces the camera flat. They are All, Recent and the ten families: Water, Stone, Sky, Fire, Green, Creatures, Folk and Ideas, Materials, Machines, Town. The largest holds 16 items and each family loops, so any item is at most one tap and two swipes away. The recipe check fails if a family passes 16. On a laptop the stones sit in one row.
-- **All is the first stone, and what the Ring shows when the game opens**, because things nobody sees feel lost. It holds every item found so far from A to Z, so whoever knows a name knows which way to swipe. As soon as one row is not enough it has two rows of smaller tokens, except in a window under 560 px high: about 12 items are in sight on a phone and 26 to 38 on a desktop. With many items a flick glides further. A discovery made while All is open appears there, and the Ring turns to it. Plain list mode has the same All, first and open.
+- **All is the first stone, and what the Ring shows when the game opens**, because things nobody sees feel lost. It holds every item found so far from A to Z, so whoever knows a name knows which way to swipe. As soon as one row is not enough it has two rows of smaller tokens, except in a window under 560 px high: about 12 items are in sight on a phone and 26 to 38 on a desktop. With 24 items or more a line of first letters stands under the tokens: tap or slide along it, and the Ring turns to what begins with that letter. A flick glides further too. A discovery made while All is open appears there, and the Ring turns to it. Plain list mode has the same All, first and open.
 - The four elements lead their own families (Water, Stone, Sky, Fire). Recent holds the last ten things you picked up or made, and opens after a discovery made while a family was open.
+- The Ring is never quite still. A new thing hops into its place, a hint makes its token hop, and now and then one hops for no reason (not with reduced motion).
 - A family with nothing in it yet shows a question mark on a darker stone: there is something to find, but not what.
 - **Resting items.** When everything an item can still make has been found, it settles into a sleeping pose at the end of its family. In simulation this cuts the crafting set from 114 items to about 34 late in the game. Once all 136 discoveries are made, every token wakes and stands upright and bright again.
 - **The Charm** sits on the Ring's left shoulder: one small object that shows what the island is shortest of, and how many people live there (section 4).
@@ -57,7 +58,7 @@ Rejected: a scrolling side list (the 2D game again), and island-only picking (yo
 | --- | --- | --- |
 | Quick clash | Tap one token, tap another: they fly together | Click, click |
 | Hand clash | Drag a token up, let go and it hovers; drag another into it. Two thumbs work too | Same, with the mouse |
-| Put back | Flick down to the Ring | Flick down, or Esc |
+| Put back | Flick down to the Ring, or tap Reset (shown while items are out) | Flick down, click Reset, or Esc |
 | Look around | One-finger drag on empty space; pinch to zoom | Drag; wheel |
 | See the whole island | Pinch right out, or double-tap the sea | Wheel out, or Home |
 | Begin a new era | Lift the glowing Keystone, then smash it down. Two taps also work | Same, with the mouse |
@@ -378,7 +379,7 @@ Rejected: voxels (they read as another famous game, and small outlines blur toge
 - Same colour, same meaning everywhere: orange is hot, cream is lived in, brass is a machine, violet is strange.
 - **Five home styles**, one per era, plus the first house and the city towers. Each need adds one shared prop to every home, in a full and an empty version, so nine small props make hundreds of looks.
 - Four lighting states: first twilight (violet, lit only by embers), day, dusk, night with lit windows.
-- Almost no interface: a settings gear, names under the Ring's tokens and the name of what you just made, in one rounded open-licence font shipped with the game (one file, cut down to the letters we use, about 20 KB).
+- Almost no interface: a sound button, a settings gear, a Reset button on the right edge that appears only while items are out, names under the Ring's tokens and the name of what you just made, in one rounded open-licence font shipped with the game (one file, cut down to the letters we use, about 20 KB).
 
 **Why not downloaded models.** Free sets (Kenney, Quaternius, KayKit) cover most of the list and their licence (CC0) allows it, but they differ in proportion and bevel, which recolouring does not fix. They also could not build Oddities. A scratch test settled it: 16 models written as part lists produced a full island that already holds together as one style, at about 80,000 triangles once small parts are kept coarse.
 - **What that test did not cover is animals.** So the three hardest, dragon, whale and horse, are built beside milestone 2, long before the rest. If OrcDev turns one down twice, all 13 or so animals come from CC0 packs (Quaternius first), flattened and recoloured to the palette by a Blood tool and credited in `docs/CREDITS.md`. People, buildings, props and Oddities stay code-built either way.
@@ -525,7 +526,7 @@ pub enum Outcome { New(u8), Known(u8), Oddity { id: u16, first: bool }, Nothing,
 
 Said plainly: Three.js, Rapier, React and Playwright would have given us a renderer, physics, interface parts and browser tests that have been used by millions of people. We now write the parts of them we need, in a language that had its first public release on 2026-12-22. By our estimate that is 6,000 to 9,000 extra lines of Blood. The design below keeps it down by building only what this game shows.
 
-What we get back: a much smaller download (the physics library alone was 836 KB; the whole first download now has a limit of 250 KB), one language for everything, and a game that can be tested whole without a browser.
+What we get back: a much smaller download (the physics library alone was 836 KB; the whole first download now has a limit of 320 KB), one language for everything, and a game that can be tested whole without a browser.
 
 ### The engine: this and nothing more
 
@@ -714,7 +715,7 @@ Phone means a mid-range one from about 2023 (Samsung Galaxy A54 or similar) and 
 | Sharpness (pixel ratio) | 1.5, may drop to 1 | 2, may drop to 1 | Quality log in `?bench` |
 | Memory, whole WebAssembly instance | 96 MB | 160 MB | Reported by the game after 20 minutes; it may grow only at start-up and on a rising |
 | Memory taken from the heap per frame | None | None | Test over 600 frames |
-| Download before first clash, font included | 250 KB | 250 KB | Size check on every push. Raised from 150 KB on 2026-12-23: the first joined game with 45 models is 150 KB, and it takes a fifth of a second at 10 Mbps |
+| Download before first clash, font included | 320 KB | 320 KB | Size check on every push. Raised from 250 KB on 2026-12-23, as OrcDev allowed (at most 400 KB): with all 140 items, the Ring, 20 more sounds and the people the game is 223 KB, and the Turnings, animals and weather are still to come. Raised from 150 KB on 2026-12-23: the first joined game with 45 models is 150 KB, and it takes a fifth of a second at 10 Mbps |
 | Whole game, Oddities included | 500 KB | 500 KB | Same |
 | Loader | 24 KB before compression | - | Same |
 | First frame / first grab | 2 s / 3 s | 1 s / 2 s | Chrome slowed to 10 Mbps; then by hand on the phone |
@@ -792,7 +793,7 @@ It is built in three steps, riskiest first. Each step ends with a link OrcDev ca
 - [ ] OrcDev plays it on a phone and wants to keep clashing things. If not, stay here.
 - [ ] Outcome never depends on speed or angle: 1,000 scripted clashes, no mismatch.
 - [ ] Every sound was made by our own code, and OrcDev accepts them or names the ones to replace.
-- [ ] Download before first clash is under 250 KB, the loader is under 24 KB, and phone frame-rate limits pass.
+- [ ] Download before first clash is under 320 KB, the loader is under 24 KB, and phone frame-rate limits pass.
 
 **Who builds what.** The first two threads start together; the rest start once the workspace exists, which is thread A's first pull request.
 
