@@ -27,6 +27,9 @@ pub struct Game {
     scene: draw.Scene
     sound: sound.Sound
     page: page.Page
+    asks: asks.Asks
+    /// Seconds until the island hears of the last discovery, if it does not land before.
+    unheard: f32 = 0.0
     view: stage.View
 
     /// Lists handed around within a frame, kept so playing takes no memory.
@@ -56,17 +59,19 @@ pub fn Game.new(saves: [u8], flags: u32) -> Game {
         slot: start.slot, fresh: start.fresh, island: move start.island
         keeps: flags & (wire.FLAG_BENCH | wire.FLAG_NAMES_TEST) == 0
         recent: Vec.with_capacity<u8>(RECENT_ITEMS + 1)
-        land: world.World.dark_island(7), hand: hand.Hand.new(flags + 7), scene: draw.Scene.new(flags), sound: sound.Sound.new(flags + 11), page: page.Page.new(flags)
+        land: world.World.dark_island(7), hand: hand.Hand.new(flags + 7), scene: draw.Scene.new(flags), sound: sound.Sound.new(flags + 11), page: page.Page.new(flags), asks: asks.Asks.new(flags)
         view: stage.View.looking(math.Vec3 { x: 0.0, y: 10.0, z: 14.0 }, math.Vec3.ZERO, 0.6, 9.0, 800.0, 600.0)
         told: Vec.with_capacity<stage.Happening>(64), asked: Vec.with_capacity<stage.Command>(16)
         things: Vec.with_capacity<stage.Thing>(256), labels: Vec.with_capacity<stage.Label>(32)
         trial: SelfTest.new(saves, flags), bench: Bench.new(flags), names: NamesTest.new(flags)
     }
     if flags & wire.FLAG_NAMES_TEST != 0 { g.island.found = game.Found.all_core() }
+    wake_people(mut g.island)
     g.first_ring()
     g.sound.mute(g.island.settings.muted)
     if start.warning is .Some(what) { g.page.warn(what) }
     g.tell_what_is_known()
+    g.island_hears()
     g
 }
 
@@ -89,9 +94,11 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     for i in 0..wire.event_count(events) { g.happened(wire.event_at(events, i)) }
     for i in 0..g.asked.len() { g.carry_out(g.asked[i]) }
 
+    if !g.bench.on { g.scene.gaze(g.asks.gaze(g.people_spot())) }
     g.view = g.scene.look(step, g.width, g.height, g.hand.looked(), g.hand.shake())
     g.land.step(step)
     g.hand.step(step, g.view, g.land.ground(), mut g.told)
+    g.step_asking(step)
     // `told` grows no more in this loop: answers are told in a later frame.
     for i in 0..g.told.len() {
         match g.told[i] {
@@ -102,7 +109,10 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
                 if first { g.show_new(item) }
             }
             .Taken { item, .. } => g.remember(item)
-            .Landed { item, .. } => g.land.place(item)
+            .Landed { item, .. } => {
+                g.land.place(item)
+                if g.unheard > 0.0 { g.island_hears() }
+            }
             .Family { family } => g.show_family(family)
             _ => {}
         }
@@ -112,6 +122,7 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
         g.scene.told(g.told)
         g.things.clear()
         g.hand.things(g.view, mut g.things)
+        if !g.bench.on { g.asks.things(g.view, mut g.things) }
         if g.bench.on {
             g.bench.island[0].things(mut g.things)
         } else {
@@ -146,8 +157,11 @@ fn Game.happened(mut g: Game, e: wire.Event) {
     } else if e.kind == wire.IN_CRASH {
         assert false
     }
-    if g.names.on { g.names.touched(e) }
-    g.hand.touched(e, g.view)
+    // A finger on the Charm is nobody else's.
+    if !g.asks.touched(e) {
+        if g.names.on { g.names.touched(e) }
+        g.hand.touched(e, g.view)
+    }
     g.page.touched(e, mut g.asked)
 }
 
@@ -172,6 +186,7 @@ fn Game.carry_out(mut g: Game, c: stage.Command) {
             g.island.settings.quiet_people = on
             g.save()
             g.tell_what_is_known()
+            g.island_hears()
         }
         .SmashKeystone => {
             let step = game.apply_turning(g.island)
@@ -180,6 +195,7 @@ fn Game.carry_out(mut g: Game, c: stage.Command) {
                 g.save()
                 g.told.push(.StoneSmashed { era: if step.celebrated_final { 6 } else { g.island.era }, place: math.Vec3.ZERO })
                 g.tell_what_is_known()
+                g.island_hears()
             }
         }
         .NewIsland => {
@@ -188,6 +204,7 @@ fn Game.carry_out(mut g: Game, c: stage.Command) {
             g.first_ring()
             g.land.sync(g.island.found)
             g.tell_what_is_known()
+            g.island_hears()
         }
     }
 }
@@ -218,6 +235,7 @@ fn Game.clashed(mut g: Game, a: u8, b: u8) {
     if g.island.generation != was {
         g.save()
         g.tell_what_is_known()
+        g.unheard = COUNTS_AFTER
     }
 }
 

@@ -1,0 +1,123 @@
+/// When the island asks. `game` says what is scarcest; this decides when people show it: a breath
+/// after every arrival, silence after eight ignored discoveries, and never when no answer is in
+/// reach. Nothing here is saved, and forgetting it does no harm.
+namespace asks
+
+/// Nobody asks for this long after an arrival, or until this many discoveries were made.
+pub const BREATH_SECONDS: f32 = 60.0
+pub const BREATH_FINDS: u32 = 2
+/// The first people look about them for a moment, and a returning player gets to look round too.
+pub const FIRST_BREATH_SECONDS: f32 = 5.0
+/// After so many discoveries that did not help, people stop acting. The Charm and the boats stay.
+pub const IGNORED_MOST: u32 = 8
+/// How fast newcomers are counted in, per second: slowly at first, and never longer than a breath.
+const COUNT_LEAST: f32 = 3.0
+const COUNT_PART: f32 = 0.7
+/// Newcomers are counted once their boat can be there.
+const COUNT_WAITS: f32 = 1.4
+
+pub struct Patience {
+    pub asking: stage.Asking = stage.Asking {}
+    /// How many people the Charm shows: it runs after `asking.people` as they come ashore.
+    pub counted: f32 = 0.0
+    count_waits: f32 = 0.0
+    /// Seconds and discoveries left of the breath.
+    breath: f32 = 0.0
+    breath_finds: u32 = 0
+    /// Discoveries since people began to ask.
+    ignored: u32 = 0
+    /// An answer is three discoveries away or closer.
+    in_reach: bool = false
+    finds: u32 = 0
+    seed: u32 = 0
+    known: bool = false
+}
+
+/// What just changed for the people.
+@derive(Copy, Eq)
+pub struct Change {
+    /// The need that was scarcest and has more now, or NO_NEED.
+    pub answered: u8 = stage.NO_NEED
+    /// More people can live here now.
+    pub grew: bool = false
+    /// Another island, or this one just opened: nothing is news.
+    pub fresh: bool = false
+}
+
+/// Hears the state after every change to it, and at the start.
+pub fn Patience.know(mut p: Patience, state: game.SaveData, plan: game.Plan) -> Change {
+    let old = p.asking
+    let finds = state.found.discovery_count()
+    let fresh = !p.known || p.seed != state.seed || finds < p.finds || state.era < old.era
+    let next = stage.Asking {
+        era: state.era
+        people: plan.people
+        full_at: content.ERAS[state.era.to_u64()].full_at
+        waiting: plan.waiting
+        quiet: state.settings.quiet_people
+        gems: game.keystone_gems(state.found, state.era)
+        ready: game.can_turn(state.found, state.era, state.era_started_at)
+            || game.can_celebrate_final_era(state.found, state.era, state.final_era_celebrated)
+    }
+    if plan.people > 0 && !plan.full && plan.supplies.len() > 0 {
+        next.need = plan.supplies[0].need
+        next.serves = plan.supplies[0].capacity
+    }
+    let change = Change { fresh, grew: plan.people > old.people }
+    if old.need != stage.NO_NEED {
+        for s in plan.supplies { if s.need == old.need && s.capacity > old.serves { change.answered = old.need } }
+    }
+    p.in_reach = !plan.steps.is_empty()
+    if fresh {
+        change = Change { fresh: true }
+        p.counted = plan.people.to_f32()
+        p.breath = FIRST_BREATH_SECONDS
+        p.breath_finds = std.u32.MAX
+        p.ignored = 0
+    } else {
+        let more = finds - p.finds
+        p.breath_finds = if p.breath_finds > more { p.breath_finds - more } else { 0 }
+        if old.acted { p.ignored += more }
+        if change.grew {
+            let first = old.people == 0
+            p.breath = if first { FIRST_BREATH_SECONDS } else { BREATH_SECONDS }
+            p.breath_finds = if first { std.u32.MAX } else { BREATH_FINDS }
+            p.count_waits = if first { 0.0 } else { COUNT_WAITS }
+        }
+        if change.answered != stage.NO_NEED || next.need != old.need { p.ignored = 0 }
+        next.acted = old.acted && next.need == old.need && !change.grew
+    }
+    next.room = old.room
+    p.asking = next
+    p.finds = finds
+    p.seed = state.seed
+    p.known = true
+    change
+}
+
+/// Moves the clocks on. Answers true when people begin to ask.
+pub fn Patience.step(mut p: Patience, seconds: f32) -> bool {
+    p.breath = std.f32.max(0.0, p.breath - seconds)
+    let people = p.asking.people.to_f32()
+    if p.count_waits > 0.0 {
+        p.count_waits -= seconds
+    } else if p.counted < people {
+        p.counted = std.f32.min(people, p.counted + (COUNT_LEAST + (people - p.counted) * COUNT_PART) * seconds)
+    } else {
+        p.counted = people
+    }
+    let serves = p.asking.serves.to_f32()
+    p.asking.room = if p.asking.need == stage.NO_NEED {
+        1.0
+    } else {
+        std.f32.clamp((serves - p.counted) / std.f32.max(1.0, serves * 0.6), 0.0, 1.0)
+    }
+    let asks = p.asking.need != stage.NO_NEED && p.in_reach && !p.asking.quiet && p.ignored < IGNORED_MOST
+        && (p.breath <= 0.0 || p.breath_finds == 0) && p.counted >= people
+    let begins = asks && !p.asking.acted
+    p.asking.acted = asks
+    begins
+}
+
+/// The number under the Charm.
+pub fn Patience.shown(p: Patience) -> u32 { std.f32.floor(p.counted + 0.001).to_u32() }
