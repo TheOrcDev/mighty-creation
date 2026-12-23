@@ -30,6 +30,8 @@ pub const FORM_WATERWHEEL: u16 = 304
 pub const FORM_WATERFALL_SHEET: u16 = 305
 pub const FORM_RIVER_BOAT: u16 = 306
 pub const FORM_TRAIN_CAR: u16 = 308
+pub const FORM_SOLAR_PANEL: u16 = 310
+pub const FORM_TURNING_PAGE: u16 = 311
 
 // ---- Tunable feel constants (world units, seconds, radians) --------------------------------
 const MOTION_MAX_STEP_S: f32 = 0.05
@@ -91,6 +93,9 @@ pub struct MotionWorld {
     pub has_wheel: bool
     pub has_book: bool
     pub has_sunfield: bool
+    pub has_observatory: bool
+    pub has_lens: bool
+    pub has_library: bool
     /// Active plates bitmask.
     plates: u32
     /// Last discovered item carried in the horse-and-cart bed (default: Grain).
@@ -125,6 +130,15 @@ pub struct MotionWorld {
     pub wheel_wobble_timer: f32
     /// Previous frame's sky hour to detect dawn crossing (0.25) for Bell!
     prev_hour: f32
+    /// Lens zoom-into-folk state: >0 while zoomed onto walker `lens_walker_idx`.
+    pub lens_timer: f32
+    pub lens_walker_idx: u64
+    /// Library discovery replay state: >0 while showing `library_item` above the Library.
+    pub library_timer: f32
+    pub library_item: u8
+    library_cursor: u8
+    /// Cached list of discovered items (updated on apply/reveal) for Library tap replay.
+    discovered: Vec<u8>
 
     /// Pre-built dry-land train loop waypoints (rebuilt only on plan sync, zero alloc per frame).
     train_route: Vec<RoutePoint>
@@ -158,6 +172,7 @@ pub fn MotionWorld.new(seed: u32) -> MotionWorld {
         has_bath: false, has_hearth: false, has_geyser: false, has_harbour: false
         has_house: false, has_volcano: false, has_steam: false, has_civilization: false
         has_bell: false, has_wheel: false, has_book: false, has_sunfield: false
+        has_observatory: false, has_lens: false, has_library: false
         plates: 1u32
         cargo_item: content.ITEM_GRAIN
         item_feet: measure_motion_feet()
@@ -178,6 +193,12 @@ pub fn MotionWorld.new(seed: u32) -> MotionWorld {
         bell_ring_timer: 0.0
         wheel_wobble_timer: 0.0
         prev_hour: DEFAULT_HOUR
+        lens_timer: 0.0
+        lens_walker_idx: 0
+        library_timer: 0.0
+        library_item: content.ITEM_SUN
+        library_cursor: 0u8
+        discovered: Vec.with_capacity<u8>(140)
         train_route: Vec.with_capacity<RoutePoint>(16)
         cart_route: Vec.with_capacity<RoutePoint>(8)
         chimney_spots: Vec.with_capacity<math.Vec3>(12)
@@ -204,7 +225,19 @@ pub fn MotionWorld.apply(mut mw: MotionWorld, plan: game.Plan, t: Terrain) {
     mw.has_wheel = plan_has_site(plan, 10u8)
     mw.has_book = plan_has_site(plan, 13u8)
     mw.has_sunfield = plan_has_site(plan, 37u8)
+    mw.has_observatory = plan_has_site(plan, 28u8)
+    mw.has_lens = plan_has_site(plan, 27u8)
+    mw.has_library = plan_has_site(plan, 29u8)
     mw.has_house = plan.homes.len() > 0
+
+    // Snapshot discovered site items for Library tap replay (zero alloc per frame).
+    mw.discovered.clear()
+    for s in plan.sites {
+        if s.to_u64() < content.SITE_SPOT_COUNT {
+            let it = content.SITE_SPOTS[s.to_u64()].item
+            if it < content.ITEM_COUNT.to_u8() { mw.discovered.push(it) }
+        }
+    }
 
     mw.has_river = ((plan.terrains >> TERRAIN_BIT_RIVER.to_u32()) & 1u32) != 0u32
     mw.has_waterfall = ((plan.terrains >> TERRAIN_BIT_WATERFALL.to_u32()) & 1u32) != 0u32
@@ -300,7 +333,50 @@ pub fn MotionWorld.tap(mut mw: MotionWorld, place: math.Vec3) -> bool {
             return true
         }
     }
+    // High Crag brass Lens (site 27): zooms the camera into a random folk's day!
+    if mw.has_lens {
+        let lx = content.SITE_SPOTS[27].x_centi.to_f32() / 100.0
+        let lz = content.SITE_SPOTS[27].z_centi.to_f32() / 100.0
+        if std.f32.hypot(place.x - lx, place.z - lz) <= MOTION_TAP_REACH {
+            mw.lens_timer = 7.0
+            mw.lens_walker_idx = mw.lens_walker_idx + 1
+            return true
+        }
+    }
+    // Uptown Library (site 29): tapping replays a past discovery right above the window!
+    if mw.has_library {
+        let bx = content.SITE_SPOTS[29].x_centi.to_f32() / 100.0
+        let bz = content.SITE_SPOTS[29].z_centi.to_f32() / 100.0
+        if std.f32.hypot(place.x - bx, place.z - bz) <= MOTION_TAP_REACH {
+            if mw.discovered.len() > 0 {
+                let idx = mw.library_cursor.to_u64() % mw.discovered.len()
+                mw.library_item = mw.discovered[idx]
+                mw.library_cursor = ((idx + 1) % mw.discovered.len()).to_u8()
+            } else {
+                mw.library_item = content.ITEM_BOOK
+            }
+            mw.library_timer = 4.0
+            return true
+        }
+    }
     false
+}
+
+/// Cancels any active Lens zoom-into-folk camera override (e.g. when player drags or scrolls).
+pub fn MotionWorld.leave_lens(mut mw: MotionWorld) {
+    mw.lens_timer = 0.0
+}
+
+/// Returns a close-up `stage.Gaze` following a living folk's day while Lens zoom is active.
+pub fn MotionWorld.lens_gaze(mw: MotionWorld, walkers: [Walker], t: Terrain, grid: HeightGrid) -> Option<stage.Gaze> {
+    if !mw.has_lens || mw.lens_timer <= 0.0 || walkers.len() == 0 { return .None }
+    let w = walkers[mw.lens_walker_idx % walkers.len()]
+    let gy = sample_motion_y(t, grid, w.x, w.z)
+    .Some(stage.Gaze {
+        target: math.Vec3 { x: w.x, y: gy + 0.65, z: w.z }
+        across: 16.0
+        turn: std.f32.sin(mw.time * 0.25) * 0.22
+    })
 }
 
 /// Returns a camera `stage.Gaze` riding along with the hot-air balloon when active.
@@ -381,6 +457,8 @@ pub fn MotionWorld.step(mut mw: MotionWorld, sky: stage.Sky, seconds: f32) {
     }
     mw.prev_hour = sky.hour
     if mw.wheel_wobble_timer > 0.0 { mw.wheel_wobble_timer = std.f32.max(0.0, mw.wheel_wobble_timer - dt) }
+    if mw.lens_timer > 0.0 { mw.lens_timer = std.f32.max(0.0, mw.lens_timer - dt) }
+    if mw.library_timer > 0.0 { mw.library_timer = std.f32.max(0.0, mw.library_timer - dt) }
 }
 
 /// Appends every moving machine, rotating part, vehicle, and water animation as `stage.Thing`s.
@@ -749,6 +827,130 @@ pub fn MotionWorld.push_things(mw: MotionWorld, t: Terrain, grid: HeightGrid, sk
             place: math.Vec3 { x: wx, y: wy, z: wz }
             turn: math.Quat.from_rotation_z(wob).mul(math.Quat.from_rotation_y(mw.wheel_wobble_timer * 2.0))
             wide: 0.95, tall: 0.95
+            shadow: false
+        })
+    }
+
+    // 18. Sunfield: three blue solar panels on Far Field turning smoothly to follow the sun! (+1 draw call)
+    if mw.has_sunfield && plate_active(mw.plates, content.PLATE_FAR_FIELD) {
+        let sx = content.SITE_SPOTS[37].x_centi.to_f32() / 100.0
+        let sz = content.SITE_SPOTS[37].z_centi.to_f32() / 100.0
+        // Smooth east-to-west sun tracking from dawn (0.25) to dusk (0.75).
+        let sun_frac = std.f32.clamp((sky.hour - 0.25) / 0.50, 0.0, 1.0)
+        let track_tilt = std.f32.lerp(-0.52, 0.52, sun_frac) + std.f32.sin(mw.time * 0.4) * 0.03
+        let offsets: [(f32, f32); 3] = [(-1.35, 0.45), (0.0, -0.55), (1.35, 0.45)]
+        for off in offsets {
+            let px = sx + off.0
+            let pz = sz + off.1
+            let py = sample_motion_y(t, grid, px, pz)
+            things.push(stage.Thing {
+                form: FORM_SOLAR_PANEL
+                place: math.Vec3 { x: px, y: py, z: pz }
+                turn: math.Quat.from_rotation_y(0.20).mul(math.Quat.from_rotation_z(track_tilt))
+                wide: 0.85, tall: 0.85
+                shadow: false
+            })
+        }
+    }
+
+    // 19. Giant open Book by the Hearth: turns its own cream page smoothly! (+1 shared draw call)
+    if mw.has_book {
+        let bx = content.SITE_SPOTS[13].x_centi.to_f32() / 100.0
+        let bz = content.SITE_SPOTS[13].z_centi.to_f32() / 100.0
+        let by = sample_motion_y(t, grid, bx, bz) + 0.72
+        let cycle = std.f32.rem_euclid(mw.time, 4.6)
+        let flip_u = std.f32.clamp(cycle / 1.4, 0.0, 1.0)
+        let eased = flip_u * flip_u * (3.0 - 2.0 * flip_u)
+        let flip_angle = std.f32.lerp(0.18, std.f32.PI - 0.18, eased)
+        things.push(stage.Thing {
+            form: FORM_TURNING_PAGE
+            place: math.Vec3 { x: bx, y: by, z: bz }
+            turn: math.Quat.from_rotation_y(0.35).mul(math.Quat.from_rotation_z(flip_angle))
+            wide: 0.95, tall: 0.95
+            shadow: false
+        })
+    }
+
+    // 20. Round Library in Uptown: shares FORM_TURNING_PAGE hovering at the tall window + tap discovery replay!
+    if mw.has_library && plate_active(mw.plates, content.PLATE_UPTOWN) {
+        let lx = content.SITE_SPOTS[29].x_centi.to_f32() / 100.0
+        let lz = content.SITE_SPOTS[29].z_centi.to_f32() / 100.0
+        let ly = sample_motion_y(t, grid, lx, lz) + 2.35
+        let hover = std.f32.sin(mw.time * 1.9) * 0.14
+        let page_turn = std.f32.sin(mw.time * 1.3) * 0.45
+        things.push(stage.Thing {
+            form: FORM_TURNING_PAGE
+            place: math.Vec3 { x: lx, y: ly + hover, z: lz }
+            turn: math.Quat.from_rotation_y(mw.time * 0.55).mul(math.Quat.from_rotation_z(page_turn))
+            wide: 0.75, tall: 0.75
+            glow: if mw.library_timer > 0.0 { 160 } else { 50 }
+            shadow: false
+        })
+        // Brief glowing discovery replay miniature floating over the Library when tapped!
+        if mw.library_timer > 0.0 {
+            let pop = std.f32.min(1.0, (4.0 - mw.library_timer) * 3.0) * std.f32.min(1.0, mw.library_timer * 2.0)
+            things.push(stage.Thing {
+                form: mw.library_item.to_u16()
+                place: math.Vec3 { x: lx, y: ly + 1.15 + hover, z: lz }
+                turn: math.Quat.from_rotation_y(mw.time * 2.1)
+                wide: 0.78 * pop, tall: 0.78 * pop
+                glow: 145
+                shadow: false
+            })
+        }
+    }
+
+    // 21. Brass steam Engine on Works slope: thumping spinning brass flywheel (reuses FORM_WATERWHEEL = 0 extra calls)!
+    if mw.has_engine && plate_active(mw.plates, content.PLATE_WORKS_SLOPE) {
+        let ex = content.SITE_SPOTS[31].x_centi.to_f32() / 100.0 + 0.65
+        let ez = content.SITE_SPOTS[31].z_centi.to_f32() / 100.0 + 0.35
+        let ey = sample_motion_y(t, grid, ex, ez) + 0.72
+        let thump = std.f32.abs(std.f32.sin(mw.time * 9.5)) * 0.06
+        things.push(stage.Thing {
+            form: FORM_WATERWHEEL
+            place: math.Vec3 { x: ex, y: ey + thump, z: ez }
+            turn: math.Quat.from_rotation_y(0.4).mul(math.Quat.from_rotation_x(mw.time * 3.8))
+            wide: 0.76, tall: 0.76 * (1.0 + thump)
+            r: 252, g: 204, b: 88
+            glow: 40
+            shadow: false
+        })
+    }
+
+    // 22. Observatory on High Crag: draws glowing star-lines across the sky (reuses FORM_LIGHTHOUSE_BEAM = 0 extra calls)!
+    if mw.has_observatory && plate_active(mw.plates, content.PLATE_HIGH_CRAG) {
+        let ox = content.SITE_SPOTS[28].x_centi.to_f32() / 100.0
+        let oz = content.SITE_SPOTS[28].z_centi.to_f32() / 100.0
+        let oy = sample_motion_y(t, grid, ox, oz) + 2.25
+        let dark_boost = if sky.hour < 0.26 || sky.hour > 0.72 || sky.stars > 0.4 { 135u8 } else { 65u8 }
+        let sweep_y = std.f32.sin(mw.time * 0.32) * 0.75 + 0.2
+        let sweep_p = -0.82 + std.f32.cos(mw.time * 0.48) * 0.16
+        things.push(stage.Thing {
+            form: FORM_LIGHTHOUSE_BEAM
+            place: math.Vec3 { x: ox, y: oy, z: oz }
+            turn: math.Quat.from_rotation_y(sweep_y).mul(math.Quat.from_rotation_x(sweep_p))
+            wide: 0.10, tall: 1.45
+            r: 185, g: 235, b: 255
+            alpha: dark_boost
+            glow: 235
+            shadow: false
+        })
+    }
+
+    // 23. Big brass Lens on High Crag: subtle sweeping brass glint (reuses FORM_LIGHTHOUSE_BEAM = 0 extra calls)!
+    if mw.has_lens && plate_active(mw.plates, content.PLATE_HIGH_CRAG) {
+        let lx = content.SITE_SPOTS[27].x_centi.to_f32() / 100.0
+        let lz = content.SITE_SPOTS[27].z_centi.to_f32() / 100.0
+        let ly = sample_motion_y(t, grid, lx, lz) + 1.25
+        let aim_yaw = std.f32.sin(mw.time * 0.45) * 0.85
+        things.push(stage.Thing {
+            form: FORM_LIGHTHOUSE_BEAM
+            place: math.Vec3 { x: lx, y: ly, z: lz }
+            turn: math.Quat.from_rotation_y(aim_yaw).mul(math.Quat.from_rotation_x(0.28))
+            wide: 0.14, tall: 0.20
+            r: 255, g: 224, b: 120
+            alpha: if mw.lens_timer > 0.0 { 165u8 } else { 75u8 }
+            glow: 210
             shadow: false
         })
     }

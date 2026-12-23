@@ -1,0 +1,230 @@
+/// The quiet ending of Mighty Creation (docs/PLAN.md "The end" & section 15 New World):
+/// discovering New World launches the rocket from Far Point carrying a glowing seed over
+/// the northeast horizon, where a small bare volcanic rock rises out of the sea under its
+/// own warm dawn. The camera follows for a quiet moment, island folk turn to watch, and the
+/// little rock stays permanently on the horizon — including after a reload.
+/// Zero heap allocations per frame.
+namespace world
+
+/// Far northeast horizon spot where the new bare rock rises out of open sea (agreed with draw).
+pub const NEW_WORLD_X: f32 = 34.0
+pub const NEW_WORLD_Z: f32 = -44.0
+/// Dedicated moving-part form for the bare horizon rock (in `forms/moving_forms.blood`).
+pub const FORM_HORIZON_ROCK: u16 = 309
+
+/// Phase timings, in seconds from New World discovery.
+const NW_LAUNCH_END_S: f32 = 6.5
+const NW_RISE_END_S: f32 = 10.5
+const NW_AWE_END_S: f32 = 12.2
+const NW_MAX_STEP_S: f32 = 0.05
+
+/// State of the New World ending sequence and its permanent horizon rock.
+@derive(Copy, Eq)
+pub struct NewWorld {
+    /// True once New World has been discovered (including on reload from a save).
+    pub active: bool
+    /// 0 absent, 1 rocket carrying seed over horizon, 2 bare rock rising, 3 quiet dawn beat, 4 settled.
+    pub phase: u8
+    /// Seconds elapsed since the ending began.
+    pub clock: f32
+    /// True once the player touches/drags/scrolls or the sequence ends, releasing the camera.
+    pub camera_free: bool
+    /// Cached rocket foot height from `forms`.
+    rocket_foot: f32
+}
+
+pub fn NewWorld.new() -> NewWorld {
+    let m = forms.Mesh.new()
+    let foot = m.build(content.ITEM_ROCKET.to_u16(), .Near).foot
+    NewWorld {
+        active: false
+        phase: 0u8
+        clock: 0.0
+        camera_free: true
+        rocket_foot: foot
+    }
+}
+
+/// World-space horizon position where the bare rock rises.
+pub fn new_world_spot() -> math.Vec3 {
+    math.Vec3 { x: NEW_WORLD_X, y: SEA_LEVEL, z: NEW_WORLD_Z }
+}
+
+/// Instant settled state on reload / boot from a save / New Island.
+/// If New World is already found, the small bare rock sits permanently on the horizon.
+pub fn NewWorld.apply(mut nw: NewWorld, plan: game.Plan) {
+    let found = plan_has_site(plan, 41u8)
+    if found {
+        nw.active = true
+        nw.phase = 4u8
+        nw.clock = NW_AWE_END_S
+        nw.camera_free = true
+    } else {
+        nw.active = false
+        nw.phase = 0u8
+        nw.clock = 0.0
+        nw.camera_free = true
+    }
+}
+
+/// Triggered when a discovery lands: if `item == ITEM_NEW_WORLD` for the first time, begins the
+/// quiet rocket-and-dawn ending; otherwise reconciles cleanly.
+pub fn NewWorld.reveal(mut nw: NewWorld, plan: game.Plan, item: u8) {
+    let found = plan_has_site(plan, 41u8)
+    if found && !nw.active && item == content.ITEM_NEW_WORLD {
+        nw.active = true
+        nw.phase = 1u8
+        nw.clock = 0.0
+        nw.camera_free = false
+        return
+    }
+    if !found {
+        nw.apply(plan)
+    } else if !nw.active {
+        nw.apply(plan)
+    }
+}
+
+/// Releases the ending camera immediately whenever the player touches, drags, or scrolls.
+pub fn NewWorld.leave_camera(mut nw: NewWorld) {
+    nw.camera_free = true
+}
+
+/// True while the rocket is flying and the horizon rock is rising, so island folk pause and look
+/// peacefully toward `(NEW_WORLD_X, NEW_WORLD_Z)`.
+pub fn NewWorld.is_watching(nw: NewWorld) -> bool {
+    nw.active && (nw.phase == 1u8 || nw.phase == 2u8 || nw.phase == 3u8)
+}
+
+/// Advances the ending sequence by `seconds`, emitting `LandRises` and `LandStands` into `told`
+/// for sound and splash cues. Takes zero heap memory.
+pub fn NewWorld.step(mut nw: NewWorld, seconds: f32, mut told: Vec<stage.Happening>) {
+    if !nw.active || nw.phase == 0u8 || nw.phase == 4u8 { return }
+    if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
+    let dt = std.f32.clamp(seconds, 0.0, NW_MAX_STEP_S)
+    let prev = nw.clock
+    nw.clock += dt
+
+    if prev < NW_LAUNCH_END_S && nw.clock >= NW_LAUNCH_END_S {
+        nw.phase = 2u8
+        told.push(.LandRises {
+            plate: content.NO_PLATE
+            place: math.Vec3 { x: NEW_WORLD_X, y: SEA_LEVEL, z: NEW_WORLD_Z }
+            seconds: NW_RISE_END_S - NW_LAUNCH_END_S
+        })
+    } else if prev < NW_RISE_END_S && nw.clock >= NW_RISE_END_S {
+        nw.phase = 3u8
+        told.push(.LandStands {
+            plate: content.NO_PLATE
+            place: math.Vec3 { x: NEW_WORLD_X, y: 1.4, z: NEW_WORLD_Z }
+        })
+    } else if nw.clock >= NW_AWE_END_S {
+        nw.phase = 4u8
+        nw.camera_free = true
+    }
+}
+
+/// Quiet camera flight following the rocket over the horizon and lingering on the rising rock.
+/// Returns `.None` once settled or released by the player.
+pub fn NewWorld.gaze(nw: NewWorld) -> Option<stage.Gaze> {
+    if !nw.active || nw.camera_free || nw.phase == 0u8 || nw.phase == 4u8 { return .None }
+    let pad_x = content.SITE_SPOTS[39].x_centi.to_f32() / 100.0
+    let pad_z = content.SITE_SPOTS[39].z_centi.to_f32() / 100.0
+    if nw.phase == 1u8 {
+        let u = smooth01(nw.clock / NW_LAUNCH_END_S)
+        let tx = std.f32.lerp(pad_x, NEW_WORLD_X, u)
+        let tz = std.f32.lerp(pad_z, NEW_WORLD_Z, u)
+        let ty = 1.6 + std.f32.sin(u * std.f32.PI) * 5.0
+        return .Some(stage.Gaze {
+            target: math.Vec3 { x: tx, y: ty, z: tz }
+            across: std.f32.lerp(46.0, 36.0, u)
+            turn: std.f32.lerp(0.22, 0.42, u)
+        })
+    }
+    // Phases 2 & 3: quiet framing on the rising horizon rock under its warm dawn.
+    let v = smooth01((nw.clock - NW_LAUNCH_END_S) / (NW_AWE_END_S - NW_LAUNCH_END_S))
+    .Some(stage.Gaze {
+        target: math.Vec3 { x: NEW_WORLD_X, y: 1.5, z: NEW_WORLD_Z }
+        across: std.f32.lerp(36.0, 44.0, v)
+        turn: 0.42
+    })
+}
+
+/// Appends the arcing seed-carrying rocket (phase 1) and the bare horizon rock (phases 2, 3, 4).
+/// Allocates zero heap memory.
+pub fn NewWorld.push_things(nw: NewWorld, t: Terrain, mut things: Vec<stage.Thing>) {
+    if !nw.active || nw.phase == 0u8 { return }
+
+    // Phase 1: Rocket arcs from Far Point pad to the horizon carrying a bright glowing seed!
+    if nw.phase == 1u8 {
+        let pad_x = content.SITE_SPOTS[39].x_centi.to_f32() / 100.0
+        let pad_z = content.SITE_SPOTS[39].z_centi.to_f32() / 100.0
+        let pad_y = std.f32.max(1.0, t.height(pad_x, pad_z))
+        let u = std.f32.clamp(nw.clock / NW_LAUNCH_END_S, 0.0, 1.0)
+        let s = smooth01(u)
+        let rx = std.f32.lerp(pad_x, NEW_WORLD_X, s)
+        let rz = std.f32.lerp(pad_z, NEW_WORLD_Z, s)
+        let arc = std.f32.sin(u * std.f32.PI)
+        let ry = std.f32.lerp(pad_y + nw.rocket_foot * 1.25, SEA_LEVEL + 1.2, s) + arc * 15.5
+        // Tilt nose smoothly along the flight arc from straight up to gentle horizon glide!
+        let heading = std.f32.atan2(NEW_WORLD_X - pad_x, NEW_WORLD_Z - pad_z)
+        let tilt = std.f32.lerp(0.05, 1.25, u)
+        let turn = math.Quat.from_rotation_y(heading).mul(math.Quat.from_rotation_x(tilt))
+        things.push(stage.Thing {
+            form: content.ITEM_ROCKET.to_u16()
+            place: math.Vec3 { x: rx, y: ry, z: rz }
+            turn
+            wide: 1.22, tall: 1.22
+            glow: 195
+            shadow: false
+        })
+        // Glowing emerald-gold seed tucked right below the rocket nose!
+        things.push(stage.Thing {
+            form: content.ITEM_SPROUT.to_u16()
+            place: math.Vec3 { x: rx, y: ry - 0.9, z: rz }
+            turn: math.Quat.from_rotation_y(nw.clock * 2.4)
+            wide: 0.45, tall: 0.45
+            r: 215, g: 255, b: 145
+            glow: 235
+            shadow: false
+        })
+        return
+    }
+
+    // Phases 2, 3, 4: the small bare dark rock on the horizon under its own dawn!
+    let rise_u = if nw.phase == 2u8 {
+        smooth01((nw.clock - NW_LAUNCH_END_S) / (NW_RISE_END_S - NW_LAUNCH_END_S))
+    } else {
+        1.0
+    }
+    let rock_y = std.f32.lerp(-2.8, -0.06, rise_u)
+    things.push(stage.Thing {
+        form: FORM_HORIZON_ROCK
+        place: math.Vec3 { x: NEW_WORLD_X, y: rock_y, z: NEW_WORLD_Z }
+        turn: math.Quat.from_rotation_y(-0.35)
+        wide: 1.0, tall: 1.0
+        shadow: false
+    })
+}
+
+/// Emits the warm dawn halo and ember crest signs over the horizon rock (stays after reload!).
+pub fn NewWorld.push_signs(nw: NewWorld, mut signs: Vec<stage.Sign>) {
+    if !nw.active { return }
+    // Warm rose-gold dawn glow over the new bare rock!
+    signs.push(stage.Sign {
+        kind: .Light
+        place: math.Vec3 { x: NEW_WORLD_X, y: 2.1, z: NEW_WORLD_Z }
+        size: 2.8
+    })
+    // Quiet ember sparks drifting up from its dark crest (echoing the opening rock!).
+    signs.push(stage.Sign {
+        kind: .Fire
+        place: math.Vec3 { x: NEW_WORLD_X - 0.35, y: 1.45, z: NEW_WORLD_Z - 0.55 }
+        size: 1.25
+    })
+}
+
+priv fn smooth01(x: f32) -> f32 {
+    let t = std.f32.clamp(x, 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
