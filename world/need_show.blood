@@ -1,0 +1,1097 @@
+/// Island people acting out shortages, the >= 40 px floating sign, Keystone gathering,
+/// 3-second door-to-door celebrations, and Turning cheers (PLAN.md section 4).
+///
+/// People are armless, legless wooden pegs, so every scene uses only hop, tilt, lie down,
+/// tremble, spin, crowd together, and head-carrying. All buffers are fixed-size `Copy` arrays
+/// so stepping and emitting `stage.Thing`s take zero heap memory per frame.
+namespace world
+
+/// Maximum number of active shortage pantomime groups on the island at once (2..3 per section 4).
+pub const MAX_NEED_GROUPS: u64 = 3
+/// Number of peg-people acting in each shortage group.
+pub const ACTORS_PER_GROUP: u64 = 5
+/// Minimum screen height of the big floating sign over the nearest group, in CSS pixels (section 4).
+pub const FLOATING_SIGN_MIN_PX: f32 = 44.0
+/// Target screen height of the big floating sign over the nearest group, in CSS pixels.
+const FLOATING_SIGN_TARGET_PX: f32 = 52.0
+/// World height above the group centre where the big floating sign hovers, in world units.
+const FLOATING_SIGN_HEIGHT: f32 = 3.35
+/// Clamp bounds on the floating sign's world scale so it never vanishes or fills the whole screen.
+const FLOATING_SIGN_MIN_SCALE: f32 = 1.05
+const FLOATING_SIGN_MAX_SCALE: f32 = 3.40
+/// Duration of the door-to-door celebration when a shortage is answered, in seconds (section 4).
+pub const CELEBRATION_DURATION_S: f32 = 3.0
+/// Duration of each home's golden brightening pulse as the courier passes, in seconds.
+const HOME_PULSE_DURATION_S: f32 = 0.55
+/// Maximum homes visited during one 3-second door-to-door celebration.
+const MAX_CELEBRATE_STOPS: u64 = 6
+/// Number of pegs gathered in a loose ring around the Keystone when ready to smash.
+const KEYSTONE_CROWD_COUNT: u64 = 7
+/// Keystone coordinates on Home plate (matching content.SITE_SPOTS[SITE_KEYSTONE]).
+const KEYSTONE_X: f32 = -5.55
+const KEYSTONE_Z: f32 = 4.22
+/// Pick sphere radius around a group's pegs for finger taps, in world units.
+const GROUP_HIT_RADIUS: f32 = 2.4
+
+/// Form ID for the shared 3D need sign (Charm, floating sign, boat flag) for `need` (0..8).
+/// Uses `stage.FORM_CHARM` until Ground's `forms/asks.blood` (240..248) lands, then swaps here.
+pub fn need_sign_form(need: u8) -> u16 {
+    let _ = need
+    stage.FORM_CHARM
+}
+
+/// Form ID for tiny particle/puff/fly/drop meshes (swaps to `forms/needs_forms.blood` in slice 2).
+pub fn need_puff_form() -> u16 { stage.FORM_CHIP }
+
+/// Form ID for boat wake foam (swaps to `forms/needs_forms.blood` in slice 2).
+pub fn need_wake_form() -> u16 { stage.FORM_CHIP }
+
+/// Form ID for the flat stage disc in Culture pantomime (swaps to `forms/needs_forms.blood` in slice 2).
+pub fn need_stage_form() -> u16 { stage.FORM_FAMILY_STONE }
+
+/// Form ID for the giant crate / toppling blocks (swaps to `forms/needs_forms.blood` in slice 2).
+pub fn need_block_form() -> u16 { content.ITEM_BRICK.to_u16() }
+
+/// One active shortage pantomime group anchored on dry land.
+@derive(Copy, Eq)
+pub struct NeedGroup {
+    pub active: bool = false
+    pub plate: u8 = 0
+    pub x: f32 = 1.6
+    pub y: f32 = 1.15
+    pub z: f32 = 4.8
+    pub phase_offset: f32 = 0.0
+    pub outfit_seed: u8 = 0
+}
+
+/// One home doorstep visited during the 3-second door-to-door celebration.
+@derive(Copy, Eq)
+pub struct CelebrateStop {
+    pub active: bool = false
+    pub x: f32 = 0.0
+    pub y: f32 = 1.15
+    pub z: f32 = 0.0
+    pub home_x: f32 = 0.0
+    pub home_z: f32 = 0.0
+    /// Time within the 3-second celebration when the courier reaches this doorstep.
+    pub arrive_s: f32 = 0.0
+    /// Remaining golden glow pulse seconds after arrival (`0.0` when idle or finished).
+    pub glow_left: f32 = 0.0
+    /// Home form id to brighten cleanly when pulsing.
+    pub home_form: u16 = FORM_HOMESTEAD
+    pub home_yaw: f32 = 0.0
+    pub home_tall: f32 = 1.0
+}
+
+/// Complete section 4 people-and-needs visual state: pantomime groups, >= 40 px floating sign,
+/// offshore waiting/racing boats, Keystone gathering, 3 s celebrations, and Turning cheers.
+@derive(Copy, Eq)
+pub struct NeedShow {
+    pub asking: stage.Asking = stage.Asking {}
+    pub groups: [NeedGroup; 3]
+    pub group_count: u64 = 0
+    pub fleet: NeedFleet
+    pub time: f32 = 0.0
+    /// Index of the group closest to the camera (gets the big floating sign).
+    pub nearest_group: u64 = 0
+    /// Last computed floating sign world position and scale (reused by `tapped` and `things`).
+    pub sign_place: math.Vec3 = math.Vec3.ZERO
+    pub sign_scale: f32 = 1.5
+    pub sign_visible: bool = false
+    /// Last discovered item id (`0..139`, or `stage.NO_ITEM`), carried on the courier's head.
+    pub last_landed_item: u8 = stage.NO_ITEM
+    /// Door-to-door celebration state (`active == true` for 3 s after `NeedAnswered`).
+    pub celebrating: bool = false
+    pub celebrate_t: f32 = 0.0
+    pub celebrate_need: u8 = stage.NO_NEED
+    pub celebrate_form: u16 = stage.FORM_CHARM
+    pub stops: [CelebrateStop; 6]
+    pub stop_count: u64 = 0
+    /// Keystone ground height on Home plate.
+    pub keystone_y: f32 = 1.15
+    /// Active Turning timeline (`turning_t >= 0.0` for 9 s after `StoneSmashed`).
+    pub turning: bool = false
+    pub turning_t: f32 = 0.0
+    pub turning_era: u8 = 0
+    pub turning_boats_sent: bool = false
+    pub anchored: bool = false
+}
+
+/// Creates an idle `NeedShow` ready to be anchored onto an island terrain and driven by `stage.Asking`.
+pub fn NeedShow.new() -> NeedShow {
+    NeedShow {
+        groups: [
+            NeedGroup { x: 1.6, y: 1.15, z: 4.8, phase_offset: 0.0, outfit_seed: 0 }
+            NeedGroup { x: 13.4, y: 1.15, z: 9.6, phase_offset: 1.7, outfit_seed: 2 }
+            NeedGroup { x: 12.2, y: 1.15, z: 24.4, phase_offset: 3.1, outfit_seed: 4 }
+        ]
+        fleet: NeedFleet.new()
+        stops: [CelebrateStop {}; 6]
+    }
+}
+
+/// Anchors pantomime group spots, Keystone height, and offshore boat moorings onto `t` and `obs`.
+pub fn NeedShow.anchor(mut s: NeedShow, t: Terrain, obs: ObstacleGrid) {
+    s.fleet.anchor(t)
+    s.keystone_y = std.f32.max(DRY_LAND_Y, t.height(KEYSTONE_X, KEYSTONE_Z))
+    s.place_groups(t, obs)
+    s.anchored = true
+}
+
+/// Updates what the island is asking for right now. Re-anchors groups if the need or era changed.
+pub fn NeedShow.set_asking(mut s: NeedShow, asking: stage.Asking, t: Terrain, obs: ObstacleGrid) {
+    let need_changed = asking.need != s.asking.need || asking.era != s.asking.era || asking.acted != s.asking.acted
+    s.asking = asking
+    if !s.anchored {
+        s.anchor(t, obs)
+    } else if need_changed {
+        s.place_groups(t, obs)
+    }
+    s.fleet.sync(asking)
+    if !asking.acted || asking.quiet || asking.need >= content.NEED_COUNT.to_u8() {
+        s.sign_visible = false
+    }
+}
+
+/// Reacts to frame happenings: `Landed` (remembers item for courier), `NeedAnswered` (starts 3 s
+/// door-to-door celebration and boat launch), and `StoneSmashed` (starts 9 s Turning timeline).
+pub fn NeedShow.told(mut s: NeedShow, happenings: [stage.Happening], t: Terrain, mut out_told: Vec<stage.Happening>) {
+    for h in happenings {
+        match h {
+            .Landed { item, .. } => {
+                s.last_landed_item = item
+            }
+            .NeedAnswered { need, place } => {
+                s.start_celebration(need, place, t)
+                let rush = std.num.max(3u32, s.asking.waiting)
+                s.fleet.launch(rush, BOAT_RACE_DEFAULT_S, mut out_told)
+            }
+            .StoneSmashed { era, .. } => {
+                s.turning = true
+                s.turning_t = 0.0
+                s.turning_era = era
+                s.turning_boats_sent = false
+            }
+            .EraNamed { era, .. } => {
+                if s.turning && s.turning_t < stage.BEAT_CHEER {
+                    s.turning_t = stage.BEAT_CHEER
+                }
+                s.turning_era = era
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Steps all pantomime scenes, floating sign sizing, offshore boats, celebration courier,
+/// and Turning cheers. Emits `BoatComes` and `BoatLands` into `told`. Takes zero heap memory.
+pub fn NeedShow.step(mut s: NeedShow, seconds: f32, view: stage.View, mut told: Vec<stage.Happening>) {
+    if !std.f32.is_finite(seconds) || seconds < 0.0 { return }
+    let dt = std.f32.clamp(seconds, 0.0, 0.05)
+    s.time += dt
+
+    // 1. Update nearest active group & floating sign world scale (>= 44 px on phone).
+    s.update_floating_sign(view)
+
+    // 2. Step waiting & racing boats.
+    s.fleet.step(dt, mut told)
+
+    // 3. Step 3-second door-to-door celebration & per-home golden pulses.
+    if s.celebrating {
+        let prev_t = s.celebrate_t
+        s.celebrate_t += dt
+        for i in 0..s.stop_count {
+            let st = s.stops[i]
+            if prev_t < st.arrive_s && s.celebrate_t >= st.arrive_s {
+                st.glow_left = HOME_PULSE_DURATION_S
+            } else if st.glow_left > 0.0 {
+                st.glow_left = std.f32.max(0.0, st.glow_left - dt)
+            }
+            s.stops[i] = st
+        }
+        if s.celebrate_t >= CELEBRATION_DURATION_S {
+            s.celebrating = false
+            for i in 0..s.stop_count { s.stops[i].glow_left = 0.0 }
+        }
+    }
+
+    // 4. Step Turning crowd & boat timeline using shared `stage.BEAT_*` seconds.
+    if s.turning {
+        s.turning_t += dt
+        if !s.turning_boats_sent && s.turning_t >= stage.BEAT_HOMES {
+            s.turning_boats_sent = true
+            let rush = std.num.max(10u32, s.asking.waiting)
+            let travel = stage.BEAT_BOATS - stage.BEAT_HOMES
+            s.fleet.launch(rush, travel, mut told)
+        }
+        if s.turning_t >= stage.BEAT_RETURN {
+            s.turning = false
+            s.turning_t = 0.0
+        }
+    }
+}
+
+/// World-space focus point for the nearest active shortage group (or the Keystone when ready).
+/// Used by Ground when the player taps the Charm to glide the camera to the people who are short.
+pub fn NeedShow.focus_spot(s: NeedShow, view: stage.View) -> Option<math.Vec3> {
+    if s.asking.gems >= 3u8 && s.asking.ready {
+        return .Some(math.Vec3 { x: KEYSTONE_X, y: s.keystone_y + 0.8, z: KEYSTONE_Z })
+    }
+    if !s.is_acting() || s.group_count == 0 { return .None }
+    let idx = s.pick_nearest_group(view)
+    let g = s.groups[idx]
+    .Some(math.Vec3 { x: g.x, y: g.y + 0.8, z: g.z })
+}
+
+/// True when a ray `(from, direction)` from a player's tap hits any active shortage group's pegs
+/// or the big floating sign hanging over the nearest group.
+pub fn NeedShow.tapped(s: NeedShow, from: math.Vec3, direction: math.Vec3) -> bool {
+    if !s.is_acting() || s.group_count == 0 { return false }
+    let dir = direction.normalize_or_zero()
+    if dir.length_sq() < 0.5 { return false }
+
+    if s.sign_visible {
+        let sign_r = std.f32.max(1.25, s.sign_scale * 1.15)
+        if ray_hits_sphere(from, dir, s.sign_place, sign_r) { return true }
+    }
+    for i in 0..s.group_count {
+        let g = s.groups[i]
+        if !g.active { continue }
+        let center = math.Vec3 { x: g.x, y: g.y + 0.7, z: g.z }
+        if ray_hits_sphere(from, dir, center, GROUP_HIT_RADIUS) { return true }
+    }
+    false
+}
+
+/// True when people are currently acting out a shortage scene.
+pub fn NeedShow.is_acting(s: NeedShow) -> bool {
+    s.asking.era > 0u8
+        && s.asking.acted
+        && !s.asking.quiet
+        && s.asking.need < content.NEED_COUNT.to_u8()
+        && !s.celebrating
+}
+
+/// Measures the floating sign's projected height in CSS pixels in `view` (for tests and guarantees).
+pub fn NeedShow.sign_screen_px(s: NeedShow, view: stage.View) -> f32 {
+    if !s.sign_visible { return 0.0 }
+    let half = view.up.scale(s.sign_scale)
+    let top = view.on_screen(s.sign_place.add(half))
+    let bot = view.on_screen(s.sign_place.sub(half))
+    if top is .Some(a) {
+        if bot is .Some(b) {
+            return std.f32.hypot(b.0 - a.0, b.1 - a.1)
+        }
+    }
+    0.0
+}
+
+/// Appends every pantomime actor, scene prop, floating sign, waiting/racing boat, Keystone crowd,
+/// and celebration courier into `things`. Allocates zero heap memory.
+pub fn NeedShow.push_things(s: NeedShow, mut things: Vec<stage.Thing>) {
+    // 1. Waiting / racing boats + flags + passengers + wakes (even when quiet or acted == false).
+    s.fleet.push_things(mut things)
+
+    // 2. Active shortage pantomime groups + the big >= 40 px floating sign over the nearest group.
+    if s.is_acting() && s.group_count > 0 {
+        for gi in 0..s.group_count {
+            let g = s.groups[gi]
+            if !g.active { continue }
+            push_need_scene(s.asking.need, g, s.time, s.turning, s.turning_t, mut things)
+        }
+        if s.sign_visible {
+            let bob = std.f32.sin(s.time * 2.2) * 0.16
+            let turn = math.Quat.from_rotation_y(s.time * 0.55)
+                .mul(math.Quat.from_rotation_x(-0.18))
+            things.push(stage.Thing {
+                form: need_sign_form(s.asking.need)
+                place: math.Vec3 { x: s.sign_place.x, y: s.sign_place.y + bob, z: s.sign_place.z }
+                turn
+                wide: s.sign_scale
+                tall: s.sign_scale
+                glow: 28
+                shadow: false
+            })
+        }
+    }
+
+    // 3. Keystone gathering when ready to smash (gems == 3 && ready) or during a Turning cheer.
+    if (s.asking.gems >= 3u8 && s.asking.ready) || s.turning {
+        push_keystone_crowd(s.keystone_y, s.time, s.asking.era, s.turning, s.turning_t, s.turning_era, mut things)
+    }
+
+    // 4. Door-to-door celebration courier carrying the new thing on its head + home glow pulses.
+    if s.celebrating && s.stop_count > 0 {
+        push_celebration(s, mut things)
+    }
+}
+
+// ---- Group placement & floating sign projection ------------------------------------------------
+
+priv fn NeedShow.place_groups(mut s: NeedShow, t: Terrain, obs: ObstacleGrid) {
+    let want: u64 = if s.asking.era == 0u8 {
+        0
+    } else if s.asking.era == 1u8 && s.asking.people < 15u32 {
+        1
+    } else if s.asking.era <= 2u8 && s.asking.people < 60u32 {
+        2
+    } else {
+        3
+    }
+
+    // Candidate group centres: group 0 is always right in working view in front of the lake!
+    let c0 = if s.asking.need == content.NEED_WATER { (0.2f32, 4.1f32) } else { (1.8f32, 4.7f32) }
+    let candidates: [(u8, f32, f32); 3] = [
+        (0u8, c0.0, c0.1)
+        (4u8, 13.4, 9.6)
+        (10u8, 1.4, 15.6)
+    ]
+    let fallbacks: [(u8, f32, f32); 3] = [
+        (0u8, -1.8, 5.2)
+        (0u8, 4.6, 3.8)
+        (0u8, -4.2, -2.6)
+    ]
+
+    let count: u64 = 0
+    for i in 0..want {
+        let cand = candidates[i]
+        let spot = find_clear_group_spot(t, obs, cand.1, cand.2)
+            ?? find_clear_group_spot(t, obs, fallbacks[i].1, fallbacks[i].2)
+            ?? (cand.1, cand.2)
+        let y = std.f32.max(DRY_LAND_Y, t.height(spot.0, spot.1))
+        s.groups[count] = NeedGroup {
+            active: true
+            plate: cand.0
+            x: spot.0
+            y
+            z: spot.1
+            phase_offset: count.to_f32() * 1.75
+            outfit_seed: (count * 2).to_u8()
+        }
+        count += 1
+    }
+    for i in count..MAX_NEED_GROUPS {
+        s.groups[i].active = false
+    }
+    s.group_count = count
+}
+
+priv fn find_clear_group_spot(t: Terrain, obs: ObstacleGrid, cx: f32, cz: f32) -> Option<(f32, f32)> {
+    if t.is_dry_land(cx, cz) && !obs.hits(cx, cz, 1.0) { return .Some((cx, cz)) }
+    for k in 0..16u32 {
+        let a = (k.to_f32() / 16.0) * std.f32.TAU
+        let r: f32 = if k < 8u32 { 1.4 } else { 2.6 }
+        let px = cx + std.f32.cos(a) * r
+        let pz = cz + std.f32.sin(a) * r
+        if t.is_dry_land(px, pz) && !obs.hits(px, pz, 0.9) { return .Some((px, pz)) }
+    }
+    .None
+}
+
+priv fn NeedShow.pick_nearest_group(s: NeedShow, view: stage.View) -> u64 {
+    let best: u64 = 0
+    let best_d2: f32 = 1.0e12
+    for i in 0..s.group_count {
+        let g = s.groups[i]
+        if !g.active { continue }
+        let p = math.Vec3 { x: g.x, y: g.y, z: g.z }
+        let d2 = p.distance_sq(view.eye)
+        if d2 < best_d2 {
+            best_d2 = d2
+            best = i
+        }
+    }
+    best
+}
+
+priv fn NeedShow.update_floating_sign(mut s: NeedShow, view: stage.View) {
+    if !s.is_acting() || s.group_count == 0 {
+        s.sign_visible = false
+        return
+    }
+    let idx = s.pick_nearest_group(view)
+    s.nearest_group = idx
+    let g = s.groups[idx]
+    let pos = math.Vec3 { x: g.x, y: g.y + FLOATING_SIGN_HEIGHT, z: g.z }
+    s.sign_place = pos
+    s.sign_visible = true
+
+    // Measure projected height of a unit-radius (diameter 2) form at `pos`, then scale so it is
+    // strictly >= 44 px tall on a phone (PLAN.md section 4: at least 40 px high).
+    let top = view.on_screen(pos.add(view.up))
+    let bot = view.on_screen(pos.sub(view.up))
+    let px_unit: f32 = 24.0
+    if top is .Some(a) {
+        if bot is .Some(b) {
+            px_unit = std.f32.max(4.0, std.f32.hypot(b.0 - a.0, b.1 - a.1))
+        }
+    }
+    let need_scale = FLOATING_SIGN_TARGET_PX / px_unit
+    s.sign_scale = std.f32.clamp(need_scale, FLOATING_SIGN_MIN_SCALE, FLOATING_SIGN_MAX_SCALE)
+}
+
+// ---- The nine pantomime scenes (armless, legless pegs) -----------------------------------------
+
+priv fn push_need_scene(need: u8, g: NeedGroup, time: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
+    let t = time + g.phase_offset
+    match need {
+        0u8 => push_scene_food(g, t, turning, turning_t, mut things)
+        1u8 => push_scene_homes(g, t, turning, turning_t, mut things)
+        2u8 => push_scene_warmth(g, t, turning, turning_t, mut things)
+        3u8 => push_scene_water(g, t, turning, turning_t, mut things)
+        4u8 => push_scene_cleanliness(g, t, turning, turning_t, mut things)
+        5u8 => push_scene_culture(g, t, turning, turning_t, mut things)
+        6u8 => push_scene_carrying(g, t, turning, turning_t, mut things)
+        7u8 => push_scene_learning(g, t, turning, turning_t, mut things)
+        8u8 => push_scene_wonder(g, t, turning, turning_t, mut things)
+        _ => push_scene_food(g, t, turning, turning_t, mut things)
+    }
+}
+
+priv fn actor_outfit(g: NeedGroup, i: u64) -> u16 {
+    FORM_PERSON_0 + ((g.outfit_seed.to_u64() + i) % PERSON_OUTFIT_COUNT.to_u64()).to_u16()
+}
+
+/// Extra hop when the Turning light ring passes (BEAT_WAVE..BEAT_CAMERA) or during the cheer (BEAT_CHEER..BEAT_CRUMBLE).
+priv fn turning_boost(gx: f32, gz: f32, turning: bool, turning_t: f32, phase: f32) -> (f32, f32) {
+    if !turning { return (0.0, 0.0) }
+    if turning_t >= stage.BEAT_CHEER && turning_t <= stage.BEAT_CRUMBLE {
+        let hop = std.f32.abs(std.f32.sin((turning_t - stage.BEAT_CHEER) * 11.5 + phase)) * 0.62
+        let spin = (turning_t - stage.BEAT_CHEER) * 5.0
+        return (hop, spin)
+    }
+    if turning_t >= stage.BEAT_WAVE && turning_t <= stage.BEAT_CAMERA {
+        let dist = std.f32.hypot(gx - LAKE_CENTER_X, gz - LAKE_CENTER_Z)
+        let u_wave = (turning_t - stage.BEAT_WAVE) / (stage.BEAT_CAMERA - stage.BEAT_WAVE)
+        let ring_r = u_wave * 48.0
+        let diff = std.f32.abs(dist - ring_r)
+        if diff < 4.0 {
+            let u = 1.0 - diff / 4.0
+            return (u * 0.72, 0.0)
+        }
+    }
+    (0.0, 0.0)
+}
+
+/// 0. Food: hop eagerly round a giant empty bowl that rocks side to side.
+priv fn push_scene_food(g: NeedGroup, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
+    let rock = std.f32.sin(t * 3.4) * 0.34
+    let tilt = std.f32.cos(t * 2.1) * 0.10
+    things.push(stage.Thing {
+        form: need_sign_form(content.NEED_FOOD)
+        place: math.Vec3 { x: g.x, y: g.y + 0.58 + std.f32.abs(rock) * 0.14, z: g.z }
+        turn: math.Quat.from_rotation_y(t * 0.35).mul(math.Quat.from_rotation_z(rock)).mul(math.Quat.from_rotation_x(tilt))
+        wide: 1.05
+        tall: 0.92
+        shadow: false
+    })
+    for i in 0..ACTORS_PER_GROUP {
+        let ang = (i.to_f32() / ACTORS_PER_GROUP.to_f32()) * std.f32.TAU + 0.35
+        let px = g.x + std.f32.cos(ang) * 1.55
+        let pz = g.z + std.f32.sin(ang) * 1.55
+        let ph = i.to_f32() * 1.25
+        let s = std.f32.abs(std.f32.sin(t * 7.4 + ph))
+        let boost = turning_boost(px, pz, turning, turning_t, ph)
+        let hop = s * 0.42 + boost.0
+        let yaw = std.f32.atan2(g.x - px, g.z - pz) + boost.1
+        things.push(stage.Thing {
+            form: actor_outfit(g, i)
+            place: math.Vec3 { x: px, y: g.y + hop, z: pz }
+            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(0.24))
+            wide: 1.06 - s * 0.10
+            tall: 0.94 + s * 0.14
+            shadow: false
+        })
+    }
+}
+
+/// 1. Homes: lie flat in neat rows on the grass, hats slid over their faces.
+priv fn push_scene_homes(g: NeedGroup, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
+    for i in 0..ACTORS_PER_GROUP {
+        let row = if i < 3 { 0.0f32 } else { 1.0f32 }
+        let col = if i < 3 { i.to_f32() - 1.0 } else { (i - 3).to_f32() - 0.5 }
+        let px = g.x + col * 0.95
+        let pz = g.z + (row - 0.5) * 1.15
+        let ph = i.to_f32() * 1.1
+        let breath = std.f32.sin(t * 2.1 + ph) * 0.05
+        let roll = std.f32.sin(t * 1.4 + ph) * 0.14
+        let boost = turning_boost(px, pz, turning, turning_t, ph)
+        // Lying nearly horizontal on the grass (pitch ~ 85 deg) unless cheering in a Turning.
+        let pitch: f32 = if boost.0 > 0.1 { 0.0 } else { 1.48 }
+        let yaw: f32 = (if i % 2 == 0 { 0.2 } else { -0.25 }) + boost.1
+        things.push(stage.Thing {
+            form: actor_outfit(g, i)
+            place: math.Vec3 { x: px, y: g.y + 0.26 + boost.0, z: pz }
+            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(pitch)).mul(math.Quat.from_rotation_z(roll))
+            wide: 1.0 + breath
+            tall: 1.0 - breath * 0.5
+            shadow: false
+        })
+    }
+}
+
+/// 2. Warmth: pack tight together in a huddle and tremble, puffing chilly blue breath.
+priv fn push_scene_warmth(g: NeedGroup, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
+    for i in 0..ACTORS_PER_GROUP {
+        let ang = (i.to_f32() / ACTORS_PER_GROUP.to_f32()) * std.f32.TAU
+        let ph = i.to_f32() * 1.7
+        let shiver_x = std.f32.sin(t * 34.0 + ph) * 0.045
+        let shiver_z = std.f32.cos(t * 31.0 + ph * 1.3) * 0.045
+        let px = g.x + std.f32.cos(ang) * 0.52 + shiver_x
+        let pz = g.z + std.f32.sin(ang) * 0.52 + shiver_z
+        let yaw = std.f32.atan2(g.x - px, g.z - pz)
+        let tremble = std.f32.sin(t * 38.0 + ph) * 0.15
+        let boost = turning_boost(px, pz, turning, turning_t, ph)
+        things.push(stage.Thing {
+            form: actor_outfit(g, i)
+            place: math.Vec3 { x: px, y: g.y + boost.0, z: pz }
+            turn: math.Quat.from_rotation_y(yaw + boost.1).mul(math.Quat.from_rotation_x(0.24)).mul(math.Quat.from_rotation_z(tremble))
+            wide: 1.04
+            tall: 0.92
+            shadow: false
+        })
+        // Chilly pale-blue breath puff rising and fading from each peg.
+        let cycle = std.f32.rem_euclid(t * 0.95 + i.to_f32() * 0.21, 1.0)
+        if cycle < 0.72 {
+            let u = cycle / 0.72
+            let puff_y = g.y + 0.88 + u * 0.95
+            let out_r = 0.22 + u * 0.48
+            let alpha = std.f32.round((1.0 - u) * 195.0).to_u8()
+            let sc = 0.12 + u * 0.16
+            things.push(stage.Thing {
+                form: need_puff_form()
+                place: math.Vec3 { x: px + std.f32.cos(ang) * out_r, y: puff_y, z: pz + std.f32.sin(ang) * out_r }
+                wide: sc
+                tall: sc * 0.85
+                r: 145, g: 222, b: 255
+                alpha
+                glow: 40
+                shadow: false
+            })
+        }
+    }
+}
+
+/// 3. Water: queue slowly from the lake with tilted buckets balanced on their heads, spilling drops.
+priv fn push_scene_water(g: NeedGroup, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
+    for i in 0..ACTORS_PER_GROUP {
+        let u = std.f32.rem_euclid(t * 0.15 + i.to_f32() / ACTORS_PER_GROUP.to_f32(), 1.0)
+        // Queue line stretching southward from the lake bank outward.
+        let line_z = -1.6 + u * 3.8
+        let line_x = std.f32.sin(u * std.f32.PI) * 0.65
+        let px = g.x + line_x
+        let pz = g.z + line_z
+        let waddle = std.f32.sin(t * 7.8 + i.to_f32() * 1.4) * 0.16
+        let step_hop = std.f32.abs(std.f32.sin(t * 7.8 + i.to_f32() * 1.4)) * 0.10
+        let boost = turning_boost(px, pz, turning, turning_t, i.to_f32())
+        let yaw: f32 = 0.12 + boost.1
+        things.push(stage.Thing {
+            form: actor_outfit(g, i)
+            place: math.Vec3 { x: px, y: g.y + step_hop + boost.0, z: pz }
+            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_z(waddle))
+            shadow: false
+        })
+        // Tilted bucket carried on the peg's head.
+        let tip = 0.42 + waddle * 1.2
+        things.push(stage.Thing {
+            form: need_sign_form(content.NEED_WATER)
+            place: math.Vec3 { x: px + waddle * 0.18, y: g.y + 1.08 + step_hop + boost.0, z: pz }
+            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_z(tip))
+            wide: 0.34
+            tall: 0.34
+            shadow: false
+        })
+        // Spilling blue drop falling from the tilted bucket down to the ground.
+        let drop_u = std.f32.rem_euclid(t * 1.6 + i.to_f32() * 0.37, 1.0)
+        let drop_y = g.y + 1.02 - drop_u * drop_u * 0.92
+        let drop_x = px + 0.24 + drop_u * 0.16
+        things.push(stage.Thing {
+            form: need_puff_form()
+            place: math.Vec3 { x: drop_x, y: drop_y, z: pz }
+            wide: 0.09
+            tall: 0.14
+            r: 68, g: 178, b: 255
+            alpha: 225
+            glow: 50
+            shadow: false
+        })
+    }
+}
+
+/// 4. Cleanliness: 2 muddy pegs circled by buzzing flies; 3 clean pegs hop away from them.
+priv fn push_scene_cleanliness(g: NeedGroup, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
+    for i in 0..ACTORS_PER_GROUP {
+        let ph = i.to_f32() * 1.3
+        if i < 2 {
+            // Muddy splashed pegs drooping near center, circled by dark buzzing flies.
+            let mx = g.x + (if i == 0 { -0.42 } else { 0.45 })
+            let mz = g.z + (if i == 0 { -0.18 } else { 0.24 })
+            let sway = std.f32.sin(t * 2.4 + ph) * 0.12
+            let boost = turning_boost(mx, mz, turning, turning_t, ph)
+            things.push(stage.Thing {
+                form: actor_outfit(g, i)
+                place: math.Vec3 { x: mx, y: g.y + boost.0, z: mz }
+                turn: math.Quat.from_rotation_y(ph + boost.1).mul(math.Quat.from_rotation_x(0.22)).mul(math.Quat.from_rotation_z(sway))
+                r: 148, g: 112, b: 82
+                shadow: false
+            })
+            // Three buzzing dark flies orbiting each muddy hat.
+            for fl in 0..3u64 {
+                let fa = t * (8.5 + fl.to_f32() * 1.7) + ph + fl.to_f32() * 2.1
+                let fr = 0.44 + std.f32.sin(t * 5.0 + fl.to_f32()) * 0.12
+                let fy = g.y + 0.92 + std.f32.sin(fa * 1.6) * 0.24
+                things.push(stage.Thing {
+                    form: need_puff_form()
+                    place: math.Vec3 { x: mx + std.f32.cos(fa) * fr, y: fy, z: mz + std.f32.sin(fa) * fr }
+                    wide: 0.06
+                    tall: 0.06
+                    r: 34, g: 30, b: 40
+                    shadow: false
+                })
+            }
+        } else {
+            // Clean pegs hopping radially away while looking back over their shoulders!
+            let idx = (i - 2).to_f32()
+            let ang = (idx / 3.0) * std.f32.TAU + 0.4
+            let hop_c = std.f32.rem_euclid(t * 1.15 + idx * 0.33, 1.0)
+            let hop = 4.0 * hop_c * (1.0 - hop_c) * 0.42
+            let r = 1.65 + hop_c * 0.70
+            let px = g.x + std.f32.cos(ang) * r
+            let pz = g.z + std.f32.sin(ang) * r
+            let boost = turning_boost(px, pz, turning, turning_t, ph)
+            let yaw = std.f32.atan2(g.x - px, g.z - pz) + boost.1
+            things.push(stage.Thing {
+                form: actor_outfit(g, i)
+                place: math.Vec3 { x: px, y: g.y + hop + boost.0, z: pz }
+                turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(-0.24))
+                shadow: false
+            })
+        }
+    }
+}
+
+/// 5. Culture: sit in a ring round an empty wooden stage, sway out of time, then freeze in silence.
+priv fn push_scene_culture(g: NeedGroup, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
+    // Empty low round stage in the middle.
+    things.push(stage.Thing {
+        form: need_stage_form()
+        place: math.Vec3 { x: g.x, y: g.y + 0.14, z: g.z }
+        wide: 2.2
+        tall: 0.28
+        r: 196, g: 150, b: 102
+        shadow: false
+    })
+    let cycle = std.f32.rem_euclid(t, 5.8)
+    let stopped = cycle > 4.2
+    let rates: [f32; 5] = [2.3, 3.1, 1.7, 2.9, 1.9]
+    for i in 0..ACTORS_PER_GROUP {
+        let frac = i.to_f32() / (ACTORS_PER_GROUP.to_f32() - 1.0)
+        let ang = -0.35 + frac * 3.84
+        let px = g.x + std.f32.cos(ang) * 1.85
+        let pz = g.z + std.f32.sin(ang) * 1.85
+        let ph = i.to_f32() * 1.4
+        let sway: f32 = if stopped { 0.0 } else { std.f32.sin(t * rates[i] + ph) * 0.28 }
+        let boost = turning_boost(px, pz, turning, turning_t, ph)
+        let yaw = std.f32.atan2(g.x - px, g.z - pz) + boost.1
+        things.push(stage.Thing {
+            form: actor_outfit(g, i)
+            place: math.Vec3 { x: px, y: g.y + boost.0, z: pz }
+            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_z(sway))
+            wide: 1.12
+            tall: 0.76
+            shadow: false
+        })
+    }
+}
+
+/// 6. Carrying: one peg wobbles under a giant crate three times its size and tips over!
+priv fn push_scene_carrying(g: NeedGroup, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
+    let cycle = std.f32.rem_euclid(t, 3.6)
+    let carrier_roll: f32 = 0.0
+    let carrier_squash: f32 = 0.85
+    let carrier_y = g.y
+    let crate_x = g.x
+    let crate_y = g.y + 1.48
+    let crate_roll: f32 = 0.0
+    let alarm_hop: f32 = 0.0
+
+    if cycle < 1.8 {
+        // Struggling & wobbling harder and harder under the massive crate.
+        let u = cycle / 1.8
+        let wob = std.f32.sin(cycle * 9.5) * (0.14 + u * 0.42)
+        carrier_roll = wob * 0.65
+        crate_roll = wob
+        crate_x = g.x + wob * 0.45
+        carrier_squash = 0.86 - u * 0.08
+    } else if cycle < 2.7 {
+        // TIMBER! Carrier tips onto its side and the giant crate tumbles off onto the grass!
+        let u = (cycle - 1.8) / 0.9
+        let ease = std.f32.min(1.0, u * 1.7)
+        carrier_roll = 1.48 * ease
+        carrier_y = g.y + 0.24 * ease
+        crate_x = g.x + 1.25 * ease
+        let bounce = std.f32.abs(std.f32.sin(u * std.f32.PI * 2.0)) * (1.0 - u) * 0.35
+        crate_y = std.f32.lerp(g.y + 1.48, g.y + 0.56, ease) + bounce
+        crate_roll = 1.57 * ease + 0.4
+        alarm_hop = std.f32.abs(std.f32.sin(u * std.f32.TAU)) * 0.36
+    } else {
+        // Righting back up for another try.
+        let u = (cycle - 2.7) / 0.9
+        let inv = 1.0 - u
+        carrier_roll = 1.48 * inv
+        carrier_y = g.y + 0.24 * inv + 4.0 * u * inv * 0.25
+        crate_x = g.x + 1.25 * inv
+        crate_y = std.f32.lerp(g.y + 0.56, g.y + 1.48, u) + 4.0 * u * inv * 0.4
+        crate_roll = 1.57 * inv
+    }
+
+    // Center struggling carrier peg.
+    let boost0 = turning_boost(g.x, g.z, turning, turning_t, 0.0)
+    things.push(stage.Thing {
+        form: actor_outfit(g, 0)
+        place: math.Vec3 { x: g.x, y: carrier_y + boost0.0, z: g.z }
+        turn: math.Quat.from_rotation_y(boost0.1).mul(math.Quat.from_rotation_z(carrier_roll))
+        wide: 1.14
+        tall: carrier_squash
+        shadow: false
+    })
+    // Giant wooden crate (3x the peg's width!).
+    things.push(stage.Thing {
+        form: need_block_form()
+        place: math.Vec3 { x: crate_x, y: crate_y, z: g.z }
+        turn: math.Quat.from_rotation_z(crate_roll)
+        wide: 1.38
+        tall: 1.22
+        r: 224, g: 176, b: 112
+        shadow: false
+    })
+    // Four onlookers facing the carrier and hopping in alarm when the crate tips.
+    for i in 1..ACTORS_PER_GROUP {
+        let ang = ((i - 1).to_f32() / 4.0) * std.f32.TAU + 0.78
+        let px = g.x + std.f32.cos(ang) * 1.95
+        let pz = g.z + std.f32.sin(ang) * 1.95
+        let ph = i.to_f32() * 1.1
+        let boost = turning_boost(px, pz, turning, turning_t, ph)
+        let yaw = std.f32.atan2(g.x - px, g.z - pz) + boost.1
+        things.push(stage.Thing {
+            form: actor_outfit(g, i)
+            place: math.Vec3 { x: px, y: g.y + alarm_hop + boost.0, z: pz }
+            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(-alarm_hop * 0.6))
+            shadow: false
+        })
+    }
+}
+
+/// 7. Learning: stack blocks into a tower that wobbles and topples down, again and again.
+priv fn push_scene_learning(g: NeedGroup, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
+    let cycle = std.f32.rem_euclid(t, 3.8)
+    let tints: [(u8, u8, u8); 4] = [
+        (235, 198, 128)
+        (225, 134, 112)
+        (132, 196, 232)
+        (246, 232, 152)
+    ]
+    for b in 0..4u64 {
+        let bf = b.to_f32()
+        let base_y = g.y + 0.24 + bf * 0.44
+        let bx = g.x
+        let by = base_y
+        let bz = g.z
+        let tilt_x: f32 = 0.0
+        let tilt_z: f32 = 0.0
+
+        if cycle < 2.0 {
+            // Blocks pop into the tower one by one!
+            let appear = bf * 0.45
+            if cycle < appear { continue }
+            let pop = std.f32.clamp((cycle - appear) / 0.25, 0.0, 1.0)
+            by = std.f32.lerp(g.y + 0.15, base_y, pop) + 4.0 * pop * (1.0 - pop) * 0.35
+        } else if cycle < 2.65 {
+            // Tower leans and wobbles dangerously at the top.
+            let u = (cycle - 2.0) / 0.65
+            let sway = std.f32.sin(u * 14.0) * u * 0.28 * (bf + 0.5)
+            bx = g.x + sway * 0.28
+            tilt_z = -sway
+        } else if cycle < 3.45 {
+            // Crash! Blocks topple outward in 4 directions onto the grass.
+            let u = (cycle - 2.65) / 0.80
+            let dir_a = bf * std.f32.HALF_PI + 0.4
+            let spread = u * (0.45 + bf * 0.38)
+            bx = g.x + std.f32.cos(dir_a) * spread
+            bz = g.z + std.f32.sin(dir_a) * spread
+            let fall = std.f32.min(1.0, u * 1.5)
+            let bounce = std.f32.abs(std.f32.sin(u * std.f32.TAU)) * (1.0 - u) * 0.22
+            by = std.f32.lerp(base_y, g.y + 0.18, fall * fall) + bounce
+            tilt_x = std.f32.sin(dir_a) * u * 2.4
+            tilt_z = -std.f32.cos(dir_a) * u * 2.4
+        } else {
+            // Brief reset pause on the ground.
+            continue
+        }
+        things.push(stage.Thing {
+            form: need_block_form()
+            place: math.Vec3 { x: bx, y: by, z: bz }
+            turn: math.Quat.from_rotation_x(tilt_x).mul(math.Quat.from_rotation_z(tilt_z))
+            wide: 0.44
+            tall: 0.42
+            r: tints[b].0, g: tints[b].1, b: tints[b].2
+            shadow: false
+        })
+    }
+    // Five pegs gathered round, hopping excitedly while building and leaning back when it falls.
+    let fell = cycle >= 2.65 && cycle < 3.45
+    for i in 0..ACTORS_PER_GROUP {
+        let ang = (i.to_f32() / ACTORS_PER_GROUP.to_f32()) * std.f32.TAU + 0.2
+        let px = g.x + std.f32.cos(ang) * 1.65
+        let pz = g.z + std.f32.sin(ang) * 1.65
+        let ph = i.to_f32() * 1.2
+        let hop: f32 = if fell { 0.0 } else { std.f32.abs(std.f32.sin(t * 6.0 + ph)) * 0.24 }
+        let pitch: f32 = if fell { -0.28 } else { 0.18 }
+        let boost = turning_boost(px, pz, turning, turning_t, ph)
+        let yaw = std.f32.atan2(g.x - px, g.z - pz) + boost.1
+        things.push(stage.Thing {
+            form: actor_outfit(g, i)
+            place: math.Vec3 { x: px, y: g.y + hop + boost.0, z: pz }
+            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(pitch))
+            shadow: false
+        })
+    }
+}
+
+/// 8. Wonder: everyone stands dead still, tilted far back, looking straight up at the sky.
+priv fn push_scene_wonder(g: NeedGroup, t: f32, turning: bool, turning_t: f32, mut things: Vec<stage.Thing>) {
+    for i in 0..ACTORS_PER_GROUP {
+        let ang = (i.to_f32() / ACTORS_PER_GROUP.to_f32()) * std.f32.TAU + 0.5
+        let r: f32 = if i == 0 { 0.0 } else { 1.35 }
+        let px = g.x + std.f32.cos(ang) * r
+        let pz = g.z + std.f32.sin(ang) * r
+        let ph = i.to_f32() * 1.3
+        let boost = turning_boost(px, pz, turning, turning_t, ph)
+        // Dead still, tilted sharply backward (~32 deg) gazing upward at the sky.
+        let yaw = ang * 0.4 + 0.25 + boost.1
+        let gaze_pitch: f32 = if boost.0 > 0.1 { 0.0 } else { -0.56 }
+        let hush = std.f32.sin(t * 0.9 + ph) * 0.02
+        things.push(stage.Thing {
+            form: actor_outfit(g, i)
+            place: math.Vec3 { x: px, y: g.y + boost.0, z: pz }
+            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(gaze_pitch + hush))
+            shadow: false
+        })
+    }
+}
+
+// ---- Keystone gathering & Turning cheer --------------------------------------------------------
+
+priv fn push_keystone_crowd(keystone_y: f32, time: f32, era: u8, turning: bool, turning_t: f32, turning_era: u8, mut things: Vec<stage.Thing>) {
+    let radii: [f32; 7] = [2.25, 2.85, 2.45, 3.35, 2.60, 3.15, 2.35]
+    for i in 0..KEYSTONE_CROWD_COUNT {
+        let ang = (i.to_f32() / KEYSTONE_CROWD_COUNT.to_f32()) * std.f32.TAU + 0.30
+        let r = radii[i]
+        let px = KEYSTONE_X + std.f32.cos(ang) * r
+        let pz = KEYSTONE_Z + std.f32.sin(ang) * r
+        let ph = i.to_f32() * 1.15
+        let wave_passed = turning && turning_t >= stage.BEAT_WAVE + 0.18
+        let era_shift: u64 = if wave_passed { turning_era.to_u64() } else { era.to_u64() }
+        let outfit = ((i + era_shift) % PERSON_OUTFIT_COUNT.to_u64()).to_u16()
+        let hop: f32 = if turning && turning_t >= stage.BEAT_CHEER && turning_t <= stage.BEAT_CRUMBLE {
+            std.f32.abs(std.f32.sin((turning_t - stage.BEAT_CHEER) * 11.5 + ph)) * 0.65
+        } else if turning && turning_t >= stage.BEAT_WAVE && turning_t <= stage.BEAT_CAMERA {
+            turning_boost(px, pz, turning, turning_t, ph).0
+        } else {
+            // Occasional small anticipatory hop around the humming Keystone.
+            let pulse = std.f32.rem_euclid(time * 0.65 + ph * 0.25, 1.0)
+            if pulse < 0.28 { 4.0 * (pulse / 0.28) * (1.0 - pulse / 0.28) * 0.26 } else { 0.0 }
+        }
+        let spin: f32 = if turning && turning_t >= stage.BEAT_CHEER && turning_t <= stage.BEAT_CRUMBLE {
+            (turning_t - stage.BEAT_CHEER) * 5.2
+        } else {
+            0.0
+        }
+        let yaw = std.f32.atan2(KEYSTONE_X - px, KEYSTONE_Z - pz) + spin
+        things.push(stage.Thing {
+            form: FORM_PERSON_0 + outfit
+            place: math.Vec3 { x: px, y: keystone_y + hop, z: pz }
+            turn: math.Quat.from_rotation_y(yaw).mul(math.Quat.from_rotation_x(-0.14))
+            shadow: false
+        })
+    }
+}
+
+// ---- 3-second door-to-door celebration ---------------------------------------------------------
+
+priv fn NeedShow.start_celebration(mut s: NeedShow, need: u8, origin: math.Vec3, t: Terrain) {
+    s.celebrating = true
+    s.celebrate_t = 0.0
+    s.celebrate_need = need
+    s.celebrate_form = if s.last_landed_item < content.ITEM_COUNT.to_u8() {
+        s.last_landed_item.to_u16()
+    } else {
+        need_sign_form(need)
+    }
+
+    // Pick up to 6 nearest risen home slots around `origin` for the door-to-door tour.
+    let picked: [u64; 6] = [0; 6]
+    let picked_d2: [f32; 6] = [1.0e12; 6]
+    let count: u64 = 0
+
+    for i in 0..content.HOME_SLOT_COUNT {
+        let slot = content.HOME_SLOTS[i]
+        let hx = slot.x_centi.to_f32() / 100.0
+        let hz = slot.z_centi.to_f32() / 100.0
+        if !t.is_dry_land(hx, hz) { continue }
+        let dx = hx - origin.x
+        let dz = hz - origin.z
+        let d2 = dx * dx + dz * dz
+        // Insert into sorted top-6 nearest homes.
+        let pos = count
+        if pos == MAX_CELEBRATE_STOPS {
+            if d2 >= picked_d2[MAX_CELEBRATE_STOPS - 1] { continue }
+            pos = MAX_CELEBRATE_STOPS - 1
+        } else {
+            count += 1
+        }
+        while pos > 0 && d2 < picked_d2[pos - 1] {
+            picked[pos] = picked[pos - 1]
+            picked_d2[pos] = picked_d2[pos - 1]
+            pos -= 1
+        }
+        picked[pos] = i
+        picked_d2[pos] = d2
+    }
+
+    if count == 0 {
+        // Even before homes exist (first discovery in Embers), run a celebratory loop on Home plate.
+        let ring: [(f32, f32); 3] = [(1.8, 4.7), (4.6, 2.0), (-2.2, 4.4)]
+        for k in 0..3u64 {
+            let rx = ring[k].0
+            let rz = ring[k].1
+            let ry = std.f32.max(DRY_LAND_Y, t.height(rx, rz))
+            s.stops[k] = CelebrateStop {
+                active: true
+                x: rx, y: ry, z: rz
+                home_x: rx, home_z: rz
+                arrive_s: 0.35 + k.to_f32() * 0.90
+                glow_left: 0.0
+                home_form: FORM_LEAN_TO
+            }
+        }
+        s.stop_count = 3
+        return
+    }
+
+    let span = (CELEBRATION_DURATION_S - 0.55) / std.f32.max(1.0, count.to_f32())
+    for k in 0..count {
+        let slot = content.HOME_SLOTS[picked[k]]
+        let hx = slot.x_centi.to_f32() / 100.0
+        let hz = slot.z_centi.to_f32() / 100.0
+        let hy = std.f32.max(DRY_LAND_Y, t.height(hx, hz))
+        // Doorstep sits 1.45 units in front of the home toward the lake/plate centre.
+        let vx = -hx
+        let vz = -hz
+        let vlen = std.f32.max(0.01, std.f32.hypot(vx, vz))
+        let dx = hx + (vx / vlen) * 1.45
+        let dz = hz + (vz / vlen) * 1.45
+        let dy = std.f32.max(DRY_LAND_Y, t.height(dx, dz))
+        let yaw = std.f32.atan2(vx, vz)
+        s.stops[k] = CelebrateStop {
+            active: true
+            x: dx, y: dy, z: dz
+            home_x: hx, home_z: hz
+            arrive_s: 0.20 + k.to_f32() * span
+            glow_left: 0.0
+            home_form: celebrate_home_form(slot.kind)
+            home_yaw: yaw
+            home_tall: 1.0
+        }
+        let _ = hy
+    }
+    for k in count..MAX_CELEBRATE_STOPS {
+        s.stops[k].active = false
+    }
+    s.stop_count = count
+}
+
+priv fn celebrate_home_form(kind: content.HomeKind) -> u16 {
+    match kind {
+        .FirstHouse | .TownHome | .TimberHouse => FORM_TIMBER_HOUSE
+        .Homestead | .VillageHome => FORM_HOMESTEAD
+        .ClayHut => FORM_CLAY_HUT
+        .BrickHome => FORM_BRICK_TERRACE
+        .StarTower => FORM_STAR_TOWER
+        .CityTower | .Skyscraper => FORM_CITY_TOWER
+    }
+}
+
+priv fn push_celebration(s: NeedShow, mut things: Vec<stage.Thing>) {
+    // Interpolate the joyful courier peg hopping from doorstep to doorstep.
+    let seg: u64 = 0
+    while seg + 1 < s.stop_count && s.celebrate_t >= s.stops[seg + 1].arrive_s {
+        seg += 1
+    }
+    let a = s.stops[seg]
+    let b = if seg + 1 < s.stop_count { s.stops[seg + 1] } else { a }
+    let leg_dt = std.f32.max(0.05, b.arrive_s - a.arrive_s)
+    let u = if seg + 1 < s.stop_count {
+        std.f32.clamp((s.celebrate_t - a.arrive_s) / leg_dt, 0.0, 1.0)
+    } else {
+        1.0
+    }
+    let cx = std.f32.lerp(a.x, b.x, u)
+    let cy = std.f32.lerp(a.y, b.y, u)
+    let cz = std.f32.lerp(a.z, b.z, u)
+    let hop = std.f32.abs(std.f32.sin(s.celebrate_t * 12.0)) * 0.44
+    let dx = b.x - a.x
+    let dz = b.z - a.z
+    let yaw: f32 = if dx * dx + dz * dz > 0.001 { std.f32.atan2(dx, dz) } else { s.celebrate_t * 4.0 }
+
+    // Courier peg hopping briskly from door to door.
+    things.push(stage.Thing {
+        form: FORM_PERSON_2
+        place: math.Vec3 { x: cx, y: cy + hop, z: cz }
+        turn: math.Quat.from_rotation_y(yaw)
+        wide: 1.06
+        tall: 1.06 + hop * 0.14
+        glow: 30
+        shadow: false
+    })
+    // The newly invented thing carried high and proudly on the courier's head!
+    things.push(stage.Thing {
+        form: s.celebrate_form
+        place: math.Vec3 { x: cx, y: cy + hop + 1.38, z: cz }
+        turn: math.Quat.from_rotation_y(s.celebrate_t * 2.2)
+        wide: 0.62
+        tall: 0.62
+        glow: 95
+        shadow: false
+    })
+
+    // Each home brightens with Engine's exact recipe (glow 0 -> 110 -> 0, wide/tall 1 -> 1.08 -> 1)
+    // as the courier passes its doorstep!
+    for i in 0..s.stop_count {
+        let st = s.stops[i]
+        if !st.active || st.glow_left <= 0.0 { continue }
+        let progress = 1.0 - (st.glow_left / HOME_PULSE_DURATION_S)
+        let bell = std.f32.sin(progress * std.f32.PI)
+        let glow_u8 = std.f32.round(bell * 110.0).to_u8()
+        let bump = 1.0 + bell * 0.08
+        things.push(stage.Thing {
+            form: st.home_form
+            place: math.Vec3 { x: st.home_x, y: st.y, z: st.home_z }
+            turn: math.Quat.from_rotation_y(st.home_yaw)
+            wide: bump
+            tall: st.home_tall * bump
+            glow: glow_u8
+            shadow: false
+        })
+    }
+}
+
+// ---- Ray-sphere helper -------------------------------------------------------------------------
+
+priv fn ray_hits_sphere(from: math.Vec3, dir: math.Vec3, center: math.Vec3, radius: f32) -> bool {
+    let oc = center.sub(from)
+    let proj = oc.dot(dir)
+    if proj < 0.0 { return false }
+    let d2 = oc.length_sq() - proj * proj
+    d2 <= radius * radius
+}
