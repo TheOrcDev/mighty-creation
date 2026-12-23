@@ -1,14 +1,174 @@
-/// What the picture does about what happened. Sparks, chips and dust arrive with the particles.
+/// What the picture does about what happened: sparks, dust and light.
 namespace draw
 
+/// The clash of section 2 of the plan, from contact: the freeze, the burst, and the point of light
+/// that draws the pieces in until the new thing pops out. `hand` keeps the same times.
+const FREEZE: f32 = 0.06
+const POINT_BEGINS: f32 = 0.22
+const POINT_LASTS: f32 = 0.55
+/// Knocks softer than this raise no dust, in units a second.
+const SOFT_KNOCK: f32 = 2.5
+/// The speed at which effects reach their full size.
+const HARD: f32 = 14.0
+
+const WHITE: [u8; 3] = [255, 250, 236]
+const GOLD: [u8; 3] = [255, 206, 84]
+const DUST: [u8; 3] = [214, 202, 190]
+
+/// The colour a material throws off, in the item order of `content.Material`.
+const MATERIALS: [forms.Paint; 9] = [.Rock, .Wood, .Sky, .Metal, .Foam, .Clay, .Flame, .White, .Dream]
+
+priv fn sheds(item: u8) -> [u8; 3] { MATERIALS[content.material(item).to_u64() % MATERIALS.len()].rgb() }
+
 pub fn Scene.told(mut s: Scene, told: [stage.Happening]) {
-    for t in told { if t is .Landed { place, .. } { s.camera.lean_to(place) } }
+    if s.flags & wire.FLAG_NO_GRAPHICS != 0 { return }
+    for t in told {
+        match t {
+            .Clash { a, b, speed, place } => s.sprites.clash(sheds(a), sheds(b), speed, place, s.calm())
+            .Dud { a, b, place } => s.sprites.dud(sheds(a), sheds(b), place)
+            .Made { item, first, place } => s.sprites.made(sheds(item), first, place, s.calm())
+            .Knock { a, b, speed, place } => s.sprites.knock(sheds(a), speed, place, b != stage.GROUND)
+            .Landed { item, place } => {
+                s.camera.lean_to(place)
+                s.sprites.landed(sheds(item), place)
+            }
+            .Taken { .. } | .LetGo { .. } | .PutBack { .. } | .RingStep { .. } | .Family { .. } => {}
+        }
+    }
 }
+
+priv fn Scene.calm(s: Scene) -> bool { s.flags & wire.FLAG_REDUCED_MOTION != 0 }
+
+/// Slivers of light flying every way from a point.
+priv fn Sprites.burst(mut p: Sprites, count: u32, place: math.Vec3, color: [u8; 3], speed: f32, delay: f32, in_hand: bool) {
+    for _ in 0..count {
+        let way = p.any_way()
+        let fast = speed * (0.45 + 0.75 * p.chance())
+        let life = 0.32 + 0.4 * p.chance()
+        let size = 0.13 + 0.13 * p.chance()
+        p.add(Sprite {
+            look: .Spark, place: place.add(way.scale(0.2)), speed: way.scale(fast), fall: 7.0
+            age: -delay, life, size, grown: size * 0.3, color, in_hand
+        })
+    }
+}
+
+/// Puffs rolling outward. `flat` keeps them low, as over ground.
+priv fn Sprites.puffs(mut p: Sprites, count: u32, place: math.Vec3, color: [u8; 3], speed: f32, size: f32, flat: bool, in_hand: bool) {
+    for _ in 0..count {
+        let way = p.any_way()
+        if flat { way = math.Vec3 { x: way.x, y: 0.12, z: way.z }.normalize_or_zero() }
+        let fast = speed * (0.5 + 0.6 * p.chance())
+        let big = size * (0.7 + 0.6 * p.chance())
+        let life = 0.45 + 0.4 * p.chance()
+        p.add(Sprite {
+            look: .Dust, place: place.add(way.scale(size * 0.6)), speed: way.scale(fast), fall: -0.5
+            life, size: big * 0.5, grown: big * 1.5, color, strength: 0.6, in_hand
+        })
+    }
+}
+
+priv fn Sprites.clash(mut p: Sprites, a: [u8; 3], b: [u8; 3], speed: f32, place: math.Vec3, calm: bool) {
+    let force = std.f32.clamp(speed / HARD, 0.35, 1.0)
+    // Reduced motion keeps the event and leaves out the flash of white.
+    if !calm {
+        p.add(Sprite { look: .Flash, place, life: 0.26, size: 1.1 * force + 0.5, grown: 2.1 * force + 0.7, color: WHITE })
+    }
+    p.add(Sprite { look: .Glow, place, life: 0.34, size: 1.0, grown: 2.2 * force + 0.5, color: GOLD, strength: 0.45 })
+    let many = (14.0 * force).to_u32() + 5
+    p.burst(many, place, a, 11.0 * force, FREEZE, true)
+    p.burst(many, place, b, 11.0 * force, FREEZE, true)
+    p.burst(many, place, GOLD, 14.0 * force, FREEZE, true)
+    p.puffs(5, place, DUST, 2.4, 0.5, false, true)
+    // Then the pieces are drawn into one bright point.
+    for i in 0..26u32 {
+        let way = p.any_way()
+        let far = 1.1 + 1.0 * p.chance()
+        let color = if i % 3 == 0 { GOLD } else if i % 3 == 1 { a } else { b }
+        p.add(Sprite {
+            look: .Spark, flight: .Home, place, speed: way.scale(far)
+            age: -POINT_BEGINS - 0.2 * p.chance(), life: 0.36, size: 0.2, grown: 0.1, color
+        })
+    }
+    p.add(Sprite { look: .Glow, flight: .Home, place, age: -POINT_BEGINS, life: POINT_LASTS, size: 0.2, grown: 1.5, color: WHITE })
+}
+
+/// The pair makes nothing: a dull puff, and the point of light never comes.
+priv fn Sprites.dud(mut p: Sprites, a: [u8; 3], b: [u8; 3], place: math.Vec3) {
+    p.drop_homing()
+    p.puffs(5, place, a, 2.6, 0.6, false, true)
+    p.puffs(5, place, b, 2.6, 0.6, false, true)
+}
+
+priv fn Sprites.made(mut p: Sprites, color: [u8; 3], first: bool, place: math.Vec3, calm: bool) {
+    p.drop_homing()
+    if !first {
+        p.add(Sprite { look: .Glow, place, life: 0.4, size: 0.8, grown: 1.8, color: GOLD, strength: 0.6 })
+        p.burst(8, place, GOLD, 6.0, 0.0, true)
+        return
+    }
+    if !calm { p.add(Sprite { look: .Flash, place, life: 0.42, size: 1.2, grown: 3.0, color: WHITE, strength: 0.8 }) }
+    p.add(Sprite { look: .Glow, place, life: 0.9, size: 1.4, grown: 3.2, color: GOLD, strength: 0.5 })
+    p.add(Sprite { look: .Hoop, place, life: 0.55, size: 0.6, grown: 4.2, color: WHITE, strength: 0.8 })
+    p.burst(22, place, GOLD, 9.0, 0.0, true)
+    p.burst(18, place, color, 7.0, 0.02, true)
+}
+
+priv fn Sprites.knock(mut p: Sprites, color: [u8; 3], speed: f32, place: math.Vec3, in_hand: bool) {
+    if speed < SOFT_KNOCK { return }
+    let force = std.f32.clamp(speed / HARD, 0.0, 1.0)
+    p.puffs(1 + (4.0 * force).to_u32(), place, DUST, 1.6 + 2.0 * force, 0.25 + 0.25 * force, !in_hand, in_hand)
+    p.burst((7.0 * force).to_u32(), place, color, 7.0 * force, 0.0, in_hand)
+}
+
+priv fn Sprites.landed(mut p: Sprites, color: [u8; 3], place: math.Vec3) {
+    p.puffs(16, place.add(math.Vec3 { x: 0.0, y: 0.45, z: 0.0 }), DUST, 5.0, 0.7, true, false)
+    p.burst(14, place, color, 7.0, 0.0, false)
+    p.add(Sprite { look: .Ripple, place: place.add(math.Vec3 { x: 0.0, y: 0.15, z: 0.0 }), life: 0.7, size: 1.0, grown: 6.0, color: GOLD, strength: 0.7, in_hand: false })
+}
+
+// ---- Always there -----------------------------------------------------------------------------
+
+/// How often an ember rises from the ridge of the bare rock, in seconds.
+const EMBER_EVERY: f32 = 0.16
+
+/// Embers drift up from the bare rock's ridge, lit by nothing but themselves.
+pub fn Scene.embers(mut s: Scene, seconds: f32) {
+    if s.kept.version != HOME_VERSION { return }
+    s.ember_wait -= seconds
+    if s.ember_wait > 0.0 { return }
+    s.ember_wait = EMBER_EVERY
+    let x = (s.sprites.chance() - 0.5) * 9.0
+    let z = -6.6 + (s.sprites.chance() - 0.5) * 3.4
+    let drift = math.Vec3 { x: (s.sprites.chance() - 0.5) * 0.8, y: 1.6, z: 0.0 }
+    let life = 1.8 + 1.6 * s.sprites.chance()
+    let color = if s.sprites.chance() < 0.4 { forms.Paint.Sun.rgb() } else { forms.Paint.Flame.rgb() }
+    s.sprites.add(Sprite {
+        look: .Spark, place: math.Vec3 { x, y: home_height(x, z) + 0.05, z }, speed: drift, fall: -1.2
+        life, size: 0.13, grown: 0.05, color, in_hand: false
+    })
+}
+
+/// The light a hot or shining item throws round itself, or `.None`.
+pub fn halo(form: u16) -> Option<[u8; 3]> {
+    match form {
+        3 | 5 => .Some([255, 120, 30])
+        9 | 13 | 19 => .Some([255, 190, 60])
+        23 => .Some([150, 230, 90])
+        _ => .None
+    }
+}
+
+// ---- Quality --------------------------------------------------------------------------------------
 
 /// How long a frame may take before the picture gets simpler, in milliseconds.
 const SLOW_FRAME: f32 = 19.0
 /// Slow frames in a row before something is done about it.
 const SLOW_FRAMES: u32 = 45
+/// How many times the sharpness may be lowered: half way, and then to 1.
+const SOFTEST: u32 = 2
+const SHARP_PHONE: f32 = 1.5
+const SHARP_LAPTOP: f32 = 2.0
 
 /// Hears how long the last frame took, and lowers the sharpness when frames run long. It never
 /// raises it again by itself: a picture that keeps changing its mind is worse than a soft one.
@@ -19,11 +179,6 @@ pub fn Scene.pace(mut s: Scene, frame_ms: f32) {
     s.softer += 1
     s.sharpness_sent = false
 }
-
-/// How many times the sharpness may be lowered: half way, and then to 1.
-const SOFTEST: u32 = 2
-const SHARP_PHONE: f32 = 1.5
-const SHARP_LAPTOP: f32 = 2.0
 
 /// Hears how sharp the screen really is.
 pub fn Scene.screen(mut s: Scene, pixel_ratio: f32) {
