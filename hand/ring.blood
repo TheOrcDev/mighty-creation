@@ -47,6 +47,20 @@ const GROW_CALM: f32 = 24.0
 /// Size under a finger, and how far it rises for that, in CSS pixels, so the finger does not hide it.
 const PRESSED: f32 = 1.16
 const RISE: f32 = 80.0
+/// One hop, in seconds, and how high it goes: when something is new, as a hint, and for no reason
+/// at all. In CSS pixels.
+const HOP_TIME: f32 = 0.34
+const HOP_HIGH: f32 = 20.0
+const HINT_HIGH: f32 = 30.0
+const FIDGET_HIGH: f32 = 9.0
+/// All shows its first letters once it holds this many.
+const LETTERS_FROM: u64 = 24
+/// Letters: how strong those are that are not in the middle, how big the one is that is, and how
+/// big and how far above a finger it stands.
+const QUIET_LETTER: f32 = 0.72
+const LOUD_LETTER: f32 = 1.5
+const LIFTED_LETTER: f32 = 3.0
+const LETTER_LIFT: f32 = 46.0
 /// How long a place stays empty after its token was taken, in seconds.
 const EMPTY_FOR: f32 = 0.16
 /// A new family appears from the middle outward, this much later for each place.
@@ -99,6 +113,10 @@ priv struct Token {
     sleep: f32 = 0.0
     dim: f32 = 0.0
     pressed: bool = false
+    /// Seconds of hopping left, how high it hops in CSS pixels, and seconds until it begins.
+    hop: f32 = 0.0
+    hop_high: f32 = 0.0
+    hop_wait: f32 = 0.0
 }
 
 /// Something flying back into the Ring, in hand space.
@@ -121,6 +139,17 @@ pub struct Ring {
     returning: [Returning; 6] = [Returning {}; 6]
     /// One or two rows of tokens.
     pub rows: u32 = 1
+    /// The first letters of what All shows, and the place each begins at. None in a family.
+    letters: u32 = 0
+    letter_is: [u8; 26] = [0; 26]
+    letter_at: [u32; 26] = [0; 26]
+    /// The letter last under a finger.
+    letter_touched: u8 = 0
+    /// Less movement, for players who asked for it.
+    pub calm: bool = false
+    /// Seconds until a token hops by itself, and the number that picks it.
+    restless: f32 = 4.0
+    pick: u32 = 0x2545_F491
     /// How many tokens fit side by side in one row, and in each of two. 0: this window never has two.
     fit: u32 = 5
     fit_small: u32 = 6
@@ -167,7 +196,8 @@ pub fn Ring.set(mut r: Ring, family: u8, items: [u8]) {
     for i in 0..std.num.min(items.len(), MOST_TOKENS) {
         let old = if stays { find(r.before, items[i]) } else { NO_TOKEN }
         if old == NO_TOKEN {
-            r.tokens.push(Token { item: items[i] })
+            // Something new among known things hops into its place.
+            r.tokens.push(Token { item: items[i], hop: if stays && !r.calm { HOP_TIME * 2.0 } else { 0.0 }, hop_high: HOP_HIGH, hop_wait: 0.45 })
         } else {
             r.tokens.push(r.before[old.to_u64()])
             if old == middle { moved = (i / step).to_f32() - (old.to_u64() / step).to_f32() }
@@ -176,6 +206,7 @@ pub fn Ring.set(mut r: Ring, family: u8, items: [u8]) {
     r.family = family
     let same_rows = rows == r.rows
     r.rows = rows
+    r.find_letters()
     let count = r.places()
     let loops = count > r.fits_across()
     if stays && same_rows && loops == r.spinner.loops {
@@ -212,7 +243,47 @@ fn Ring.places(r: Ring) -> u32 { (r.tokens.len().to_u32() + r.rows - 1) / r.rows
 
 fn Ring.fits_across(r: Ring) -> u32 { if r.rows > 1 { r.fit_small } else { r.fit } }
 
-pub fn Ring.layout(r: Ring, view: stage.View) -> RingLayout { RingLayout.with_rows(view, r.rows) }
+pub fn Ring.layout(r: Ring, view: stage.View) -> RingLayout { RingLayout.with_rows(view, r.rows, r.letters > 0) }
+
+/// Notes where each first letter begins. A few things are found faster by eye.
+fn Ring.find_letters(mut r: Ring) {
+    r.letters = 0
+    if r.family != FAMILY_ALL || r.tokens.len() < LETTERS_FROM { return }
+    for i in 0..r.tokens.len() {
+        let letter = first_letter(r.tokens[i].item)
+        if r.letters > 0 && r.letter_is[(r.letters - 1).to_u64()] == letter { continue }
+        if r.letters >= 26 { return }
+        r.letter_is[r.letters.to_u64()] = letter
+        r.letter_at[r.letters.to_u64()] = i.to_u32() / r.rows
+        r.letters += 1
+    }
+}
+
+fn first_letter(item: u8) -> u8 { content.ITEMS[item.to_u64()].name.byte(0) }
+
+/// Turns the Ring to what is under a finger on the letters. Within a letter it goes through all
+/// that begins with it.
+fn Ring.leaf(mut r: Ring, x: f32, layout: RingLayout) {
+    if r.letters == 0 { return }
+    let along = layout.along_letters(x, r.letters)
+    let letter = along.to_u32()
+    r.letter_touched = r.letter_is[letter.to_u64()]
+    let first = r.letter_at[letter.to_u64()]
+    let next = if letter + 1 < r.letters { r.letter_at[(letter + 1).to_u64()] } else { r.spinner.count }
+    let many = std.num.max(next, first + 1) - first
+    r.spinner.leaf(first + ((along - letter.to_f32()) * many.to_f32()).to_u32())
+}
+
+/// Makes a token hop, to point at it, and turns the Ring there. Answers false when it is not on
+/// the Ring.
+pub fn Ring.hint(mut r: Ring, item: u8) -> bool {
+    if !r.show(item) { return false }
+    let i = find(r.tokens, item).to_u64()
+    r.tokens[i].hop = HOP_TIME * 3.0
+    r.tokens[i].hop_high = HINT_HIGH
+    r.tokens[i].hop_wait = if std.f32.abs(r.offset(i)) > 1.5 { 0.5 } else { 0.0 }
+    true
+}
 
 /// How far a token's place is from the middle, positive to the right.
 fn Ring.offset(r: Ring, token: u64) -> f32 { r.spinner.offset_of(token.to_u32() / r.rows) }
@@ -356,6 +427,11 @@ fn Ring.came_down(mut r: Ring, e: wire.Event, layout: RingLayout, view: stage.Vi
         return .Mine
     }
     if e.y >= layout.stones_top { return .Mine }
+    if layout.on_letters(e.y) {
+        r.fingers[i].down(e, .Leafing)
+        r.leaf(e.x, layout)
+        return .Mine
+    }
     r.fingers[i].down(e, .Pressing)
     let offset = layout.offset_at(view, e.x)
     let token = r.token_at(offset, layout.row_at(view, e.x, e.y))
@@ -373,6 +449,10 @@ fn Ring.came_down(mut r: Ring, e: wire.Event, layout: RingLayout, view: stage.Vi
 fn Ring.moved(mut r: Ring, i: u64, e: wire.Event, layout: RingLayout, view: stage.View) -> RingAct {
     r.fingers[i].moved(e)
     if r.fingers[i].doing is .Choosing { .. } { return .Mine }
+    if r.fingers[i].doing == .Leafing {
+        r.leaf(e.x, layout)
+        return .Mine
+    }
     let right = e.x - r.fingers[i].start_x
     let up = r.fingers[i].start_y - e.y
     let holds = r.fingers[i].token != NO_TOKEN
@@ -490,9 +570,11 @@ pub fn Ring.step(mut r: Ring, seconds: f32, view: stage.View, mut told: Vec<stag
     for t in mut r.tokens {
         let asleep: f32 = if r.resting.has(t.item) { 1.0 } else { 0.0 }
         let dimmed: f32 = if r.duds.has(t.item) { 1.0 } else { 0.0 }
+        if t.hop_wait > 0.0 { t.hop_wait -= time } else if t.hop > 0.0 { t.hop -= time }
         t.sleep += (asleep - t.sleep) * soften
         t.dim += (dimmed - t.dim) * soften
     }
+    r.fidget(time, layout)
     r.settle(time, r.turning - was, layout, view, mut told)
     r.fly(time, layout, view)
     let notch = r.middle_token()
@@ -500,16 +582,42 @@ pub fn Ring.step(mut r: Ring, seconds: f32, view: stage.View, mut told: Vec<stag
     r.notch = notch
 }
 
+/// Now and then one of the tokens in sight gives a little hop by itself.
+fn Ring.fidget(mut r: Ring, time: f32, layout: RingLayout) {
+    if r.calm || r.tokens.is_empty() || r.spinner.held || r.spinner.speed != 0.0 { return }
+    r.restless -= time
+    if r.restless > 0.0 { return }
+    r.pick = scramble(r.pick)
+    r.restless = 2.2 + (r.pick % 256).to_f32() / 80.0
+    let across = std.num.max(1u32, std.num.min(layout.fit(), r.spinner.count))
+    let offset = ((r.pick >> 8) % across).to_f32() - ((across - 1) / 2).to_f32()
+    let i = r.token_at(offset, (r.pick >> 20) % r.rows)
+    if i == NO_TOKEN || r.resting.has(r.tokens[i.to_u64()].item) || r.tokens[i.to_u64()].hop > 0.0 { return }
+    r.tokens[i.to_u64()].hop = HOP_TIME
+    r.tokens[i.to_u64()].hop_high = FIDGET_HIGH
+    r.tokens[i.to_u64()].hop_wait = 0.0
+}
+
+/// How far a hopping token is off the ground, in CSS pixels, and how much it stretches: 1 is not.
+fn hop_of(t: Token) -> (f32, f32) {
+    if t.hop <= 0.0 || t.hop_wait > 0.0 { return (0.0, 1.0) }
+    let part = std.f32.fract(t.hop / HOP_TIME)
+    let up = 4.0 * part * (1.0 - part)
+    // Long in the air, and flat for a moment where it touches the ground.
+    (t.hop_high * up, 0.86 + 0.24 * std.f32.min(1.0, up * 2.5))
+}
+
 /// The window changed: a row may have to go round now, or fit at last, or two become one.
 fn Ring.fits(mut r: Ring, view: stage.View) {
     let one = RingLayout.of(view)
     let fit = std.num.max(1, one.fit())
-    let fit_small: u32 = if has_two_rows(view) { std.num.max(1, RingLayout.with_rows(view, 2).fit()) } else { 0 }
+    let fit_small: u32 = if has_two_rows(view) { std.num.max(1, RingLayout.with_rows(view, 2, false).fit()) } else { 0 }
     if fit == r.fit && fit_small == r.fit_small { return }
     r.fit = fit
     r.fit_small = fit_small
     let rows = r.rows_for(r.family, r.tokens.len())
     r.rows = rows
+    r.find_letters()
     // It starts at its beginning again, which now is somewhere else.
     r.spinner.fill(r.places(), r.places() > r.fits_across(), ((r.fits_across() - 1) / 2).to_f32())
     r.last_at = r.spinner.at
@@ -647,7 +755,7 @@ fn Ring.land(mut r: Ring, token: u64) {
 /// Where a token is right now, in hand space.
 fn Ring.token_place(r: Ring, token: u64, layout: RingLayout, view: stage.View) -> math.Vec3 {
     let t = r.tokens[token]
-    layout.spot(view, r.offset(token) + t.slip, layout.row_up(token) + std.f32.max(0.0, t.size - 1.0) * RISE)
+    layout.spot(view, r.offset(token) + t.slip, layout.row_up(token) + std.f32.max(0.0, t.size - 1.0) * RISE + hop_of(t).0)
 }
 
 /// How big a token is drawn: the size of a `Thing`.
@@ -698,13 +806,15 @@ pub fn Ring.things(r: Ring, view: stage.View, mut things: Vec<stage.Thing>) {
         let t = r.tokens[i]
         let place = r.token_place(i, layout, view)
         let light = (255.0 * (1.0 - std.f32.max(t.sleep * ASLEEP_SHADE, t.dim * DIM_SHADE))).to_u8()
+        let stretch = hop_of(t).1
+        let pointed: u8 = if t.hop > 0.0 && t.hop_high >= HINT_HIGH { 120 } else { 0 }
         things.push(stage.Thing {
             form: t.item.to_u16()
             place: view.hand_to_world(math.Vec3 { x: place.x, y: place.y - size * ASLEEP_SINK * t.sleep, z: place.z })
             turn: facing.mul(layout.turn(offset + t.slip, 0.4)).mul(math.Quat.from_rotation_z(-t.slip * TIP - t.sleep * ASLEEP_TIP))
-            wide: size, tall: size
+            wide: size / std.f32.sqrt(stretch), tall: size * stretch
             r: light, g: light, b: light
-            glow: if t.dim < 0.5 && t.sleep < 0.5 { r.glimmer(content.family(t.item)) } else { 0 }
+            glow: std.num.max(pointed, if t.dim < 0.5 && t.sleep < 0.5 { r.glimmer(content.family(t.item)) } else { 0 })
             in_hand: true
         })
     }
@@ -771,6 +881,19 @@ pub fn Ring.labels(r: Ring, view: stage.View, mut labels: Vec<stage.Label>) {
         let opacity = std.f32.clamp(inside, 0.0, 1.0) * calm * std.f32.min(1.0, r.tokens[i].size) * r.seam(i)
         if opacity < 0.02 { continue }
         labels.push(stage.Label { item: r.tokens[i].item, x: spot.0, y: spot.1, room: layout.place, on_ring: true, opacity })
+    }
+    let middle = r.middle_token()
+    let leafing = r.fingers[0].doing == .Leafing || r.fingers[1].doing == .Leafing
+    let here: u8 = if leafing { r.letter_touched } else if middle != NO_TOKEN { first_letter(r.tokens[middle.to_u64()].item) } else { 0 }
+    for i in 0..r.letters {
+        let spot = layout.letter(i, r.letters)
+        let letter = r.letter_is[i.to_u64()]
+        let loud = letter == here
+        labels.push(stage.Label {
+            item: 0, letter, x: spot.0, y: if loud && leafing { spot.1 - LETTER_LIFT } else { spot.1 }, room: 80.0, on_ring: true
+            opacity: if loud { 1.0 } else { QUIET_LETTER }
+            size: if !loud { 1.0 } else if leafing { LIFTED_LETTER } else { LOUD_LETTER }
+        })
     }
     for i in 0..FAMILY_STONES {
         let spot = layout.stone(i)

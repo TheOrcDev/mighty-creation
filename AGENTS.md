@@ -118,7 +118,7 @@ Also:
 | Words on screen | `OUT_LABEL_TEXT` when they change, `out.label_at(..)` when they move |
 | Page text | `OUT_REGION` with HTML made from our own tables, never from a player |
 
-Ids are yours to number, so packages never collide: meshes, batches and programs belong to `draw`; samples 0 to 127 and voices 1 to 15 to `sound`; label slots 0 to 55 (the Ring's names) and 56 to 59 (names in the air) to `page`. Plain list mode later gets a `page.Facts` value from `app`; thread E defines it.
+Ids are yours to number, so packages never collide: meshes, batches and programs belong to `draw`; samples 0 to 127 and voices 1 to 15 to `sound`; label slots 0 to 81 (the Ring's names and letters) and 82 to 85 (names in the air) to `page`. Plain list mode later gets a `page.Facts` value from `app`; thread E defines it.
 
 Send meshes and programs once. Send them again when `app` tells you the graphics were lost.
 
