@@ -35,10 +35,13 @@ const PLATE_SETTLE_S: f32 = 4.2
 const CREATURE_MIN_SLOPE: f32 = 0.64
 const CREATURE_RADIUS: f32 = 0.40
 const CREATURE_TAP_REACH: f32 = 3.8
-const DRAGON_LAP_EVERY_S: f32 = 42.0
-const DRAGON_LAP_DURATION_S: f32 = 16.0
-const WHALE_BREACH_EVERY_S: f32 = 15.0
+const DRAGON_LAP_EVERY_S: f32 = 34.0
+const DRAGON_LAP_DURATION_S: f32 = 18.0
+const WHALE_BLOW_EVERY_S: f32 = 10.5
+const WHALE_BLOW_DURATION_S: f32 = 4.8
+const WHALE_BREACH_EVERY_S: f32 = 20.0
 const WHALE_BREACH_DURATION_S: f32 = 4.2
+const LOUD_CLASH_SPEED: f32 = 8.5
 const ROBOT_WAVE_DELAY_S: f32 = 0.45
 const ROBOT_WAVE_DURATION_S: f32 = 1.6
 
@@ -210,8 +213,11 @@ pub struct LifeWorld {
     has_statue: bool
     has_cactus: bool
     has_house: bool
-    /// Warmest roof anchor for Cat (x, y, z).
+    has_hearth: bool
+    /// Warmest roof anchor for Cat by day (x, y, z).
     cat_roof: math.Vec3
+    /// Cozy ground anchor beside the Hearth fire for Cat at night (x, y, z).
+    cat_hearth: math.Vec3
     /// Highest perch anchor for Birds (x, y, z) — Statue head or roof/hill.
     bird_perch: math.Vec3
     /// Dunes cactus nest perch for a second Bird once Cactus is found.
@@ -278,7 +284,9 @@ pub fn LifeWorld.new(seed: u32, cap: u32) -> LifeWorld {
         has_statue: false
         has_cactus: false
         has_house: false
+        has_hearth: false
         cat_roof: math.Vec3 { x: 6.57, y: 2.75, z: 0.0 }
+        cat_hearth: math.Vec3 { x: 4.52, y: 1.0, z: -2.64 }
         bird_perch: math.Vec3 { x: 0.0, y: 3.6, z: -2.0 }
         cactus_perch: math.Vec3 { x: 32.5, y: 2.2, z: -9.0 }
         dog_target: math.Vec3.ZERO
@@ -346,10 +354,44 @@ pub fn LifeWorld.full_island(seed: u32, cap: u32, t: Terrain, obs: ObstacleGrid)
     lw
 }
 
-/// Sends Dog bounding joyfully toward a landed item or debris spot.
+/// Sends Dog bounding joyfully toward a landed item, thrown object, or tap spot.
 pub fn LifeWorld.chase_debris(mut lw: LifeWorld, place: math.Vec3) {
+    if !std.f32.is_finite(place.x) || !std.f32.is_finite(place.z) { return }
     lw.dog_target = place
     lw.dog_chase_timer = 5.5
+}
+
+/// Rare world moment: when a clash is loud, perched birds burst out of trees and rooftops
+/// into a startled sky scatter! Never blocks crafting or hides needs.
+pub fn LifeWorld.on_loud_clash(mut lw: LifeWorld, speed: f32) {
+    if !std.f32.is_finite(speed) || speed < LOUD_CLASH_SPEED { return }
+    for i in 0..lw.creatures.len() {
+        let c = lw.creatures[i]
+        if c.species == .Bird {
+            c.state = 1u8
+            c.timer = 7.5 + next_life_f32(mut lw.rng) * 4.5
+            c.react = 2.0
+            c.y = std.f32.max(c.y, 2.4)
+            lw.creatures[i] = c
+        }
+    }
+}
+
+/// Feeds frame happenings into creatures so they notice the world:
+/// - Thrown objects hitting the ground (`Knock` on `GROUND`) send Dog bounding after them.
+/// - Loud clashes (`Clash` with high speed) scatter birds from trees and roofs.
+pub fn LifeWorld.told(mut lw: LifeWorld, happenings: [stage.Happening]) {
+    for h in happenings {
+        match h {
+            .Knock { b, speed, place, .. } => {
+                if b == stage.GROUND && std.f32.is_finite(speed) && speed > 3.5 {
+                    lw.chase_debris(place)
+                }
+            }
+            .Clash { speed, .. } => lw.on_loud_clash(speed)
+            _ => {}
+        }
+    }
 }
 
 /// Triggers charming species-specific tap surprises near world-space `place`.
@@ -461,8 +503,8 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
         sheep_cz /= sheep_n
     }
 
-    let is_night_or_dusk = sky.hour >= 0.72 || sky.hour <= 0.24
-    let is_moonrise = sky.moon > 0.4 && (sky.hour >= 0.70 || sky.hour <= 0.12 || std.f32.sin(lw.time * 0.14) > 0.78)
+    let is_night_or_dusk = sky.hour >= 0.74 || sky.hour <= 0.22
+    let is_moonrise = sky.moon > 0.3 && (sky.hour >= 0.72 || sky.hour <= 0.20)
 
     for i in 0..lw.creatures.len() {
         let c = lw.creatures[i]
@@ -484,7 +526,7 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
             .Turtle => step_turtle(mut c, t, grid, obs, dt, mut lw.rng)
             .Frog => step_frog(mut c, t, grid, obs, sky.music, lw.time, dt, mut lw.rng)
             .Deer => step_deer(mut c, t, grid, obs, dt, mut lw.rng)
-            .Bee => step_bee(mut c, t, grid, lw.time, dt)
+            .Bee => step_bee(mut c, t, grid, sky.rain, lw.time, dt)
             .Dragon => step_dragon(mut c, t, lw.peace, lw.civilization, lw.time, dt)
             .Whale => step_whale(mut c, t, lw.time, dt)
             .Wolf => step_wolf(mut c, t, grid, obs, lw.peace, is_moonrise, sheep_cx, sheep_cz, sheep_n > 0.0, dt, mut lw.rng)
@@ -497,7 +539,7 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
             }
             .Horse => step_horse(mut c, t, grid, obs, sky.wind, dt, mut lw.rng)
             .Dog => step_dog(mut c, t, grid, obs, walkers, lw.dog_target, lw.dog_chase_timer > 0.0, dt, mut lw.rng)
-            .Cat => step_cat(mut c, lw.cat_roof, is_night_or_dusk, dt)
+            .Cat => step_cat(mut c, lw.cat_roof, lw.cat_hearth, lw.has_hearth && is_night_or_dusk, dt)
             .Robot => step_robot(mut c, t, grid, obs, dt, mut lw.rng)
             .Dove => step_dove(mut c, lw.time, dt)
         }
@@ -611,36 +653,67 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
             .Dragon => {
                 if c.state == 0u8 {
                     // Napping on volcano rim (or Village square on Peace): cozy deep breathing!
-                    let breath = std.f32.sin(c.phase * 1.6) * 0.06
+                    let breath = std.f32.sin(c.phase * 1.45) * 0.06
                     wide = base_scale * (1.0 + breath)
-                    tall = base_scale * (0.94 - breath * 0.6)
+                    tall = base_scale * (0.94 - breath * 0.55)
                     if c.react > 0.0 {
-                        tall = base_scale * (1.0 + std.f32.sin(c.react * 18.0) * 0.12)
+                        tall = base_scale * (1.0 + std.f32.sin(c.react * 14.0) * 0.12)
                     }
                     let gy = sample_ground_y(t, grid, c.x, c.z)
                     y = gy + foot * tall
                     glow = 35
                 } else {
-                    // Soaring majestically over the island: wingbeat + banked turn!
-                    let flap = std.f32.sin(c.phase * 6.5)
-                    tall = base_scale * (1.0 + flap * 0.12)
-                    roll = 0.28
-                    pitch = flap * 0.14
-                    glow = 60
+                    // Heavy, deliberate wingbeats alternating with banked thermal glides!
+                    let cycle = std.f32.rem_euclid(c.phase, 7.2)
+                    if cycle < 4.2 {
+                        // 3 slow powerful downstrokes: heave upward on power stroke, stretch on recovery.
+                        let stroke = std.f32.sin(cycle * (std.f32.TAU / 1.4))
+                        let power = std.f32.max(0.0, stroke)
+                        wide = base_scale * (1.0 + power * 0.15 - (1.0 - power) * 0.06)
+                        tall = base_scale * (1.0 - power * 0.12 + (1.0 - power) * 0.14)
+                        y = c.y + power * 0.42
+                        pitch = stroke * 0.22
+                        roll = 0.24 + stroke * 0.08
+                    } else {
+                        // Majestic banked thermal glide with wide wings level.
+                        let glide_t = (cycle - 4.2) / 3.0
+                        wide = base_scale * 1.10
+                        tall = base_scale * 0.94
+                        y = c.y - std.f32.sin(glide_t * std.f32.PI) * 0.28
+                        pitch = -0.06
+                        roll = 0.34
+                    }
+                    glow = 65
                 }
             }
             .Whale => {
                 if c.state == 2u8 {
-                    // Dramatic breach & dive beyond the reef!
+                    // Dramatic breach & barrel roll out of the living sea!
                     let u = std.f32.clamp(c.timer / WHALE_BREACH_DURATION_S, 0.0, 1.0)
                     let arc = std.f32.sin(u * std.f32.PI)
-                    y = SEA_LEVEL + 0.45 + arc * 3.35
-                    pitch = std.f32.cos(u * std.f32.PI) * 0.62
-                    roll = std.f32.sin(u * std.f32.TAU) * 0.14
+                    y = SEA_LEVEL + 0.35 + arc * 3.45
+                    pitch = std.f32.cos(u * std.f32.PI) * 0.68
+                    roll = std.f32.sin(u * std.f32.PI) * 0.62
+                } else if c.state == 1u8 {
+                    // Surface, blow mist spout, then roll forward showing wide flukes as it dives!
+                    let u = std.f32.clamp(c.timer / WHALE_BLOW_DURATION_S, 0.0, 1.0)
+                    if u < 0.45 {
+                        let s = std.f32.sin((u / 0.45) * std.f32.PI)
+                        y = SEA_LEVEL + foot * base_scale * 0.34 + s * 0.42
+                        pitch = 0.10 * s
+                        roll = std.f32.sin(u * std.f32.TAU) * 0.08
+                    } else {
+                        let d = (u - 0.45) / 0.55
+                        let hump = std.f32.sin(d * std.f32.PI)
+                        y = SEA_LEVEL + foot * base_scale * 0.30 + hump * 0.55 - d * 0.42
+                        pitch = -hump * 0.52
+                        roll = std.f32.sin(d * std.f32.PI) * 0.26
+                    }
                 } else {
-                    // Majestic cruise with broad blue back, flukes, and spout proud above the sea!
-                    y = SEA_LEVEL + foot * base_scale * 0.28 + std.f32.sin(c.phase * 1.1) * 0.18
-                    pitch = std.f32.cos(c.phase * 1.1) * 0.08
+                    // Majestic cruise riding the living sea swell with gentle tail-stroke heave.
+                    y = SEA_LEVEL + foot * base_scale * 0.26 + std.f32.sin(c.phase * 1.15) * 0.20
+                    pitch = std.f32.cos(c.phase * 1.15) * 0.10
+                    roll = std.f32.sin(c.phase * 0.6) * 0.07
                 }
             }
             .Wolf => {
@@ -651,14 +724,16 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
                         tall = base_scale * 0.72
                         wide = base_scale * 1.08
                     } else {
-                        // Howling at moonrise: snout tilted proudly skyward!
-                        let swell = std.f32.sin(c.phase * 2.5) * 0.06
-                        pitch = 0.46 + swell
-                        tall = base_scale * (1.04 + swell)
+                        // Howling at the Moon: snout tilted proudly skyward with rhythmic chest breath!
+                        let swell = std.f32.sin(c.phase * 2.4) * 0.08
+                        pitch = 0.56 + swell
+                        tall = base_scale * (1.06 + swell)
+                        glow = 45
                     }
                     y = gy + foot * tall
                 } else {
-                    let trot = std.f32.abs(std.f32.sin(c.phase * 7.5)) * 0.12
+                    let trot = std.f32.abs(std.f32.sin(c.phase * 7.5)) * 0.14
+                    pitch = std.f32.sin(c.phase * 7.5) * 0.08
                     y = gy + foot * tall + trot
                 }
             }
@@ -679,25 +754,45 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
             }
             .Horse => {
                 let gy = sample_ground_y(t, grid, c.x, c.z)
-                let stride = std.f32.sin(c.phase * 9.5)
-                let gallop = if c.state == 1u8 { std.f32.abs(stride) * 0.28 } else { 0.0 }
-                pitch = if c.state == 1u8 { stride * 0.20 } else { -0.10 }
-                roll = if c.state == 1u8 { 0.10 } else { 0.0 }
-                y = gy + foot * tall + gallop
+                if c.state == 0u8 {
+                    // Grazing gently with occasional proud head lift!
+                    let nod = std.f32.sin(c.phase * 1.6)
+                    pitch = if nod > 0.5 { 0.06 } else { -0.26 + nod * 0.06 }
+                    y = gy + foot * tall
+                } else if c.state == 1u8 {
+                    // Crisp rhythmic 4-beat horse trot: lively double hoof-impact bounce & head nod!
+                    let beat = std.f32.sin(c.phase * 7.2)
+                    let hoof = std.f32.abs(beat) * 0.18 + std.f32.abs(std.f32.sin(c.phase * 14.4)) * 0.05
+                    pitch = std.f32.sin(c.phase * 14.4) * 0.09
+                    roll = beat * 0.09
+                    tall = base_scale * (1.0 + hoof * 0.18)
+                    y = gy + foot * tall + hoof
+                } else {
+                    // Spirited rocking canter / gallop across the Meadow!
+                    let stride = std.f32.sin(c.phase * 9.8)
+                    let suspension = std.f32.max(0.0, stride) * 0.34 + std.f32.abs(stride) * 0.08
+                    pitch = stride * 0.25
+                    roll = 0.12
+                    tall = base_scale * (0.96 + std.f32.max(0.0, stride) * 0.10)
+                    y = gy + foot * tall + suspension
+                }
             }
             .Dog => {
                 let gy = sample_ground_y(t, grid, c.x, c.z)
                 let active = c.state == 1u8 || c.react > 0.0
-                let bound = if active { std.f32.abs(std.f32.sin(c.phase * 11.5)) * 0.24 } else { 0.0 }
-                roll = std.f32.sin(c.phase * 14.0) * (if active { 0.14 } else { 0.06 })
+                let bound = if active { std.f32.abs(std.f32.sin(c.phase * 12.0)) * 0.26 } else { 0.0 }
+                pitch = if active { std.f32.sin(c.phase * 12.0) * 0.16 } else { 0.0 }
+                roll = std.f32.sin(c.phase * 14.5) * (if active { 0.14 } else { 0.06 })
                 y = gy + foot * tall + bound
             }
             .Cat => {
-                // Curled on the warmest roof, breathing slowly; ignores tap except tiny twitch.
-                let breath = std.f32.sin(c.phase * 1.8) * 0.05
+                // By day: curled on sunny roof; at night: curled snugly beside the warm Hearth fire!
+                let sleeping_hearth = c.state == 2u8
+                let breath = std.f32.sin(c.phase * (if sleeping_hearth { 1.3 } else { 1.8 })) * 0.05
                 let twitch = if c.react > 0.0 { 0.08 } else { 0.0 }
-                wide = base_scale * (1.06 + breath + twitch)
-                tall = base_scale * (0.86 - breath * 0.5 - twitch)
+                wide = base_scale * ((if sleeping_hearth { 1.14 } else { 1.06 }) + breath + twitch)
+                tall = base_scale * ((if sleeping_hearth { 0.74 } else { 0.86 }) - breath * 0.5 - twitch)
+                if sleeping_hearth { glow = 24 }
                 y = c.y + foot * tall
             }
             .Robot => {
@@ -737,6 +832,48 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
             glow
             shadow: false
         })
+
+        // Whale live mist blow-spout when surfacing (`state == 1`) or splashing down from a breach!
+        // Reuses `ITEM_CLOUD` (form 15, already in scene) for zero extra draw calls.
+        if c.species == .Whale && c.state == 1u8 {
+            let u = std.f32.clamp(c.timer / (WHALE_BLOW_DURATION_S * 0.45), 0.0, 1.0)
+            if u > 0.05 && u < 0.98 {
+                let head_x = c.x + std.f32.sin(c.facing) * 0.72
+                let head_z = c.z + std.f32.cos(c.facing) * 0.72
+                let puff_scale = std.f32.sin(u * std.f32.PI) * 0.72
+                let rise = u * 2.5
+                things.push(stage.Thing {
+                    form: content.ITEM_CLOUD.to_u16()
+                    place: math.Vec3 { x: head_x, y: y + 0.85 + rise, z: head_z }
+                    turn: math.Quat.from_rotation_y(c.facing + u * 1.2)
+                    wide: puff_scale * 0.65, tall: puff_scale * 1.35
+                    r: 235, g: 248, b: 255, glow: 85
+                    shadow: false
+                })
+                // Twin side plumes fanning out at the top of the spout!
+                if u > 0.25 {
+                    let s2 = std.f32.sin(((u - 0.25) / 0.75) * std.f32.PI) * 0.52
+                    let side_x = std.f32.cos(c.facing) * (0.35 + u * 0.55)
+                    let side_z = -std.f32.sin(c.facing) * (0.35 + u * 0.55)
+                    things.push(stage.Thing {
+                        form: content.ITEM_CLOUD.to_u16()
+                        place: math.Vec3 { x: head_x + side_x, y: y + 1.45 + rise * 0.85, z: head_z + side_z }
+                        turn: math.Quat.from_rotation_y(c.facing)
+                        wide: s2, tall: s2 * 0.75
+                        r: 240, g: 252, b: 255, glow: 90
+                        shadow: false
+                    })
+                    things.push(stage.Thing {
+                        form: content.ITEM_CLOUD.to_u16()
+                        place: math.Vec3 { x: head_x - side_x, y: y + 1.45 + rise * 0.85, z: head_z - side_z }
+                        turn: math.Quat.from_rotation_y(c.facing)
+                        wide: s2, tall: s2 * 0.75
+                        r: 240, g: 252, b: 255, glow: 90
+                        shadow: false
+                    })
+                }
+            }
+        }
     }
 }
 
@@ -763,8 +900,10 @@ priv fn LifeWorld.rebuild_from_plan(mut lw: LifeWorld, plan: game.Plan, t: Terra
     lw.has_cactus = ((plan.scatters >> 5u32) & 1u32) != 0u32
     lw.has_house = plan.homes.len() > 0
     lw.has_statue = false
+    lw.has_hearth = false
     for s in plan.sites {
         if s == 48u8 { lw.has_statue = true }
+        if s == 7u8 { lw.has_hearth = true }
     }
     lw.update_landmarks(plan, t)
 
@@ -831,6 +970,11 @@ priv fn LifeWorld.update_landmarks(mut lw: LifeWorld, plan: game.Plan, t: Terrai
         let hz: f32 = -2.2
         lw.cat_roof = math.Vec3 { x: hx, y: t.height(hx, hz) + 0.08, z: hz }
     }
+
+    // Warm hearth sleeping spot for Cat at night (just beside SITE_SPOTS[7] Hearth fire ring).
+    let hearth_x = content.SITE_SPOTS[7].x_centi.to_f32() / 100.0 - 1.25
+    let hearth_z = content.SITE_SPOTS[7].z_centi.to_f32() / 100.0 + 0.65
+    lw.cat_hearth = math.Vec3 { x: hearth_x, y: t.height(hearth_x, hearth_z) + 0.04, z: hearth_z }
 
     // Highest bird perch: Statue head if built, else first house roof, else Home hill crest.
     if lw.has_statue {
@@ -1251,13 +1395,14 @@ priv fn step_deer(mut c: Creature, t: Terrain, grid: HeightGrid, obs: ObstacleGr
     }
 }
 
-priv fn step_bee(mut c: Creature, t: Terrain, grid: HeightGrid, time: f32, dt: f32) {
+priv fn step_bee(mut c: Creature, t: Terrain, grid: HeightGrid, rain: f32, time: f32, dt: f32) {
     c.phase += dt
-    // Joyful figure-8 Lissajous loop over flower patch!
-    let w = 0.9 + (c.tag % 3).to_f32() * 0.22
+    // Joyful figure-8 Lissajous loop over flower patch; hovers lower and calmer in rain.
+    let damp = if rain > 0.35 { 0.45 } else { 1.0 }
+    let w = (0.9 + (c.tag % 3).to_f32() * 0.22) * damp
     let a = time * w + c.tag.to_f32() * 1.1
-    let rx = c.extra
-    let rz = c.extra * 0.72
+    let rx = c.extra * damp
+    let rz = c.extra * 0.72 * damp
     let nx = c.home_x + std.f32.sin(a) * rx
     let nz = c.home_z + std.f32.sin(a * 2.0) * rz
     let dx = nx - c.x
@@ -1266,7 +1411,7 @@ priv fn step_bee(mut c: Creature, t: Terrain, grid: HeightGrid, time: f32, dt: f
     c.x = nx
     c.z = nz
     let gy = std.f32.max(0.5, sample_ground_y(t, grid, c.x, c.z))
-    c.y = gy + 0.62 + std.f32.sin(a * 3.0) * 0.26
+    c.y = gy + (if rain > 0.35 { 0.42 } else { 0.66 }) + std.f32.sin(a * 3.0) * 0.24 * damp
 }
 
 priv fn step_dragon(mut c: Creature, t: Terrain, peace: bool, civilization: bool, time: f32, dt: f32) {
@@ -1329,7 +1474,7 @@ priv fn step_dragon(mut c: Creature, t: Terrain, peace: bool, civilization: bool
 priv fn step_whale(mut c: Creature, t: Terrain, time: f32, dt: f32) {
     c.phase += dt
     // Patrol wide deep-water oval strictly beyond the front reef.
-    let ang = time * 0.12
+    let ang = time * 0.11
     let nx = c.home_x + std.f32.cos(ang) * c.extra
     let nz = c.home_z + std.f32.sin(ang) * 5.2
     if t.shore(nx, nz) > 4.2 {
@@ -1344,12 +1489,24 @@ priv fn step_whale(mut c: Creature, t: Terrain, time: f32, dt: f32) {
         c.timer += dt
         if c.timer >= WHALE_BREACH_DURATION_S {
             c.state = 0u8
-            c.timer = WHALE_BREACH_EVERY_S
+            c.timer = WHALE_BLOW_EVERY_S
+        }
+    } else if c.state == 1u8 {
+        c.timer += dt
+        if c.timer >= WHALE_BLOW_DURATION_S {
+            c.state = 0u8
+            c.tag = c.tag + 1u8
+            c.timer = if c.tag % 2u8 == 0u8 { WHALE_BLOW_EVERY_S } else { WHALE_BREACH_EVERY_S * 0.55 }
         }
     } else {
         c.timer -= dt
         if c.timer <= 0.0 {
-            c.state = 2u8
+            // Alternate calmly between Surface-Blow-Roll (`state 1`) and Full Breach (`state 2`)!
+            if c.tag % 2u8 == 0u8 {
+                c.state = 1u8
+            } else {
+                c.state = 2u8
+            }
             c.timer = 0.0
         }
     }
@@ -1452,10 +1609,38 @@ priv fn step_sheep(mut c: Creature, t: Terrain, grid: HeightGrid, obs: ObstacleG
 priv fn step_horse(mut c: Creature, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, wind: f32, dt: f32, mut rng: u32) {
     c.phase += dt
     c.timer -= dt
-    let speed = c.extra * (1.0 + wind * 0.25) * (if c.react > 0.0 { 1.45 } else { 1.0 })
+    if c.react > 0.0 {
+        c.state = 2u8
+    }
+    if c.state == 0u8 {
+        // Grazing peacefully on the Meadow before breaking into a trot!
+        if c.timer <= 0.0 {
+            let ang = next_life_f32(mut rng) * std.f32.TAU
+            let rad = 3.0 + next_life_f32(mut rng) * 4.5
+            let gx = c.home_x + std.f32.cos(ang) * rad
+            let gz = c.home_z + std.f32.sin(ang) * rad
+            if is_creature_ground(t, grid, obs, gx, gz) {
+                c.tx = gx
+                c.tz = gz
+                c.state = if next_life_f32(mut rng) < 0.65 { 1u8 } else { 2u8 }
+                c.timer = 3.5 + next_life_f32(mut rng) * 2.5
+            } else {
+                c.timer = 1.6
+            }
+        }
+        return
+    }
+    let gait_mult: f32 = if c.state == 2u8 { 1.35 } else { 0.82 }
+    let speed = c.extra * gait_mult * (1.0 + wind * 0.22) * (if c.react > 0.0 { 1.35 } else { 1.0 })
     let dx = c.tx - c.x
     let dz = c.tz - c.z
-    if c.state == 0u8 || dx * dx + dz * dz < 0.5 || c.timer <= 0.0 {
+    if dx * dx + dz * dz < 0.5 || c.timer <= 0.0 {
+        // Pause briefly to graze or switch between trot and spirited canter!
+        if next_life_f32(mut rng) < 0.30 {
+            c.state = 0u8
+            c.timer = 2.0 + next_life_f32(mut rng) * 2.2
+            return
+        }
         let ang = next_life_f32(mut rng) * std.f32.TAU
         let rad = 3.0 + next_life_f32(mut rng) * 4.5
         let gx = c.home_x + std.f32.cos(ang) * rad
@@ -1463,8 +1648,8 @@ priv fn step_horse(mut c: Creature, t: Terrain, grid: HeightGrid, obs: ObstacleG
         if is_creature_ground(t, grid, obs, gx, gz) {
             c.tx = gx
             c.tz = gz
-            c.state = 1u8
-            c.timer = 4.0 + next_life_f32(mut rng) * 2.0
+            c.state = if c.state == 1u8 { 2u8 } else { 1u8 }
+            c.timer = 3.8 + next_life_f32(mut rng) * 2.2
         } else {
             c.tx = c.home_x
             c.tz = c.home_z
@@ -1527,11 +1712,21 @@ priv fn step_dog(
     }
 }
 
-priv fn step_cat(mut c: Creature, roof: math.Vec3, _night: bool, dt: f32) {
+priv fn step_cat(mut c: Creature, roof: math.Vec3, hearth: math.Vec3, sleep_at_hearth: bool, dt: f32) {
     c.phase += dt
-    c.x = roof.x
-    c.y = roof.y
-    c.z = roof.z
+    if sleep_at_hearth {
+        c.state = 2u8
+        c.x = hearth.x
+        c.y = hearth.y
+        c.z = hearth.z
+        c.facing = 2.0
+    } else {
+        c.state = 0u8
+        c.x = roof.x
+        c.y = roof.y
+        c.z = roof.z
+        c.facing = 0.35
+    }
 }
 
 priv fn step_robot(mut c: Creature, t: Terrain, grid: HeightGrid, obs: ObstacleGrid, dt: f32, mut rng: u32) {

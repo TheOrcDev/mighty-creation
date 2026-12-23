@@ -134,7 +134,7 @@ test "stepping and collecting creature things allocates zero memory per frame" {
     lw.step(t, grid, layout.obstacles, empty_walkers, sky, 1.0 / 60.0)
     things.clear()
     lw.push_things(t, grid, mut things)
-    assert things.len() == lw.creatures.len()
+    assert things.len() >= lw.creatures.len()
 
     let before = std.perf.heap_allocs()
     for _ in 0..600u64 {
@@ -143,4 +143,59 @@ test "stepping and collecting creature things allocates zero memory per frame" {
         lw.push_things(t, grid, mut things)
     }
     assert std.perf.heap_allocs() == before
+}
+
+test "animals notice the world: dog chases thrown object, loud clash scatters birds, cat sleeps by hearth at night, wolf howls at moon, whale blows" {
+    let t = Terrain.full_island(DEFAULT_SEED)
+    let grid = HeightGrid.build(t, WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
+    let layout = build_full_layout(t, DEFAULT_SEED)
+    // Build a full island WITHOUT Peace so Wolf howls at the moon instead of lying by sheep.
+    let found = game.Found.all_core()
+    let plan = game.plan(found, content.ERA_STARS, DEFAULT_SEED)
+    plan.laws = plan.laws & ((1u32 << LAW_BIT_PEACE.to_u32()) ^ 0xFFFFFFFFu32)
+    let lw = LifeWorld.new(DEFAULT_SEED, PHONE_CREATURE_CAP)
+    lw.apply(plan, t, layout.obstacles)
+    let empty_walkers: Vec<Walker> = []
+
+    // 1. Thrown object hitting ground sends Dog chasing, loud clash scatters perched Birds.
+    let target = math.Vec3 { x: 14.0, y: 1.0, z: 8.0 }
+    lw.told([
+        .Knock { a: 4u8, b: stage.GROUND, speed: 6.0, place: target }
+        .Clash { a: 0u8, b: 1u8, speed: 12.0, place: math.Vec3.ZERO }
+    ])
+    for c in lw.creatures {
+        if c.species == .Bird { assert c.state == 1u8 && c.react > 1.0 }
+    }
+
+    // 2. Night with Hearth and Moon: Cat curls by the Hearth, Wolf howls at the Moon.
+    let night_sky = stage.Sky { sun: 1.0, moon: 1.0, hour: 0.90 }
+    lw.step(t, grid, layout.obstacles, empty_walkers, night_sky, 0.05)
+    let cat_night_state: u8 = 0u8
+    let wolf_howling = false
+    for c in lw.creatures {
+        if c.species == .Cat { cat_night_state = c.state }
+        if c.species == .Wolf && c.state == 2u8 { wolf_howling = true }
+    }
+    assert cat_night_state == 2u8
+    assert wolf_howling
+
+    // 3. Daytime: Cat returns to the sunny roof.
+    let day_sky = stage.Sky { sun: 1.0, moon: 1.0, hour: 0.45 }
+    lw.step(t, grid, layout.obstacles, empty_walkers, day_sky, 0.05)
+    for c in lw.creatures {
+        if c.species == .Cat { assert c.state == 0u8 }
+    }
+
+    // 4. Whale enters blow-and-roll state and emits live mist puffs with zero extra draw calls.
+    let saw_blow_puffs = false
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(128)
+    for _ in 0..320u64 {
+        lw.step(t, grid, layout.obstacles, empty_walkers, day_sky, 0.05)
+        things.clear()
+        lw.push_things(t, grid, mut things)
+        for th in things {
+            if th.form == content.ITEM_CLOUD.to_u16() { saw_blow_puffs = true }
+        }
+    }
+    assert saw_blow_puffs
 }
