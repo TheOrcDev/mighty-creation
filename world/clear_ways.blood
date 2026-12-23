@@ -1,0 +1,174 @@
+/// Keeps wheels, rails and doors free of small things. Whoever puts a tree, a pot or a bench on the island
+/// asks for one room for every size, and looks at the middle only. Here each is measured as it stands, once
+/// at the end: what reaches onto a street, onto the rails or into a doorway steps aside, and what finds no
+/// place beside it is left out.
+namespace world
+
+/// Farther than this a thing does not step aside, in units: it would belong somewhere else.
+const ASIDE_AT_MOST: f32 = 0.6
+/// The same for a flower or a pot before a house: behind it is the wall.
+const TO_THE_WALL: f32 = 0.34
+/// Room left between a thing and the wheels, in units.
+const TO_SPARE: f32 = 0.02
+/// Half of what a train takes, in units.
+const HALF_TRAIN: f32 = 0.36
+/// The free round place before a door, and how far its middle is from the wall, in units.
+const DOORWAY: f32 = 0.2
+const BEFORE_DOOR: f32 = 0.28
+/// Half of a round floor of stone or wood and of a field at their plain size, and the smallest worth laying.
+const HALF_FLOOR: f32 = 1.25
+const HALF_FIELD: f32 = 2.4
+const LEAST_FLOOR: f32 = 0.16
+/// Farther away nothing matters, in units.
+const FAR_OFF: f32 = 3.0
+
+/// How far a small thing reaches to its sides and to its front below the height of a head, in units at its
+/// plain size. `.None` for what stays where it was put: houses, finds, and all that belongs to a street or a game.
+fn half_size(form: u16) -> Option<(f32, f32)> {
+    .Some(match form {
+        FORM_TREE => (0.72, 0.7)
+        FORM_PINE => (0.76, 0.76)
+        FORM_ROCK => (0.67, 0.56)
+        FORM_TUFT => (0.2, 0.1)
+        FORM_FLOWER_0 | FORM_FLOWER_1 | FORM_FLOWER_2 | forms.FORM_ERA_POT => (0.13, 0.13)
+        forms.FORM_BUSH => (0.68, 0.46)
+        forms.FORM_FERN => (0.38, 0.42)
+        forms.FORM_STUMP => (0.4, 0.4)
+        forms.FORM_LOG => (0.8, 0.24)
+        forms.FORM_REEDS | forms.FORM_BIRCH | forms.FORM_WIND_PINE => (0.32, 0.28)
+        forms.FORM_ROCKS => (1.02, 0.84)
+        forms.FORM_HEDGE | forms.FORM_FLOWERS => (0.53, 0.23)
+        forms.FORM_STREET_TREE => (0.34, 0.3)
+        forms.FORM_POPLAR => (0.38, 0.38)
+        forms.FORM_VEGETABLES => (0.52, 0.36)
+        forms.FORM_APPLE_TREE => (0.72, 0.7)
+        forms.FORM_BLOSSOM => (0.74, 0.58)
+        forms.FORM_MAPLE => (0.68, 0.54)
+        forms.FORM_OAK => (0.96, 0.8)
+        forms.FORM_BAY_PINE => (0.17, 0.15)
+        forms.FORM_HEATHER | forms.FORM_WILD_FLOWERS => (0.68, 0.62)
+        forms.FORM_BENCH => (0.58, 0.25)
+        forms.FORM_BARREL | forms.FORM_CRATE | forms.FORM_CORNER_LETTER_BOX => (0.25, 0.25)
+        _ => return .None
+    })
+}
+
+/// Something to keep free: a line with half its width. A door and a turning place are lines without length.
+@derive(Copy)
+struct KeptFree { ax: f32, az: f32, bx: f32, bz: f32, half: f32 }
+
+/// Everything to keep free, in one list: streets with their pavements, then the rails, then the wheels alone,
+/// and the doors at the end. `rails`, `wheels` and `doors` say where each begins.
+struct FreeWays { list: Vec<KeptFree>, rails: u64, wheels: u64, doors: u64 }
+
+/// The part of the list that counts for a pot or a floor beside a door, for flowers and grass, and for a tree or a bench.
+fn FreeWays.rolling(w: FreeWays) -> (u64, u64) { (w.rails, w.doors) }
+fn FreeWays.paved(w: FreeWays) -> (u64, u64) { (0, w.wheels) }
+fn FreeWays.with_doors(w: FreeWays) -> (u64, u64) { (w.rails, w.list.len()) }
+
+/// Flowers and grass do not grow through paving.
+fn grows(form: u16) -> bool { form == FORM_TUFT || (form >= FORM_FLOWER_0 && form <= FORM_FLOWER_2) || form == forms.FORM_WILD_FLOWERS }
+
+fn free_ways(net: RoadNet, still: Vec<stage.Still>) -> FreeWays {
+    let all: Vec<KeptFree> = Vec.with_capacity<KeptFree>(1024)
+    for r in net.roads { keep_street(r, r.half, mut all) }
+    let rails = all.len()
+    for i in 0..content.RAILS.len() { stage.add(mut all, rails_between(content.RAILS[i], content.RAILS[(i + 1) % content.RAILS.len()])) }
+    for i in 1..content.SIDING.len() { stage.add(mut all, rails_between(content.SIDING[i - 1], content.SIDING[i])) }
+    let wheels = all.len()
+    for r in net.roads { keep_street(r, r.wheels, mut all) }
+    let doors = all.len()
+    for s in still {
+        let t = s.thing
+        let f = t.form
+        let has_door = (f >= forms.FORM_LEAN_TO && f <= forms.FORM_CITY_TOWER) || (f >= forms.FORM_BUILDINGS && f < forms.FORM_AWNING) || f == forms.FORM_ROW_COTTAGE || f == forms.FORM_ROW_STALL
+        if !has_door { continue }
+        let fit = forms.home_fit(f)
+        let out = t.turn.mul_vec3(math.Vec3 { x: fit.door, y: 0.0, z: fit.door_wall + BEFORE_DOOR })
+        let x = t.place.x + out.x * t.wide
+        let z = t.place.z + out.z * t.wide
+        stage.add(mut all, KeptFree { ax: x, az: z, bx: x, bz: z, half: DOORWAY })
+    }
+    FreeWays { list: move all, rails, wheels, doors }
+}
+
+/// A street of this half width, with the round places at its ends.
+fn keep_street(r: Road, half: f32, mut all: Vec<KeptFree>) {
+    stage.add(mut all, KeptFree { ax: r.ax, az: r.az, bx: r.bx, bz: r.bz, half })
+    if r.turns_at_start { stage.add(mut all, KeptFree { ax: r.ax, az: r.az, bx: r.ax, bz: r.az, half: half + TURNS_ROUND_MORE }) }
+    if r.turns_at_stop { stage.add(mut all, KeptFree { ax: r.bx, az: r.bz, bx: r.bx, bz: r.bz, half: half + TURNS_ROUND_MORE }) }
+}
+
+fn rails_between(a: content.Corner, b: content.Corner) -> KeptFree {
+    KeptFree { ax: a.x_centi.to_f32() / 100.0, az: a.z_centi.to_f32() / 100.0, bx: b.x_centi.to_f32() / 100.0, bz: b.z_centi.to_f32() / 100.0, half: HALF_TRAIN }
+}
+
+/// How far a spot is from the nearest wheels, train or door, in units: less than 0 in the middle of one,
+/// and never more than `most`: whoever needs little room is answered sooner.
+fn FreeWays.free_round(ways: FreeWays, part: (u64, u64), x: f32, z: f32, most: f32) -> f32 {
+    let free = most
+    for w in ways.list[part.0..part.1] {
+        let near = free + w.half
+        if (x < w.ax - near && x < w.bx - near) || (x > w.ax + near && x > w.bx + near) || (z < w.az - near && z < w.bz - near) || (z > w.az + near && z > w.bz + near) { continue }
+        free = std.f32.min(free, std.f32.sqrt(point_seg_dist2(x, z, w.ax, w.az, w.bx, w.bz)) - w.half)
+    }
+    free
+}
+
+/// Where a thing can stand so that nobody has to go round it: `.None` when there is no such place near.
+fn FreeWays.stands_aside(ways: FreeWays, part: (u64, u64), t: stage.Thing, half: (f32, f32), at_most: f32) -> Option<(f32, f32)> {
+    let x = t.place.x
+    let z = t.place.z
+    let right = t.turn.mul_vec3(math.Vec3.X)
+    let ahead = t.turn.mul_vec3(math.Vec3.Z)
+    for _ in 0..5 {
+        let needs = std.f32.max(half.0, half.1) * t.wide
+        let free = ways.free_round(part, x, z, needs)
+        if free >= needs { return .Some((x, z)) }
+        // The way out is where there is more room.
+        let dx = ways.free_round(part, x + 0.02, z, FAR_OFF) - ways.free_round(part, x - 0.02, z, FAR_OFF)
+        let dz = ways.free_round(part, x, z + 0.02, FAR_OFF) - ways.free_round(part, x, z - 0.02, FAR_OFF)
+        let long = std.f32.hypot(dx, dz)
+        if long < 0.001 { return .None }
+        let side = (dx * right.x + dz * right.z) / long * half.0
+        let front = (dx * ahead.x + dz * ahead.z) / long * half.1
+        let short = std.f32.hypot(side, front) * t.wide - free
+        if short <= 0.0 { return .Some((x, z)) }
+        x += dx / long * (short + TO_SPARE)
+        z += dz / long * (short + TO_SPARE)
+        if std.f32.hypot(x - t.place.x, z - t.place.z) > at_most { return .None }
+    }
+    .None
+}
+
+/// Clears the streets, the rails and the doorways of the whole island. Called once for each change of it.
+fn clear_ways(net: RoadNet, land: HeightGrid, round: ObstacleGrid, mut still: Vec<stage.Still>) {
+    let ways = free_ways(net, still)
+    let kept: u64 = 0
+    for i in 0..still.len() {
+        let s = still[i]
+        let t = s.thing
+        if t.form == forms.FORM_SLAB || t.form == FORM_FIELD_PLOT {
+            // A floor and a field stay and get smaller. What lies higher is no floor but a table or a hat.
+            let half = if t.form == FORM_FIELD_PLOT { HALF_FIELD } else { HALF_FLOOR }
+            let room = ways.free_round(ways.rolling(), t.place.x, t.place.z, half * t.wide) / half
+            if room < t.wide && t.place.y - land.height(t.place.x, t.place.z) < 0.4 {
+                if room < LEAST_FLOOR { continue }
+                s.thing.wide = room
+            }
+        } else if half_size(t.form) is .Some(half) {
+            // What hangs on a house may stand beside its door.
+            let at_home = half.0 == half.1 && half.0 < 0.2
+            let nearby = ways.stands_aside(if grows(t.form) { ways.paved() } else if at_home { ways.rolling() } else { ways.with_doors() }, t, half, if at_home { TO_THE_WALL } else { ASIDE_AT_MOST })
+            if nearby.is_none() { continue }
+            let to = nearby ?? (0.0, 0.0)
+            if to.0 != t.place.x || to.1 != t.place.z {
+                if !at_home && (!land.walkable_ground(to.0, to.1) || (round.hits(to.0, to.1, 0.0) && !round.hits(t.place.x, t.place.z, 0.0))) { continue }
+                s.thing.place = math.Vec3 { x: to.0, y: t.place.y + land.height(to.0, to.1) - land.height(t.place.x, t.place.z), z: to.1 }
+            }
+        }
+        still[kept] = s
+        kept += 1
+    }
+    still.truncate(kept)
+}
