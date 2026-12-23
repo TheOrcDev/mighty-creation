@@ -1,0 +1,140 @@
+/// Tests for walk-through-your-city Balloon and Train rides (`world/rides.blood`).
+namespace world
+
+test "unfound train and balloon never offer rides or seats" {
+    let w = World.living(DEFAULT_SEED, PHONE_PEOPLE_CAP)
+    let early = game.plan(game.Found.initial(), content.ERA_EMBERS, DEFAULT_SEED)
+    w.apply(early)
+    assert w.ride_here(0.0, 0.0).is_none()
+    assert w.ride_seat(.Train).is_none()
+    assert w.ride_seat(.Balloon).is_none()
+}
+
+test "walking visitor can hold, board, ride, and exit the train at stations" {
+    let w = World.living(DEFAULT_SEED, LAPTOP_PEOPLE_CAP)
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    w.apply(plan)
+
+    // Roll the train smoothly into station 0 so it pauses there.
+    w.railway.train_dist = std.f32.rem_euclid(w.railway.station_dists[0] - 4.0, w.railway.loop_len)
+    w.railway.train_speed = RAIL_CRUISE_SPEED
+    w.railway.train_wait = 0.0
+    w.railway.active_station = -1i8
+    for _ in 0..80u64 {
+        w.step(0.05)
+        if w.railway.train_wait > 0.0 { break }
+    }
+    assert w.railway.train_wait > 0.0 && w.railway.active_station == 0i8
+
+    // Standing near the coach door offers `.Train` and holds the train up to 3 s longer (never forever).
+    let door = w.railway.coach_door()
+    assert w.ride_here(door.0, door.1) == .Some(.Train)
+    assert w.ride_here(door.0 + 4.0, door.1 + 4.0).is_none()
+
+    w.visitor = .Some((door.0 + 0.8, door.1))
+    w.railway.train_wait = 0.30
+    // Hold for 2.0 s: train must stay stopped waiting for the visitor!
+    for _ in 0..40u64 { w.step(0.05) }
+    assert w.railway.train_wait > 0.0 && w.railway.active_station == 0i8
+    // Hold past the 3 s cap: train eventually departs (never stalls forever).
+    for _ in 0..40u64 { w.step(0.05) }
+    assert w.railway.train_wait == 0.0 && w.railway.train_speed > 0.2
+
+    // Roll into the next station, board, ride while rolling (`stands == false`), and arrive (`stands == true`).
+    w.visitor = .None
+    for _ in 0..500u64 {
+        w.step(0.05)
+        if w.railway.train_wait > 0.0 && w.railway.active_station >= 0i8 { break }
+    }
+    assert w.railway.train_wait > 0.0
+    let door2 = w.railway.coach_door()
+    assert w.ride_here(door2.0, door2.1) == .Some(.Train)
+    w.ride_board(.Train)
+    assert w.railway.rider_on && w.railway.train_wait <= 0.86
+
+    let saw_rolling = false
+    let saw_next_stop = false
+    let boarded_at = w.railway.active_station
+    for _ in 0..600u64 {
+        w.step(0.05)
+        let .Some(seat) = w.ride_seat(.Train) else { assert false; break }
+        assert std.f32.is_finite(seat.place.x) && std.f32.is_finite(seat.place.y) && std.f32.is_finite(seat.yaw)
+        if !seat.stands && w.railway.train_speed > 1.0 { saw_rolling = true }
+        if saw_rolling && seat.stands && w.railway.active_station != boarded_at {
+            saw_next_stop = true
+            break
+        }
+    }
+    assert saw_rolling && saw_next_stop
+
+    let exit = w.ride_exit(.Train)
+    assert w.terrain.is_dry_land(exit.0, exit.1)
+    w.ride_leave(.Train)
+    assert !w.railway.rider_on
+}
+
+test "balloon lands when visitor waits at its meadow, flies one slow round, and lands back to let them off" {
+    let w = World.living(DEFAULT_SEED, LAPTOP_PEOPLE_CAP)
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED)
+    w.apply(plan)
+    assert w.motion.has_balloon && w.motion.balloon_has_pad
+
+    // Landing meadow must sit on dry, unobstructed, off-rails ground near the town across eras.
+    let pad = w.motion.balloon_pad
+    assert w.terrain.is_dry_land(pad.0, pad.2) && !w.obstacles.hits(pad.0, pad.2, 1.4)
+    assert content.from_rails(pad.0, pad.2) >= 2.2
+    assert std.f32.hypot(pad.0, pad.2) <= 22.0
+
+    // While aloft, visitor cannot board yet; standing at the pad beckons the balloon down smoothly.
+    assert w.motion.balloon_state == BALLOON_AIR
+    assert w.ride_here(pad.0, pad.2).is_none()
+    w.visitor = .Some((pad.0, pad.2))
+    for _ in 0..140u64 {
+        w.step(0.05)
+        if w.motion.balloon_state == BALLOON_WAIT { break }
+    }
+    assert w.motion.balloon_state == BALLOON_WAIT
+    assert w.ride_here(pad.0, pad.2) == .Some(.Balloon)
+
+    // Board the balloon: lifts off smoothly, climbs above 10 u, completes one scenic round, and lands back.
+    w.ride_board(.Balloon)
+    w.visitor = .None
+    let saw_air = false
+    let peak_y: f32 = 0.0
+    let landed_again = false
+    for _ in 0..1600u64 {
+        w.step(0.05)
+        let .Some(seat) = w.ride_seat(.Balloon) else { assert false; break }
+        assert std.f32.is_finite(seat.place.x) && std.f32.is_finite(seat.place.y) && std.f32.is_finite(seat.yaw)
+        if seat.place.y > peak_y { peak_y = seat.place.y }
+        if !seat.stands && w.motion.balloon_state == BALLOON_AIR { saw_air = true }
+        if saw_air && seat.stands && w.motion.balloon_state == BALLOON_WAIT {
+            landed_again = true
+            break
+        }
+    }
+    assert saw_air && peak_y > 10.0 && landed_again
+
+    // Stays landed until visitor explicitly leaves, and exit lands on dry walkable ground.
+    for _ in 0..80u64 { w.step(0.05) }
+    assert w.motion.balloon_state == BALLOON_WAIT
+    let exit = w.ride_exit(.Balloon)
+    assert w.terrain.is_dry_land(exit.0, exit.1)
+    w.ride_leave(.Balloon)
+    assert !w.motion.balloon_rider
+}
+
+test "non-walking player sees balloon drift and occasionally touch down and lift off cleanly" {
+    let w = World.living(DEFAULT_SEED, PHONE_PEOPLE_CAP)
+    w.apply(game.plan(game.Found.all_core(), content.ERA_STARS, DEFAULT_SEED))
+    w.visitor = .None
+
+    let saw_wait = false
+    let saw_back_in_air = false
+    for _ in 0..1800u64 {
+        w.step(0.05)
+        if w.motion.balloon_state == BALLOON_WAIT { saw_wait = true }
+        if saw_wait && w.motion.balloon_state == BALLOON_AIR { saw_back_in_air = true; break }
+    }
+    assert saw_wait && saw_back_in_air
+}
