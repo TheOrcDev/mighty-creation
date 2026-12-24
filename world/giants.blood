@@ -50,6 +50,8 @@ pub const TREE_Z: f32 = -107.0
 /// People on its winding stairs: how many, and seconds from the foot to the crown.
 const CLIMBERS: u64 = 6
 const CLIMB: f32 = 74.0
+/// The landings with a house out on the boughs: degrees, how far out and how high. As in the model.
+const NESTS: [(f32, f32, f32); 3] = [(32.0, 12.4, 24.0), (-20.0, 12.4, 24.0), (-71.0, 12.0, 24.2)]
 /// The landings before its houses: how far up the stairs, and how far out.
 const LANDINGS: [(f32, f32); 6] = [(0.235, 1.22), (0.47, 1.26), (0.6, 1.28), (0.735, 1.24), (0.93, 1.26), (0.985, 1.3)]
 /// Light that rises through it all the time, birds round its crown, and petals that fall.
@@ -63,6 +65,10 @@ const TREE_SHOW: f32 = 10.0
 const STOREYS: [(f32, f32, f32); 3] = [(0.6, 22.4, 18.4), (1.0, 31.4, 12.6), (1.5, 37.0, 7.0)]
 const STOREY_LIGHTS: u64 = 18
 const STOREY_FOR: f32 = 4.2
+
+/// So many seconds a new giant takes to grow out of its beginning (`draw/growth.blood`). Until then nobody is on it,
+/// or they would stand on air, and its first show waits.
+const GIANT_GROWS: f32 = 1.05
 
 /// What the three do now.
 @derive(Copy, Eq)
@@ -81,7 +87,8 @@ pub struct Giants {
     castle_y: f32 = 18.0
     lift_y: f32 = 1.24
     tree_y: f32 = 1.6
-    /// Seconds since the gate began to open, a cabin to shoot up, and the light to run up the tree.
+    /// Seconds since the gate began to open, a cabin to shoot up, and the light to run up the tree; below zero the
+    /// giant still grows.
     gate: f32 = GATE_RESTS
     shot: f32 = LIFT_SHOW
     /// How high that cabin was when it left, 0 to 1.
@@ -104,9 +111,12 @@ fn Giants.apply(mut f: Giants, plan: game.Plan, grid: HeightGrid, fresh: bool) {
     f.lift_y = std.f32.max(0.0, grid.height(LIFT_X, LIFT_Z))
     f.tree_y = std.f32.max(0.0, grid.height(TREE_X, TREE_Z))
     if !fresh { return }
-    if f.castle && !before.castle { f.gate = 0.0 }
-    if f.lift && !before.lift { f.shoot() }
-    if f.tree && !before.tree { f.song = 0.0 }
+    if f.castle && !before.castle { f.gate = -GIANT_GROWS }
+    if f.lift && !before.lift {
+        f.shoot()
+        f.shot = -GIANT_GROWS
+    }
+    if f.tree && !before.tree { f.song = -GIANT_GROWS }
 }
 
 @inline(never)
@@ -205,7 +215,10 @@ fn Giants.push_stills(f: Giants, mut still: Vec<stage.Still>) {
     }
     if f.tree {
         for form in forms.FORM_WORLD_TREE_TRUNK..=forms.FORM_WORLD_TREE_TOP { giant(mut still, PLATE_TREE_GROVE, form, TREE_X, f.tree_y, TREE_Z) }
-    } else if f.tree_seat { giant(mut still, PLATE_TREE_GROVE, forms.FORM_YOUNG_TREE, TREE_X, f.tree_y, TREE_Z) }
+    } else if f.tree_seat {
+        giant(mut still, PLATE_TREE_GROVE, forms.FORM_YOUNG_TREE, TREE_X, f.tree_y, TREE_Z)
+        push_young_beds(f.tree_y, mut still)
+    }
 }
 
 fn giant(mut still: Vec<stage.Still>, plate: u8, form: u16, x: f32, y: f32, z: f32) {
@@ -215,8 +228,8 @@ fn giant(mut still: Vec<stage.Still>, plate: u8, form: u16, x: f32, y: f32, z: f
 @inline(never)
 fn Giants.push_things(f: Giants, mut things: Vec<stage.Thing>) {
     if f.castle { f.push_castle(mut things) }
-    if f.lift { f.push_lift(mut things) }
-    if f.tree { f.push_tree(mut things) }
+    if f.lift && f.shot >= 0.0 { f.push_lift(mut things) }
+    if f.tree && f.song >= 0.0 { f.push_tree(mut things) }
 }
 
 /// 0 while the gate is shut, 1 while it stands open.
@@ -231,7 +244,7 @@ fn Giants.push_castle(f: Giants, mut things: Vec<stage.Thing>) {
         let yaw = if side < 0.0 { swings } else { std.f32.PI - swings }
         stage.put(mut things, forms.FORM_CASTLE_LEAF, CASTLE_X + side * 0.5, y, CASTLE_Z + 3.06, yaw, 1.0, 1.0, 0xFFFFFF, 0, false)
         // The watch on both towers of the gate.
-        let blows = f.gate < FANFARE[3] + 1.6
+        let blows = f.gate >= 0.0 && f.gate < FANFARE[3] + 1.6
         let at = math.Vec3 { x: CASTLE_X + side * 1.28, y: y + 2.78, z: CASTLE_Z + 3.5 }
         let act = if blows { stage.pose(stage.PLAY, stage.STAND) } else if open > 0.1 { stage.pose(stage.WAVE, stage.STAND) } else { stage.pose(stage.SHOULDER, stage.STAND) }
         stage.show(mut things, person(8600 + (if side < 0.0 { 0u32 } else { 1u32 }), content.ERA_CLOUDS, false, at, math.Quat.from_rotation_y(side * 0.35), act, f.time * 1.6))
@@ -369,6 +382,13 @@ fn Giants.push_tree(f: Giants, mut things: Vec<stage.Thing>) {
         let stand = math.Vec3 { x: at.x + std.f32.sin(a) * 1.18, y: at.y - 0.02, z: at.z + std.f32.cos(a) * 1.18 }
         let act = if sings { stage.pose(stage.CHEER, stage.DANCE) } else { stage.pose([stage.PLAY, stage.WAVE, stage.READ][k], stage.STAND) }
         stage.show(mut things, person(8640 + k.to_u32(), content.ERA_SUNS, false, stand, math.Quat.from_rotation_y(a + 0.4), act, f.time * 0.9 + k.to_f32()))
+    }
+    // And out on the boughs, between the storeys of leaves.
+    for k in 0..NESTS.len() {
+        let n = NESTS[k]
+        let turn = n.0 / 180.0 * std.f32.PI
+        let act = if sings { stage.pose(stage.CHEER, stage.DANCE) } else { stage.pose([stage.WAVE, stage.SPY, stage.PLAY][k], stage.STAND) }
+        stage.show(mut things, person(8650 + k.to_u32(), content.ERA_SUNS, k == 1, math.Vec3 { x: TREE_X + std.f32.sin(turn) * (n.1 + 1.7), y: f.tree_y + n.2 + 0.27, z: TREE_Z + std.f32.cos(turn) * (n.1 + 1.7) }, math.Quat.from_rotation_y(turn), act, f.time * 0.9 + k.to_f32() * 1.7))
     }
     // Light rises in the trunk and out through all the crown.
     for k in 0..RISING {
