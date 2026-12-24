@@ -13,6 +13,8 @@ const CLOSE_PHONE: f32 = 6.0
 const CLOSE_TRIANGLES_MOST: u32 = 90000
 /// The same on a laptop, where the whole island of the first five ages is in detail.
 const CLOSE_TRIANGLES_LAPTOP: u32 = 430000
+/// On foot the shadows, the sea and the people near by need more of the room, and houses hide what lies behind them.
+const CLOSE_TRIANGLES_STREET: u32 = 300000
 /// From so many units across a laptop shows simple shapes everywhere: a house is a few dots wide then.
 const FAR_LAPTOP: f32 = 175.0
 /// In the parts a phone shows plainly, a house is four walls and a roof, and what is smaller than this is left out.
@@ -45,10 +47,16 @@ const FAR_ON_FOOT: f32 = 1.7
 /// What a phone shows of a part that is far away.
 const MESH_BAKED_PLAIN: u32 = 985
 const BATCH_BAKED_PLAIN: u32 = 5185
-/// The sorts of shared meshes: in detail, simple, for the shadow map, and plain.
-const BAKED_SORTS: u64 = 4
+/// On a phone with the lands of the new ages: the shadows of what is too small for a plain part, for a closer look.
+const MESH_BAKED_SMALL: u32 = 1000
+const BATCH_BAKED_SMALL: u32 = 5200
+/// The sorts of shared meshes: in detail, simple, for the shadow map, plain, and the small shadows.
+const BAKED_SORTS: u64 = 5
 const FOR_SHADOWS: u64 = 2
 const PLAIN: u64 = 3
+const SMALL_SHADOWS: u64 = 4
+/// What reaches less far than this up or to the side has a small shadow, in units.
+const SMALL_SHADOW: f32 = 1.4
 const BATCH_BAKED: u32 = 5100
 const BATCH_BAKED_FAR: u32 = 5120
 const BATCH_JOINED: u32 = 5160
@@ -121,8 +129,8 @@ pub struct Stills {
     flowers: f32 = 1.0
     /// What was baked into each part, as one number, so it is baked again only when it differs.
     baked: [u32; 12] = [0; 12]
-    /// In detail, in simple shapes, for the shadow map, and plain.
-    baked_triangles: [u32; 48] = [0; 48]
+    /// In detail, in simple shapes, for the shadow map, plain, and the small shadows.
+    baked_triangles: [u32; 60] = [0; 60]
     /// Shared meshes still to be baked, one bit each: one a frame, because each is about a megabyte.
     /// Until then the old one stays in the picture.
     waits: u64 = 0
@@ -619,6 +627,12 @@ fn Scene.send_pools(mut s: Scene, mut out: wire.Out) {
 }
 
 fn Scene.send_sea(mut s: Scene, mut out: wire.Out) {
+    if s.still_sent && s.growth.per_radian != 0.0 && s.growth.brings_land() && s.old_sea_triangles == 0 && s.mesh.pack.has(forms.FORM_SUN_BARGE) {
+        s.send_running_sea(mut out)
+        return
+    }
+    s.old_sea_triangles = 0
+    s.other_sea = false
     if s.kept.sea.len() > 0 {
         out.begin_mesh(MESH_SEA)
         for c in s.kept.sea { out.vertex(c) }
@@ -802,11 +816,13 @@ fn Scene.plan_baking(mut s: Scene, mut out: wire.Out) {
         s.stills.baked[part] = wants[part]
         // The plain ones too, which stay as they were until then: without them the whole old town came back in full
         // for a moment after each find, and that is more than a phone can take.
-        for kind in 0..(if plainly { PLAIN + 1 } else { PLAIN }) { s.stills.waits = s.stills.waits | (1u64 << (part + kind * PARTS).to_u32()) }
+        for kind in 0..(if plainly { BAKED_SORTS } else { PLAIN }) { s.stills.waits = s.stills.waits | (1u64 << (part + kind * PARTS).to_u32()) }
     }
     if plainly {
         for part in 0..PARTS {
-            if s.stills.baked[part] != 1 && s.stills.baked_triangles[part + PARTS * PLAIN] == 0 { s.stills.waits = s.stills.waits | (1u64 << (part + PLAIN * PARTS).to_u32()) }
+            if s.stills.baked[part] == 1 || s.stills.baked_triangles[part + PARTS * PLAIN] != 0 { continue }
+            // Until now the small shadows were among the others.
+            for kind in FOR_SHADOWS..BAKED_SORTS { s.stills.waits = s.stills.waits | (1u64 << (part + kind * PARTS).to_u32()) }
         }
     }
     while s.stills.hurry && s.stills.waits != 0 { s.bake_next(mut out) }
@@ -825,13 +841,13 @@ fn Scene.bake_next(mut s: Scene, mut out: wire.Out) {
     s.stills.baked_triangles[at] = 0
     // 1 is a part with nothing in it.
     if s.stills.baked[part] != 1 {
-        let mesh = [MESH_BAKED, MESH_BAKED_FAR, MESH_BAKED_SHADE, MESH_BAKED_PLAIN][kind] + part.to_u32()
+        let mesh = [MESH_BAKED, MESH_BAKED_FAR, MESH_BAKED_SHADE, MESH_BAKED_PLAIN, MESH_BAKED_SMALL][kind] + part.to_u32()
         out.begin_mesh(mesh)
         s.stills.baked_triangles[at] = s.bake_part(mut out, part, kind)
         out.end()
-        once(mut out, [BATCH_BAKED, BATCH_BAKED_FAR, BATCH_BAKED_SHADE, BATCH_BAKED_PLAIN][kind] + part.to_u32(), mesh, 1.0)
+        once(mut out, [BATCH_BAKED, BATCH_BAKED_FAR, BATCH_BAKED_SHADE, BATCH_BAKED_PLAIN, BATCH_BAKED_SMALL][kind] + part.to_u32(), mesh, 1.0)
     }
-    if kind == FOR_SHADOWS { s.shadow_fresh = false }
+    if kind == FOR_SHADOWS || kind == SMALL_SHADOWS { s.shadow_fresh = false }
     if s.stills.waits != 0 { return }
     for l in mut s.stills.loose {
         if l { s.things_due = true }
@@ -844,8 +860,9 @@ fn Scene.is_baked(s: Scene, i: u64) -> bool { s.stills.few[known(s.kept.things[i
 /// Writes the corners of one part and answers how many triangles they are.
 fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, kind: u64) -> u32 {
     let detail: forms.Detail = if kind == 0 { .Near } else { .Far }
-    let shade = kind == FOR_SHADOWS
+    let shade = kind == FOR_SHADOWS || kind == SMALL_SHADOWS
     let phone = s.flags & wire.FLAG_TOUCH != 0
+    let apart = shade && phone && s.has_new_ages()
     let triangles: u32 = 0
     let built: u16 = 65535
     let size: f32 = PLAIN_LEAST
@@ -859,13 +876,14 @@ fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, kind: u64) -> u32
         // Things come sorted by form, so each mesh is built once.
         if built != t.form {
             let _ = s.mesh.build(t.form, detail)
-            if kind == PLAIN { size = s.make_plain(t.form) }
+            if kind == PLAIN { size = s.make_plain(t.form) } else if apart { size = size_of(s.mesh, t.form) }
             if shade && phone && is_home(t.form) { simplify(mut s.mesh) }
             if shade && phone && forms.is_tree(t.form) { simplify_tree(mut s.mesh) }
             if detail == .Far { leave_out_undersides(mut s.mesh) }
             built = t.form
         }
         if kind == PLAIN && size * t.wide < PLAIN_LEAST { continue }
+        if apart && (size * t.wide < SMALL_SHADOW) != (kind == SMALL_SHADOWS) { continue }
         if shade {
             triangles += bake_shade(mut out, s.mesh, t)
         } else {
@@ -1043,6 +1061,14 @@ fn Scene.draw_baked_shade(mut s: Scene, mut out: wire.Out) {
         let n = s.stills.baked_triangles[part + PARTS * FOR_SHADOWS]
         if n > 0 && shown[part] { s.one(mut out, PROGRAM_SHADOW, BATCH_BAKED_SHADE + part.to_u32(), n) }
     }
+    // From afar the small things themselves are left out.
+    if s.rests_small() { return }
+    let aim = s.camera.aim()
+    let close = s.close_to(aim.x, aim.z)
+    for part in 0..PARTS {
+        let n = s.stills.baked_triangles[part + PARTS * SMALL_SHADOWS]
+        if n > 0 && shown[part] && (close[part] || !s.on_street()) { s.one(mut out, PROGRAM_SHADOW, BATCH_BAKED_SMALL + part.to_u32(), n) }
+    }
 }
 
 /// The parts of the island whose buildings are drawn in detail: on a laptop as many as it can take, on a phone
@@ -1068,7 +1094,7 @@ fn Scene.parts_away(s: Scene, x: f32, z: f32) -> [f32; 12] {
 pub fn Scene.close_to(s: Scene, x: f32, z: f32) -> [bool; 12] {
     let phone = s.flags & wire.FLAG_TOUCH != 0
     let farthest: f32 = if phone { CLOSE_PHONE } else { 1.0e5 }
-    let most = if phone { CLOSE_TRIANGLES_MOST } else { CLOSE_TRIANGLES_LAPTOP }
+    let most = if phone { CLOSE_TRIANGLES_MOST } else if s.on_street() { CLOSE_TRIANGLES_STREET } else { CLOSE_TRIANGLES_LAPTOP }
     let close: [bool; 12] = [false; 12]
     let off = s.parts_away(x, z)
     let spent: u32 = 0
