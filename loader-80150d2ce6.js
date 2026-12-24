@@ -7,6 +7,7 @@ const W = { OUT_MESH: 1, OUT_MESH_FREE: 2, OUT_BATCH: 3, OUT_BATCH_FREE: 4, OUT_
 
 const $ = (id) => document.getElementById(id);
 const view = $('view');
+const on = view.addEventListener.bind(view);
 const regions = Object.fromEntries([...document.querySelectorAll('[data-region]')].map((e) => [e.dataset.region, e]));
 const query = new URLSearchParams(location.search);
 const encoder = new TextEncoder();
@@ -14,7 +15,9 @@ const decoder = new TextDecoder();
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const contrast = matchMedia('(prefers-contrast: more)');
 
-let program, game, state = 0n, late, packBytes;
+let program, game, state = 0n;
+let files = []; // still to come, in order
+const packs = []; // here: [module, bytes]
 const ROOM = 1 << 18;
 let inbox = 0, outbox = 0, room = ROOM;
 let words, floats, bytes, viewed, stopped = false;
@@ -59,15 +62,15 @@ function listen() {
     tell(kind, e.pointerId, e.clientX, e.clientY, kinds[e.pointerType] ?? 0);
     e.preventDefault();
   };
-  view.addEventListener('pointerdown', pointer(W.IN_DOWN));
-  view.addEventListener('pointermove', pointer(W.IN_MOVE));
-  view.addEventListener('pointerup', pointer(W.IN_UP));
-  view.addEventListener('pointercancel', pointer(W.IN_CANCEL));
-  view.addEventListener('lostpointercapture', (e) => down.delete(e.pointerId) && tell(W.IN_CANCEL, e.pointerId));
-  view.addEventListener('contextmenu', (e) => e.preventDefault());
-  view.addEventListener('touchstart', (e) => e.cancelable && e.preventDefault(), { passive: false });
-  view.addEventListener('touchend', wakeSound);
-  view.addEventListener('wheel', (e) => {
+  on('pointerdown', pointer(W.IN_DOWN));
+  on('pointermove', pointer(W.IN_MOVE));
+  on('pointerup', pointer(W.IN_UP));
+  on('pointercancel', pointer(W.IN_CANCEL));
+  on('lostpointercapture', (e) => down.delete(e.pointerId) && tell(W.IN_CANCEL, e.pointerId));
+  on('contextmenu', (e) => e.preventDefault());
+  on('touchstart', (e) => e.cancelable && e.preventDefault(), { passive: false });
+  on('touchend', wakeSound);
+  on('wheel', (e) => {
     const unit = [1, 16, innerHeight][e.deltaMode];
     tell(W.IN_WHEEL, e.ctrlKey ? 1 : 0, e.clientX, e.clientY, bits(e.deltaX * unit), bits(e.deltaY * unit));
     e.preventDefault();
@@ -163,6 +166,11 @@ function compile(vertex, fragment) {
   gl.uniform1i(gl.getUniformLocation(p, 'u_shadow'), 0);
   gl.uniform1i(gl.getUniformLocation(p, 'u_shadow_hand'), 1);
   return p;
+}
+
+function fill(thing, from, to, use) {
+  gl.bindBuffer(gl.ARRAY_BUFFER, thing.buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, words.subarray(from, to), use);
 }
 
 function layout(batch, mesh) {
@@ -319,11 +327,13 @@ function label(slot) {
 
 const shelf = query.has('selftest') ? 'mc-test' : 'mc'; // a test never touches a player's save
 const stored = (slot) => { try { return (localStorage.getItem(shelf + slot) || '').replace(/\s/g, ''); } catch { return ''; } };
+const saved = () => stored(0) || stored(1);
 const copy = (text) => navigator.clipboard?.writeText(text).catch(() => {});
 const link = (text) => (text[0] === '#' ? location.origin + location.pathname + text : text);
 
 // -- Carrying out the list
-const text = (at) => decoder.decode(bytes.subarray((at + 1) * 4, (at + 1) * 4 + words[at])); // [bytes, text..]
+const read = (from, size) => decoder.decode(bytes.subarray(from, from + size));
+const text = (at) => read((at + 1) * 4, words[at]); // [bytes, text..]
 
 function carryOut(count) {
   const end = outbox / 4 + count;
@@ -333,8 +343,7 @@ function carryOut(count) {
     switch (op) {
       case W.OUT_MESH: {
         const mesh = (meshes[words[p]] ??= { buffer: gl.createBuffer() });
-        gl.bindBuffer(gl.ARRAY_BUFFER, mesh.buffer);
-        gl.bufferData(gl.ARRAY_BUFFER, words.subarray(p + 1, p + size), gl.STATIC_DRAW);
+        fill(mesh, p + 1, p + size, gl.STATIC_DRAW);
         mesh.corners = (size - 1) / W.VERTEX_WORDS;
         break;
       }
@@ -342,8 +351,7 @@ function carryOut(count) {
       case W.OUT_BATCH: {
         const mesh = meshes[words[p + 1]];
         const batch = (batches[words[p]] ??= { buffer: gl.createBuffer(), array: gl.createVertexArray() });
-        gl.bindBuffer(gl.ARRAY_BUFFER, batch.buffer);
-        gl.bufferData(gl.ARRAY_BUFFER, words.subarray(p + 2, p + size), gl.DYNAMIC_DRAW);
+        fill(batch, p + 2, p + size, gl.DYNAMIC_DRAW);
         batch.count = (size - 2) / W.INSTANCE_WORDS;
         if (mesh && batch.mesh !== mesh) layout(batch, (batch.mesh = mesh));
         break;
@@ -355,10 +363,7 @@ function carryOut(count) {
       }
       case W.OUT_PROGRAM: {
         const first = (p + 3) * 4, second = first + ((words[p + 1] + 3) & ~3); // each text fills whole words
-        programs[words[p]] = compile(
-          decoder.decode(bytes.subarray(first, first + words[p + 1])),
-          decoder.decode(bytes.subarray(second, second + words[p + 2])),
-        );
+        programs[words[p]] = compile(read(first, words[p + 1]), read(second, words[p + 2]));
         break;
       }
       case W.OUT_UNIFORMS: gl.bufferSubData(gl.UNIFORM_BUFFER, 0, floats.subarray(p, p + size)); break;
@@ -431,17 +436,17 @@ function lend(size) { // game memory, in bytes
   return at;
 }
 
-function givePack() {
-  if (!packBytes) return;
+function give([late, file]) {
   try {
     new WebAssembly.Instance(late, { g: game }); // fills the game's table
-    const at = lend(packBytes.length);
+    const at = lend(file.length);
     look();
-    bytes.set(packBytes, at);
-    game.mc_pack(state, at, packBytes.length);
-    game.blood_free(at, packBytes.length);
+    bytes.set(file, at);
+    game.mc_pack(state, at, file.length);
+    game.blood_free(at, file.length);
   } catch (error) { // go on without it
-    packBytes = null;
+    files = [];
+    packs.pop();
     console.error(error);
   }
 }
@@ -459,7 +464,7 @@ function start(extra) {
   waiting.length = 0;
   state = game.mc_boot(at, saves.length, flags() | extra);
   game.blood_free(at, saves.length);
-  givePack();
+  packs.forEach(give);
   for (const e of Object.values(regions)) e.innerHTML = '';
   for (const l of labels) if (l) l.style.opacity = 0;
   view.hidden = false;
@@ -526,14 +531,14 @@ function trouble() {
     const what = e.target.dataset.do;
     if (what === 'again') location.reload();
     if (what === 'list') location.search = '?list';
-    if (what === 'link') copy(link('#' + (stored(0) || stored(1))));
+    if (what === 'link') copy(link('#' + saved()));
     if (what === 'report') copy(report);
   };
 }
 
 // A phone may never give a hidden tab's graphics back.
 const revive = () => setTimeout(() => {
-  if (gl?.isContextLost() && !document.hidden && performance.now() > 2e4 && (stored(0) || stored(1))) location.reload();
+  if (gl?.isContextLost() && !document.hidden && performance.now() > 2e4 && saved()) location.reload();
 }, 3000);
 
 function loop(now) {
@@ -546,24 +551,28 @@ function loop(now) {
   try {
     const tag = document.querySelector('script[data-game]');
     const gameReq = fetch(tag.dataset.game, { mode: 'no-cors', credentials: 'include' });
-    const second = async () => { // the second file: things and code
-      const b = await (await fetch(tag.dataset.extra)).arrayBuffer();
-      late = await WebAssembly.compile(b);
-      packBytes = new Uint8Array(b);
+    files = tag.dataset.extra.split(' ');
+    const add = async () => { // things and code for later
+      const b = await (await fetch(files[0])).arrayBuffer();
+      const pack = [await WebAssembly.compile(b), new Uint8Array(b)];
+      files.shift();
+      packs.push(pack);
+      if (game) give(pack);
     };
-    if (stored(0) || stored(1) || location.hash) await second().catch(() => {});
+    if (saved() || location.hash) await add().catch(() => {});
     const answer = await gameReq;
     if (!answer.ok) throw Error('download ' + answer.status);
     program = await WebAssembly.compile(await answer.arrayBuffer());
     graphics();
-    view.addEventListener('webglcontextlost', (e) => { e.preventDefault(); revive(); });
-    view.addEventListener('webglcontextrestored', () => { graphics(true); tell(W.IN_GRAPHICS_LOST); });
+    on('webglcontextlost', (e) => { e.preventDefault(); revive(); });
+    on('webglcontextrestored', () => { graphics(true); tell(W.IN_GRAPHICS_LOST); });
     start(0);
+    if (packs[0] && game.mc_wants(state) > 1) await add().catch(() => {});
     listen();
     $('wait').hidden = true;
     requestAnimationFrame(loop);
-    for (let wait = 1; packBytes === undefined; wait = Math.min(30, wait * 2)) {
-      await second().then(givePack, () => new Promise((go) => setTimeout(go, wait * 1000)));
+    for (let wait = 500; files[0] && !stopped; await new Promise((go) => setTimeout(go, wait))) {
+      if (game.mc_wants(state) > packs.length) await add().catch(() => { wait = Math.min(3e4, wait * 2); });
     }
   } catch (error) {
     report = String(error?.stack || error);
