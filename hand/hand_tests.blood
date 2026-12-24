@@ -689,3 +689,157 @@ test "playing takes no heap memory per frame" {
     }
     assert std.perf.heap_allocs() == before
 }
+
+/// A hand with these things waiting in the air, half a second later.
+fn waiting(items: [u8], v: stage.View) -> Hand {
+    let h = Hand.new(43)
+    h.set_ring(0, [0, 1, 2, 3])
+    for i in 0..items.len() { h.rest(items[i], math.Vec3 { x: -1.0 + 2.0 * i.to_f32(), y: 0.5, z: 0.0 }) }
+    let told: Vec<stage.Happening> = Vec.with_capacity(64)
+    let _ = h.run(0.5, v, mut told)
+    h
+}
+
+/// Plays on, and answers whether two things met.
+fn Hand.run(mut h: Hand, seconds: f32, v: stage.View, mut told: Vec<stage.Happening>) -> bool {
+    let met = false
+    for _ in 0..std.f32.round(seconds * 60.0).to_u32() {
+        let from = told.len()
+        h.step(1.0 / 60.0, v, stage.Ground { height: 0.0 }, mut told)
+        for i in from..told.len() { if told[i] is .Clash { .. } { met = true } }
+    }
+    met
+}
+
+/// Taps `times` times where this thing was at first, `gap` seconds from one lift to the next touch.
+/// Answers whether two things met.
+fn Hand.taps(mut h: Hand, item: u8, times: u32, gap: f32, touch: bool, v: stage.View, mut told: Vec<stage.Happening>) -> bool {
+    let place = math.Vec3.ZERO
+    for b in h.bodies { if b.active && b.item == item { place = b.place } }
+    let s = v.on_screen(v.hand_to_world(place)) ?? (0.0, 0.0)
+    let met = false
+    for n in 0..times {
+        let at = 10000 + (n.to_f32() * (gap + 0.05) * 10000.0).to_u32()
+        let e = wire.Event { kind: wire.IN_DOWN, id: 5, x: s.0 + 3.0, y: s.1 + 2.0, a: if touch { 1 } else { 0 }, time: at }
+        h.touched(e, v)
+        if h.run(0.05, v, mut told) { met = true }
+        h.touched(wire.Event { kind: wire.IN_UP, id: 5, x: s.0 + 3.0, y: s.1 + 2.0, a: e.a, time: at + 500 }, v)
+        if n + 1 < times && h.run(gap, v, mut told) { met = true }
+    }
+    if h.run(0.1, v, mut told) { met = true }
+    met
+}
+
+fn put_back(told: [stage.Happening]) -> Vec<u8> {
+    let items: Vec<u8> = []
+    for t in told { if t is .PutBack { item } { items.push(item) } }
+    items
+}
+
+test "a double tap on a thing that waits puts just that one back, by finger and by mouse" {
+    for v in [phone_view(), stage.View.looking(math.Vec3 { x: 0.0, y: 8.5, z: 14.0 }, math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, 0.7, 8.0, 1440.0, 900.0)] {
+        for touch in [true, false] {
+            for gap in [0.05f32, 0.12, 0.2, 0.28] {
+                let told: Vec<stage.Happening> = Vec.with_capacity(256)
+                let one = waiting([0], v)
+                assert !one.taps(0, 2, gap, touch, v, mut told)
+                assert put_back(told) == [0u8]
+                assert one.active_body_count() == 0
+
+                told.clear()
+                let two = waiting([0, 1], v)
+                assert !two.taps(1, 2, gap, touch, v, mut told)
+                assert put_back(told) == [1u8]
+                let left: Vec<u8> = []
+                two.selected(mut left)
+                assert left == [0u8]
+                // The other one just goes on waiting.
+                assert !two.run(1.0, v, mut told)
+                assert two.active_body_count() == 1
+            }
+        }
+    }
+}
+
+test "a single tap, and slow ones, do what they always did" {
+    let v = phone_view()
+    let told: Vec<stage.Happening> = Vec.with_capacity(256)
+    let one = waiting([0], v)
+    assert !one.taps(0, 1, 0.0, true, v, mut told)
+    assert !one.run(0.6, v, mut told)
+    assert put_back(told).is_empty() && one.active_body_count() == 1
+    assert !one.taps(0, 3, 0.45, true, v, mut told)
+    assert put_back(told).is_empty() && one.active_body_count() == 1
+
+    // With two waiting it goes for the other one, and they meet within 0.6 seconds.
+    let two = waiting([0, 1], v)
+    let met = two.taps(1, 1, 0.0, true, v, mut told)
+    let met_soon = two.run(0.5, v, mut told)
+    assert met || met_soon
+}
+
+test "a tap on a thing whose partner is known to do nothing with it only makes it hop, a double tap puts it back" {
+    let v = phone_view()
+    let tried = game.TriedPairs.empty()
+    // Water and Air make something, so take two that do not.
+    let other: u8 = 1
+    for item in 4..content.ITEM_COUNT { if other == 1 && game.resolve(0, item.to_u8()).is_none() && game.resolve_oddity(0, item.to_u8()).is_none() { other = item.to_u8() } }
+    let h = waiting([0, other], v)
+    let _ = tried.mark(0, other)
+    h.know(game.Found.all_core(), tried)
+    let told: Vec<stage.Happening> = Vec.with_capacity(256)
+    assert !h.taps(0, 1, 0.0, true, v, mut told)
+    assert !h.run(1.0, v, mut told)
+    assert h.active_body_count() == 2
+    assert !h.taps(0, 2, 0.25, true, v, mut told)
+    assert put_back(told) == [0u8]
+    assert h.active_body_count() == 1
+}
+
+test "two quick taps on the Ring take a thing twice, and never throw it back" {
+    let v = phone_view()
+    let h = Hand.new(43)
+    h.set_ring(0, [0, 1, 2, 3])
+    let told: Vec<stage.Happening> = Vec.with_capacity(256)
+    let _ = h.run(1.0, v, mut told)
+    let s = ring_token_screen(h, 1, v)
+    let met = false
+    for n in 0..2u32 {
+        h.touched(finger(wire.IN_DOWN, 5, s.0, s.1, 10000 + n * 2000), v)
+        let _ = h.run(0.06, v, mut told)
+        h.touched(finger(wire.IN_UP, 5, s.0, s.1, 10600 + n * 2000), v)
+        if h.run(0.14, v, mut told) { met = true }
+    }
+    if h.run(1.0, v, mut told) { met = true }
+    assert put_back(told).is_empty()
+    assert met
+    for t in told { if t is .Clash { a, b, .. } { assert a == 1 && b == 1 } }
+}
+
+test "a second touch that drags or stays holds the thing instead of putting it back" {
+    let v = phone_view()
+    let told: Vec<stage.Happening> = Vec.with_capacity(256)
+    let h = waiting([0], v)
+    assert !h.taps(0, 1, 0.0, true, v, mut told)
+    let s = v.on_screen(v.hand_to_world(h.bodies[0].place)) ?? (0.0, 0.0)
+    h.touched(finger(wire.IN_DOWN, 5, s.0, s.1, 12000), v)
+    for n in 1..=20u32 {
+        h.touched(finger(wire.IN_MOVE, 5, s.0 + n.to_f32() * 4.0, s.1, 12000 + n * 167), v)
+        let _ = h.run(1.0 / 60.0, v, mut told)
+    }
+    h.touched(finger(wire.IN_UP, 5, s.0 + 80.0, s.1, 15600), v)
+    let _ = h.run(0.2, v, mut told)
+    assert put_back(told).is_empty()
+    assert h.active_body_count() == 1
+}
+
+test "Backspace puts back what was taken last" {
+    let v = phone_view()
+    let h = waiting([0, 1], v)
+    let told: Vec<stage.Happening> = Vec.with_capacity(256)
+    h.put_back_latest()
+    h.put_back_latest()
+    h.put_back_latest()
+    let _ = h.run(0.1, v, mut told)
+    assert put_back(told) == [1u8, 0]
+}

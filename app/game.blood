@@ -20,8 +20,6 @@ pub struct Game {
     fresh: bool
     /// False on the test pages, which never touch a player's save.
     keeps: bool
-    /// What was made or picked up last, newest first. The Ring's own "Recent".
-    pub recent: Vec<u8>
 
     land: world.World
     hand: hand.Hand
@@ -80,7 +78,6 @@ const LONGEST_STEP: f32 = 0.05
 /// Families on the Ring that are not in `content`.
 const RECENT: u8 = 10
 const ALL: u8 = 12
-const RECENT_ITEMS: u64 = 10
 /// In the order of their numbers.
 const FAMILIES: [content.Family; 10] = [.Water, .Stone, .Sky, .Fire, .Green, .Creatures, .FolkAndIdeas, .Materials, .Machines, .Town]
 
@@ -92,7 +89,6 @@ pub fn Game.new(saves: [u8], flags: u32) -> Game {
         out: wire.Out.new(), flags
         slot: start.slot, fresh: start.fresh, island: move start.island
         keeps: flags & (wire.FLAG_BENCH | wire.FLAG_NAMES_TEST) == 0
-        recent: Vec.with_capacity<u8>(RECENT_ITEMS + 1)
         land: world.World.living(start_seed, people_drawn(flags)), standing: game.Found.initial(), hand: hand.Hand.new(flags + 7), scene: draw.Scene.new(flags), sound: sound.Sound.new(flags + 11), page: page.Page.new(flags), asks: asks.Asks.new(flags), help: wishes.Help.new(), stone: turning.Keystone.new(flags), visiting: Visiting { own: [] }
         view: stage.View.looking(math.Vec3 { x: 0.0, y: 10.0, z: 14.0 }, math.Vec3.ZERO, 0.6, 9.0, 800.0, 600.0)
         told: Vec.with_capacity<stage.Happening>(64), also_told: Vec.with_capacity<stage.Happening>(16), asked: Vec.with_capacity<stage.Command>(16)
@@ -213,12 +209,11 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
             }
             // Only now, so the Ring never gives away what is about to appear.
             .Made { item, first, .. } => {
-                g.remember(item)
                 g.land.carry(item)
                 if first { g.show_new(item) } else { g.recall(item) }
+                if first && g.third { g.last_find() }
             }
             .Odd { id, first, place, .. } => g.show_oddity(id, first, place)
-            .Taken { item, .. } => g.remember(item)
             .Landed { item, .. } => {
                 g.island_grows(item)
                 g.island_sees()
@@ -240,6 +235,8 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
         g.opening_things()
         // While an era turns nothing else asks for a look.
         g.scene.dress(g.land.people_era())
+        // Once Mighty Creation floats over the golden ring, everything there is to see is in the picture.
+        g.scene.camera.sees_all = g.island.era >= content.ERA_SUNS && g.island.found.has(content.ITEM_MIGHTY_CREATION)
         g.shows_scenery()
         g.scene.out(g.land.out())
         g.light_turning()
@@ -350,7 +347,10 @@ fn Game.carry_out(mut g: Game, c: stage.Command) {
             g.save()
             g.tell_what_is_known()
         }
-        .PutBack => g.empty_hands()
+        .PutBack => {
+            g.empty_hands()
+            g.show_family(RECENT)
+        }
         .WalkDo => g.walk_does()
         .WalkLook => g.walk_looks(!g.walking.looks)
         .Walk { on } => if on { g.begin_walk(true) } else { g.end_walk() }
@@ -451,45 +451,27 @@ fn Game.draw_pictures(mut g: Game) {
 
 // ---- What the Ring shows -------------------------------------------------------------------
 
-/// The Ring opens with everything found. Recent starts with the elements, and in a returning game
-/// with the newest discoveries as well.
+/// The Ring opens with Recent: everything found, from the elements to the newest, which the cart carries.
 fn Game.first_ring(mut g: Game) {
-    g.recent.clear()
-    for back in 1..=content.item_count() {
-        let item = (content.item_count() - back).to_u8()
-        if item > 3 && g.recent.len() < RECENT_ITEMS - 4 && g.island.found.has(item) { stage.add(mut g.recent, item) }
-    }
-    for e in 0..4u8 { stage.add(mut g.recent, e) }
-    g.land.carry(g.recent[0])
-    g.show_family(ALL)
+    let finds = game.found_in_order(g.island.found, g.island.order)
+    g.land.carry(finds[finds.len() - 1])
+    g.show_family(RECENT)
 }
 
 fn Game.show_family(mut g: Game, family: u8) {
-    if family == ALL { g.hand.set_ring(ALL, game.all_items_ordered(g.island.found)) } else if family == RECENT { g.hand.set_ring(RECENT, g.recent) } else if family < RECENT { g.hand.set_ring(family, game.family_items_ordered(g.island.found, FAMILIES[family.to_u64()])) }
+    if family == ALL { g.hand.set_ring(ALL, game.all_items_ordered(g.island.found)) } else if family == RECENT { g.hand.set_ring(RECENT, game.found_in_order(g.island.found, g.island.order)) } else if family < RECENT { g.hand.set_ring(family, game.family_items_ordered(g.island.found, FAMILIES[family.to_u64()])) }
 }
 
-/// A discovery appears on the Ring. All stays open and turns to it; a family makes way for Recent.
+/// A discovery appears on the Ring, which turns to it: last in Recent, or in its place in All. A family
+/// makes way for Recent.
 fn Game.show_new(mut g: Game, item: u8) {
-    if g.hand.ring.family != ALL { return g.show_family(RECENT) }
-    g.show_family(ALL)
+    if g.hand.ring.family != ALL { g.show_family(RECENT) } else { g.show_family(ALL) }
     let _ = g.hand.ring.show(item)
 }
 
-/// Points at an item the player has: it hops on the Ring. All has it, if what is open does not.
+/// Points at an item the player has: it hops on the Ring. Recent has it, if what is open does not.
 fn Game.hint(mut g: Game, item: u8) {
     if g.hand.ring.hint(item) || !g.island.found.has(item) { return }
-    g.show_family(ALL)
+    g.show_family(RECENT)
     let _ = g.hand.ring.hint(item)
-}
-
-/// Puts an item first in Recent.
-fn Game.remember(mut g: Game, item: u8) {
-    let at = g.recent.len()
-    for i in 0..g.recent.len() { if g.recent[i] == item { at = i } }
-    if at == g.recent.len() {
-        if g.recent.len() < RECENT_ITEMS { stage.add(mut g.recent, item) } else { at -= 1 }
-    }
-    // Everything before it moves back one place.
-    for step in 0..at { g.recent[at - step] = g.recent[at - step - 1] }
-    g.recent[0] = item
 }
