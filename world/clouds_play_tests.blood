@@ -1,0 +1,154 @@
+/// The kite meadow, the mooring for balloons and the waterfall pool of Clouds.
+namespace world
+
+fn flying(w: World, form: u8) -> u64 {
+    let things: Vec<stage.Thing> = []
+    w.ages_traffic.play.push_things(mut things)
+    let n: u64 = 0
+    for t in things { if t.form == form.to_u16() { n += 1 } }
+    n
+}
+
+/// Clouds with a Kite and a Balloon, or without.
+fn with_play(found: bool) -> World {
+    let w = World.living(7, 120)
+    let _ = w.load_pack(extra.build_pack())
+    let plan = plan_with(ALL_TIDES | ALL_GLASS | ALL_CLOUDS)
+    let both = (1u32 << ACTOR_KITE.to_u32()) | (1u32 << ACTOR_BALLOON.to_u32())
+    plan.lives = if found { plan.lives | both } else { plan.lives & (0xFFFF_FFFFu32 ^ both) }
+    w.apply(plan)
+    w
+}
+
+test "Kites and balloons are tied up on Clouds only when the player has found them" {
+    let without = with_play(false)
+    assert flying(without, content.ITEM_KITE) == 0 && flying(without, content.ITEM_BALLOON) == 0
+    let with = with_play(true)
+    assert flying(with, content.ITEM_KITE) == KITES.len() && flying(with, content.ITEM_BALLOON) == TIED.len()
+}
+
+test "Every string ends at a post, and posts stand on their island and in nobody's way" {
+    let w = with_play(true)
+    for i in 0..KITES.len() + TIED.len() {
+        let p = if i < KITES.len() { kite_peg(i) } else { balloon_peg(i - KITES.len()) }
+        assert std.f32.abs(w.height(p.x, p.z) + ROPE_FOOT - p.y) < 0.02
+        let posts: u32 = 0
+        for s in w.scenery_data.things { if s.thing.form == CLOUD_FORM_TIE_POST && std.f32.hypot(s.thing.place.x - p.x, s.thing.place.z - p.z) < 0.05 { posts += 1 } }
+        assert posts == 1
+    }
+}
+
+test "Balloons never touch each other, a house or a tree, also when a finger lets them rise" {
+    let w = with_play(true)
+    let mesh = forms.Mesh.new()
+    assert mesh.pack.load(extra.build_pack())
+    let _ = mesh.build(content.ITEM_BALLOON.to_u16(), .Near)
+    let wide: f32 = 0.0
+    let low: f32 = 1.0e6
+    let high: f32 = -1.0e6
+    for c in mesh.corners {
+        wide = std.f32.max(wide, std.f32.hypot(c.x, c.z))
+        low = std.f32.min(low, c.y)
+        high = std.f32.max(high, c.y)
+    }
+    dbg("balloon $wide wide, $low to $high")
+    // The rope ends at the basket.
+    assert std.f32.abs(low + BASKET) < 0.12
+    let sky = stage.Sky { hour: 0.45, sun: 1.0 }
+    let play = w.ages_traffic.play
+    for n in 0..900u32 {
+        play.step(sky, 0.1)
+        for i in 0..TIED.len() { if n % 97 == i.to_u32() * 31 { assert play.tap(play.balloon_at(i)) } }
+        for i in 0..TIED.len() {
+            let a = play.balloon_at(i)
+            // Nobody bumps the head against a basket.
+            assert a.y + low * TIED[i].3 > ISLES[MOORING_ISLE].high + 1.0
+            for k in 0..i {
+                let b = play.balloon_at(k)
+                let gap = std.f32.hypot(a.x - b.x, a.z - b.z) - wide * (TIED[i].3 + TIED[k].3)
+                if gap < 0.1 { dbg("balloons $i and $k: $gap") }
+                assert gap >= 0.1
+            }
+        }
+        for i in 0..KITES.len() {
+            for k in 0..i { assert play.kite_at(i).0.distance(play.kite_at(k).0) > 0.9 }
+            assert play.kite_at(i).0.y > ISLES[KITE_ISLE].high + 1.4
+        }
+    }
+}
+
+test "A finger lets a kite fly a loop, and it comes back to its place in the wind" {
+    let play = with_play(true).ages_traffic.play
+    let sky = stage.Sky { hour: 0.45, sun: 1.0 }
+    assert play.tap(play.kite_at(1).0)
+    let calm = play
+    calm.loops[1] = KITE_LOOPS
+    let most: f32 = 0.0
+    for _ in 0..20u32 {
+        play.step(sky, 0.1)
+        calm.step(sky, 0.1)
+        most = std.f32.max(most, play.kite_at(1).0.distance(calm.kite_at(1).0))
+    }
+    assert most > 1.4 && play.kite_at(1).0.distance(calm.kite_at(1).0) < 0.01
+    assert !play.tap(math.Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+}
+
+test "Nothing stands in a stream, and no cloud hides a waterfall" {
+    for t in ISLE_THINGS {
+        let (x, z) = ISLES[t.1.to_u64()].at(t.2, t.3)
+        for w in FALLS {
+            if w.0 != t.1 { continue }
+            let s = ISLES[t.1.to_u64()]
+            let from = s.at(w.1, s.round * 0.55)
+            let to = s.at(w.1, s.round)
+            let far = glass_seg_dist(x, z, from.0, from.1, to.0, to.1)
+            let half: f32 = if t.0 == forms.FORM_FENCE { 0.6 } else { 0.25 }
+            if far < w.2 * 0.5 + half { dbg("form ${t.0} on ${t.1} at ${t.2}: $far from a stream") }
+            assert far >= w.2 * 0.5 + half
+        }
+    }
+    let up = ALL_TIDES | ALL_GLASS | ALL_CLOUDS
+    let floors: Vec<Floor> = []
+    cloud_floors(up, 1.0, mut floors)
+    for plate in PLATE_CLOUD_TOWN..=PLATE_CASTLE_CLOUD {
+        let land = build_new_land(plate, up, floors)
+        for c in land.corners {
+            // Only cloud is quite white, or its shade.
+            if !(c.r == CLOUD_LIGHT.0 && c.g == CLOUD_LIGHT.1 && c.b == CLOUD_LIGHT.2) { continue }
+            for w in FALLS {
+                let s = ISLES[w.0.to_u64()]
+                if s.plate != plate || c.y > s.high || c.y < falls_into(w) + 0.5 { continue }
+                let (x, z) = s.at(w.1, s.round + 0.7)
+                let far = std.f32.hypot(c.x - x, c.z - z)
+                if far < w.2 * 0.5 { dbg("cloud at ${c.x}, ${c.y}, ${c.z} in the fall of isle ${w.0}") }
+                assert far >= w.2 * 0.5
+            }
+        }
+    }
+}
+
+test "A waterfall of the town drops into the pool below it, and the pool lies on its island" {
+    let town = ISLES[TOWN_ISLE]
+    let pool = ISLES[POOL_ISLE]
+    let turn = INTO_POOL * std.f32.PI / 180.0
+    let ahead = math.Vec3 { x: std.f32.sin(turn), y: 0.0, z: std.f32.cos(turn) }
+    let right = math.Vec3 { x: ahead.z, y: 0.0, z: -ahead.x }
+    let edge = math.Vec3 { x: town.x, y: town.high, z: town.z }.add(ahead.scale(town.round))
+    let (x, z) = fall_pool()
+    assert std.f32.hypot(x - pool.x, z - pool.z) + FALL_POOL.0 + 0.31 < pool.round
+    for side in [-0.5f32, 0.0, 0.5] {
+        let p = fall_at(edge, ahead, right, 1.0, side, 0.9, falls_into(FALLS[0]))
+        assert std.f32.abs(p.y - pool.high - POOL_LIFT) < 0.01
+        assert std.f32.hypot(p.x - x, p.z - z) < FALL_POOL.0
+    }
+    // No other fall ends there.
+    for i in 1..FALLS.len() { assert falls_into(FALLS[i]) == 0.0 }
+    // The islands do not touch each other.
+    for i in 0..ISLES.len() {
+        for k in 0..i {
+            let a = ISLES[i]
+            let b = ISLES[k]
+            if i == POOL_ISLE && k == TOWN_ISLE { assert std.f32.hypot(a.x - b.x, a.z - b.z) > a.round + b.round + 0.25 } else { assert std.f32.hypot(a.x - b.x, a.z - b.z) > a.round + b.round + 1.2 }
+        }
+    }
+}
