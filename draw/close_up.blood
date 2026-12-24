@@ -1,0 +1,157 @@
+/// What the houses round somebody on the street show at arm's length (`forms/close_up.blood`): one mesh with one
+/// draw call, nearest houses first and never more than a fixed number of triangles. It is there only while somebody
+/// walks and made anew after a few steps, so from above it costs nothing.
+namespace draw
+
+const MESH_CLOSE_UP: u32 = 997
+const BATCH_CLOSE_UP: u32 = 5197
+const MESH_CLOSE_FACE: u32 = 998
+const BATCH_CLOSE_FACE: u32 = 5198
+/// People this near to the eye show their faces and hands in full, in units, and no more of them than that.
+const FACES_NEAR: f32 = 5.5
+const FACES_PHONE: u32 = 9
+const FACES_LAPTOP: u32 = 20
+/// So far away from its middle houses may stand, in units, on a touch screen and on a laptop.
+const CLOSE_UP_PHONE: f32 = 10.0
+const CLOSE_UP_LAPTOP: f32 = 15.0
+const CLOSE_UP_TRIANGLES_PHONE: u32 = 11000
+const CLOSE_UP_TRIANGLES_LAPTOP: u32 = 38000
+/// Its middle lies this far before the eye, and it is made anew when that has moved so far.
+const CLOSE_UP_AHEAD: f32 = 4.0
+const CLOSE_UP_MOVES: f32 = 2.6
+/// Houses nearer than this also show what is smallest.
+const CLOSE_UP_FINE: f32 = 8.0
+/// A side is hidden when another house stands this near before it.
+const CLOSE_UP_GAP: f32 = 0.3
+const CLOSE_UP_HOUSES: u64 = 160
+/// Nowhere: the next look makes it anew.
+const CLOSE_UP_NOWHERE: f32 = 1.0e6
+
+pub struct CloseUp {
+    x: f32 = CLOSE_UP_NOWHERE
+    z: f32 = CLOSE_UP_NOWHERE
+    /// The island it was made for, and whether that was still growing.
+    version: u32 = 0
+    grows: bool = false
+    pub triangles: u32 = 0
+    houses: Vec<CloseHouse>
+    /// How many people show their faces now, and the triangles of one, or 0 while that mesh is not on the chip.
+    pub faces: u32 = 0
+    face_triangles: u32 = 0
+}
+
+@derive(Copy)
+struct CloseHouse { which: u64, away: f32, half: f32, front: f32 }
+
+pub fn CloseUp.new() -> CloseUp { CloseUp { houses: Vec.with_capacity<CloseHouse>(CLOSE_UP_HOUSES) } }
+
+/// It is gone: nobody walks, or the chip forgot it.
+fn CloseUp.forget(mut c: CloseUp) {
+    c.triangles = 0
+    c.x = CLOSE_UP_NOWHERE
+    c.faces = 0
+    c.face_triangles = 0
+}
+
+/// Makes it anew when it is time. Lies in the second file (`tools/later.blood`).
+@inline(never)
+fn Scene.send_close_up(mut s: Scene, mut out: wire.Out) {
+    s.send_faces(mut out)
+    let .Some(street) = s.camera.street else { return }
+    let ahead = street.ahead()
+    let x = street.eye.x + ahead.x * CLOSE_UP_AHEAD
+    let z = street.eye.z + ahead.z * CLOSE_UP_AHEAD
+    let grows = s.growth.busy()
+    if s.close_up.version == s.kept.version && s.close_up.grows == grows && std.f32.hypot(x - s.close_up.x, z - s.close_up.z) < CLOSE_UP_MOVES { return }
+    s.close_up.x = x
+    s.close_up.z = z
+    s.close_up.version = s.kept.version
+    s.close_up.grows = grows
+    s.close_up.triangles = 0
+    let phone = s.flags & wire.FLAG_TOUCH != 0
+    s.find_close_houses(x, z, if phone { CLOSE_UP_PHONE } else { CLOSE_UP_LAPTOP })
+    if s.close_up.houses.len() == 0 { return }
+    let most = if phone { CLOSE_UP_TRIANGLES_PHONE } else { CLOSE_UP_TRIANGLES_LAPTOP }
+    let triangles: u32 = 0
+    out.begin_mesh(MESH_CLOSE_UP)
+    for k in 0..s.close_up.houses.len() {
+        let house = s.close_up.houses[k]
+        let t = s.kept.things[house.which].thing
+        let luck = (chance((t.place.x * 4.0).to_i32(), (t.place.z * 4.0).to_i32(), 31) * 1.0e6).to_u32()
+        let open = s.open_sides(k)
+        s.mesh.close_up(t.form, luck, open, house.away < CLOSE_UP_FINE)
+        let more = s.mesh.triangles().to_u32()
+        if triangles + more > most { break }
+        bake_thing(mut out, s.mesh, t)
+        triangles += more
+    }
+    out.end()
+    once(mut out, BATCH_CLOSE_UP, MESH_CLOSE_UP, 1.0)
+    s.close_up.triangles = triangles
+}
+
+/// Puts brows, smiles, collars and shoes on the people who are near enough to look at. Everybody moves, so their
+/// places are written in each frame, as those of all people are.
+fn Scene.send_faces(mut s: Scene, mut out: wire.Out) {
+    if s.close_up.face_triangles == 0 {
+        s.mesh.close_face()
+        s.mesh.send(mut out, MESH_CLOSE_FACE)
+        s.close_up.face_triangles = s.mesh.triangles().to_u32()
+    }
+    s.close_up.faces = 0
+    let most = if s.flags & wire.FLAG_TOUCH != 0 { FACES_PHONE } else { FACES_LAPTOP }
+    for i in 0..s.all.len() {
+        let t = s.all[i]
+        if s.close_up.faces == most { break }
+        if t.in_hand || !is_person(t.form) || t.place.distance_sq(s.face_eye) > FACES_NEAR * FACES_NEAR { continue }
+        if s.close_up.faces == 0 { out.begin_batch(BATCH_CLOSE_FACE, MESH_CLOSE_FACE) }
+        write_person(mut out, t)
+        s.close_up.faces += 1
+    }
+    if s.close_up.faces > 0 { out.end() }
+}
+
+/// Lists the houses round a spot, the nearest first.
+fn Scene.find_close_houses(mut s: Scene, x: f32, z: f32, reach: f32) {
+    s.close_up.houses.clear()
+    for i in 0..s.kept.things.len() {
+        let t = s.kept.things[i].thing
+        let away = std.f32.hypot(t.place.x - x, t.place.z - z)
+        if away > reach || !forms.has_close_up(t.form) || s.growth.unsettled(i) || s.is_out(i) { continue }
+        if s.close_up.houses.len() == CLOSE_UP_HOUSES { break }
+        let fit = forms.home_fit(t.form)
+        // A lamp hides nobody's wall.
+        let size = if forms.is_close_thing(t.form) { 0.0 } else { t.wide }
+        let new = CloseHouse { which: i, away, half: fit.half * size, front: fit.front * size }
+        stage.add(mut s.close_up.houses, new)
+        // It moves forward until a nearer one is before it.
+        let k = s.close_up.houses.len() - 1
+        while k > 0 && s.close_up.houses[k - 1].away > away {
+            let other = s.close_up.houses[k - 1]
+            s.close_up.houses[k] = other
+            k -= 1
+        }
+        s.close_up.houses[k] = new
+    }
+}
+
+/// The sides of one of them that no other house stands against, a bit for each as `forms` counts them.
+fn Scene.open_sides(s: Scene, k: u64) -> u32 {
+    let house = s.close_up.houses[k]
+    let t = s.kept.things[house.which].thing
+    let open: u32 = 0
+    for side in 0..4u32 {
+        let way = side.to_f32() * std.f32.HALF_PI
+        let far = (if side % 2 == 0 { house.front } else { house.half }) + CLOSE_UP_GAP
+        let spot = t.place.add(t.turn.mul_vec3(math.Vec3 { x: std.f32.sin(way) * far, y: 0.0, z: std.f32.cos(way) * far }))
+        let free = true
+        for other in s.close_up.houses {
+            if other.which == house.which { continue }
+            let o = s.kept.things[other.which].thing
+            let at = o.turn.conjugate().mul_vec3(spot.sub(o.place))
+            if std.f32.abs(at.x) < other.half && std.f32.abs(at.z) < other.front { free = false }
+        }
+        if free { open = open | (1u32 << side) }
+    }
+    open
+}
