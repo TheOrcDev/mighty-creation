@@ -6,7 +6,7 @@
 namespace world
 
 // ---- Readable vehicle caps (keeping phone fast and uncluttered) ----------------------------
-pub const PHONE_TRAFFIC_CAP: u32 = 24
+pub const PHONE_TRAFFIC_CAP: u32 = 25
 pub const LAPTOP_TRAFFIC_CAP: u32 = 45
 
 // ---- Tunable feel constants (world units, seconds) -----------------------------------------
@@ -147,6 +147,9 @@ pub struct TrafficWorld {
     open_count: u64
     /// Streets with nothing standing on them, as `Pavements` found. Set it before `apply`.
     pub clear: [bool; 256]
+    /// Which of them the player rides on, or NO_CAR, and the stop they got on at while it still stands there.
+    rider: u8 = 255
+    rider_from: u8 = 255
     /// Which stops there are, one bit for each. Set it before `apply`.
     halts: u32 = 0
     /// Cached item foot heights for cart, horse, and tram/car base forms.
@@ -285,6 +288,7 @@ pub fn TrafficWorld.apply(mut tw: TrafficWorld, plan: game.Plan, t: Terrain) {
     }
 
     tw.vehicles.clear()
+    tw.rider = NO_CAR
     if !has_people || tw.open_count == 0 { return }
 
     // 2. Deterministic fleet sized cleanly within `tw.cap` (16 phone, 34 laptop).
@@ -298,12 +302,26 @@ pub fn TrafficWorld.apply(mut tw: TrafficWorld, plan: game.Plan, t: Terrain) {
         } else {
             2u32
         }
-        spawn_vehicles_of_kind(mut tw, .Tram, want_trams, false, t, mut rng)
+        // One for every town with rails first, so that something comes to every stop.
+        for town in 0..content.PLATE_COUNT {
+            let first = tw.vehicles.len()
+            // Star Gardens is a ring: one each way round.
+            spawn_on(mut tw, .Tram, if town == content.PLATE_STAR_GARDENS.to_u64() { 2 } else { 1 }, false, town.to_u8(), t, mut rng)
+            if tw.vehicles.len() == first + 2 && tw.vehicles[first].forward == tw.vehicles[first + 1].forward {
+                let v = tw.vehicles[first]
+                let len = street_length(v.street)
+                tw.vehicles[first].forward = !v.forward
+                tw.vehicles[first].halt = next_halt(tw.halts, v.street, !v.forward, v.t * len)
+            }
+        }
+        let there = tw.vehicles.len()
+        if there < want_trams.to_u64() { spawn_vehicles_of_kind(mut tw, .Tram, want_trams - there.to_u32(), false, t, mut rng) }
         for v in mut tw.vehicles { if v.kind == .Tram { v.paint = 0u8 } }
         if u.old_tram {
-            let at = tw.vehicles.len()
-            spawn_vehicles_of_kind(mut tw, .Tram, 1u32, false, t, mut rng)
-            if at < tw.vehicles.len() { tw.vehicles[at].paint = OLD_TRAM }
+            // On a phone it takes the place of one of them, so that nobody else has to stay at home.
+            if laptop || there < 3 { spawn_vehicles_of_kind(mut tw, .Tram, 1u32, false, t, mut rng) }
+            let last = tw.vehicles.len()
+            if last > 0 { tw.vehicles[last - 1].paint = OLD_TRAM }
         }
     }
 
@@ -392,9 +410,13 @@ pub fn TrafficWorld.step(mut tw: TrafficWorld, sky: stage.Sky, seconds: f32, wal
 
         if v.wait > 0.0 {
             v.wait = std.f32.max(0.0, v.wait - dt)
-            // Everybody who wants to is on board.
-            if v.wait < STANDS_MOST - STANDS_LEAST && !crossings.boards[i] { v.wait = 0.0 }
-            if v.wait == 0.0 { v.halt = NO_HALT }
+            // Everybody who wants to is on board, and the player had time to get off.
+            let guest_looks = tw.rider == i.to_u8() && v.halt != tw.rider_from && v.wait > STANDS_MOST - STANDS_FOR_RIDER
+            if v.wait < STANDS_MOST - STANDS_LEAST && !crossings.boards[i] && !crossings.waits_for_guest(i) && !guest_looks { v.wait = 0.0 }
+            if v.wait == 0.0 {
+                v.halt = NO_HALT
+                if tw.rider == i.to_u8() { tw.rider_from = NO_HALT }
+            }
             tw.vehicles[i] = v
             continue
         }
@@ -648,21 +670,19 @@ priv fn street_allows_kind(st_kind: content.StreetKind, v_kind: VehicleKind) -> 
     }
 }
 
-priv fn spawn_vehicles_of_kind(
-    mut tw: TrafficWorld,
-    kind: VehicleKind,
-    want: u32,
-    parked: bool,
-    t: Terrain,
-    mut rng: u32,
-) {
+priv fn spawn_vehicles_of_kind(mut tw: TrafficWorld, kind: VehicleKind, want: u32, parked: bool, t: Terrain, mut rng: u32) {
+    spawn_on(mut tw, kind, want, parked, content.NO_PLATE, t, mut rng)
+}
+
+/// The same in one town only, or anywhere with `NO_PLATE`.
+fn spawn_on(mut tw: TrafficWorld, kind: VehicleKind, want: u32, parked: bool, town: u8, t: Terrain, mut rng: u32) {
     // Collect eligible open street indices up to fixed stack buffer (zero heap alloc!).
     let pool: [u16; 256] = [0u16; 256]
     let pool_n: u64 = 0
     for i in 0..content.STREETS.len() {
         if !tw.open[i] { continue }
         let st = content.STREETS[i]
-        if !street_allows_kind(st.kind, kind) { continue }
+        if !street_allows_kind(st.kind, kind) || (town != content.NO_PLATE && st.plate != town) { continue }
         // On a lane there is no room beside the wheels, and people would walk into it.
         if parked && (st.kind == .Lane || street_length(i.to_u16()) < PARK_CORNER_CLEAR * 2.0 + 0.3) { continue }
         pool[pool_n] = i.to_u16()
