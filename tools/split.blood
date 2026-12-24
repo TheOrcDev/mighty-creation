@@ -1,26 +1,41 @@
-/// Moves functions of the finished game into the second file, which then is a WebAssembly file with
-/// code of its own. The game keeps an empty place in its table for each function that is called from
-/// outside; the second file fills them when the loader links it to the running game, and calls
-/// back into the game by name. Both use the game's one memory, so nothing in the source changes.
+/// Moves functions of the finished game into later files, which then are WebAssembly files with
+/// code of their own. The game keeps an empty place in its table for each function that is called from
+/// another file; the later file fills them when the loader links it to the running game, and calls
+/// back into the game by name. All use the game's one memory, so nothing in the source changes.
+///
+/// There are two such files, the second and the third, and the third is never there without the second.
+/// What the third needs of the second it calls through the table too, so it asks for the game's names only.
 ///
 /// Tables and texts go along by themselves: whatever only the moved functions read (or another moved table
-/// points at) is written by the second file to its old place in memory. In the first file zeros lie there,
+/// points at) is written by the later file to its old place in memory. In the first file zeros lie there,
 /// which weigh nothing in a download. The linker's own records say who reads what (`--emit-relocs`).
 ///
 /// It knows the files Blood 0.0.19 and its linker write, and nothing more. Whatever it does not know for
 /// certain stops the build: a wrong guess here would break the game for everybody.
 namespace tools
 
-pub struct Halves {
+/// The game in its files.
+pub struct Pieces {
     /// The game without the functions that moved.
     pub first: Vec<u8>
-    /// Sections to put behind those the second file has already.
-    pub later: Vec<u8>
-    /// How many functions moved, how many of them the game calls, and the bytes of tables that went along.
+    pub second: Share
+    pub third: Share
+}
+
+/// What one of the later files gets.
+pub struct Share {
+    /// Sections to put behind those the file has already. Empty when nothing moved there.
+    pub code: Vec<u8>
+    /// How many functions moved, how many of them another file calls, and the bytes of tables that went along.
     pub moved: u64
     pub doors: u64
     pub tables: u64
 }
+
+/// The files, as they come: the game itself, and the two it goes on without.
+const GAME: u8 = 0
+const SECOND: u8 = 1
+const THIRD: u8 = 2
 
 @derive(Copy)
 struct Span { from: u64, to: u64 }
@@ -257,7 +272,7 @@ fn Parts.read_exports(mut parts: Parts, b: [u8]) fails { Problem } {
         let kind = p.byte(b)?
         let number = p.number(b)?
         must((kind == 0 && number < parts.type_of.len()) || (kind == 2 && number == 0), "an export that is neither a function nor the memory")?
-        // Short names are ours, for what the second file calls.
+        // Short names are ours, for what the later files call.
         must(count > 2, "an export with a name as short as ours")?
         parts.exports.push(Exported { name, kind, number })
     }
@@ -489,56 +504,72 @@ fn linker_name(name: str) -> str {
     "blood$$${package}_$name$$"
 }
 
-/// Which functions move: those of the list, and what only they call.
-fn Parts.choose(parts: Parts, later: [str]) -> Vec<bool> fails { Problem } {
+/// In which file each function lies: those of the lists in theirs, and what only they call with them.
+fn Parts.choose(parts: Parts, second: [str], third: [str]) -> Vec<u8> fails { Problem } {
     let count = parts.type_of.len()
     let stays: Vec<bool> = Vec.filled(count, false)
     for e in parts.exports { if e.kind == 0 { stays[e.number] = true } }
     for f in parts.slots { stays[f] = true }
-    let moves: Vec<bool> = Vec.filled(count, false)
-    for name in later {
-        let start = linker_name(name)
-        let found: u64 = 0
-        for f in 0..count {
-            if !parts.names[f].starts_with(start) { continue }
-            found += 1
-            if stays[f] { no("$name is called in other ways too, so it has to stay")? }
-            moves[f] = true
+    let file: Vec<u8> = Vec.filled(count, GAME)
+    for list in [SECOND, THIRD] {
+        for name in (if list == SECOND { second } else { third }) {
+            let start = linker_name(name)
+            let found: u64 = 0
+            for f in 0..count {
+                if !parts.names[f].starts_with(start) { continue }
+                found += 1
+                if stays[f] { no("$name is called in other ways too, so it has to stay")? }
+                if file[f] != GAME { no("$name stands in both lists")? }
+                file[f] = list
+            }
+            if found != 1 { no("$found functions are called $name; it may have a new name, or need @inline(never)")? }
         }
-        if found != 1 { no("$found functions are called $name; it may have a new name, or need @inline(never)")? }
     }
     // One place to call each, or a guard is forgotten one day.
     for f in 0..count {
-        if !moves[f] { continue }
+        if file[f] == GAME { continue }
+        stays[f] = true
         let calls: u64 = 0
         for u in parts.uses { if u.kind == .Call && u.number == f { calls += 1 } }
-        if calls != 1 { no("${parts.names[f]} is called in $calls places; each call has to ask first whether the second file is here, so let there be one")? }
+        if calls != 1 { no("${parts.names[f]} is called in $calls places; each call has to ask first whether the file is here, so let there be one")? }
     }
-    let grows = true
-    while grows {
-        grows = false
-        // A function goes along when it is called, and by none that stays.
-        let by_later: Vec<bool> = Vec.filled(count, false)
-        let by_first: Vec<bool> = Vec.filled(count, false)
-        for f in 0..count {
-            for u in parts.uses.view_of()[parts.used[f].from..parts.used[f].to] {
-                if u.kind != .Call || u.number == f { continue }
-                if moves[f] { by_later[u.number] = true } else { by_first[u.number] = true }
+    for list in [SECOND, THIRD] {
+        let grows = true
+        while grows {
+            grows = false
+            // A function goes along when it is called, and by none that comes earlier.
+            let by_later: Vec<bool> = Vec.filled(count, false)
+            let by_earlier: Vec<bool> = Vec.filled(count, false)
+            for f in 0..count {
+                for u in parts.uses.view_of()[parts.used[f].from..parts.used[f].to] {
+                    if u.kind != .Call || u.number == f { continue }
+                    if file[f] >= list { by_later[u.number] = true } else { by_earlier[u.number] = true }
+                }
+            }
+            for f in 0..count {
+                if file[f] < list && !stays[f] && by_later[f] && !by_earlier[f] {
+                    file[f] = list
+                    grows = true
+                }
             }
         }
-        for f in 0..count {
-            if !moves[f] && !stays[f] && by_later[f] && !by_first[f] {
-                moves[f] = true
-                grows = true
-            }
-        }
     }
-    moves
+    file
 }
 
-/// Which bytes of the file go along with the functions that move: tables that nothing that stays reads or
-/// points at. Only the first piece of memory holds what never changes. In the order of the file.
-fn Parts.choose_tables(parts: Parts, moves: [bool]) -> Vec<Span> fails { Problem } {
+/// In which file each byte of the first piece of memory lies, the only one that never changes.
+fn Parts.choose_tables(parts: Parts, file: [u8]) -> Vec<u8> fails { Problem } {
+    let tables: Vec<u8> = Vec.filled(parts.length_of(0), GAME)
+    for list in [SECOND, THIRD] {
+        let is_kept = parts.kept_before(file, list)?
+        for i in 0..tables.len() { if !is_kept[i] { tables[i] = list } }
+    }
+    tables
+}
+
+/// Which bytes of the first piece of memory have to be there before the file `list` is: tables that any
+/// earlier function reads, or that one of those tables points at.
+fn Parts.kept_before(parts: Parts, file: [u8], list: u8) -> Vec<bool> fails { Problem } {
     let count = parts.known.len()
     let is_read: Vec<bool> = Vec.filled(count, false)
     let stays: Vec<bool> = Vec.filled(count, false)
@@ -547,7 +578,7 @@ fn Parts.choose_tables(parts: Parts, moves: [bool]) -> Vec<Span> fails { Problem
         while f < parts.bodies.len() && p.at >= parts.bodies[f].to { f += 1 }
         must(f < parts.bodies.len() && p.at >= parts.bodies[f].from, "an address outside every function")?
         is_read[p.to] = true
-        if !moves[f] { stays[p.to] = true }
+        if file[f] < list { stays[p.to] = true }
     }
     for p in parts.in_tables { is_read[p.to] = true }
     for i in 0..count { if parts.known[i].segment != 0 || !is_read[i] { stays[i] = true } }
@@ -569,9 +600,15 @@ fn Parts.choose_tables(parts: Parts, moves: [bool]) -> Vec<Span> fails { Problem
             }
         }
     }
+    is_kept
+}
+
+/// The pieces of memory that go into the file `list`, as places in the bytes of the whole game, in their order.
+fn Parts.pieces_for(parts: Parts, tables: [u8], list: u8) -> Vec<Span> {
+    let start = parts.segments[0].bytes.from
     let found: Vec<Span> = []
-    for i in 0..is_kept.len() {
-        if is_kept[i] { continue }
+    for i in 0..tables.len() {
+        if tables[i] != list { continue }
         let at = start + i
         if !found.is_empty() && found[found.len() - 1].to == at { found[found.len() - 1].to = at + 1 } else { found.push(Span { from: at, to: at + 1 }) }
     }
@@ -612,7 +649,7 @@ fn put_section(mut out: Vec<u8>, id: u8, body: [u8]) {
     put_bytes(mut out, body)
 }
 
-/// The short name under which the game gives function number `i` to the second file.
+/// The short name under which the game lends function number `i` to the later files.
 fn short_name(i: u64) -> str {
     let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
     let one: view str = letters[i % 52..i % 52 + 1]
@@ -626,7 +663,7 @@ const MOST_SHORT_NAMES: u64 = 52 * 53
 /// The game's stack and its table, among the short names.
 const STACK_NAME: str = "$$"
 const TABLE_NAME: str = "_"
-/// What the loader calls the game when it links the second file to it.
+/// What the loader calls the game when it links a later file to it.
 const GAME_NAME: str = "g"
 
 const NOWHERE: u64 = 0xFFFFFFFF
@@ -667,23 +704,20 @@ fn Parts.put_body(parts: Parts, b: [u8], f: u64, numbers: [u64], doors: [u64], t
 
 /// The game's first memory, with zeros where a table went away. Memory is zero from the start, so a piece
 /// that is nothing else is left out.
-fn Parts.put_memory(parts: Parts, b: [u8], tables: [Span], mut out: Vec<u8>) {
+fn Parts.put_memory(parts: Parts, b: [u8], tables: [u8], mut out: Vec<u8>) {
     let pieces: Vec<Segment> = []
     for s in parts.segments { if !is_zero(b[s.bytes.from..s.bytes.to]) { pieces.push(s) } }
     put_number(mut out, pieces.len())
+    let first = parts.segments[0].bytes.from
     for s in pieces {
         put_bytes(mut out, [0, I32_CONST])
         put_constant(mut out, s.address)
         out.push(END)
         put_number(mut out, s.bytes.to - s.bytes.from)
-        let at = s.bytes.from
-        for t in tables {
-            if t.from < s.bytes.from || t.to > s.bytes.to { continue }
-            put_bytes(mut out, b[at..t.from])
-            for _ in t.from..t.to { out.push(0) }
-            at = t.to
+        for at in s.bytes.from..s.bytes.to {
+            let went_away = s.bytes.from == first && at - first < tables.len() && tables[at - first] != GAME
+            out.push(if went_away { 0 } else { b[at] })
         }
-        put_bytes(mut out, b[at..s.bytes.to])
     }
 }
 
@@ -718,60 +752,67 @@ pub fn in_one_piece(b: [u8]) -> Vec<u8> fails { Problem } {
     out
 }
 
-/// Moves the functions called `later`, and what only they need.
-pub fn split(b: [u8], later: [str]) -> Halves fails { Problem } {
-    let parts = parts_of(b)?
-    let moves = parts.choose(later)?
-    let tables = parts.choose_tables(moves)?
-    let count = parts.type_of.len()
+/// Which file everything went to, and by what everybody finds it again.
+struct Order {
+    /// Of each function: its file.
+    file: Vec<u8>
+    /// Its place in the game's table when another file calls it, and the number of its short name when
+    /// a later file borrows it from the game. `NOWHERE` for most.
+    doors: Vec<u64>
+    names: Vec<u64>
+    /// Of each byte of the first piece of memory: its file.
+    tables: Vec<u8>
+    /// How many of each: places in the table that `file` fills, and short names.
+    second_doors: u64
+    third_doors: u64
+    lent: u64
+}
 
-    // Which of them the game calls (the doors), and what they call in the game.
+/// Moves the functions called `second` and `third` into those files, and what only they need.
+pub fn split(b: [u8], second: [str], third: [str]) -> Pieces fails { Problem } {
+    let parts = parts_of(b)?
+    let count = parts.type_of.len()
+    let file = parts.choose(second, third)?
+    let tables = parts.choose_tables(file)?
+    let order = Order { file: move file, tables: move tables, doors: Vec.filled(count, NOWHERE), names: Vec.filled(count, NOWHERE), second_doors: 0, third_doors: 0, lent: 0 }
+
     let is_door: Vec<bool> = Vec.filled(count, false)
     let is_lent: Vec<bool> = Vec.filled(count, false)
     for f in 0..count {
         for u in parts.uses.view_of()[parts.used[f].from..parts.used[f].to] {
-            if u.kind != .Call || moves[f] == moves[u.number] { continue }
-            if moves[f] { is_lent[u.number] = true } else { is_door[u.number] = true }
+            if u.kind != .Call || order.file[f] == order.file[u.number] { continue }
+            if order.file[u.number] == GAME { is_lent[u.number] = true } else { is_door[u.number] = true }
         }
     }
-
-    // New numbers. In the second file what it borrows comes first.
-    let in_first: Vec<u64> = Vec.filled(count, NOWHERE)
-    let in_later: Vec<u64> = Vec.filled(count, NOWHERE)
-    let doors: Vec<u64> = Vec.filled(count, NOWHERE)
-    let stay: u64 = 0
-    let lent: u64 = 0
-    let door: u64 = 0
     for f in 0..count {
-        if !moves[f] {
-            in_first[f] = stay
-            stay += 1
-        }
         if is_lent[f] {
-            in_later[f] = lent
-            lent += 1
+            order.names[f] = order.lent
+            order.lent += 1
         }
-        if is_door[f] {
-            doors[f] = parts.slots.len() + 1 + door
-            door += 1
+        if is_door[f] && order.file[f] == SECOND {
+            order.doors[f] = parts.slots.len() + 1 + order.second_doors
+            order.second_doors += 1
         }
     }
-    must(lent <= MOST_SHORT_NAMES, "the second file borrows too much")?
-    let moved: u64 = 0
     for f in 0..count {
-        if moves[f] {
-            in_later[f] = lent + moved
-            moved += 1
+        if is_door[f] && order.file[f] == THIRD {
+            order.doors[f] = parts.slots.len() + 1 + order.second_doors + order.third_doors
+            order.third_doors += 1
         }
     }
-
-    let bytes: u64 = 0
-    for t in tables { bytes += t.to - t.from }
-    Halves { first: parts.first_half(b, moves, is_lent, in_first, doors, stay, lent, door, tables)?, later: parts.later_half(b, moves, is_door, is_lent, in_later, lent, moved, door, tables)?, moved, doors: door, tables: bytes }
+    must(order.lent <= MOST_SHORT_NAMES, "the later files borrow too much")?
+    Pieces { first: parts.first_file(b, order)?, second: parts.later_file(b, order, SECOND)?, third: parts.later_file(b, order, THIRD)? }
 }
 
-fn Parts.first_half(parts: Parts, b: [u8], moves: [bool], is_lent: [bool], in_first: [u64], doors: [u64], stay: u64, lent: u64, door: u64, tables: [Span]) -> Vec<u8> fails { Problem } {
+fn Parts.first_file(parts: Parts, b: [u8], order: Order) -> Vec<u8> fails { Problem } {
     let count = parts.type_of.len()
+    let numbers: Vec<u64> = Vec.filled(count, NOWHERE)
+    let stay: u64 = 0
+    for f in 0..count {
+        if order.file[f] != GAME { continue }
+        numbers[f] = stay
+        stay += 1
+    }
     let types: Vec<u64> = []
     for t in 0..parts.types.len() { types.push(t) }
     let out = b[0..8].to_vec()
@@ -780,40 +821,38 @@ fn Parts.first_half(parts: Parts, b: [u8], moves: [bool], is_lent: [bool], in_fi
         let body: Vec<u8> = []
         if id == S_FUNCTION {
             put_number(mut body, stay)
-            for f in 0..count { if !moves[f] { put_number(mut body, parts.type_of[f]) } }
+            for f in 0..count { if order.file[f] == GAME { put_number(mut body, parts.type_of[f]) } }
         } else if id == S_TABLE {
-            // The places for the doors stay empty until the second file fills them.
+            // The places for the doors stay empty until the later files fill them.
             put_bytes(mut body, [1, FUNCTION_TABLE, 1])
-            for _ in 0..2u32 { put_number(mut body, parts.slots.len() + 1 + door) }
+            for _ in 0..2u32 { put_number(mut body, parts.slots.len() + 1 + order.second_doors + order.third_doors) }
         } else if id == S_EXPORT {
-            put_number(mut body, parts.exports.len() + 2 + lent)
+            put_number(mut body, parts.exports.len() + 2 + order.lent)
             for e in parts.exports {
                 put_number(mut body, e.name.to - e.name.from)
                 put_bytes(mut body, b[e.name.from..e.name.to])
                 body.push(e.kind)
-                put_number(mut body, if e.kind == 0 { in_first[e.number] } else { e.number })
+                put_number(mut body, if e.kind == 0 { numbers[e.number] } else { e.number })
             }
             put_name(mut body, STACK_NAME)
             put_bytes(mut body, [3, 0])
             put_name(mut body, TABLE_NAME)
             put_bytes(mut body, [1, 0])
-            let i: u64 = 0
             for f in 0..count {
-                if !is_lent[f] { continue }
-                put_name(mut body, short_name(i))
+                if order.names[f] == NOWHERE { continue }
+                put_name(mut body, short_name(order.names[f]))
                 body.push(0)
-                put_number(mut body, in_first[f])
-                i += 1
+                put_number(mut body, numbers[f])
             }
         } else if id == S_ELEMENT {
             put_bytes(mut body, [1, 0, I32_CONST, 1, END])
             put_number(mut body, parts.slots.len())
-            for f in parts.slots { put_number(mut body, in_first[f]) }
+            for f in parts.slots { put_number(mut body, numbers[f]) }
         } else if id == S_CODE {
             put_number(mut body, stay)
-            for f in 0..count { if !moves[f] { parts.put_body(b, f, in_first, doors, types, mut body)? } }
+            for f in 0..count { if order.file[f] == GAME { parts.put_body(b, f, numbers, order.doors, types, mut body)? } }
         } else if id == S_DATA {
-            parts.put_memory(b, tables, mut body)
+            parts.put_memory(b, order.tables, mut body)
         } else {
             put_bytes(mut body, b[s.1.from..s.1.to])
         }
@@ -822,14 +861,26 @@ fn Parts.first_half(parts: Parts, b: [u8], moves: [bool], is_lent: [bool], in_fi
     out
 }
 
-fn Parts.later_half(parts: Parts, b: [u8], moves: [bool], is_door: [bool], is_lent: [bool], in_later: [u64], lent: u64, moved: u64, door: u64, tables: [Span]) -> Vec<u8> fails { Problem } {
+/// What the file `list` gets: its functions and tables, what they borrow, and which places they fill.
+fn Parts.later_file(parts: Parts, b: [u8], order: Order, list: u8) -> Share fails { Problem } {
     let count = parts.type_of.len()
-    // Only the types it uses, in their old order.
+    let share = Share { code: [], moved: 0, doors: if list == SECOND { order.second_doors } else { order.third_doors }, tables: 0 }
+    for f in 0..count { if order.file[f] == list { share.moved += 1 } }
+    if share.moved == 0 { return share }
+
+    // Only the types it uses, in their old order, and only what it borrows itself.
     let is_used: Vec<bool> = Vec.filled(parts.types.len(), false)
+    let borrows: Vec<bool> = Vec.filled(count, false)
     for f in 0..count {
-        if moves[f] || is_lent[f] { is_used[parts.type_of[f]] = true }
-        if !moves[f] { continue }
-        for u in parts.uses.view_of()[parts.used[f].from..parts.used[f].to] { if u.kind == .Type || u.kind == .Block { is_used[u.number] = true } }
+        if order.file[f] != list { continue }
+        is_used[parts.type_of[f]] = true
+        for u in parts.uses.view_of()[parts.used[f].from..parts.used[f].to] {
+            if u.kind == .Type || u.kind == .Block { is_used[u.number] = true }
+            if u.kind == .Call && order.file[u.number] != list {
+                is_used[parts.type_of[u.number]] = true
+                if order.file[u.number] == GAME { borrows[u.number] = true }
+            }
+        }
     }
     let types: Vec<u64> = Vec.filled(parts.types.len(), NOWHERE)
     let kinds: u64 = 0
@@ -837,6 +888,16 @@ fn Parts.later_half(parts: Parts, b: [u8], moves: [bool], is_door: [bool], is_le
         if is_used[t] {
             types[t] = kinds
             kinds += 1
+        }
+    }
+    // What it borrows comes first.
+    let numbers: Vec<u64> = Vec.filled(count, NOWHERE)
+    let next: u64 = 0
+    for own in [false, true] {
+        for f in 0..count {
+            if (if own { order.file[f] != list } else { !borrows[f] }) { continue }
+            numbers[f] = next
+            next += 1
         }
     }
     let out: Vec<u8> = []
@@ -847,7 +908,7 @@ fn Parts.later_half(parts: Parts, b: [u8], moves: [bool], is_door: [bool], is_le
     put_section(mut out, S_TYPE, body)
 
     body = []
-    put_number(mut body, 3 + lent)
+    put_number(mut body, 3 + next - share.moved)
     put_name(mut body, GAME_NAME)
     put_name(mut body, "memory")
     put_bytes(mut body, [2, 0, 1])
@@ -857,51 +918,52 @@ fn Parts.later_half(parts: Parts, b: [u8], moves: [bool], is_door: [bool], is_le
     put_name(mut body, GAME_NAME)
     put_name(mut body, STACK_NAME)
     put_bytes(mut body, [3, I32, 1])
-    let i: u64 = 0
     for f in 0..count {
-        if !is_lent[f] { continue }
+        if !borrows[f] { continue }
         put_name(mut body, GAME_NAME)
-        put_name(mut body, short_name(i))
+        put_name(mut body, short_name(order.names[f]))
         body.push(0)
         put_number(mut body, types[parts.type_of[f]])
-        i += 1
     }
     put_section(mut out, S_IMPORT, body)
 
     body = []
-    put_number(mut body, moved)
-    for f in 0..count { if moves[f] { put_number(mut body, types[parts.type_of[f]]) } }
+    put_number(mut body, share.moved)
+    for f in 0..count { if order.file[f] == list { put_number(mut body, types[parts.type_of[f]]) } }
     put_section(mut out, S_FUNCTION, body)
 
     body = []
     put_bytes(mut body, [1, 0, I32_CONST])
-    put_constant(mut body, parts.slots.len() + 1)
+    put_constant(mut body, parts.slots.len() + 1 + (if list == SECOND { 0 } else { order.second_doors }))
     body.push(END)
-    put_number(mut body, door)
-    for f in 0..count { if is_door[f] { put_number(mut body, in_later[f]) } }
+    put_number(mut body, share.doors)
+    for f in 0..count { if order.file[f] == list && order.doors[f] != NOWHERE { put_number(mut body, numbers[f]) } }
     put_section(mut out, S_ELEMENT, body)
 
     body = []
-    put_number(mut body, moved)
-    let nowhere: Vec<u64> = Vec.filled(count, NOWHERE)
-    for f in 0..count { if moves[f] { parts.put_body(b, f, in_later, nowhere, types, mut body)? } }
+    put_number(mut body, share.moved)
+    for f in 0..count { if order.file[f] == list { parts.put_body(b, f, numbers, order.doors, types, mut body)? } }
     put_section(mut out, S_CODE, body)
-    if tables.is_empty() { return out }
 
-    body = []
-    put_number(mut body, tables.len())
-    for t in tables {
-        put_bytes(mut body, [0, I32_CONST])
-        put_constant(mut body, parts.segments[0].address + t.from - parts.segments[0].bytes.from)
-        body.push(END)
-        put_number(mut body, t.to - t.from)
-        put_bytes(mut body, b[t.from..t.to])
+    let tables = parts.pieces_for(order.tables, list)
+    if !tables.is_empty() {
+        body = []
+        put_number(mut body, tables.len())
+        for t in tables {
+            share.tables += t.to - t.from
+            put_bytes(mut body, [0, I32_CONST])
+            put_constant(mut body, parts.segments[0].address + t.from - parts.segments[0].bytes.from)
+            body.push(END)
+            put_number(mut body, t.to - t.from)
+            put_bytes(mut body, b[t.from..t.to])
+        }
+        put_section(mut out, S_DATA, body)
     }
-    put_section(mut out, S_DATA, body)
-    out
+    share.code = move out
+    share
 }
 
-/// True when a WebAssembly file asks for nothing but the game's own things: JavaScript gives neither
+/// True when a WebAssembly file asks for nothing but the game's own things: JavaScript gives no
 /// file anything.
 pub fn imports_only_the_game(wasm: [u8]) -> bool {
     let p = Place { at: 8, end: wasm.len() }
