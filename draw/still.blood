@@ -302,6 +302,11 @@ fn Scene.measure_island(mut s: Scene) {
     s.camera.grown(math.Vec2 { x: high.x - low.x + 2.0, y: high.z - low.z + 2.0 }, s.middle)
 }
 
+/// The land of Suns with the World Tree, and how much room the start keeps over it before that tree stands, in units:
+/// enough for the young tree, and for the Little Sun that hangs beside it.
+const TREE_HILL: u8 = 50
+const ROOM_OVER_HILL: f32 = 34.0
+
 /// The land of each age after Stars that carries its town.
 fn is_main_land(plate: u8) -> bool { plate == 32 || plate == 36 || plate == 40 || plate == 46 || plate == 51 }
 
@@ -314,7 +319,7 @@ fn Scene.newest_town(mut s: Scene) -> Option<math.Vec3> {
         if l.plate <= newest || l.corners.len() == 0 || !is_main_land(l.plate) { continue }
         newest = l.plate
         // Glass has its right dome on a hill of its own, and beside the town of Moons hangs the moon.
-        s.camera.town_out = if newest == 36 { GLASS_REACH_OUT } else if newest == 46 { MOONS_REACH_OUT } else { TOWN_REACH }
+        s.camera.town_out = if newest == 36 { GLASS_REACH_OUT } else if newest == 46 { MOONS_REACH_OUT } else if newest == 51 { SUNS_REACH_OUT } else { TOWN_REACH }
         let low = corner_place(l.corners[0])
         let high = low
         for c in l.corners {
@@ -324,21 +329,26 @@ fn Scene.newest_town(mut s: Scene) -> Option<math.Vec3> {
         town = low.lerp(high, 0.5)
     }
     s.camera.town_top = .None
+    s.camera.hill = .None
     if newest == 0 { return .None }
+    if newest == 51 {
+        for l in s.kept.lands { if l.plate == TREE_HILL { s.camera.hill = .Some(l.middle.add(math.Vec3 { x: 0.0, y: ROOM_OVER_HILL, z: 0.0 })) } }
+        for g in s.tall { if g.plate == TREE_HILL { s.camera.hill = .Some(g.top) } }
+    }
     // What reaches highest in the picture: a giant, or land that floats. All of an age's lands come after its main one.
     // Suns closes the ring round all the others, so there every giant counts.
     let oldest = if newest == 51 { 0u8 } else { newest }
     let highest: f32 = -1.0e6
     for g in s.tall {
-        if g.plate < oldest || g.top.y - g.top.z <= highest { continue }
-        highest = g.top.y - g.top.z
+        if g.plate < oldest || seen_high(g.top) <= highest { continue }
+        highest = seen_high(g.top)
         s.camera.town_top = .Some(g.top)
     }
     for l in s.kept.lands {
         if l.plate <= newest || l.middle.y < HIGH_LAND { continue }
         for c in l.corners {
-            if c.y - c.z <= highest { continue }
-            highest = c.y - c.z
+            if seen_high(corner_place(c)) <= highest { continue }
+            highest = seen_high(corner_place(c))
             s.camera.town_top = .Some(corner_place(c))
         }
     }
@@ -434,6 +444,9 @@ fn Scene.send_island(mut s: Scene, mut out: wire.Out, seconds: f32) {
         s.still_sent = true
         s.sea_due = false
         s.due = 0
+        // So many lands one by one are more draw calls than a phone can take, even for the one picture in which a
+        // later file has just brought them.
+        if s.has_new_ages() { for _ in 0..PARTS { s.join_lands(mut out) } }
     }
     if s.sea_due {
         s.send_sea(mut out)
@@ -453,12 +466,18 @@ fn Scene.send_island(mut s: Scene, mut out: wire.Out, seconds: f32) {
     if grew && !grows {
         // The last picture of the growth was just sent. From here on everything stands.
         for i in 0..s.stills.loose.len() { s.stills.loose[i] = s.stills.loose[i] || s.growth.came(i) }
+        let plainly = s.growth.plainly
         s.growth.settle()
+        // What came up plainly gets its full shape now.
+        for i in 0..s.kept.lands.len() { if (plainly >> i.to_u32()) & 1 == 1 { s.send_land(mut out, i) } }
         for f in mut s.stills.stirs { f = false }
         s.things_due = true
         s.shadow_fresh = false
     }
 }
+
+/// So many corners of a land are on the chip.
+fn Scene.land_corners(s: Scene, i: u64) -> u64 { if s.growth.is_plain(i) { s.kept.lands[i].plain.len() } else { s.kept.lands[i].corners.len() } }
 
 fn Scene.send_land(mut s: Scene, mut out: wire.Out, i: u64) {
     let plate = s.kept.lands[i].plate
@@ -468,9 +487,9 @@ fn Scene.send_land(mut s: Scene, mut out: wire.Out, i: u64) {
         return
     }
     out.begin_mesh(land_mesh(plate))
-    write_surface(mut out, s.growth, s.kept.lands[i].corners, i)
+    if s.growth.is_plain(i) { write_surface(mut out, s.growth, s.kept.lands[i].plain, i) } else { write_surface(mut out, s.growth, s.kept.lands[i].corners, i) }
     out.end()
-    s.stills.corners[land_slot(plate)] = s.kept.lands[i].corners.len()
+    s.stills.corners[land_slot(plate)] = s.land_corners(i)
     once_ground(mut out, land_batch(plate), land_mesh(plate))
 }
 
@@ -557,6 +576,11 @@ fn Scene.join_far(mut s: Scene, mut out: wire.Out, part: u64, rest: u64) {
 /// Lies in the third file (`tools/later.blood`).
 @inline(never)
 fn Scene.find_far(mut s: Scene, view: stage.View) {
+    // A ring that has just come up stays plain until everything stands, so that no piece changes in the middle of it.
+    if s.growth.plainly != 0 {
+        for part in FIRST_FAR_PART..PARTS { s.stills.is_far[part] = true }
+        return
+    }
     let least: [f32; 12] = [1.0e6; 12]
     for land in s.kept.lands {
         let part = part_of_plate(land.plate)
@@ -1067,7 +1091,7 @@ fn Scene.draw_baked_shade(mut s: Scene, mut out: wire.Out) {
     let close = s.close_to(aim.x, aim.z)
     for part in 0..PARTS {
         let n = s.stills.baked_triangles[part + PARTS * SMALL_SHADOWS]
-        if n > 0 && shown[part] && (close[part] || !s.on_street()) { s.one(mut out, PROGRAM_SHADOW, BATCH_BAKED_SMALL + part.to_u32(), n) }
+        if n > 0 && !s.leaves_shade(n) && shown[part] && (close[part] || !s.on_street()) { s.one(mut out, PROGRAM_SHADOW, BATCH_BAKED_SMALL + part.to_u32(), n) }
     }
 }
 
