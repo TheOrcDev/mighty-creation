@@ -16,12 +16,14 @@ const MOON_AT: (f32, f32) = (0.60, 0.74)
 /// Sun and moon go aside while one of the new lands is behind them, to the first of these places that is free, and
 /// never this near to each other. They glide by so much of the way each second.
 const SUN_ASIDE: [f32; 5] = [0.4, 0.0, 0.62, -0.28, 0.8]
-const MOON_ASIDE: [f32; 5] = [-0.26, 0.78, 0.3, 0.0, -0.6]
+const MOON_ASIDE: [f32; 6] = [-0.2, 0.78, 0.3, 0.0, -0.6, 0.44]
 /// The sun hangs this high then: over the floating meadows, and still under the buttons.
 const SUN_ASIDE_HIGH: f32 = 0.79
 /// So free must a place be for the sun and for the moon, as `over_new_sea` counts: the sun is larger.
-const SUN_NEEDS: f32 = 0.85
+const SUN_NEEDS: f32 = 0.99
 const MOON_NEEDS: f32 = 0.5
+/// By so much of its width a town is slimmer where it is highest. Only the moon is small enough to hang there.
+const TOWN_NARROWS: f32 = 0.5
 const SUN_TO_MOON: f32 = 0.27
 const MOON_GLIDES: f32 = 1.6
 /// What stands on the main land of an age counts as so high, and on all others: it hides more of the sea than land does.
@@ -42,6 +44,8 @@ const CLOUD_SPEED: f32 = 1.3
 /// A land of the later ages with its middle higher than this hangs among the clouds, and they leave it this much room.
 const HIGH_LAND: f32 = 4.0
 const CLOUDS_KEEP_OFF: f32 = 4.0
+/// The land of Moons that hangs in the sky.
+const HANGING_MOON: u8 = 48
 /// How far around such a land the camera counts as looking at it.
 const LOOKS_AT_LAND: f32 = 8.0
 /// Effects of the island leave this much of the pool to what the player does.
@@ -252,11 +256,13 @@ fn Scene.steer_sun(mut s: Scene, view: stage.View, seconds: f32) {
     let home = if view.width > view.height { SUN_WIDE.0 } else { SUN_AT.0 }
     let goal: f32 = 0.0
     s.air.sun_aside = 0.0
-    let most = s.over_new_sea(view, s.sun_spot(view).0)
+    let most = s.over_new_sea(view, s.sun_spot(view).0, 0.0)
     for x in SUN_ASIDE {
         if most >= SUN_NEEDS { break }
+        // Out there a wide screen has its buttons.
+        if x > 0.7 && view.width > view.height { continue }
         s.air.sun_aside = x - home
-        let free = s.over_new_sea(view, s.sun_spot(view).0)
+        let free = s.over_new_sea(view, s.sun_spot(view).0, 0.0)
         if free > most {
             most = free
             goal = x - home
@@ -271,12 +277,12 @@ fn Scene.steer_moon(mut s: Scene, view: stage.View, seconds: f32) {
     let sun = (if view.width > view.height { SUN_WIDE.0 } else { SUN_AT.0 }) + s.air.sun_aside
     let goal = MOON_AT.0
     s.air.moon_across = goal
-    let most = if s.is_by_sun(goal, sun) { -1.0 } else { s.over_new_sea(view, s.moon_spot(view).0) }
+    let most = if s.is_by_sun(goal, sun) { -1.0 } else { s.over_new_sea(view, s.moon_spot(view).0, TOWN_NARROWS) }
     for x in MOON_ASIDE {
         if most >= MOON_NEEDS { break }
         if s.is_by_sun(x, sun) { continue }
         s.air.moon_across = x
-        let free = s.over_new_sea(view, s.moon_spot(view).0)
+        let free = s.over_new_sea(view, s.moon_spot(view).0, TOWN_NARROWS)
         if free > most {
             most = free
             goal = x
@@ -287,27 +293,36 @@ fn Scene.steer_moon(mut s: Scene, view: stage.View, seconds: f32) {
 
 fn Scene.is_by_sun(s: Scene, x: f32, sun: f32) -> bool { s.air.sun_up > 0.0 && std.f32.abs(x - sun) < SUN_TO_MOON }
 
-/// 0 where one of the new lands is behind a spot of the sky, 1 well beside all of them.
-fn Scene.over_new_sea(s: Scene, view: stage.View, place: math.Vec3) -> f32 {
+/// 0 where one of the new lands is behind a spot of the sky, 1 well beside all of them. Towns get slimmer by `narrows`
+/// of their width toward their tops.
+fn Scene.over_new_sea(s: Scene, view: stage.View, place: math.Vec3, narrows: f32) -> f32 {
     let way = place.sub(view.eye)
     if way.y > -0.001 { return 1.0 }
     let free: f32 = 1.0
     for step in 0..TOWER_STEPS {
         let part = step.to_f32() / (TOWER_STEPS - 1).to_f32()
         for l in s.kept.lands {
-            if l.plate.to_u64() < FIRST_NEW_PLATE { continue }
+            if l.plate.to_u64() < FIRST_NEW_PLATE || l.plate == HANGING_MOON { continue }
             // Floating land begins higher up.
             let high = part * (if is_main_land(l.plate) { TOWERS_HIGH } else { HOUSES_HIGH }) + (if l.middle.y > HIGH_LAND { l.middle.y } else { 0.0 })
             let behind = view.eye.add(way.scale((view.eye.y - high) / -way.y))
-            free = std.f32.min(free, std.f32.clamp((std.f32.hypot(behind.x - l.middle.x, behind.z - l.middle.z) - l.reach) / 5.0, 0.0, 1.0))
+            // A town is high in its middle, not along the shore.
+            let wide = if is_main_land(l.plate) { l.reach * (1.0 - narrows * part) } else { l.reach }
+            free = std.f32.min(free, std.f32.clamp((std.f32.hypot(behind.x - l.middle.x, behind.z - l.middle.z) - wide) / 5.0, 0.0, 1.0))
         }
     }
     let ahead = way.normalize_or_zero()
-    for t in s.tall {
-        let to = t.middle.sub(view.eye)
-        free = std.f32.min(free, std.f32.clamp((to.sub(ahead.scale(to.dot(ahead))).length() - t.reach) / 5.0, 0.0, 1.0))
+    for t in s.tall { free = std.f32.min(free, beside_ball(t.middle.sub(view.eye), ahead, t.reach)) }
+    // The land that is a ball reaches 0.58 of the way to the corners of the box around it, and the sun beside it has a size too.
+    for l in s.kept.lands {
+        if l.plate == HANGING_MOON { free = std.f32.min(free, beside_ball(l.middle.sub(view.eye), ahead, l.reach * 0.88)) }
     }
     free
+}
+
+/// 0 where the look `ahead` meets a ball that lies there, 1 well beside it.
+priv fn beside_ball(to: math.Vec3, ahead: math.Vec3, reach: f32) -> f32 {
+    std.f32.clamp((to.sub(ahead.scale(to.dot(ahead))).length() - reach) / 5.0, 0.0, 1.0)
 }
 
 fn Scene.moon_spot(s: Scene, view: stage.View) -> (math.Vec3, f32) {
@@ -375,7 +390,7 @@ fn Scene.hang_up(mut s: Scene, view: stage.View, seconds: f32) {
     }
     if s.air.sky.storm > 0.02 {
         let far = s.from_street(view, far_spot(view, STORM_AT.0 + shift, STORM_AT.1, away * 1.3), STORM_FROM_STREET)
-        s.hang(content.ITEM_STORM, far.0, far.1 * 0.06 * s.air.sky.storm * s.over_sea(view, far.0) * s.over_new_sea(view, far.0), 1.0, s.camera.now().turn, 255, 0)
+        s.hang(content.ITEM_STORM, far.0, far.1 * 0.06 * s.air.sky.storm * s.over_sea(view, far.0) * s.over_new_sea(view, far.0, 0.0), 1.0, s.camera.now().turn, 255, 0)
     }
     if s.air.sky.rainbow > 0.02 {
         let place = math.Vec3 { x: s.middle.x, y: s.reach * 0.24, z: s.middle.z - s.reach * 0.55 }
