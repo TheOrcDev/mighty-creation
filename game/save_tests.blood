@@ -365,3 +365,44 @@ test "100,000 random and mutated inputs never crash save or link decoders" {
     assert save_err_count > 49900
     assert link_err_count == 50000
 }
+
+test "the order of the finds is saved, and a save without one gives the elements and then the table" {
+    let state = SaveData.new(3u32)
+    let old = encode_save(state)
+    for item in [content.ITEM_MUD, content.ITEM_LAKE, content.ITEM_CLOUD] { state.found.insert(item) }
+    // As from a build that wrote no order down.
+    assert found_in_order(state.found, state.order) == [0u8, 1, 2, 3, content.ITEM_MUD, content.ITEM_CLOUD, content.ITEM_LAKE]
+    // An island where nothing was found since is written byte for byte as before.
+    assert encode_save(SaveData.new(3u32)) == old
+    state.oddities = [7u16, 2]
+    let step = apply_clash(state, content.ITEM_EARTH, content.ITEM_FIRE)
+    let next = move step.state
+    assert next.order == [content.ITEM_MAGMA]
+    let .Ok(back) = decode_save(encode_save(next)) else { assert false; return }
+    assert back == next
+    assert back.oddities == [7u16, 2]
+    // What has no turn of its own stays before what has one.
+    assert found_in_order(back.found, back.order) == [0u8, 1, 2, 3, content.ITEM_MUD, content.ITEM_CLOUD, content.ITEM_LAKE, content.ITEM_MAGMA]
+}
+
+test "a save cannot make a find appear twice, or one that is not there" {
+    let state = SaveData.new(3u32)
+    state.found.insert(content.ITEM_LAKE)
+    state.found.insert(content.ITEM_MUD)
+    state.order = [content.ITEM_LAKE, content.ITEM_WATER, content.ITEM_DRAGON, content.ITEM_LAKE, 255u8, content.ITEM_MUD]
+    assert found_in_order(state.found, state.order) == [0u8, 1, 2, 3, content.ITEM_LAKE, content.ITEM_MUD]
+}
+
+test "every find in any order comes back, with all Oddities, and the save stays below its limit" {
+    let state = SaveData.new(3u32)
+    state.found = Found.all_core()
+    for back in 1..=(content.ITEM_COUNT - 4) { state.order.push((content.ITEM_COUNT - back).to_u8()) }
+    for id in 0..content.ODDITY_COUNT { state.oddities.push(id.to_u16()) }
+    let raw = encode_save(state)
+    assert raw.len() < MAX_SAVE_BYTES
+    let .Ok(back) = decode_save(raw) else { assert false; return }
+    assert back.order == state.order && back.oddities == state.oddities
+    let finds = found_in_order(back.found, back.order)
+    assert finds.len() == content.ITEM_COUNT
+    assert finds[4].to_u64() == content.ITEM_COUNT - 1 && finds[content.ITEM_COUNT - 1] == 4
+}

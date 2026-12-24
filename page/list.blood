@@ -10,8 +10,6 @@ pub const BUTTON_NEED_HINT: u32 = 318
 /// Down to what the island asks for, and back up to the things.
 pub const BUTTON_TO_ISLAND: u32 = 324
 pub const BUTTON_TO_THINGS: u32 = 325
-/// Recent holds this many.
-const RECENT_COUNT: u64 = 10
 /// This many pieces of news stay in sight.
 const NEWS_COUNT: u64 = 3
 
@@ -52,12 +50,9 @@ pub struct List {
     supplies: Vec<game.Supply>
     /// Items picked up or hovering, oldest first.
     in_hand: Vec<u8>
-    /// Newest first. An item already here keeps its place, so buttons do not jump about.
-    recent: Vec<u8>
-    /// When each recent item was last used, to know which to drop.
-    used: Vec<u32>
-    clock: u32 = 0
-    family: u8 = ALL
+    /// The finds in the order they were made, as the save has them.
+    order: Vec<u8>
+    family: u8 = RECENT
     result: Result = .Nothing_yet
     clashing: Option<(u8, u8)> = .None
     /// Optional post-start text pack holding late item wishes, descriptions and Oddity lines.
@@ -65,13 +60,11 @@ pub struct List {
 }
 
 pub fn List.new() -> List {
-    let l = List {
+    List {
         found: game.Found.initial(), tried: game.TriedPairs.empty(), oddities: [], supplies: [], news: Vec.with_capacity(4)
-        in_hand: Vec.with_capacity(8), recent: Vec.with_capacity(16), used: Vec.with_capacity(16)
+        in_hand: Vec.with_capacity(8), order: []
         texts: content.TextPack.empty()
     }
-    l.remember_found()
-    l
 }
 
 /// The game's state after a load or a change.
@@ -81,7 +74,8 @@ pub fn List.know(mut l: List, state: game.SaveData) {
     l.found = state.found
     l.tried = state.tried.clone()
     l.oddities = state.oddities.clone()
-    if l.family == ODDITIES && l.oddities.is_empty() { l.family = ALL }
+    l.order = state.order.clone()
+    if l.family == ODDITIES && l.oddities.is_empty() { l.family = RECENT }
     l.supplies = if game.people(state.found, state.era) > 0 { game.supplies(state.found, state.era) } else { [] }
     let goal = game.step_for_shortage(state.found, state.era) ?? stage.NO_ITEM
     if goal != l.need_goal { l.is_need_told = false }
@@ -94,7 +88,6 @@ pub fn List.know(mut l: List, state: game.SaveData) {
     let land = game.land(state.found, state.era)
     // More than one new item at once is a saved island being opened, not a discovery.
     if is_other || state.found.count() > count + 2 {
-        l.remember_found()
         l.news.clear()
         l.is_told = false
     } else {
@@ -146,39 +139,6 @@ pub fn List.ask(mut l: List, now: stage.Asking) {
     }
 }
 
-/// Fills Recent for an island just opened: the elements, then the latest things that still have
-/// something to give.
-priv fn List.remember_found(mut l: List) {
-    l.recent.clear()
-    l.used.clear()
-    for e in 0..content.ELEMENT_COUNT { stage.add(mut l.recent, e.to_u8()) }
-    let i = content.ITEM_COUNT
-    while i > content.ELEMENT_COUNT && l.recent.len() < RECENT_COUNT {
-        i -= 1
-        if l.found.has(i.to_u8()) && !game.is_resting(l.found, i.to_u8()) { stage.add(mut l.recent, i.to_u8()) }
-    }
-    for _ in l.recent { stage.add(mut l.used, 0) }
-}
-
-/// An item was used or made. A new one goes to the front, and the longest unused one makes room.
-priv fn List.remember(mut l: List, item: u8) {
-    l.clock += 1
-    if l.recent.find_index({ r => r == item }) is .Some(at) {
-        l.used[at] = l.clock
-        return
-    }
-    if l.recent.len() >= RECENT_COUNT {
-        let oldest: u64 = 0
-        // Of two unused for equally long, the later in the row goes.
-        for i in 0..l.used.len() { if l.used[i] <= l.used[oldest] { oldest = i } }
-        l.recent.remove_copy(oldest) catch { std.NotFound { .. } => 0 }
-        l.used.remove_copy(oldest) catch { std.NotFound { .. } => 0 }
-    }
-    put_first(mut l.recent, item)
-    let now = l.clock
-    put_first(mut l.used, now)
-}
-
 fn put_first<T>(mut list: Vec<T>, move x: T) {
     list.reverse()
     list.push(move x)
@@ -188,10 +148,7 @@ fn put_first<T>(mut list: Vec<T>, move x: T) {
 /// Follows what happened. True when the list looks different now.
 pub fn List.hear(mut l: List, h: stage.Happening) -> bool {
     match h {
-        .Taken { item, .. } => {
-            stage.add(mut l.in_hand, item)
-            l.remember(item)
-        }
+        .Taken { item, .. } => stage.add(mut l.in_hand, item)
         .PutBack { item } => l.let_go(item)
         .Clash { a, b, .. } => {
             l.let_go(a)
@@ -201,8 +158,8 @@ pub fn List.hear(mut l: List, h: stage.Happening) -> bool {
         .Made { item, first, .. } => {
             let pair = l.clashing ?? (item, item)
             l.clashing = .None
+            if !l.found.has(item) { stage.add(mut l.order, item) }
             l.found.insert(item)
-            l.remember(item)
             l.result = if first { .New { item, a: pair.0, b: pair.1 } } else { .Known { item, a: pair.0, b: pair.1 } }
         }
         .Dud { a, b, .. } => {
@@ -226,10 +183,10 @@ priv fn List.let_go(mut l: List, item: u8) {
     }
 }
 
-/// The items of the open family, resting ones last. All is from A to Z.
+/// The items of the open family, resting ones last. Recent is from the elements to the newest find, All from A to Z.
 priv fn List.items(l: List) -> Vec<u8> {
     if l.family == ALL { return game.all_items_ordered(l.found) }
-    if l.family == RECENT { return l.recent.clone() }
+    if l.family == RECENT { return game.found_in_order(l.found, l.order) }
     if l.family.to_u64() >= FAMILIES.len() { return [] }
     game.family_items_ordered(l.found, FAMILIES[l.family.to_u64()])
 }
@@ -253,8 +210,8 @@ pub fn List.write(l: List, mut html: str) {
     add(mut html, "<div class=\"plain\"><h1>Mighty Creation</h1><section class=\"hands\" aria-label=\"In your hands\">")
     l.write_hands(mut html)
     add(mut html, "</section><div class=\"mine\"><nav aria-label=\"Families\"><ul class=\"families\">")
-    l.write_family(mut html, ALL)
     l.write_family(mut html, RECENT)
+    l.write_family(mut html, ALL)
     for f in 0..FAMILIES.len() { l.write_family(mut html, f.to_u8()) }
     l.write_family(mut html, ODDITIES)
     add(mut html, "</ul></nav><section aria-labelledby=\"family\"><h2 id=\"family\">")
