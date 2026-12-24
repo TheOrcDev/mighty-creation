@@ -11,16 +11,27 @@ struct Toy {
     table: Vec<u8>
     memory: Vec<u8>
     global: Vec<u8>
+    /// What the linker knows by a name: which piece of memory, from where, how long. All zeros is a function.
+    known: Vec<[u8; 3]>
+    /// An address in a function: which function, which byte of it, what kind of note, of what, how far in.
+    in_code: Vec<[u8; 5]>
+    /// An address in a table: which byte of the whole section, what kind, of what.
+    in_tables: Vec<[u8; 3]>
+    /// A note to leave out.
+    without: str
 }
 
 /// 0 `frame`, exported, calls 2 and 1. 1 `bench` moves; it calls 3, 2 and through the table. 2 is
 /// shared. 3 is only for `bench`. 4 lies in the table.
+///
+/// Its memory starts at 1024: four bytes `shared` reads, four with the address of the next three, which
+/// only `bench` reads, and one nobody reads. At 2048 lies what changes, at 3072 nothing but zeros.
 fn toy() -> Toy {
     Toy {
         bodies: [
             [0, 0x41, 7, 0x10, 2, 0x1A, 0x10, 1, 0x0B]
-            [0, 0x41, 1, 0x10, 3, 0x10, 2, 0x1A, 0x41, 1, 0x11, 1, 0, 0x0B]
-            [0, 0x20, 0, 0x0B]
+            [0, 0x41, 0x84, 0x88, 0x80, 0x80, 0, 0x1A, 0x41, 1, 0x10, 3, 0x10, 2, 0x1A, 0x41, 1, 0x11, 1, 0, 0x0B]
+            [0, 0x20, 0, 0x2D, 0, 0x80, 0x88, 0x80, 0x80, 0, 0x0B]
             [1, 1, 0x7F, 0x20, 0, 0x02, 2, 0x41, 5, 0x6A, 0x0B, 0x0B]
             [0, 0x0B]
         ]
@@ -30,12 +41,22 @@ fn toy() -> Toy {
         table: [1, 0x70, 1, 2, 2]
         memory: [1, 0, 1]
         global: [1, 0x7F, 1, 0x41, 0, 0x0B]
+        known: [[0, 0, 0], [0, 0, 4], [0, 4, 4], [0, 8, 3], [0, 11, 1], [1, 0, 2]]
+        in_code: [[1, 2, 4, 2, 0], [2, 5, 3, 1, 0]]
+        in_tables: [[11, 5, 3]]
+        without: ""
     }
 }
 
 /// Type 0 is unused, 1 is nothing to nothing, 2 a whole number to a whole number.
 const TOY_TYPES: [u8; 13] = [3, 0x60, 1, 0x7D, 0, 0x60, 0, 0, 0x60, 1, 0x7F, 1, 0x7F]
 const TOY_KINDS: [u8; 5] = [1, 1, 2, 2, 1]
+
+const TOY_MEMORY: [u8; 34] = [
+    3, 0, 0x41, 0x80, 0x08, 0x0B, 12, 9, 9, 9, 9, 8, 4, 0, 0, 5, 6, 7, 3
+    0, 0x41, 0x80, 0x10, 0x0B, 2, 1, 1
+    0, 0x41, 0x80, 0x18, 0x0B, 1, 0
+]
 
 fn Toy.file(t: Toy) -> Vec<u8> {
     let out: Vec<u8> = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
@@ -56,22 +77,50 @@ fn Toy.file(t: Toy) -> Vec<u8> {
     put_bytes(mut body, t.slots)
     put_section(mut out, S_ELEMENT, body)
     body = [t.bodies.len().to_u8()]
+    let starts: Vec<u64> = []
     for b in t.bodies {
         put_number(mut body, b.len())
+        starts.push(body.len())
         put_bytes(mut body, b)
     }
     put_section(mut out, S_CODE, body)
-    put_section(mut out, S_DATA, [0])
+    put_section(mut out, S_DATA, TOY_MEMORY)
+
+    let known: Vec<u8> = [t.known.len().to_u8()]
+    for k in t.known {
+        if k[2] == 0 { put_bytes(mut known, [0, 0, 0, 1, 'f']) } else { put_bytes(mut known, [1, 0, 1, 'k', k[0], k[1], k[2]]) }
+    }
+    body = [2]
+    put_section(mut body, 8, known)
+    t.put_note(mut out, "linking", body)
+    body = [7, t.in_code.len().to_u8()]
+    for c in t.in_code {
+        body.push(c[2])
+        put_number(mut body, starts[c[0].to_u64()] + c[1].to_u64())
+        put_bytes(mut body, [c[3], c[4]])
+    }
+    t.put_note(mut out, "reloc.CODE", body)
+    body = [8, t.in_tables.len().to_u8()]
+    for c in t.in_tables { put_bytes(mut body, [c[1], c[0], c[2], 0]) }
+    t.put_note(mut out, "reloc.DATA", body)
+
     let list: Vec<u8> = [t.names.len().to_u8()]
     for i in 0..t.names.len() {
         list.push(i.to_u8())
         put_name(mut list, t.names[i])
     }
     body = []
-    put_name(mut body, "name")
     put_section(mut body, 1, list)
-    put_section(mut out, S_CUSTOM, body)
+    t.put_note(mut out, "name", body)
     out
+}
+
+fn Toy.put_note(t: Toy, mut out: Vec<u8>, name: str, bytes: [u8]) {
+    if t.without == name { return }
+    let body: Vec<u8> = []
+    put_name(mut body, name)
+    put_bytes(mut body, bytes)
+    put_section(mut out, S_CUSTOM, body)
 }
 
 /// Why the splitter refuses, or "fine".
@@ -90,7 +139,7 @@ fn refusal_of_body(body: [u8]) -> str {
 
 test "the splitter moves a function with what only it calls, and nothing else" {
     let halves = split(toy().file(), ["app.Game.bench"])?
-    assert halves.moved == 2 && halves.doors == 1 && halves.bytes == 14 + 12
+    assert halves.moved == 2 && halves.doors == 1 && halves.tables == 7
 
     let first: Vec<u8> = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
     put_section(mut first, S_TYPE, TOY_TYPES)
@@ -107,8 +156,9 @@ test "the splitter moves a function with what only it calls, and nothing else" {
     put_bytes(mut body, [1, '$', 3, 0, 1, '_', 1, 0, 1, 'a', 0, 1])
     put_section(mut first, S_EXPORT, body)
     put_section(mut first, S_ELEMENT, [1, 0, 0x41, 1, 0x0B, 1, 2])
-    put_section(mut first, S_CODE, [3, 12, 0, 0x41, 7, 0x10, 1, 0x1A, 0x41, 2, 0x11, 1, 0, 0x0B, 4, 0, 0x20, 0, 0x0B, 2, 0, 0x0B])
-    put_section(mut first, S_DATA, [0])
+    put_section(mut first, S_CODE, [3, 12, 0, 0x41, 7, 0x10, 1, 0x1A, 0x41, 2, 0x11, 1, 0, 0x0B, 8, 0, 0x20, 0, 0x2D, 0, 0x80, 0x08, 0x0B, 2, 0, 0x0B])
+    // Zeros where the tables of `bench` were, and nothing for memory that is zero anyway.
+    put_section(mut first, S_DATA, [2, 0, 0x41, 0x80, 0x08, 0x0B, 12, 9, 9, 9, 9, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0x41, 0x80, 0x10, 0x0B, 2, 1, 1])
     assert halves.first == first
 
     // The types it needs, what it borrows (`a` is `shared`), the two functions, and which one is the door.
@@ -120,15 +170,89 @@ test "the splitter moves a function with what only it calls, and nothing else" {
     put_section(mut later, S_IMPORT, body)
     put_section(mut later, S_FUNCTION, [2, 0, 1])
     put_section(mut later, S_ELEMENT, [1, 0, 0x41, 2, 0x0B, 1, 1])
-    put_section(mut later, S_CODE, [2, 14, 0, 0x41, 1, 0x10, 2, 0x10, 0, 0x1A, 0x41, 1, 0x11, 0, 0, 0x0B, 12, 1, 1, 0x7F, 0x20, 0, 0x02, 1, 0x41, 5, 0x6A, 0x0B, 0x0B])
+    put_section(mut later, S_CODE, [2, 18, 0, 0x41, 0x84, 0x08, 0x1A, 0x41, 1, 0x10, 2, 0x10, 0, 0x1A, 0x41, 1, 0x11, 0, 0, 0x0B, 12, 1, 1, 0x7F, 0x20, 0, 0x02, 1, 0x41, 5, 0x6A, 0x0B, 0x0B])
+    // The two tables, at their old place.
+    put_section(mut later, S_DATA, [1, 0, 0x41, 0x84, 0x08, 0x0B, 7, 8, 4, 0, 0, 5, 6, 7])
     assert halves.later == later
+}
+
+test "a table stays when anything that stays reads it or points at it" {
+    let later = ["app.Game.bench"]
+    let t = toy()
+    // `listed` reads it too.
+    t.bodies[4] = [0, 0x41, 0x84, 0x88, 0x80, 0x80, 0, 0x1A, 0x0B]
+    t.in_code.push([4, 2, 4, 2, 0])
+    // And with it what it points at.
+    assert split(t.file(), later)?.tables == 0
+    t = toy()
+    t.bodies[4] = [0, 0x41, 0x88, 0x88, 0x80, 0x80, 0, 0x1A, 0x0B]
+    t.in_code.push([4, 2, 4, 3, 0])
+    assert split(t.file(), later)?.tables == 4
+    // Two names for the same bytes: the last of the three is in use.
+    t = toy()
+    t.known.push([0, 10, 1])
+    t.bodies[4] = [0, 0x41, 0x8A, 0x88, 0x80, 0x80, 0, 0x1A, 0x0B]
+    t.in_code.push([4, 2, 4, 6, 0])
+    assert split(t.file(), later)?.tables == 6
+    // Nothing but `bench` reads what may change: it stays.
+    t = toy()
+    t.bodies[1][2] = 0x80
+    t.bodies[1][3] = 0x90
+    t.in_code[0] = [1, 2, 4, 5, 0]
+    t.in_tables = []
+    assert split(t.file(), later)?.tables == 0
+}
+
+test "an address before or behind the start of its table still belongs to it" {
+    let t = toy()
+    // 1026 is two before the table of `bench`.
+    t.bodies[1][2] = 0x82
+    t.in_code[0] = [1, 2, 4, 2, 0x7E]
+    assert split(t.file(), ["app.Game.bench"])?.tables == 7
+    t.bodies[1][2] = 0x86
+    t.in_code[0] = [1, 2, 4, 2, 2]
+    assert split(t.file(), ["app.Game.bench"])?.tables == 7
+}
+
+test "notes of the linker that are missing, unknown or wrong stop the build" {
+    let later = ["app.Game.bench"]
+    for name in ["linking", "reloc.CODE", "reloc.DATA", "name"] {
+        let t = toy()
+        t.without = "$name"
+        assert refusal(t.file(), later).contains("note `$name` is missing")
+    }
+    let t = toy()
+    t.in_code[0] = [1, 2, 4, 2, 1]
+    assert refusal(t.file(), later).contains("not what the linker's notes say")
+    t = toy()
+    t.in_tables[0] = [11, 5, 2]
+    assert refusal(t.file(), later).contains("not what the linker's notes say")
+    t = toy()
+    t.in_code[0] = [1, 2, 9, 2, 0]
+    assert refusal(t.file(), later).contains("unknown note 9")
+    t = toy()
+    t.in_code[1] = [1, 2, 4, 2, 0]
+    t.in_code[0] = [2, 5, 3, 1, 0]
+    assert refusal(t.file(), later).contains("not in order")
+    t = toy()
+    t.in_code[0] = [1, 2, 4, 99, 0]
+    assert refusal(t.file(), later).contains("an address of nothing")
+    t = toy()
+    t.known[3] = [0, 8, 5]
+    assert refusal(t.file(), later).contains("outside the memory")
 }
 
 test "with the switch off the game stays in one piece, without its names" {
     let whole = toy().file()
     let same = in_one_piece(whole)?
     assert same.len() < whole.len()
-    assert whole[0..same.len()].to_vec() == same
+    // The room the linker leaves around two addresses, three bytes each, and the zeros.
+    let t = toy()
+    t.bodies[1] = [0, 0x41, 0x84, 0x08, 0x1A, 0x41, 1, 0x10, 3, 0x10, 2, 0x1A, 0x41, 1, 0x11, 1, 0, 0x0B]
+    t.bodies[2] = [0, 0x20, 0, 0x2D, 0, 0x80, 0x08, 0x0B]
+    let bare = t.file()
+    let code_ends = same.len() - 29
+    assert bare[0..code_ends].to_vec() == same[0..code_ends].to_vec()
     assert imports_nothing(same)
 }
 
@@ -188,7 +312,7 @@ test "another kind of game stops the build" {
 
     let b = toy().file()
     assert refusal(b[0..b.len() - 1], []) != "fine"
-    assert refusal(in_one_piece(b)?, []).contains("no names")
+    assert refusal(in_one_piece(b)?, []).contains("is missing")
     assert refusal([], []).contains("empty")
     assert refusal("this is not a game", []).contains("not a WebAssembly file")
     // An import, in front of everything else.
