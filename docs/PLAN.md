@@ -342,6 +342,8 @@ OrcDev, 2026-12-23: "drop in and go into 3D mode through our city as a person to
 | 5 | Benches to sit on, also in the shelters, by a tap or a button: the camera takes the side where no wall and no crown fills the picture, and keeps the bench's own view as far as it can; and the eye button: a look through one's own eyes and a picture of it, without any buttons in it, which a phone shares and a laptop saves (`OUT_PICTURE`) |
 | 6 | Rides. The balloon comes down to a meadow near the town when one waits there, and takes one round; on the train one sits on the roof of the coach and gets off at any station (`world/rides.blood`). Tram and ferry come later |
 
+**At arm's length** (24 December 2026) houses and people show more: curtains, blinds and flowers in the windows, goods and a hanging sign at a shop, a lamp and a number at a door, ivy, an old painted sign or a back door on the bare end of a row, frames and an entrance on the glass towers, and on old fronts something of the newest age. People near the eye have brows, a smile, a collar, hands and laced shoes. `forms/close_up.blood` and `forms/close_face.blood` make it in code from the house's own line and its place, so two houses of one model differ and always look the same again. `draw/close_up.blood` puts the nearest houses into one mesh (11,000 triangles at most on a touch screen, 38,000 on a laptop) and makes it anew after a few steps. It exists only during a walk, so from above it costs nothing.
+
 It is joined in `app/walking.blood`; `world/walking.blood` knows where one can go and `world/walls.blood` what stands in the way; `stage.Street` is the camera down there.
 
 ### The end

@@ -1,0 +1,534 @@
+/// What a house of the old towns shows at arm's length: curtains and flowers behind the bars of its windows,
+/// goods and a price in the shop, a picture on the sign over the pavement, a lamp and a number at the door, ivy, a
+/// back door or an old painted advertisement on a wall that was bare.
+///
+/// It is laid over the ordinary model, in the same units, and only for somebody who walks there
+/// (`draw/close_up.blood`), so nobody pays for it from above. Two houses of one model differ by `luck`.
+/// All of it lies in the second file, because only a door there calls it.
+namespace forms
+
+/// The sides of a house as bits, for `open`: only a side one can see is worth its triangles.
+pub const FRONT_SIDE: u32 = 1
+pub const RIGHT_SIDE: u32 = 2
+pub const BACK_SIDE: u32 = 4
+pub const LEFT_SIDE: u32 = 8
+
+/// Nobody on the street looks into a window higher up than this many storeys over the ground floor.
+const LOOKED_INTO: u32 = 4
+/// How brightly the lamp beside a door shines.
+const LAMP_GLOW: u8 = 120
+
+const CLOTHS: [Paint; 8] = [.Cream, .Red, .Sky, .White, .Leaf, .Pink, .Straw, .Violet]
+const GOODS: [Paint; 8] = [.Red, .Straw, .Leaf, .White, .Sky, .Pink, .Flame, .Violet]
+const BOARDS: [Paint; 6] = [.Pine, .Deep, .Bark, .Red, .Coal, .Copper]
+
+/// What hangs over a shop: up to four boxes each, in hundredths of a unit from the middle of the board:
+/// across, the lower edge, how wide and how high.
+const SYMBOLS: [[[i8; 4]; 4]; 6] = [
+    // A boot
+    [[-2, -1, 6, 10], [1, -8, 13, 7], [-2, 8, 8, 2], [0, 0, 0, 0]]
+    // A key
+    [[0, 1, 9, 9], [0, -10, 3, 12], [3, -10, 5, 2], [3, -6, 4, 2]]
+    // A hat
+    [[0, -6, 19, 3], [0, -3, 11, 10], [0, 0, 0, 0], [0, 0, 0, 0]]
+    // A crown
+    [[0, -7, 17, 7], [-7, 0, 3, 6], [0, 0, 3, 8], [7, 0, 3, 6]]
+    // Spectacles
+    [[-5, -3, 7, 7], [5, -3, 7, 7], [0, 0, 5, 2], [0, 0, 0, 0]]
+    // A teapot
+    [[-1, -7, 12, 11], [8, -3, 6, 3], [-1, 4, 5, 3], [-8, -4, 3, 6]]
+]
+
+/// A number from 0 to below `of`, always the same for the same house and the same `salt`.
+@overflow(wrap)
+fn pick(luck: u32, salt: u32, of: u32) -> u32 {
+    let h: u32 = (luck ^ (salt * 2654435761)) * 1274126177
+    h = (h ^ (h >> 15)) * 2246822519
+    ((h ^ (h >> 13)) >> 3) % of
+}
+
+/// The line a house is made from, also for the homes that borrow one.
+fn close_line(form: u16) -> Option<House> {
+    match form {
+        FORM_TIMBER_HOUSE => house_line(FORM_TIMBER_TALL)
+        FORM_BRICK_TERRACE => house_line(FORM_BRICK_HOUSE)
+        FORM_CITY_TOWER => house_line(FORM_CITY_SLAB)
+        _ => house_line(form)
+    }
+}
+
+/// Whether there is more to see of it from nearby.
+pub fn has_close_up(form: u16) -> bool {
+    form == FORM_STAR_TOWER || form == FORM_STAR_DOME || form == FORM_HOMESTEAD || form == FORM_CLAY_HUT || (form >= FORM_CLAY_TWIN && form <= FORM_CLAY_TALL) || close_line(form).is_some()
+}
+
+/// Makes what is to be laid over this house. `open` has a bit for each side that nothing stands against, and
+/// `fine` asks for the smallest things as well.
+pub fn Mesh.close_up(mut m: Mesh, form: u16, luck: u32, open: u32, fine: bool) {
+    m.clear()
+    if form == FORM_STAR_TOWER || form == FORM_STAR_DOME { return m.close_tower(form == FORM_STAR_DOME, luck, fine) }
+    let .Some(h) = close_line(form) else { return m.close_hut(form, luck) }
+    if h.extras & WITH_WING == 0 { return m.close_house(h, 0.0, luck, open, fine) }
+    // As `whole_house` puts it together: the house a step back, and before it the part with the door.
+    m.close_house(House { extras: h.extras & ~WITH_WING, ..h }, -0.22, luck, open, fine)
+    m.close_house(House { wide: 86, deep: 90, storeys: std.num.max(1u8, h.storeys - 1), bays: 1, ground: .Home, top: .Front, extras: h.extras & WITH_COURSE, ..h }, h.deep.to_f32() / 200.0 - 0.17, luck ^ 77, open & FRONT_SIDE, fine)
+}
+
+/// The pen on one side of a house, on top of its foundation.
+fn Mesh.close_side(mut m: Mesh, side: u32, out: f32) {
+    m.pen = Pen { at: vec(0.0, FOOT_HIGH, out), turn: math.Quat.from_rotation_y(side.to_f32() * std.f32.HALF_PI) }
+}
+
+fn Mesh.close_house(mut m: Mesh, h: House, out: f32, luck: u32, open: u32, fine: bool) {
+    let wide = h.wide.to_f32() / 100.0
+    let deep = h.deep.to_f32() / 100.0
+    let rows = (h.storeys - 1).to_u32()
+    let high = GROUND_HIGH + rows.to_f32() * STOREY_HIGH
+    let trim = h.trim.rgb()
+    for side in 0..4u32 {
+        if (open >> side) & 1 == 0 { continue }
+        m.close_side(side, out)
+        let along = side % 2 == 0
+        // The end of a row, where another house could stand.
+        let ends = !along && !h.free
+        let across = if along { wide } else { deep }
+        let z = (if along { deep } else { wide }) * 0.5
+        let n: u32 = if ends { 2 } else if along { h.bays.to_u32() } else { std.num.max(2u32, (deep / 0.46).to_u32()) }
+        let bay = (across - 0.12) / n.to_f32()
+        for r in 0..=std.num.min(rows, LOOKED_INTO) {
+            if r == 0 && ends { continue }
+            let y = if r == 0 { 0.3 } else { GROUND_HIGH + (r - 1).to_f32() * STOREY_HIGH + 0.14 }
+            for i in 0..n {
+                // The front has windows beside its door, or on both sides of the wing.
+                if r == 0 && side == 0 && !((h.ground == .Home && i > 0) || (h.ground == .Plain && i * 2 + 1 != n)) { continue }
+                let x = if ends { (i.to_f32() - 0.5) * deep * 0.46 } else { (i.to_f32() + 0.5) * bay - across * 0.5 + 0.06 }
+                let who = side * 31 + r * 7 + i
+                if h.glass { m.close_desk(x, y, z, bay - 0.05, luck, who) } else { m.close_window(x, y, z, trim, luck, who, side == 0 && h.storeys < 6) }
+            }
+        }
+        if h.glass {
+            // Bars from top to bottom hold the glass.
+            m.dip(trim, 0.86)
+            for i in 0..=n { m.patch((i.to_f32() / n.to_f32() - 0.5) * (across - 0.1), if side == 0 { 0.84 } else { 0.0 }, z + 0.04, 0.035, high - (if side == 0 { 0.84 } else { 0.0 })) }
+        }
+        if h.extras & WITH_BEAMS == 0 && h.wall == .Brick { m.close_bricks(across, high, z, n, luck ^ side) }
+        if h.extras & WITH_COURSE != 0 && (fine || side == 0) { m.close_corners(across, high, z, trim) }
+        if ends { m.close_end(h, z, luck) } else if side == 1 && h.ground != .Office && pick(luck, 4, 3) == 0 { m.ivy(across * 0.5 - 0.2, z, 0.9 + 0.3 * rows.to_f32(), luck, 12) }
+        if !along && h.top == .Long { m.close_loft(high, z, trim) }
+        if side == 0 { m.close_front(h, wide, high, z, bay, luck, fine) }
+    }
+}
+
+/// Bars, and who lives behind them: curtains, a blind, half a curtain, a lamp, or flowers on the sill.
+fn Mesh.close_window(mut m: Mesh, x: f32, y: f32, z: f32, trim: [u8; 3], luck: u32, who: u32, sill: bool) {
+    m.dip(trim, 0.94)
+    m.patch(x, y + 0.25, z + 0.029, 0.27, 0.022)
+    if sill { m.ledge(x, y + 0.435, z, 0.38, 0.04, 0.045) }
+    let cloth = CLOTHS[((pick(luck, 1, 8) + pick(luck, who, 2) * 3) % 8).to_u64()].rgb()
+    match pick(luck, who + 100, 9) {
+        0 | 1 | 2 => {
+            m.dip(cloth, 1.0)
+            m.patch(x - 0.098, y, z + 0.025, 0.072, 0.42)
+            m.dip(cloth, 0.88)
+            m.patch(x + 0.098, y, z + 0.025, 0.072, 0.42)
+        }
+        3 => {
+            m.dip(cloth, 0.96)
+            m.patch(x, y + 0.23, z + 0.026, 0.265, 0.19)
+        }
+        4 => {
+            m.dip(Paint.White.rgb(), 0.97)
+            m.patch(x, y, z + 0.025, 0.265, 0.17)
+        }
+        5 => {
+            m.dip(Paint.Cream.rgb(), 1.0)
+            m.pen.glow = LAMP_GLOW
+            m.quad(vec(x + 0.02, y + 0.09, z + 0.024), vec(x + 0.12, y + 0.09, z + 0.024), vec(x + 0.095, y + 0.15, z + 0.024), vec(x + 0.045, y + 0.15, z + 0.024))
+            m.pen.glow = 0
+            m.dip(Paint.Clay.rgb(), 1.0)
+            m.patch(x + 0.07, y, z + 0.024, 0.05, 0.09)
+        }
+        6 | 7 => if sill {
+            m.dip(Paint.Clay.rgb(), 0.95)
+            m.ledge(x, y - 0.03, z, 0.26, 0.075, 0.07)
+            for k in 0..3u32 {
+                let at = x + (k.to_f32() - 1.0) * 0.085
+                m.leaf(at, y + 0.04, z + 0.05, 0.12, if k % 2 == 0 { .Leaf } else { .Pine })
+                m.leaf(at + 0.01, y + 0.11, z + 0.08, 0.055, BLOOMS[pick(luck, 9, 4).to_u64()])
+            }
+        }
+        _ => {}
+    }
+}
+
+const BLOOMS: [Paint; 4] = [.Red, .Pink, .Sun, .White]
+
+/// Behind the glass of an office: a blind half down, a plant, somebody's lamp.
+fn Mesh.close_desk(mut m: Mesh, x: f32, y: f32, z: f32, wide: f32, luck: u32, who: u32) {
+    match pick(luck, who + 200, 6) {
+        0 => {
+            m.dip(Paint.White.rgb(), 0.95)
+            m.patch(x, y + 0.24, z + 0.022, wide * 0.94, 0.21)
+        }
+        1 => {
+            m.dip(Paint.Cream.rgb(), 0.95)
+            m.patch(x, y + 0.36, z + 0.022, wide * 0.94, 0.09)
+        }
+        2 => {
+            m.leaf(x - wide * 0.25, y + 0.05, z + 0.02, 0.15, .Leaf)
+            m.dip(Paint.Clay.rgb(), 0.9)
+            m.patch(x - wide * 0.25, y, z + 0.024, 0.08, 0.08)
+        }
+        3 => {
+            m.dip(Paint.Sun.rgb(), 1.0)
+            m.pen.glow = LAMP_GLOW
+            m.patch(x + wide * 0.2, y + 0.12, z + 0.022, 0.1, 0.05)
+            m.pen.glow = 0
+        }
+        _ => {}
+    }
+}
+
+/// A tuft of leaves or a bloom that sticks out of a wall: four small faces round a tip.
+fn Mesh.leaf(mut m: Mesh, x: f32, y: f32, z: f32, size: f32, paint: Paint) {
+    let half = size * 0.5
+    let tip = vec(x, y + half * 1.1, z + half * 0.8)
+    let around: [math.Vec3; 4] = [vec(x - half, y + half * 0.9, z), vec(x, y - half * 0.2, z), vec(x + half, y + half * 1.1, z), vec(x + half * 0.1, y + size, z)]
+    for k in 0..4u64 {
+        m.dip(paint.rgb(), 0.84 + 0.11 * k.to_f32())
+        m.triangle(around[k], around[(k + 1) % 4], tip)
+    }
+}
+
+/// Ivy that climbs from the ground, thinner and wilder toward its top.
+fn Mesh.ivy(mut m: Mesh, x: f32, z: f32, high: f32, luck: u32, tufts: u32) {
+    for k in 0..tufts {
+        let t = k.to_f32() / tufts.to_f32()
+        let sway = std.f32.sin(k.to_f32() * 2.4 + (luck % 7).to_f32()) * 0.2 * (1.15 - t)
+        m.leaf(x + sway, t * high, z, 0.27 - 0.13 * t, if pick(luck, k, 3) == 0 { .Lime } else if k % 2 == 0 { .Leaf } else { .Pine })
+    }
+}
+
+/// Single bricks a little lighter or darker than their wall, between the windows.
+fn Mesh.close_bricks(mut m: Mesh, across: f32, high: f32, z: f32, n: u32, luck: u32) {
+    for k in 0..12u32 {
+        let x = (pick(luck, k, n + 1).to_f32() / n.to_f32() - 0.5) * (across - 0.16) + (pick(luck, k + 20, 5).to_f32() - 2.0) * 0.014
+        let y = 0.1 + pick(luck, k + 40, 40).to_f32() / 40.0 * (std.f32.min(high, 2.6) - 0.3)
+        m.dip(Paint.Brick.rgb(), if k % 3 == 0 { 0.8 } else if k % 3 == 1 { 1.32 } else { 0.92 })
+        m.patch(x, y, z + 0.008, 0.115, 0.05)
+    }
+}
+
+/// Light stones at both corners, a long one and a short one in turn.
+fn Mesh.close_corners(mut m: Mesh, across: f32, high: f32, z: f32, trim: [u8; 3]) {
+    let n = std.num.min(9u32, (high / 0.29).to_u32())
+    for k in 0..n {
+        let wide: f32 = if k % 2 == 0 { 0.15 } else { 0.09 }
+        m.dip(trim, 0.98 - 0.03 * (k % 3).to_f32())
+        for s in [1.0f32, -1.0f32] { m.patch(s * (across - wide) * 0.5, 0.04 + k.to_f32() * 0.29, z + 0.011, wide, 0.15) }
+    }
+}
+
+/// A little shuttered opening under the ridge.
+fn Mesh.close_loft(mut m: Mesh, high: f32, z: f32, trim: [u8; 3]) {
+    m.dip(trim, 0.9)
+    m.patch(0.0, high + 0.1, z - 0.004, 0.24, 0.22)
+    m.dip(Paint.Bark.rgb(), 1.0)
+    m.patch(0.0, high + 0.125, z + 0.004, 0.18, 0.165)
+    m.dip(Paint.Bark.rgb(), 1.5)
+    m.patch(0.0, high + 0.2, z + 0.01, 0.18, 0.02)
+}
+
+/// The wall at the end of a row had nothing on its ground floor: now an old painted sign, ivy, two windows, or
+/// the way to the yard.
+fn Mesh.close_end(mut m: Mesh, h: House, z: f32, luck: u32) {
+    let trim = h.trim.rgb()
+    match pick(luck, 11, 4) {
+        0 => {
+            let board = BOARDS[pick(luck, 12, 6).to_u64()].rgb()
+            m.dip(Paint.Cream.rgb(), 0.95)
+            m.patch(0.0, 0.1, z + 0.01, 1.08, 0.74)
+            m.dip(board, 1.0)
+            m.patch(0.0, 0.14, z + 0.014, 1.0, 0.66)
+            m.dip(Paint.Cream.rgb(), 1.0)
+            m.symbol(vec(0.0, 0.53, z + 0.018), vec(1.0, 0.0, 0.0), 2.1, pick(luck, 13, 6))
+            m.letters(0.0, 0.2, z + 0.018, 0.8, 0.09, luck)
+        }
+        1 => m.ivy(-0.2, z, 1.5, luck, 16)
+        2 => for i in 0..2u32 {
+            let x = (i.to_f32() - 0.5) * h.deep.to_f32() / 100.0 * 0.46
+            m.plain_window(x, 0.3, z, 0.27, 0.42, trim, i * 5 + 2, true, true)
+            m.close_window(x, 0.3, z, trim, luck, 50 + i, true)
+        }
+        _ => {
+            let was = m.pen
+            m.pen.at = was.at.add(was.turn.mul_vec3(vec(0.24, -FOOT_HIGH, z + 0.01)))
+            m.pen.base = toned(trim, 0.95)
+            m.pen.tip = CLOTHS[(1 + pick(luck, 14, 4)).to_u64()].rgb()
+            m.door(vec(0.4, 0.82, 0.07), true)
+            m.pen = was
+            m.lamp(-0.04, 0.62, z)
+            m.plain_window(-0.34, 0.3, z, 0.27, 0.42, trim, 7, true, true)
+            m.close_window(-0.34, 0.3, z, trim, luck, 61, true)
+        }
+    }
+}
+
+/// A lamp on a short arm. It shines after dark.
+fn Mesh.lamp(mut m: Mesh, x: f32, y: f32, z: f32) {
+    m.dip(Paint.Coal.rgb(), 1.0)
+    m.box_at(x, y + 0.12, z + 0.05, vec(0.1, 0.025, 0.11), 0.0)
+    m.dip(Paint.Sun.rgb(), 1.0)
+    m.pen.glow = LAMP_GLOW
+    m.box_at(x, y, z + 0.055, vec(0.065, 0.12, 0.065), 0.0)
+    m.pen.glow = 0
+}
+
+/// A line of writing that nobody can quite read: dark strokes of several widths.
+fn Mesh.letters(mut m: Mesh, x: f32, y: f32, z: f32, wide: f32, high: f32, luck: u32) {
+    let n = 5 + pick(luck, 15, 3)
+    let step = wide / n.to_f32()
+    for k in 0..n {
+        let tall = if pick(luck, k + 60, 3) == 0 { high } else { high * 0.72 }
+        m.patch(x + (k.to_f32() + 0.5) * step - wide * 0.5, y, z, step * (0.5 + 0.12 * pick(luck, k + 70, 3).to_f32()), tall)
+    }
+}
+
+/// One of `SYMBOLS` round a middle, `along` to its right.
+fn Mesh.symbol(mut m: Mesh, at: math.Vec3, along: math.Vec3, size: f32, which: u32) {
+    let unit = size / 100.0
+    for b in SYMBOLS[(which % 6).to_u64()] {
+        if b[2] == 0 { continue }
+        let low = at.add(vec(0.0, b[1].to_f32() * unit, 0.0)).add(along.scale(b[0].to_f32() * unit))
+        let side = along.scale(b[2].to_f32() * unit * 0.5)
+        let up = vec(0.0, b[3].to_f32() * unit, 0.0)
+        m.quad(low.sub(side), low.add(side), low.add(side).add(up), low.sub(side).add(up))
+    }
+}
+
+/// Paints what is sold here on both sides of the lit board that every shop hangs out (`extra/house_dress.blood`).
+fn Mesh.shop_sign(mut m: Mesh, x: f32, z: f32, luck: u32) {
+    let which = pick(luck, 16, 6)
+    m.dip(BOARDS[which.to_u64()].rgb(), 0.8)
+    m.symbol(vec(x + 0.033, 1.13, z), vec(0.0, 0.0, -1.0), 0.8, which)
+    m.symbol(vec(x - 0.033, 1.13, z), vec(0.0, 0.0, 1.0), 0.8, which)
+}
+
+/// Shelves behind the glass of a shop, with goods in all colours, the writing on its sign, and a picture on its board.
+fn Mesh.close_shop(mut m: Mesh, h: House, wide: f32, z: f32, luck: u32, fine: bool) {
+    let shown = wide - 0.64
+    let middle = shown * 0.5 - wide * 0.5 + 0.09
+    m.shop_sign(wide * 0.5 - 0.1, z + 0.16, luck)
+    if !fine { return }
+    let count = std.num.min(9u32, (shown / 0.115).to_u32())
+    for s in 0..2u32 {
+        let y = 0.19 + 0.2 * s.to_f32()
+        m.dip(Paint.Wood.rgb(), 1.1)
+        m.patch(middle, y - 0.02, z + 0.027, shown - 0.08, 0.02)
+        for k in 0..count {
+            let who = k + 80 + s * 10
+            if pick(luck, who, 7) == 0 { continue }
+            m.dip(GOODS[pick(luck, who + 20, 8).to_u64()].rgb(), 0.95)
+            m.patch(middle + ((k.to_f32() + 0.5) / count.to_f32() - 0.5) * (shown - 0.12), y, z + 0.03, 0.055 + 0.012 * pick(luck, who, 3).to_f32(), 0.07 + 0.022 * pick(luck, who + 40, 4).to_f32())
+        }
+    }
+    m.dip(h.accent.rgb(), 0.45)
+    m.letters(0.0, 0.858, z + 0.086, wide * 0.44, 0.075, luck)
+    // A card in the door, and its handle.
+    let door = wide * 0.5 - 0.29
+    m.dip(Paint.White.rgb(), 1.0)
+    m.patch(door, 0.38, z + 0.04, 0.12, 0.075)
+    m.dip(Paint.Brass.rgb(), 1.1)
+    m.patch(door - 0.14, 0.26, z + 0.04, 0.025, 0.12)
+}
+
+/// What only the front has: brackets under the roof, a rain pipe, and what belongs to its ground floor.
+fn Mesh.close_front(mut m: Mesh, h: House, wide: f32, high: f32, z: f32, bay: f32, luck: u32, fine: bool) {
+    let trim = h.trim.rgb()
+    m.dip(if pick(luck, 17, 2) == 0 { Paint.Slate.rgb() } else { Paint.Copper.rgb() }, 0.95)
+    if !h.glass { m.box_at(wide * 0.5 - 0.035, 0.0, z + 0.03, vec(0.045, high, 0.045), 0.0) }
+    if fine && h.storeys < 6 {
+        m.dip(trim, 0.88)
+        let n = h.bays.to_u32() * 2
+        for k in 0..=n { m.ledge((k.to_f32() / n.to_f32() - 0.5) * (wide - 0.2), high - 0.11, z, 0.05, 0.08, 0.075) }
+    }
+    // Between the first two windows upstairs.
+    if m.era > 5 && h.storeys > 1 && h.storeys < 6 && h.bays > 1 { m.close_age(vec(bay - wide * 0.5 + 0.06, GROUND_HIGH + 0.36, z + 0.05), luck) }
+    match h.ground {
+        .Home => m.close_door(bay * 0.5 - wide * 0.5 + 0.08, h.storeys > 1, z, luck, fine)
+        .Shop => m.close_shop(h, wide, z, luck, fine)
+        .Office => {
+            // Handles of a double door, the name over it, and a lamp on each side.
+            m.dip(Paint.Brass.rgb(), 1.1)
+            for s in [0.035f32, -0.035f32] { m.patch(s, 0.24, z + 0.034, 0.02, 0.24) }
+            m.dip(Paint.White.rgb(), 1.0)
+            m.letters(0.0, 0.85, z + 0.05, wide * 0.4, 0.09, luck)
+            m.lamp(wide * 0.36, 0.56, z)
+            m.lamp(-wide * 0.36, 0.56, z)
+        }
+        .Gate => {
+            m.dip(BOARDS[pick(luck, 18, 6).to_u64()].rgb(), 0.9)
+            m.patch(0.0, 0.92, z + 0.045, wide * 0.56, 0.17)
+            m.dip(Paint.Cream.rgb(), 1.0)
+            m.letters(0.0, 0.955, z + 0.052, wide * 0.46, 0.1, luck)
+            m.lamp(wide * 0.33, 0.62, z)
+        }
+        .Plain => {}
+    }
+}
+
+/// Beside and over a door: the lamp, the number, and a small roof, a light above it, or roses all round.
+fn Mesh.close_door(mut m: Mesh, x: f32, upstairs: bool, z: f32, luck: u32, fine: bool) {
+    m.lamp(x + 0.27, 0.6, z)
+    if fine {
+        m.dip(Paint.White.rgb(), 1.0)
+        m.patch(x + 0.27, 0.44, z + 0.016, 0.11, 0.08)
+        m.dip(Paint.Deep.rgb(), 0.8)
+        for k in 0..2u32 { m.patch(x + 0.25 + 0.04 * k.to_f32(), 0.455, z + 0.02, 0.012 + 0.012 * pick(luck, k + 19, 2).to_f32(), 0.05) }
+        m.dip(Paint.Brass.rgb(), 1.0)
+        m.patch(x, 0.36, z + 0.075, 0.1, 0.03)
+    }
+    match pick(luck, 21, 4) {
+        0 => if upstairs {
+            m.dip(Paint.Slate.rgb(), 1.05)
+            m.quad(vec(x - 0.32, 0.82, z + 0.27), vec(x + 0.32, 0.82, z + 0.27), vec(x + 0.32, 0.93, z), vec(x - 0.32, 0.93, z))
+            m.dip(Paint.Slate.rgb(), 0.75)
+            m.patch(x, 0.785, z + 0.27, 0.64, 0.04)
+            m.dip(Paint.Bark.rgb(), 1.0)
+            for s in [0.27f32, -0.27f32] { m.box_at(x + s, 0.62, z + 0.09, vec(0.035, 0.18, 0.16), 0.0) }
+        }
+        1 | 2 => {
+            let bloom = BLOOMS[pick(luck, 22, 4).to_u64()]
+            for k in 0..9u32 {
+                // Up one side, over the door and half way down the other, and under the eaves of a low house.
+                let a = std.f32.PI * (1.12 - 0.13 * k.to_f32())
+                let half: f32 = if upstairs { 0.42 } else { 0.32 }
+                let at = vec(x + std.f32.cos(a) * 0.27, std.f32.max(0.02, half + std.f32.sin(a) * half), z + 0.06)
+                m.leaf(at.x, at.y, at.z, 0.16, if k % 2 == 0 { .Leaf } else { .Pine })
+                if k % 2 == 1 { m.leaf(at.x + 0.02, at.y + 0.05, at.z + 0.05, 0.07, bloom) }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The oldest homes have no line of their own: a lamp at the door and strings of peppers that dry in the sun.
+fn Mesh.close_hut(mut m: Mesh, form: u16, luck: u32) {
+    let fit = home_fit(form)
+    m.pen = Pen {}
+    m.lamp(fit.door + 0.3, 0.62, fit.door_wall - 0.02)
+    let x = fit.door - 0.3
+    m.dip(Paint.Bark.rgb(), 1.0)
+    m.box_at(x, 0.84, fit.door_wall, vec(0.2, 0.03, 0.05), 0.0)
+    for k in 0..6u32 { m.leaf(x + ((k % 2).to_f32() - 0.5) * 0.1, 0.72 - 0.1 * (k / 2).to_f32(), fit.door_wall, 0.09, if pick(luck, 23, 2) == 0 { .Red } else { .Straw }) }
+    if form == FORM_HOMESTEAD { m.close_window(fit.window, 0.36, fit.window_wall, Paint.Cream.rgb(), luck, 3, false) }
+}
+
+/// The floors of the round towers whose windows one can look into: how high they begin, how high they are, how
+/// far they reach and how they are turned, in hundredths of a unit and degrees.
+const TOWER: [[i16; 4]; 4] = [[12, 80, 75, 0], [110, 54, 86, 0], [182, 54, 79, 11], [254, 54, 72, 22]]
+const DOME_TOWER: [[i16; 4]; 4] = [[12, 78, 66, 0], [106, 54, 74, 0], [176, 54, 76, 11], [246, 54, 69, 0]]
+
+/// Frames for the glass of a round tower, six sides to each floor, a rail on its balcony, and a real entrance.
+fn Mesh.close_tower(mut m: Mesh, dome: bool, luck: u32, fine: bool) {
+    let white = Paint.White.rgb()
+    for f in 0..4u32 {
+        let floor = if dome { DOME_TOWER[f.to_u64()] } else { TOWER[f.to_u64()] }
+        let wide = floor[2].to_f32() / 100.0
+        let high = floor[1].to_f32() / 100.0
+        let z = wide * 0.866
+        for side in 0..6u32 {
+            // The door is in the front corner of the ground floor, between its first and its last side.
+            m.pen = Pen { at: vec(0.0, floor[0].to_f32() / 100.0, 0.0), turn: math.Quat.from_rotation_y((side.to_f32() * 60.0 + 30.0 + floor[3].to_f32()) * std.f32.PI / 180.0) }
+            m.dip(white, 0.93)
+            for i in 0..4u32 { m.patch((i.to_f32() / 3.0 - 0.5) * (wide - 0.03), 0.0, z + 0.012, 0.035, high) }
+            m.patch(0.0, 0.0, z + 0.013, wide, 0.05)
+            m.patch(0.0, high * 0.68, z + 0.013, wide, 0.028)
+            for i in 0..3u32 { m.close_desk((i.to_f32() - 1.0) * wide / 3.0, 0.05, z - 0.012, wide / 3.0 - 0.05, luck, f * 20 + side * 3 + i) }
+        }
+    }
+    m.pen = Pen {}
+    // The rail of the first floor, posts and a bar.
+    let rail: f32 = if dome { 0.8 } else { 0.95 }
+    if fine {
+        for k in 0..12u32 {
+            m.pen = Pen { at: vec(0.0, if dome { 1.05 } else { 1.09 }, 0.0), turn: math.Quat.from_rotation_y((k.to_f32() + 0.5) * std.f32.TAU / 12.0) }
+            m.dip(Paint.Metal.rgb(), 1.0)
+            m.patch(0.0, 0.2, rail, rail * 0.53, 0.03)
+            for i in 0..2u32 { m.patch((i.to_f32() - 0.5) * rail * 0.26, 0.0, rail, 0.02, 0.2) }
+        }
+    }
+    m.pen = Pen { at: vec(0.0, 0.14, 0.0) }
+    let front: f32 = if dome { 0.7 } else { 0.8 }
+    m.dip(Paint.Deep.rgb(), 0.8)
+    m.box_at(0.0, 0.64, front + 0.06, vec(0.62, 0.13, 0.05), 0.0)
+    m.dip(white, 1.0)
+    m.letters(0.0, 0.665, front + 0.092, 0.5, 0.075, luck)
+    m.lamp(0.36, 0.42, front - 0.08)
+    m.lamp(-0.36, 0.42, front - 0.08)
+    for s in [0.5f32, -0.5f32] {
+        m.dip(Paint.Pave.rgb(), 0.9)
+        m.box_at(s, 0.0, front - 0.02, vec(0.2, 0.17, 0.2), 0.0)
+        m.leaf(s, 0.12, front + 0.02, 0.26, .Leaf)
+        m.leaf(s + 0.05, 0.2, front + 0.06, 0.12, BLOOMS[pick(luck, 24, 4).to_u64()])
+    }
+}
+
+/// How brightly what the last ages hang on a wall shines after dark.
+const AGE_GLOW: u8 = 100
+
+/// What an age after the Stars hangs on the front of an old house, round this middle and a quarter of a unit wide:
+/// a lifebuoy, a basket of flowers, a pinwheel, a crescent, a golden sun. Most show the newest age.
+fn Mesh.close_age(mut m: Mesh, at: math.Vec3, luck: u32) {
+    if pick(luck, 28, 3) == 0 { return }
+    let age = if pick(luck, 25, 10) < 7 { m.era } else { 6 + pick(luck, 26, (m.era - 5).to_u32()).to_u8() }
+    match age {
+        6 => for k in 0..8u32 {
+            m.dip(if k % 2 == 0 { Paint.Red.rgb() } else { Paint.White.rgb() }, 1.0)
+            let a = spoke(k, 8, 0.125)
+            let b = spoke(k + 1, 8, 0.125)
+            m.quad(at.add(a.scale(0.52)), at.add(a), at.add(b), at.add(b.scale(0.52)))
+        }
+        7 => {
+            m.dip(Paint.Bark.rgb(), 1.0)
+            m.box_at(at.x, at.y + 0.14, at.z, vec(0.02, 0.02, 0.14), 0.0)
+            m.dip(Paint.Straw.rgb(), 0.8)
+            m.box_at(at.x, at.y - 0.1, at.z + 0.04, vec(0.17, 0.09, 0.12), 0.0)
+            for k in 0..5u32 { m.leaf(at.x + (k.to_f32() - 2.0) * 0.045, at.y - 0.06 + 0.03 * (k % 2).to_f32(), at.z + 0.07, 0.13, if k % 2 == 0 { .Leaf } else { BLOOMS[((k / 2 + luck) % 4).to_u64()] }) }
+        }
+        8 => {
+            for k in 0..4u32 {
+                m.dip(CLOTHS[(k + 1 + pick(luck, 27, 3)).to_u64()].rgb(), 1.0)
+                m.triangle(at, at.add(spoke(k * 2, 8, 0.15)), at.add(spoke(k * 2 + 1, 8, 0.11)).add(vec(0.0, 0.0, 0.04)))
+            }
+            m.dip(Paint.Sun.rgb(), 1.0)
+            m.box_at(at.x, at.y - 0.015, at.z + 0.01, vec(0.03, 0.03, 0.05), 0.0)
+        }
+        9 => {
+            let was = m.pen
+            m.pen.at = was.at.add(was.turn.mul_vec3(at.sub(vec(0.0, 0.1, 0.0))))
+            m.dip(Paint.Sun.rgb(), 1.0)
+            m.pen.glow = AGE_GLOW
+            m.cutout(vec(0.19, 0.2, 0.03), MOON, 0.0)
+            m.pen = was
+        }
+        _ => {
+            m.pen.glow = AGE_GLOW
+            for k in 0..8u32 {
+                m.dip(Paint.Sun.rgb(), if k % 2 == 0 { 1.0 } else { 0.9 })
+                let a = spoke(k, 8, 0.075)
+                let b = spoke(k + 1, 8, 0.075)
+                m.triangle(at.add(vec(0.0, 0.0, 0.035)), at.add(a), at.add(b))
+                m.dip(Paint.Brass.rgb(), 1.15)
+                m.triangle(at.add(a), at.add(a.add(b).normalize_or_zero().scale(0.15)), at.add(b))
+            }
+            m.pen.glow = 0
+        }
+    }
+}
+
+/// A point on a circle that looks to the front, counter-clockwise.
+fn spoke(k: u32, of: u32, far: f32) -> math.Vec3 {
+    let a = k.to_f32() / of.to_f32() * std.f32.TAU
+    vec(std.f32.cos(a) * far, std.f32.sin(a) * far, 0.0)
+}
