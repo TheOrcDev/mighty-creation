@@ -85,7 +85,7 @@ function listen() {
     wakeSound();
     const at = document.activeElement;
     const onPage = at && at !== document.body && at !== view;
-    if (e.isComposing || (onPage && e.key !== 'Escape')) return; // buttons keep their keys
+    if (e.isComposing || (onPage && !/^(Esc|Backs)/.test(e.key))) return; // buttons keep their keys
     const id = named[e.key] ?? ([...e.key].length === 1 ? e.key.codePointAt(0) : 0);
     if (id) tell(W.IN_KEY, id, 0, 0, (e.shiftKey ? 1 : 0) | (e.ctrlKey || e.metaKey ? 2 : 0) | (e.altKey ? 4 : 0));
   });
