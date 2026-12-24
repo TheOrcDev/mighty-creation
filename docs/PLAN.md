@@ -195,21 +195,25 @@ Low things go in front and tall things at the back, so nothing hides behind anyt
 
 **A rising, as a moment (about 4 s).** The new thing falls into the sea off the shore. The water there darkens and bulges, and there is a low rumble. The camera eases back until the whole island and the new spot are in view. Land heaves up with water pouring off it and the beach stretches across to meet it. People run to the new shore. Then the new thing pops up in its place and grass runs over the fresh ground. You can keep crafting throughout, and touching the view takes the camera back. When several plates rise together they come up in one movement.
 
-**Land of the five ages after Stars** (OrcDev, 2026-12-24: "make island even more magnificent and bigger when we go to new eras"). Each is clearly bigger than the last and has one landmark that can be seen from anywhere. Where exactly it lies is in `content/plates.blood`; an age may have more islets than named here.
+**Land of the five ages after Stars** (OrcDev, 2026-12-24: "make island even more magnificent and bigger when we go to new eras"). Each is clearly bigger than the last and has one landmark that can be seen from anywhere. Where exactly it lies is in `content/plates.blood`.
 
 | Plate | Name | Holds | Raised by |
 | --- | --- | --- | --- |
-| 32 | Lagoon town | 14 stilt houses, canals, bridges, the sea gate | **The Tides era** |
-| 33 | Outer reef | Atoll, Sea Dome | The Tides era, or its first find |
-| 34 | Glass hills | 16 glass houses on terraces, the garden tower | **The Glass era** |
-| 35 | Garden hill | Monorail, Biodome, Sky Garden | The Glass era, or its first find |
-| 36 | Cloud village | 16 round white houses on floating islands | **The Clouds era** |
-| 37 | High cloud | Sky Island, Cloud Castle | The Clouds era, or its first find |
-| 38 | Spaceport | 18 domes and rocket towers on the coast | **The Moons era** |
-| 39 | Lift foot | Space Lift | The Moons era, or its first find |
-| 40 | Little moon | Moon Garden, low in the sky beside the island | The Moons era, or its first find |
-| 41 | Sun ring | 24 golden terraces, far out, round everything | **The Suns era** |
-| 42 | Root isle | World Tree, Mighty Creation | The Suns era, or its first find |
+| 32 to 34 | Lagoon town, net islets, gate islets | 14 stilt houses on boardwalks round a lagoon, the sea gate | **The Tides era** |
+| 35 | Atoll | Atoll | Its find |
+| 36, 38 | Glass hill, orchid terraces | 16 glass houses on terraces, the garden tower | **The Glass era** |
+| 37 | Fern hill | Monorail, Sky Garden | The Glass era, or its first find |
+| 39 | Biodome isle | Biodome | Its find |
+| 40 to 43 | Cloud town, orchard cloud, mill cloud, sky steps | 16 round white houses on floating islands | **The Clouds era** |
+| 44 | Sky island | Sky Island | Its find |
+| 45 | Castle cloud | Cloud Castle | The Clouds era, or its find |
+| 46, 49 | Launch coast, tranquil shore | 18 domes and rocket towers on the coast | **The Moons era** |
+| 47 | Crater shore | Space Lift | The Moons era, or its find |
+| 48 | The Moon | Moon Garden, low in the sky beside the island | The Moons era, or its find |
+| 51 to 53, 55 to 57 | Golden ring | 24 golden terraces, far out, round everything | **The Suns era** |
+| 50, 54 | Golden ring, behind and in front | World Tree, Mighty Creation | The Suns era, or its find |
+
+The other new finds need no land: Submarine and Sea Dome are in the sea, Airship, Space Station and Little Sun in the sky.
 
 A home quarter holds no find and no find raises one, so every Turning is certain to bring land. The landmarks of Tides and Glass come with the Turning. Those of Clouds, Moons and Suns are finds (Cloud Castle, Space Lift, World Tree): the Turning brings the giant sight they belong to, and never a sign that something is missing there.
 
