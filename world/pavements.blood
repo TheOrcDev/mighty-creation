@@ -82,9 +82,11 @@ pub struct Pavements {
     next: Vec<u8>
     /// Corners that belong to an open street.
     used: Vec<bool>
+    /// The streets that are there, in the order of the table.
+    strips: Vec<Strip>
 }
 
-pub fn Pavements.empty() -> Pavements { Pavements { next: [], used: [] } }
+pub fn Pavements.empty() -> Pavements { Pavements { next: [], used: [], strips: [] } }
 
 fn corner_at(c: u8) -> (f32, f32) {
     let p = content.CORNERS[c.to_u64()]
@@ -153,6 +155,7 @@ pub fn Pavements.know(mut v: Pavements, plates: u32, grid: HeightGrid, obs: Obst
         sig = mix_open(sig, v.there[i])
         sig = mix_open(sig, v.back[i])
     }
+    v.lay_strips()
     if sig == v.sig { return }
     v.sig = sig
     let n = content.CORNERS.len()
@@ -315,24 +318,52 @@ fn Pavements.lead(v: Pavements, mut way: Way, x: f32, z: f32, gx: f32, gz: f32, 
 /// Whether wheels pass so near a spot that they would touch whoever stands there: on a carriageway
 /// or at a corner, where vehicles swing round.
 fn Pavements.near_wheels(v: Pavements, x: f32, z: f32) -> bool {
+    for s in v.strips {
+        // Most streets are nowhere near: a full island asks this some hundred thousand times when it is laid out.
+        if x < s.low_x || x > s.high_x || z < s.low_z || z > s.high_z { continue }
+        let along = std.f32.clamp((x - s.ax) * s.ux + (z - s.az) * s.uz, 0.0, s.long)
+        let far = std.f32.hypot(x - s.ax - s.ux * along, z - s.az - s.uz * along)
+        if far < s.half + WHEELS_NEED { return true }
+        let corner = std.f32.min(std.f32.hypot(x - s.ax, z - s.az), std.f32.hypot(x - s.bx, z - s.bz))
+        if corner < s.half + CORNERS_NEED { return true }
+    }
+    false
+}
+
+/// A street that is there, ready for `near_wheels`: its ends, its direction and length, half its carriageway, and
+/// the box outside of which nobody is near it.
+@derive(Copy)
+struct Strip {
+    ax: f32
+    az: f32
+    bx: f32
+    bz: f32
+    ux: f32
+    uz: f32
+    long: f32
+    half: f32
+    low_x: f32
+    high_x: f32
+    low_z: f32
+    high_z: f32
+}
+
+fn Pavements.lay_strips(mut v: Pavements) {
+    v.strips.clear()
     for i in 0..content.STREETS.len() {
         if !v.open[i] && !v.clear[i] { continue }
         let s = content.STREETS[i]
         let a = corner_at(s.from)
         let b = corner_at(s.to)
-        // Most streets are nowhere near: a full island asks this some hundred thousand times when it opens.
-        let reach = street_carriageway(s.kind) * 0.5 + std.f32.max(WHEELS_NEED, CORNERS_NEED)
-        if x < std.f32.min(a.0, b.0) - reach || x > std.f32.max(a.0, b.0) + reach || z < std.f32.min(a.1, b.1) - reach || z > std.f32.max(a.1, b.1) + reach { continue }
         let long = std.f32.max(0.001, std.f32.hypot(b.0 - a.0, b.1 - a.1))
-        let ux = (b.0 - a.0) / long
-        let uz = (b.1 - a.1) / long
-        let along = std.f32.clamp((x - a.0) * ux + (z - a.1) * uz, 0.0, long)
-        let far = std.f32.hypot(x - a.0 - ux * along, z - a.1 - uz * along)
-        if far < street_carriageway(s.kind) * 0.5 + WHEELS_NEED { return true }
-        let corner = std.f32.min(std.f32.hypot(x - a.0, z - a.1), std.f32.hypot(x - b.0, z - b.1))
-        if corner < street_carriageway(s.kind) * 0.5 + CORNERS_NEED { return true }
+        let half = street_carriageway(s.kind) * 0.5
+        let reach = half + std.f32.max(WHEELS_NEED, CORNERS_NEED)
+        v.strips.push(Strip {
+            ax: a.0, az: a.1, bx: b.0, bz: b.1, ux: (b.0 - a.0) / long, uz: (b.1 - a.1) / long, long, half
+            low_x: std.f32.min(a.0, b.0) - reach, high_x: std.f32.max(a.0, b.0) + reach
+            low_z: std.f32.min(a.1, b.1) - reach, high_z: std.f32.max(a.1, b.1) + reach
+        })
     }
-    false
 }
 
 /// Such a spot moved to the nearest place where somebody can stand. Any other spot stays.
