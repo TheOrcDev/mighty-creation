@@ -295,6 +295,7 @@ pub fn Scene.load_pack(mut s: Scene, pack: [u8]) -> bool {
         }
         s.built[near] = false
         s.built[far] = false
+        s.built[(MESH_TREE_SHADE + f).to_u64()] = false
         s.stills.weights[near] = 0
     }
     s.rest_unknown = true
@@ -360,9 +361,18 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     let last_land_comes = s.growth.brings_land() && s.growth.way != .Heaves && s.mesh.pack.added
     for thing in things {
         let t = thing
-        if !t.in_hand {
+        if t.in_hand {
+            // While someone walks, the Ring rests far below the picture.
+            if !may_show(view, t.place, 2.5 * t.wide + 0.5) { continue }
+        } else {
             if !may_show(view, t.place, 2.5 * t.wide + 0.5) || (distant && (walks(t.form) || s.rests_small() && is_tiny(t.form))) { continue }
             if (is_person(t.form) || walks(t.form)) && s.growth.under_way(t.place.x, t.place.z) { continue }
+            if (is_person(t.form) || walks(t.form)) && s.on_street() && s.may_rest_small() {
+                let size = std.f32.clamp((GONE_IN_HAZE - t.place.distance(view.eye)) / FADES_OVER, 0.0, 1.0)
+                if size <= 0.0 { continue }
+                t.wide *= size
+                t.tall *= size
+            }
             if last_land_comes {
                 let size = s.growth.waits_for_land(t, s.kept.things)
                 if size <= 0.0 { continue }
@@ -474,6 +484,14 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
 
 /// The program for everything on the island.
 fn Scene.solid(s: Scene) -> u32 { if s.on_street() { PROGRAM_STREET } else { PROGRAM_SOLID } }
+
+/// Down in the town on a phone or tablet, a person or an animal so far away is a few dots between the houses, and is
+/// left out, once the island has the many lands of the new ages. They get smaller over the last units, so that nobody
+/// comes or goes at once.
+const GONE_IN_HAZE: f32 = 58.0
+const FADES_OVER: f32 = 12.0
+/// From the street a moving thing this far outside of the shadow map may still throw a shadow into it, in units.
+const CAST_ROOM: f32 = 6.0
 
 /// The camera is down in the town.
 fn Scene.on_street(s: Scene) -> bool { s.low() > 0.5 }
@@ -721,14 +739,19 @@ fn Scene.is_tree_shade(s: Scene, form: u16, layer: u32) -> bool { layer == LAYER
 
 /// The mesh of a form in a layer.
 fn Scene.mesh_in(s: Scene, layer: u32, form: u16) -> u32 {
-    if s.is_tree_shade(form, layer) { MESH_TREE_SHADE + form.to_u32() } else { mesh_of(form, s.detail_of(layer, form)) }
+    if s.is_tree_shade(form, layer) || layer == LAYER_WORLD && s.is_tiny_person(form) { MESH_TREE_SHADE + form.to_u32() } else { mesh_of(form, s.detail_of(layer, form)) }
 }
+
+/// Where a phone or tablet shows the whole island a person is a few dots tall.
+fn Scene.is_tiny_person(s: Scene, form: u16) -> bool { has_limbs(form) && s.rests_small() }
+/// So many triangles such a person has, or a little fewer.
+const TINY_PERSON: u64 = 76
 
 fn Scene.need_tree_shade(mut s: Scene, mut out: wire.Out, form: u16) {
     let at = MESH_TREE_SHADE + form.to_u32()
     if s.built[at.to_u64()] { return }
     let _ = s.mesh.build(form, .Far)
-    simplify_tree(mut s.mesh)
+    if has_limbs(form) { keep_largest(mut s.mesh, TINY_PERSON) } else { simplify_tree(mut s.mesh) }
     s.shapes[at.to_u64()].triangles = s.mesh.triangles().to_u32()
     s.mesh.send(mut out, at)
     s.built[at.to_u64()] = true
@@ -839,7 +862,7 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
             s.need(mut out, form, .Near)
             s.near_people[person_slot(form)] += 1
         } else {
-            if layer != LAYER_HAND || !is_hand_token_form(form) { s.need(mut out, form, s.detail_of(layer, form)) }
+            if layer == LAYER_WORLD && s.is_tiny_person(form) { s.need_tree_shade(mut out, form) } else if layer != LAYER_HAND || !is_hand_token_form(form) { s.need(mut out, form, s.detail_of(layer, form)) }
             s.counts[slot(layer, form)] += 1
         }
     }
@@ -850,7 +873,7 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
             let form = f.to_u16()
             if s.counts[slot(layer, form)] == 0 { continue }
             if layer == LAYER_HAND && is_hand_token_form(form) { s.need(mut out, form, .Near) }
-            out.begin_batch(slot(layer, form).to_u32(), mesh_of(form, s.detail_of(layer, form)))
+            out.begin_batch(slot(layer, form).to_u32(), s.mesh_in(layer, form))
             for t in s.all {
                 if known(t.form) == form && layer_of(t) == layer {
                     if layer == LAYER_WORLD && has_limbs(form) && s.person_near(t.place) { continue }
@@ -1153,7 +1176,7 @@ fn Scene.draw_casters(mut s: Scene, mut out: wire.Out) {
         let n = s.counts[slot(LAYER_WORLD, form)]
         if n == 0 { continue }
         let casts = false
-        for t in s.all { if t.shadow && !t.in_hand && known(t.form) == form { casts = true } }
+        for t in s.all { if t.shadow && !t.in_hand && known(t.form) == form && (!s.on_street() || s.off_shade(t.place) < s.shade.reach + CAST_ROOM) { casts = true } }
         if casts { s.one(mut out, PROGRAM_SHADOW, slot(LAYER_WORLD, form).to_u32(), s.shapes[s.mesh_in(LAYER_WORLD, form).to_u64()].triangles * n) }
     }
 }
