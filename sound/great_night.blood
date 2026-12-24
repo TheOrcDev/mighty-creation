@@ -25,12 +25,15 @@ const GOLD_STEPS: [i32; 8] = [0, 4, 7, 12, 16, 19, 24, 28]
 const GOLD_ROCKETS: u32 = 4
 /// The gold chord where they meet, from low to high.
 const GOLD_CHORD: [i32; 6] = [-12, -5, 0, 7, 12, 16]
+/// How loud all of that is when the very last find brings the light, next to the greatest night. The music goes on.
+const GOLD_AFTER_FIND: f32 = 0.6
 /// People are heard again at these times.
 const CHEERS_AGAIN: [f32; 3] = [13.5, 19.0, 26.5]
 
 /// The great celebration as the picture shows it. Call before `step`.
 pub fn Sound.great(mut s: Sound, night: stage.GreatNight) {
     s.great_was = if night.time >= 0.0 && s.great.time >= 0.0 { s.great.time } else { -0.001 }
+    s.gold_was = s.great.gold
     s.great = night
 }
 
@@ -54,6 +57,10 @@ fn Sound.voice_of_era(s: Sound, era: u8) -> (u32, f32) {
 @inline(never)
 fn Sound.step_great(mut s: Sound, mut out: wire.Out) {
     let t = s.great.time
+    if t < 0.0 {
+        s.gold_runs(s.gold_was, s.great.gold, GOLD_AFTER_FIND, mut out)
+        return
+    }
     let signs = std.num.min(s.great.eras.to_u64(), SIGN_STEPS.len())
     // The beam of light swells out of the lake.
     if s.strikes(0.5) {
@@ -82,7 +89,7 @@ fn Sound.step_great(mut s: Sound, mut out: wire.Out) {
         for i in 0..6u32 { s.play(SAMPLE_SKIN, instrument_pitch(SAMPLE_SKIN, -12), 0.12 + 0.04 * i.to_f32(), 0.0, 0.18 * i.to_f32(), mut out) }
     }
     if s.strikes(stage.GREAT_CROWN) { s.crown(signs, mut out) }
-    if s.has_gold() { s.gold_runs(mut out) }
+    if s.has_gold() { s.gold_runs(s.great_was - stage.GOLD_LEAVES, t - stage.GOLD_LEAVES, 1.0, mut out) }
     if s.strikes(s.music_waits()) {
         s.score.aim = 1.0
         s.score.level = if s.has_gold() { 0.85 } else { 0.6 }
@@ -119,36 +126,39 @@ fn Sound.crown(mut s: Sound, signs: u64, mut out: wire.Out) {
     s.cheer(18, 0.0, 0.25, 1.2, mut out)
 }
 
-/// Golden light leaves the far end of the ring both ways and meets in front. One harp goes with each light, the
-/// right one a little behind the left, from the middle out to the side and back to the middle.
-fn Sound.gold_runs(mut s: Sound, mut out: wire.Out) {
+/// Golden light runs round the ring both ways: it set out `since` seconds ago, and `was` in the last frame. One harp
+/// goes with each light, the right one a little behind the left, from the middle out to the side and back to the middle.
+fn Sound.gold_runs(mut s: Sound, was: f32, since: f32, loud: f32, mut out: wire.Out) {
     let takes = stage.GOLD_MEETS - stage.GOLD_LEAVES
     let every = takes / GOLD_STEPS.len().to_f32()
     for i in 0..GOLD_STEPS.len() {
         let way = i.to_f32() / GOLD_STEPS.len().to_f32()
         let side = 0.8 * std.f32.sin(way * std.f32.PI)
-        let loud = 0.2 + 0.16 * way
-        let at = stage.GOLD_LEAVES + takes * way
-        if s.strikes(at) { s.play(SAMPLE_GOLD, note_pitch(GOLD_STEPS[i] - 12), loud, -side, 0.0, mut out) }
-        if s.strikes(at + every * 0.5) { s.play(SAMPLE_GOLD, note_pitch(GOLD_STEPS[i] - 12), loud * 0.8, side, 0.0, mut out) }
+        // Strong from the first note: the crown still rings. And they give way less than the rest does.
+        let force = (0.4 + 0.6 * loud) * (0.36 + 0.03 * way)
+        let at = takes * way
+        if was < at && since >= at { s.play(SAMPLE_GOLD, note_pitch(GOLD_STEPS[i] - 12), force, -side, 0.0, mut out) }
+        let later = at + every * 0.5
+        if was < later && since >= later { s.play(SAMPLE_GOLD, note_pitch(GOLD_STEPS[i] - 12), force * 0.8, side, 0.0, mut out) }
     }
     for i in 0..GOLD_ROCKETS {
         let way = i.to_f32() / GOLD_ROCKETS.to_f32()
-        if !s.strikes(stage.GOLD_LEAVES + takes * way + stage.CLIMBS) { continue }
+        let bursts = takes * way + stage.CLIMBS
+        if was >= bursts || since < bursts { continue }
         let side = 0.8 * std.f32.sin(way * std.f32.PI)
-        s.play(thump_id(i % 3), 0.9, 0.2, -side, 0.0, mut out)
-        if i > 0 { s.play(thump_id((i + 1) % 3), 0.96, 0.2, side, 0.03, mut out) }
-        s.play(SAMPLE_SHIMMER, 1.5, 0.09, 0.0, 0.1, mut out)
+        s.play(thump_id(i % 3), 0.9, 0.2 * loud, -side, 0.0, mut out)
+        if i > 0 { s.play(thump_id((i + 1) % 3), 0.96, 0.2 * loud, side, 0.03, mut out) }
+        s.play(SAMPLE_SHIMMER, 1.5, 0.09 * loud, 0.0, 0.1, mut out)
     }
-    if !s.strikes(stage.GOLD_MEETS) { return }
+    if was >= takes || since < takes { return }
     // The whole ring flares.
-    s.play(SAMPLE_LOW_BELL, instrument_pitch(SAMPLE_LOW_BELL, -24), 0.42, 0.0, 0.0, mut out)
-    s.play(SAMPLE_SINGING_TREE, 0.5, 0.42, 0.0, 0.0, mut out)
-    s.play(SAMPLE_BRASS, instrument_pitch(SAMPLE_BRASS, -12), 0.24, -0.3, 0.02, mut out)
-    s.play(SAMPLE_BRASS, instrument_pitch(SAMPLE_BRASS, -5), 0.22, 0.3, 0.02, mut out)
-    for i in 0..GOLD_CHORD.len() { s.play(SAMPLE_GOLD, note_pitch(GOLD_CHORD[i] - 12), 0.3, 0.16 * i.to_f32() - 0.4, 0.025 * i.to_f32(), mut out) }
-    s.play(SAMPLE_SHIMMER, 0.8, 0.34, 0.0, 0.03, mut out)
-    s.cheer(14, 0.0, 0.2, 1.2, mut out)
+    s.play(SAMPLE_LOW_BELL, instrument_pitch(SAMPLE_LOW_BELL, -24), 0.42 * loud, 0.0, 0.0, mut out)
+    s.play(SAMPLE_SINGING_TREE, 0.5, 0.42 * loud, 0.0, 0.0, mut out)
+    s.play(SAMPLE_BRASS, instrument_pitch(SAMPLE_BRASS, -12), 0.24 * loud, -0.3, 0.02, mut out)
+    s.play(SAMPLE_BRASS, instrument_pitch(SAMPLE_BRASS, -5), 0.22 * loud, 0.3, 0.02, mut out)
+    for i in 0..GOLD_CHORD.len() { s.play(SAMPLE_GOLD, note_pitch(GOLD_CHORD[i] - 12), 0.3 * loud, 0.16 * i.to_f32() - 0.4, 0.025 * i.to_f32(), mut out) }
+    s.play(SAMPLE_SHIMMER, 0.8, 0.34 * loud, 0.0, 0.03, mut out)
+    s.cheer(14, 0.0, 0.2 * loud, 1.2, mut out)
 }
 
 /// The rockets round the coast, far off: a soft bang, and sometimes its sparks.
