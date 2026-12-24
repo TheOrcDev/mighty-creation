@@ -367,6 +367,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
                 t.tall *= size
             }
         }
+        if !t.in_hand && has_tiny_shadow(t.form) && s.rests_small() { t.shadow = false }
         stage.add(mut s.all, t)
         if !t.in_hand && is_person(t.form) && uses_gear(t) { stage.add(mut s.all, stage.Thing { form: forms.FORM_GEAR, glow: (t.form - forms.FORM_PERSON).to_u8() % 2, shadow: false, ..t }) }
     }
@@ -386,7 +387,8 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     let held = s.has_layer(LAYER_HAND) || s.has_layer(LAYER_HAND_CLEAR) || s.hand_tokens_triangles > 0
     let sun = s.mood.sun.normalize_or_zero()
     if sun.dot(s.shadow_sun) < SUN_MOVED { s.shadow_fresh = false }
-    // The island's shadows and the hand's take turns, so no frame pays for both but the first.
+    // The island's shadows and the hand's take turns, so no frame pays for both but the first. On a phone with many
+    // lands not even that one: the hand's begins empty, and is drawn in the next.
     let hand_cast = hand_casting(s.all, view)
     let hand_due = held && (!s.hand_shadow || hand_cast != s.hand_cast)
     let hand_waits = hand_due && s.hand_shadow && !s.shadow_fresh && !s.hand_first
@@ -414,16 +416,17 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         s.shadow_fresh = true
     }
     if hand_due && !hand_waits && !crowded {
+        let empty = !s.hand_shadow && s.may_rest_small()
         s.hand_shadow = true
-        s.hand_cast = hand_cast
+        s.hand_cast = if empty { hand_cast ^ 1 } else { hand_cast }
         out.pass(wire.PASS_SHADOW_HAND, SHADOW_HAND, wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
         out.state(wire.DRAW_SOLID)
         // The Ring's own stones lie flat side by side: what they would shade nobody sees.
-        if s.hand_tokens_triangles > 0 { s.one(mut out, PROGRAM_SHADOW_HAND, BATCH_HAND_TOKENS, s.hand_tokens_triangles) }
+        if !empty && s.hand_tokens_triangles > 0 { s.one(mut out, PROGRAM_SHADOW_HAND, BATCH_HAND_TOKENS, s.hand_tokens_triangles) }
         for f in 0..FORMS {
             let form = f.to_u16()
             let n = s.counts[slot(LAYER_HAND, form)]
-            if n > 0 && form != forms.FORM_RING && form != forms.FORM_FAMILY_STONE { s.one(mut out, PROGRAM_SHADOW_HAND, slot(LAYER_HAND, form).to_u32(), s.shapes[f.to_u64()].triangles * n) }
+            if !empty && n > 0 && form != forms.FORM_RING && form != forms.FORM_FAMILY_STONE { s.one(mut out, PROGRAM_SHADOW_HAND, slot(LAYER_HAND, form).to_u32(), s.shapes[f.to_u64()].triangles * n) }
         }
     }
     let shadows = s.drawn.calls
@@ -622,11 +625,17 @@ fn is_tiny(form: u16) -> bool {
     for f in TINY { if f == form { return true } }
     false
 }
-const TINY: [u16; 13] = [
+const TINY: [u16; 18] = [
     content.ITEM_FLOWER.to_u16(), content.ITEM_FISH.to_u16(), content.ITEM_BEE.to_u16(), forms.FORM_DUCK, forms.FORM_BUTTERFLY
     forms.FORM_SUNFLOWER_ONE, forms.FORM_ROLLER, forms.FORM_BIKE, forms.FORM_BUOY_ONE, forms.FORM_BUOY_GREEN, forms.FORM_DIVER
-    forms.FORM_CANOE_ALONE, forms.FORM_DOLPHIN_ONE
+    forms.FORM_CANOE_ALONE, forms.FORM_DOLPHIN_ONE, forms.FORM_RIVER_BOAT, forms.FORM_BIRTHDAY, forms.FORM_MOON_FLOWER
+    content.ITEM_TIMBER.to_u16(), content.ITEM_FOLK.to_u16()
 ]
+/// They stay in sight then, and only their shadows rest: a dot or two, on the water, or beside that of the Keystone.
+fn has_tiny_shadow(form: u16) -> bool {
+    form == forms.FORM_MOON_ROVER || form == forms.FORM_MONORAIL_CAR || form == forms.FORM_SUBMARINE || form == forms.FORM_SEA_DOME
+        || (form >= forms.FORM_STONE_DRESS && form < forms.FORM_SEA_BED)
+}
 
 /// On a phone with lands of the new ages, tiny things and the shadows of flowers rest while the view is distant.
 fn Scene.may_rest_small(s: Scene) -> bool { s.flags & wire.FLAG_TOUCH != 0 && s.has_new_ages() }
@@ -860,11 +869,18 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
     }
 }
 
-/// On phones, and on a laptop while the camera flies by itself, joins many opaque Ring tokens into one hand-space mesh so they draw and cast shadows
-/// in a single call. Anchored to the first token's y so a smoothly sinking Ring needs no rebuild. At rest a laptop
-/// keeps them apart: a token there rises under the mouse, and all would be sent again in each frame of that.
+/// Whether a laptop joins the Ring now. Once joined for a flight or for new land it stays so until nothing grows and
+/// all that came is baked: up to then every new kind costs a draw call of its own.
+fn Scene.ring_stays_joined(s: Scene) -> bool {
+    s.camera.gaze.is_some() || s.has_new_ages() && (s.growth.brings_land() || s.hand_tokens_triangles > 0 && (s.growth.busy() || s.stills.waits != 0))
+}
+
+/// On phones, and on a laptop while the camera flies by itself or new land and all it changes still come, joins many
+/// opaque Ring tokens into one hand-space mesh so they draw and cast shadows in a single call. Anchored to the first
+/// token's y so a smoothly sinking Ring needs no rebuild. At rest a laptop keeps them apart: a token there rises
+/// under the mouse, and all would be sent again in each frame of that.
 fn Scene.send_hand_tokens(mut s: Scene, mut out: wire.Out, view: stage.View) {
-    if s.flags & wire.FLAG_TOUCH == 0 && s.camera.gaze.is_none() {
+    if s.flags & wire.FLAG_TOUCH == 0 && !s.ring_stays_joined() {
         s.hand_tokens_triangles = 0
         s.ring_tokens.clear()
         return
