@@ -212,8 +212,8 @@ test "meshes and programs are sent once, and again after a lost graphics context
     let first = count_after(mut s, mut out, wire.OUT_MESH)
     let programs = wire.count_op(out.words, wire.OUT_PROGRAM)
     let size = out.words.len()
-    // Land, near sea, far sea, the sprite's square, the boulder near, far and as a shadow, and six forms in the hand.
-    assert first == 4 + 3 + 6
+    // Land, near sea, far sea, the sprite's square, the boulder near, far, plain and as a shadow, and six forms in the hand.
+    assert first == 4 + 4 + 6
     assert programs == 6
     assert count_after(mut s, mut out, wire.OUT_MESH) == 0
     assert wire.count_op(out.words, wire.OUT_PROGRAM) == 0
@@ -334,8 +334,8 @@ test "lands out of view are skipped" {
     let there = look(mut s)
     s.draw(mut out, there, [], 0.016)
     assert view.width == there.width
-    // Shadows of both lands; the boulder throws none. On the screen one land and two pieces of sea.
-    assert s.drawn.calls == 2 + 1 + 2
+    // On the screen one land and two pieces of sea, and only that land's shadow: the other lies far outside.
+    assert s.drawn.calls == 1 + 1 + 2
 }
 
 // ---- Sparks and dust --------------------------------------------------------------------------
@@ -449,7 +449,7 @@ test "zooming out to the whole island builds no mesh on the way" {
     assert s.distant
     let drawn: Set<u32> = Set.new()
     for r in wire.records(out.words) { if r.op == wire.OUT_DRAW { drawn.insert(out.words[r.at + 1]) } }
-    assert drawn.contains(BATCH_BAKED_FAR) && !drawn.contains(BATCH_BAKED)
+    assert drawn.contains(BATCH_BAKED_FAR) && !drawn.contains(BATCH_BAKED_PLAIN) && !drawn.contains(BATCH_BAKED)
 }
 
 test "embers rise from glowing land and nowhere else" {
@@ -656,7 +656,7 @@ test "on a phone a house throws a shadow of its own size, and its front stays in
     for form in forms.FORM_BUILDINGS..forms.HOUSES_END {
         let fit = forms.home_fit(form)
         let _ = m.build(form, .Far)
-        simplify(mut m)
+        simplify(mut m, false)
         assert m.triangles() == 18
         // The first two corners are the foot of the front wall.
         // Where there is a porch, it is behind that.
@@ -677,7 +677,7 @@ test "on a phone a tree throws the shadow of a trunk and a crown as large as its
         trees += 1
         let _ = whole.build(form, .Far)
         let _ = m.build(form, .Far)
-        simplify_tree(mut m)
+        simplify_tree(mut m, false)
         assert m.triangles() >= 12 && m.triangles() <= 24
         let size = [math.Vec3.splat(1.0e6), math.Vec3.splat(-1.0e6), math.Vec3.splat(1.0e6), math.Vec3.splat(-1.0e6)]
         for c in whole.corners { size[0] = size[0].min(corner_place(c)); size[1] = size[1].max(corner_place(c)) }
@@ -951,4 +951,58 @@ test "a lagoon is whole on a loaded island and spreads on one that just got it" 
     assert first < 5.0
     for _ in 0..12 { let _ = lagoon_reach(mut new, 0.5) }
     assert close(lagoon_reach(mut new, 0.5), 20.0)
+}
+
+test "the shadow map shows the ground in the picture and is made anew only when that leaves it" {
+    let island = Shade { middle: math.Vec3.ZERO, reach: 100.0 }
+    let need = Shade { middle: at(20.0, 0.0, 0.0), reach: 30.0 }
+    let map = need.with_room(island)
+    assert map.serves(need, island) && map.reach < 40.0
+    assert map.serves(Shade { middle: at(23.0, 0.0, 2.0), reach: 30.0 }, island)
+    assert !map.serves(Shade { middle: at(40.0, 0.0, 0.0), reach: 30.0 }, island)
+    // Much closer: worth a crisper one.
+    assert !map.serves(Shade { middle: at(20.0, 0.0, 0.0), reach: 12.0 }, island)
+    // Almost the whole island is the whole island, and that serves wherever one looks on it.
+    let all = Shade { middle: at(15.0, 0.0, 0.0), reach: 90.0 }.with_room(island)
+    assert all == island && all.serves(Shade { middle: at(15.0, 0.0, 0.0), reach: 90.0 }, island)
+}
+
+test "a plain house has the roof and the walls of the real one, windows for the night, and few triangles" {
+    let m = forms.Mesh.new()
+    assert m.pack.load(extra.build_pack())
+    for form in 1..FORMS.to_u16() {
+        if !is_home(form) || !m.pack.has(form) { continue }
+        let _ = m.build(form, .Far)
+        let before = m.triangles()
+        let panes = false
+        for c in m.corners { if c.glow >= forms.PANE && c.glow < forms.PANE + forms.PANES { panes = true } }
+        simplify(mut m, true)
+        assert m.triangles() <= std.num.max(before, 60u64)
+        if m.triangles() == before || !panes { continue }
+        let lit = false
+        for c in m.corners { if c.glow >= forms.PANE && c.glow < forms.PANE + forms.PANES { lit = true } }
+        assert lit
+    }
+}
+
+test "a phone shows the farthest parts plainly once the nearer ones are all it can take" {
+    let s = island_scene(wire.FLAG_TOUCH)
+    let lands: Vec<stage.Land> = []
+    for i in 0..4u8 {
+        let c = wire.Vertex { x: 0.0, y: 1.0, z: 0.0, nx: 0.0, ny: 1.0, nz: 0.0, r: 9, g: 9, b: 9 }
+        // The middle, then the lands of Tides, Glass and Clouds, each farther to the right.
+        lands.push(stage.Land { plate: [0u8, 32, 36, 40][i.to_u64()], middle: at(i.to_f32() * 40.0, 0.0, 0.0), reach: 10.0, corners: [c, c, c] })
+    }
+    s.scenery(stage.Scenery { version: 7, lands, sea: [], things: [] })
+    s.camera.go_to(math.Vec3.ZERO, 60.0)
+    s.camera.settle()
+    for part in [0u64, 5, 6, 7] { s.stills.baked_triangles[part + PARTS] = 45000 }
+    let plain = s.plain_parts([true; 12], [false; 12])
+    assert !plain[0] && !plain[5] && plain[6] && plain[7]
+    // What is out of the picture costs nothing.
+    let visible: [bool; 12] = [true; 12]
+    visible[5] = false
+    assert !s.plain_parts(visible, [false; 12])[6]
+    s.flags = 0
+    assert s.plain_parts([true; 12], [false; 12]) == [false; 12]
 }
