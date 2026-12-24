@@ -168,6 +168,9 @@ pub struct Scene {
     plain_now: [bool; 12] = [false; 12]
     /// The parts near the player's eyes that a phone has no room to show in detail.
     rough_now: [bool; 12] = [false; 12]
+    /// The most draw calls of a picture lately, and how many kinds of things the joined Ring holds.
+    calls_most: f32 = 0.0
+    ring_kinds: u32 = 0
     /// 0 to 1: how dark the world goes, for example while the Keystone is held.
     pub dim: f32 = 0.0
     /// The beat a Turning wants for the next growth: when land stands, and how long its homes take.
@@ -411,7 +414,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     if !s.shadow_fresh && !island_waits {
         out.pass(wire.PASS_SHADOW, s.shadow_size(), wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
         out.state(wire.DRAW_SOLID)
-        s.draw_lands(mut out, PROGRAM_SHADOW, s.shaded_lands(s.tall_lands))
+        s.draw_ground_shade(mut out)
         s.draw_layer(mut out, LAYER_STILL_SHADOW, PROGRAM_SHADOW)
         s.draw_stirring(mut out, PROGRAM_SHADOW, 1)
         s.draw_baked_shade(mut out)
@@ -469,6 +472,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     }
     s.draw_sprites(mut out, 2)
     s.other_calls = s.drawn.calls - shadows - s.batches()
+    s.calls_most = std.f32.max(s.calls_most - FORGETS_CALLS, s.drawn.calls.to_f32())
     s.rest = s.drawn.triangles - s.houses
 }
 
@@ -872,10 +876,15 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
     }
 }
 
-/// Whether a laptop joins the Ring now. Once joined for a flight or for new land it stays so until nothing grows and
-/// all that came is baked: up to then every new kind costs a draw call of its own.
+/// A laptop takes the Ring apart only where the picture then needs no more draw calls than this, and forgets a fuller
+/// picture this slowly, in calls a frame: the shadows are not drawn in each.
+const LAPTOP_CALLS: f32 = 186.0
+const FORGETS_CALLS: f32 = 0.25
+
+/// Whether a laptop joins the Ring now. Once joined for a flight or for new land it stays so until nothing grows, all
+/// that came is baked, and there is room for a draw call for each kind on it.
 fn Scene.ring_stays_joined(s: Scene) -> bool {
-    s.camera.gaze.is_some() || s.has_new_ages() && (s.growth.brings_land() || s.hand_tokens_triangles > 0 && (s.growth.busy() || s.stills.waits != 0))
+    s.camera.gaze.is_some() || s.has_new_ages() && (s.growth.brings_land() || s.hand_tokens_triangles > 0 && (s.growth.busy() || s.stills.waits != 0 || s.calls_most + s.ring_kinds.to_f32() > LAPTOP_CALLS))
 }
 
 /// On phones, and on a laptop while the camera flies by itself or new land and all it changes still come, joins many
@@ -904,6 +913,7 @@ fn Scene.send_hand_tokens(mut s: Scene, mut out: wire.Out, view: stage.View) {
             have_base = true
         }
     }
+    s.ring_kinds = kinds
     if kinds <= HAND_OWN_KINDS {
         s.hand_tokens_triangles = 0
         s.ring_tokens.clear()
@@ -1156,6 +1166,36 @@ fn Scene.draw_casters(mut s: Scene, mut out: wire.Out) {
         for t in s.all { if t.shadow && !t.in_hand && known(t.form) == form { casts = true } }
         if casts { s.one(mut out, PROGRAM_SHADOW, slot(LAYER_WORLD, form).to_u32(), s.shapes[s.mesh_in(LAYER_WORLD, form).to_u64()].triangles * n) }
     }
+}
+
+/// The plates of the golden ring. It lies low in the sea all round, and from afar its shadow is a line of dots.
+const RING_PLATE: u8 = 50
+const RING_PLATE_END: u8 = 58
+
+/// The land in the island's shadow map. That of the new ages is drawn as on the screen, a whole region in one call.
+fn Scene.draw_ground_shade(mut s: Scene, mut out: wire.Out) {
+    let rest = s.shaded_lands(s.tall_lands)
+    let low = s.rests_small()
+    for i in 0..s.kept.lands.len() {
+        let plate = s.kept.lands[i].plate
+        if low && plate >= RING_PLATE && plate < RING_PLATE_END { rest = rest & ~(1u64 << i.to_u32()) }
+    }
+    for part in part_of_plate(FIRST_NEW_PLATE.to_u8())..PARTS {
+        if s.stills.joined[part] == 0 { continue }
+        let mine: u64 = 0
+        let several = false
+        for i in 0..s.kept.lands.len() {
+            let plate = s.kept.lands[i].plate
+            let bit = 1u64 << i.to_u32()
+            if rest & bit == 0 || part_of_plate(plate) != part || (s.stills.members[part] >> land_slot(plate).to_u32()) & 1 == 0 { continue }
+            several = mine != 0
+            mine = mine | bit
+        }
+        if !several { continue }
+        rest = rest & ~mine
+        s.one(mut out, PROGRAM_SHADOW, BATCH_JOINED + part.to_u32(), s.stills.joined[part])
+    }
+    s.draw_lands(mut out, PROGRAM_SHADOW, rest)
 }
 
 fn Scene.draw_lands(mut s: Scene, mut out: wire.Out, program: u32, seen: u64) {
