@@ -70,6 +70,8 @@ pub struct World {
     pub hills: HillsHolidays
     /// Moving Batch 6 animals and machines: Camel caravan, Flamingo flock, Tractor, Glider, and Cable car cabins.
     pub more_life: MoreLife
+    /// The Submarine, the Atoll, the Sea Dome and all that follow.
+    pub last_finds: LastFinds
     /// Sky, weather, day/night clock, and world laws from `world/laws.blood`.
     pub laws: LawsWorld
     /// Quiet New World ending sequence and permanent horizon rock (`world/new_world.blood`).
@@ -108,6 +110,8 @@ pub struct World {
     walls_of: u32 = 0
     walls_have_finds: bool = false
     has_models: bool = false
+    /// Builds everything once more, although nothing was found: the second file has just come.
+    anew: bool = false
     wall_mesh: forms.Mesh
     outlines: Vec<Outline> = []
     prepares_of: u32 = 0
@@ -156,6 +160,7 @@ pub fn World.living(seed: u32, people_cap: u32) -> World {
         sea_life: SeaLife {}
         hills: HillsHolidays.new()
         more_life: MoreLife {}
+        last_finds: LastFinds {}
         laws: LawsWorld.new(seed)
         new_world: NewWorld.new()
         home_anchors: []
@@ -262,6 +267,7 @@ pub fn World.dark_island(seed: u32) -> World {
         sea_life: SeaLife {}
         hills: HillsHolidays.new()
         more_life: MoreLife {}
+        last_finds: LastFinds {}
         laws: LawsWorld.new(seed)
         new_world: NewWorld.new()
         home_anchors: []
@@ -330,6 +336,7 @@ pub fn World.test_island_seeded(seed: u32, people: u32) -> World {
         sea_life: SeaLife {}
         hills: HillsHolidays.new()
         more_life: MoreLife {}
+        last_finds: LastFinds {}
         laws: LawsWorld.new(seed)
         new_world: NewWorld.new()
         home_anchors: []
@@ -428,6 +435,7 @@ pub fn World.step(mut w: World, seconds: f32) {
         w.sea_life.step(w.on_water, w.fleet, dt)
         w.hills.step(sky, dt)
         w.more_life.step(sky, dt)
+        if w.has_models { w.step_new_ages(sky, dt) }
         if w.hills.new_year_timer > 9.5 { w.laws.fireworks_timer = std.f32.max(w.laws.fireworks_timer, 10.0) }
         w.laws.winter_season = w.wild_skies.seasons_on() && w.wild_skies.season == SEASON_WINTER
         if w.wild_skies.still_dirty {
@@ -518,6 +526,8 @@ const HIGH_UP: f32 = 4.0
 /// Returns true if something reacted to the tap.
 pub fn World.tap_spot(mut w: World, place: math.Vec3) -> bool {
     if w.kind != .Living { return false }
+    // The new lands lie apart from the old ones, and what flies there is asked for its height too.
+    if w.has_models && w.tap_new_ages(place) { return true }
     if place.y > HIGH_UP && w.street_life.tap(place) { return true }
     // High in the air the balloon or the plane is meant, not the deer under it.
     if place.y > w.height(place.x, place.z) + HIGH_UP && w.motion.tap(place) { return true }
@@ -638,11 +648,13 @@ pub fn World.counts(mut w: World, finds: u32) { w.laws.discovery_count = finds }
 
 /// Loads post-start text data (Oddity one-liners) into the world.
 pub fn World.load_pack(mut w: World, pack: [u8]) -> bool {
+    let waited = !w.has_models
     if w.wall_mesh.pack.load(pack) { w.has_models = true }
-    // What the new eras add lies in that file: an island that is shown already gets it now.
-    if w.has_models && w.scenery_data.version > 0 && (era_of_land(w.plan.plates) > content.ERA_STARS || w.new_up != 0) {
-        w.home_dress_mask = HomeNeedMask {}
+    // What the new ages add lies in that file: an island that is shown already gets it now.
+    if waited && w.has_models && w.kind == .Living && w.scenery_data.version > 0 && (is_of_new_ages(w.plan) || w.new_up != 0 || era_of_land(w.plan.plates) > content.ERA_STARS) {
+        w.anew = true
         w.reconcile(w.plan.clone(), .None)
+        w.anew = false
     }
     w.oddities.load_pack(pack)
 }
@@ -745,6 +757,7 @@ pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
             w.sea_life.push_things(w.on_water, w.fleet, w.needs.turning, mut things)
             w.hills.push_things(w.height_grid, w.crowd.walkers, w.crowd.era, pegs.hills, mut things)
             w.more_life.push_things(w.height_grid, w.needs.turning, mut things)
+            if w.has_models { w.things_of_new_ages(mut things) }
             w.new_world.push_things(w.terrain, mut things)
             w.oddities.push_things(mut things)
             w.push_tales(mut things)
@@ -870,7 +883,7 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     let next_mask = home_need_mask(plan, w.asking_state)
     let new_up = if w.has_models { w.new_up } else { 0 }
     let same_land = w.terrain.new_up == new_up
-    if w.scenery_data.version > 0 && same_land && w.plan == plan && next_mask == w.home_dress_mask && grown.is_none() {
+    if !w.anew && same_land && w.scenery_data.version > 0 && w.plan == plan && next_mask == w.home_dress_mask && grown.is_none() {
         w.last_rebuilt_plates = 0
         return
     }
@@ -939,7 +952,7 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     if new_up == 0 {
         w.height_grid.beyond = Beyond.empty()
         w.new_built = 0
-    } else { w.build_new_ages(terrain, terrain.new_up, next_mask, mut lands, mut layout) }
+    } else { w.build_new_lands(terrain, terrain.new_up, next_mask, mut lands, mut layout) }
     let home_count = layout.home_count
     let site_count = layout.site_count
     let tree_count = layout.tree_count
@@ -1046,6 +1059,7 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     w.hills.apply(plan, terrain, w.height_grid, obstacles, roads, home_anchors, mut w.item_feet, just_made_ny)
     w.hills.push_stills(mut still, mut signs)
     w.more_life.apply(plan, terrain, w.people_cap <= PHONE_PEOPLE_CAP)
+    if w.has_models { w.build_new_ages(plan, terrain, grown.is_some(), mut still, mut signs) }
     let base_still_len = still.len()
     w.oddities.plates = plan.plates
     w.oddities.dirty = false
