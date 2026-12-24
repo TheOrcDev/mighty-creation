@@ -111,6 +111,8 @@ priv fn part_of_plate(plate: u8) -> u64 { if plate.to_u64() < PART_OF.len() { PA
 const NOT_THERE: u64 = 0xFFFFFFFF
 /// So many corners are written in one frame, those of forms built for it included: a few milliseconds on a phone.
 const CORNERS_A_FRAME: u64 = 8000
+/// Room for the simple shapes of all forms of a full island, in corners.
+const SIMPLE_CORNERS: u64 = 160000
 const ALL_AT_ONCE: u64 = 0xFFFFFFFFFFFF
 /// The bits of the detailed meshes in `waits`.
 const FINE: u64 = (1 << 12) - 1
@@ -150,6 +152,10 @@ pub struct Stills {
     job_next: u64 = 0
     job_triangles: u32 = 0
     paper: Vec<u32>
+    /// While an island opens, the simple shapes built so far, one after the other, and where each form's begin and
+    /// end: every part wants them four times. Empty at all other times.
+    simple: Vec<wire.Vertex>
+    simple_at: Vec<(u32, u32)>
     /// Which things those were on the island before, by key.
     apart: Vec<u32>
     /// Things that stand still but are in no shared mesh yet. They keep a place in a batch until then.
@@ -177,7 +183,7 @@ pub struct Stills {
 }
 
 pub fn Stills.new() -> Stills {
-    Stills { paper: [], home_of: [], order: [], first: Vec.filled((FORMS + 1).to_u64(), 0u32), few: Vec.filled(FORMS.to_u64(), false), newly_few: Vec.filled(FORMS.to_u64(), false), apart: [], loose: [], shares: Vec.filled((FORMS * 2).to_u64(), false), weights: Vec.filled(FORMS.to_u64(), 0u32), stirs: Vec.filled(FORMS.to_u64(), false) }
+    Stills { paper: [], simple: [], simple_at: [], home_of: [], order: [], first: Vec.filled((FORMS + 1).to_u64(), 0u32), few: Vec.filled(FORMS.to_u64(), false), newly_few: Vec.filled(FORMS.to_u64(), false), apart: [], loose: [], shares: Vec.filled((FORMS * 2).to_u64(), false), weights: Vec.filled(FORMS.to_u64(), 0u32), stirs: Vec.filled(FORMS.to_u64(), false) }
 }
 
 /// Leaves the usual places of these things empty until they are not listed any more. Call it once a frame.
@@ -848,7 +854,15 @@ fn Scene.plan_baking(mut s: Scene, mut out: wire.Out) {
     s.stills.waits = s.stills.waits & ~s.stills.unsent
     for part in 0..PARTS { if s.is_unsent(part) { s.stills.baked_triangles[part] = s.fine_triangles(part) } }
     if !s.stills.hurry { return }
+    // Room for all of it at once: a list that doubles its way up to twenty megabytes leaves as much behind.
+    let all: u64 = 0
+    for part in 0..PARTS { all += s.fine_triangles(part).to_u64() }
+    out.words.reserve(all * 3 * wire.VERTEX_WORDS.to_u64() * (if s.flags & wire.FLAG_TOUCH != 0 { 1 } else { 2 }))
+    s.stills.simple = Vec.with_capacity<wire.Vertex>(SIMPLE_CORNERS)
+    s.stills.simple_at = Vec.filled(FORMS.to_u64(), (0u32, 0u32))
     while s.stills.waits != 0 { s.bake_next(mut out, ALL_AT_ONCE) }
+    s.stills.simple = []
+    s.stills.simple_at = []
     let close = s.close_parts()
     for part in 0..PARTS { if close[part] && s.is_unsent(part) { s.stills.waits = s.stills.waits | (1u64 << part.to_u32()) } }
     while s.stills.waits != 0 { s.bake_next(mut out, ALL_AT_ONCE) }
@@ -965,7 +979,7 @@ fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, kind: u64, corner
         if shade && !t.shadow { continue }
         // Things come sorted by form, so each mesh is built once.
         if built != t.form {
-            let _ = s.mesh.build(t.form, detail)
+            if detail == .Far { s.build_simple(t.form) } else { let _ = s.mesh.build(t.form, detail) }
             if kind == PLAIN { size = s.make_plain(t.form) } else if apart { size = size_of(s.mesh, t.form) }
             if shade && phone && is_home(t.form) { simplify(mut s.mesh) }
             if shade && phone && forms.is_tree(t.form) { simplify_tree(mut s.mesh) }
@@ -985,6 +999,22 @@ fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, kind: u64, corner
     }
     s.stills.job_next = next
     s.stills.job_triangles += triangles
+}
+
+/// Puts a form's simple shape into `mesh`. While an island opens it is built only once.
+fn Scene.build_simple(mut s: Scene, form: u16) {
+    let at = known(form).to_u64()
+    if at < s.stills.simple_at.len() && s.stills.simple_at[at].1 > 0 {
+        s.mesh.clear()
+        for i in s.stills.simple_at[at].0.to_u64()..s.stills.simple_at[at].1.to_u64() { s.mesh.corners.push(s.stills.simple[i]) }
+        return
+    }
+    let _ = s.mesh.build(form, .Far)
+    // One more must fit: what does not is built each time.
+    if at >= s.stills.simple_at.len() || form.to_u32() >= FORMS || s.stills.simple.len() + s.mesh.corners.len() > SIMPLE_CORNERS { return }
+    let from = s.stills.simple.len().to_u32()
+    for c in s.mesh.corners { s.stills.simple.push(c) }
+    s.stills.simple_at[at] = (from, s.stills.simple.len().to_u32())
 }
 
 /// Every house of the first five ages, and what is lived in after them.
