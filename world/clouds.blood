@@ -26,9 +26,9 @@ const TOWN_ISLE: u64 = 3
 
 /// Where the first rope bridge begins on the old land.
 const FOREST_END: (f32, f32) = (-54.8, -29.6)
-/// Which islands a rope bridge joins; the way to the castle leaves the town at its left side, to be long enough.
+/// Which islands a rope bridge joins; the way to the castle leaves the town at its top.
 const ROPES: [(u8, u8); 6] = [(0, 1), (1, 2), (2, 3), (3, 4), (2, 5), (3, 6)]
-const CASTLE_WAY: ((f32, f32), (f32, f32)) = ((-52.25, -67.75), (-48.35, -81.1))
+const CASTLE_WAY: ((f32, f32), (f32, f32)) = ((-43.0, -71.92), (-42.35, -77.08))
 const ROPE_HALF: f32 = 0.62
 const ROPE_SAG: f32 = -0.32
 /// So far inland it is tied.
@@ -51,6 +51,9 @@ fn rope_ends(i: u64) -> ((f32, f32), (f32, f32)) {
     ((a.x + ux * (a.round - ROPE_IN), a.z + uz * (a.round - ROPE_IN)), (b.x - ux * (b.round - ROPE_IN), b.z - uz * (b.round - ROPE_IN)))
 }
 
+/// How high the end of rope bridge `i` lies on the island it comes from.
+fn rope_foot(i: u64) -> f32 { if ROPES[i].1 == 6 { ROCKS[1].high } else { ISLES[ROPES[i].0.to_u64()].high } }
+
 /// The end of the first bridge on the lowest step.
 fn first_step() -> (f32, f32) {
     let s = ISLES[0]
@@ -67,38 +70,70 @@ fn cloud_floors(up: u64, shore_high: f32, mut floors: Vec<Floor>) {
     for s in ISLES {
         if stands(up, s.plate) { stage.add(mut floors, Floor { ax: s.x, az: s.z, bx: s.x, bz: s.z, ay: s.high, by: s.high, ra: s.round, rb: s.round, stone: true, plate: s.plate }) }
     }
+    if stands(up, PLATE_CLOUD_TOWN) {
+        for i in 0..2u64 {
+            let r = ROCKS[i]
+            stage.add(mut floors, Floor { ax: r.x, az: r.z, bx: r.x, bz: r.z, ay: r.high, by: r.high, ra: r.round, rb: r.round, stone: true, plate: PLATE_CLOUD_TOWN })
+            stage.add(mut floors, rock_stairs(i))
+        }
+    }
     if stands(up, PLATE_SKY_STEPS) { stage.add(mut floors, rope(PLATE_SKY_STEPS, FOREST_END, first_step(), shore_high, ISLES[0].high)) }
     for i in 0..ROPES.len() {
         let a = ISLES[ROPES[i].0.to_u64()]
         let b = ISLES[ROPES[i].1.to_u64()]
         if !stands(up, a.plate) || !stands(up, b.plate) { continue }
         let (from, to) = rope_ends(i)
-        stage.add(mut floors, rope(b.plate, from, to, a.high, b.high))
+        stage.add(mut floors, rope(b.plate, from, to, rope_foot(i), b.high))
     }
 }
 
-/// The houses: how far from the middle of the town, how far round from the front, and whether they look away from
-/// the middle. The first 16 are homes. Those at the back and at the sides look to the square and so to the player.
-const CLOUD_LOTS: [(f32, f32, bool); 20] = [
-    (8.6, 180.0, false), (8.6, 163.0, false), (8.6, -163.0, false), (8.6, 146.0, false), (8.6, -146.0, false)
-    (8.6, 129.0, false), (8.6, 112.0, false), (4.9, 180.0, false), (4.9, 148.0, false), (4.9, -148.0, false)
-    (4.9, 112.0, false), (4.9, -112.0, false), (8.3, 22.0, true), (8.3, -22.0, true), (8.3, 40.0, true), (8.3, -40.0, true)
-    (8.6, -98.0, false), (8.4, 72.0, true), (4.9, 70.0, true), (4.9, -70.0, true)
+/// The town climbs towards the castle in two steps of rock, both round and nearer to the back: middle, width, height.
+@derive(Copy)
+struct Rock { x: f32, z: f32, round: f32, high: f32 }
+const ROCKS: [Rock; 2] = [Rock { x: -43.0, z: -66.2, round: 6.4, high: 13.8 }, Rock { x: -43.0, z: -68.6, round: 3.4, high: 15.6 }]
+
+/// The houses. On step 0 and 1 they stand with their backs to rock 0 and 1, so far round from the front; 2 is the
+/// top, and 3 the rim of the town, where they look out over the sea. The first 16 are homes.
+const CLOUD_LOTS: [(u8, f32); 20] = [
+    (0, 22.0), (0, -22.0), (0, 42.0), (0, -42.0), (0, 62.0), (0, -62.0), (0, 82.0), (0, -82.0)
+    (1, 32.0), (1, -32.0), (1, 61.0), (1, -61.0), (1, 90.0), (1, -90.0), (2, 1.95), (2, -1.95)
+    (3, 28.0), (3, -28.0), (3, 46.0), (3, -46.0)
 ]
 const CLOUD_HOMES: u64 = 16
 const CLOUD_PORCH: f32 = 1.2
+const TO_THE_ROCK: f32 = 0.95
+const RIM_OUT: f32 = 8.6
 
-pub fn cloud_lot(n: u64) -> Lot {
-    let t = ISLES[TOWN_ISLE]
-    let (out, turn, away) = CLOUD_LOTS[n]
-    let p = t.at(turn, out)
-    let d = t.at(turn, if away { out + CLOUD_PORCH } else { out - CLOUD_PORCH })
-    Lot { plate: t.plate, x: p.0, z: p.1, yaw: (if away { turn } else { turn + 180.0 }) * std.f32.PI / 180.0, door_x: d.0, door_z: d.1 }
+fn Rock.at(r: Rock, turn: f32, out: f32) -> (f32, f32) {
+    let a = turn * std.f32.PI / 180.0
+    (r.x + std.f32.sin(a) * out, r.z + std.f32.cos(a) * out)
 }
 
-/// The ring street of the town lies so far from its middle.
-const RING_STREET: f32 = 6.75
-const RING_PARTS: u16 = 18
+pub fn cloud_lot(n: u64) -> Lot {
+    let (step, turn) = CLOUD_LOTS[n]
+    let town = ISLES[TOWN_ISLE]
+    if step == 2 {
+        let r = ROCKS[1]
+        return Lot { plate: town.plate, x: r.x + turn, z: r.z - 0.35, yaw: 0.0, door_x: r.x + turn, door_z: r.z - 0.35 + CLOUD_PORCH }
+    }
+    let p = if step == 3 { town.at(turn, RIM_OUT) } else { ROCKS[step.to_u64()].at(turn, ROCKS[step.to_u64()].round + TO_THE_ROCK) }
+    let d = if step == 3 { town.at(turn, RIM_OUT + CLOUD_PORCH) } else { ROCKS[step.to_u64()].at(turn, ROCKS[step.to_u64()].round + TO_THE_ROCK + CLOUD_PORCH) }
+    Lot { plate: town.plate, x: p.0, z: p.1, yaw: turn * std.f32.PI / 180.0, door_x: d.0, door_z: d.1 }
+}
+/// How high the ground of a lot lies.
+fn cloud_lot_high(n: u64) -> f32 {
+    match CLOUD_LOTS[n].0 { 1 => ROCKS[0].high, 2 => ROCKS[1].high, _ => ISLES[TOWN_ISLE].high }
+}
+
+/// The stairs up to rock `i`.
+fn rock_stairs(i: u64) -> Floor {
+    let r = ROCKS[i]
+    let z = r.z + r.round
+    Floor { ax: r.x, az: z + STAIRS_LONG, bx: r.x, bz: z, ay: if i == 0 { ISLES[TOWN_ISLE].high } else { ROCKS[i - 1].high }, by: r.high, ra: STAIRS_HALF, rb: STAIRS_HALF, stone: true, plate: PLATE_CLOUD_TOWN }
+}
+
+/// The square at the front, before the stairs.
+const CLOUD_SQUARE: (f32, f32, f32) = (-43.0, -55.6, 1.9)
 
 fn cloud_walks(up: u64, mut points: Vec<WalkPoint>, mut links: Vec<(u16, u16)>) {
     if !stands(up, PLATE_SKY_STEPS) { return }
@@ -107,21 +142,44 @@ fn cloud_walks(up: u64, mut points: Vec<WalkPoint>, mut links: Vec<(u16, u16)>) 
     stage.add(mut points, WalkPoint { x: FOREST_END.0, z: FOREST_END.1, gate: true })
     stage.add(mut points, WalkPoint { x: step.0, z: step.1 })
     stage.add(mut links, (gate, gate + 1))
-    // The middle of every island, whether it stands or not, so that their numbers are known.
+    // The middle of every island, whether it stands or not, so that their numbers are known. Of the town it is the
+    // square.
     let middle = points.len().to_u16()
-    for s in ISLES { stage.add(mut points, WalkPoint { x: s.x, z: s.z }) }
+    for i in 0..ISLES.len() { stage.add(mut points, if i == TOWN_ISLE { WalkPoint { x: CLOUD_SQUARE.0, z: CLOUD_SQUARE.1 } } else { WalkPoint { x: ISLES[i].x, z: ISLES[i].z } }) }
     stage.add(mut links, (gate + 1, middle))
-    let ring = points.len().to_u16()
-    let town = ISLES[TOWN_ISLE]
+    // The stairs: 0 and 1 are the lower ones, 2 and 3 the upper ones.
+    let stairs = points.len().to_u16()
     let lives = stands(up, PLATE_CLOUD_TOWN)
+    // The doors, in the order of the lots.
+    let doors = stairs + 4
     if lives {
-        for k in 0..RING_PARTS {
-            let p = town.at(k.to_f32() * 360.0 / RING_PARTS.to_f32(), RING_STREET)
-            stage.add(mut points, WalkPoint { x: p.0, z: p.1 })
-            stage.add(mut links, (ring + k, ring + (k + 1) % RING_PARTS))
+        for i in 0..2u64 {
+            let s = rock_stairs(i)
+            stage.add(mut points, WalkPoint { x: s.ax, z: s.az + 0.35 })
+            stage.add(mut points, WalkPoint { x: s.bx, z: s.bz - 0.5 })
         }
-        // Through the front, where no house stands, to the square.
-        stage.add(mut links, (ring, middle + TOWN_ISLE.to_u16()))
+        stage.add(mut links, (middle + TOWN_ISLE.to_u16(), stairs))
+        for k in 0..3u16 { stage.add(mut links, (stairs + k, stairs + k + 1)) }
+        for n in 0..CLOUD_LOTS.len() {
+            let l = cloud_lot(n)
+            stage.add(mut points, WalkPoint { x: l.door_x, z: l.door_z })
+        }
+        for n in 0..CLOUD_LOTS.len() {
+            let at = doors + n.to_u16()
+            let (s, turn) = CLOUD_LOTS[n]
+            // From door to door along the rock; the first two of each step come from the stairs.
+            if s < 2 { stage.add(mut links, (at, if n < 2 { stairs } else if n == 8 || n == 9 { stairs + 2 } else { at - 2 })) }
+            if s == 2 { stage.add(mut links, (at, stairs + 3)) }
+            if s < 3 { continue }
+            // Along the rim to the square, or to the street behind.
+            let side: f32 = if turn < 0.0 { -1.0 } else { 1.0 }
+            let near = std.f32.abs(turn) < 30.0
+            let gap = ISLES[TOWN_ISLE].at(side * (if near { 11.0 } else if turn > 0.0 { 57.0 } else { 62.0 }), RIM_OUT + CLOUD_PORCH)
+            let g = points.len().to_u16()
+            stage.add(mut points, WalkPoint { x: gap.0, z: gap.1 })
+            stage.add(mut links, (at, g))
+            stage.add(mut links, (g, if near { middle + TOWN_ISLE.to_u16() } else if turn < 0.0 { doors + 5 } else { doors + 4 }))
+        }
     }
     for i in 0..ROPES.len() {
         let (a, b) = ROPES[i]
@@ -131,35 +189,12 @@ fn cloud_walks(up: u64, mut points: Vec<WalkPoint>, mut links: Vec<(u16, u16)>) 
         stage.add(mut points, WalkPoint { x: from.0, z: from.1 })
         stage.add(mut points, WalkPoint { x: to.0, z: to.1 })
         stage.add(mut links, (at, at + 1))
-        stage.add(mut links, (if a.to_u64() == TOWN_ISLE { ring + on_ring(from.0, from.1) } else { middle + a.to_u16() }, at))
-        stage.add(mut links, (at + 1, if b.to_u64() == TOWN_ISLE { ring + on_ring(to.0, to.1) } else { middle + b.to_u16() }))
+        // In the town: from the orchard to the third door on the left, to the mill from the last on the right, and to the
+        // castle from the top.
+        stage.add(mut links, (if b == 6 { stairs + 3 } else if a.to_u64() == TOWN_ISLE { doors + 6 } else { middle + a.to_u16() }, at))
+        stage.add(mut links, (at + 1, if b.to_u64() == TOWN_ISLE { doors + 3 } else { middle + b.to_u16() }))
     }
-    if !lives { return }
-    for n in 0..CLOUD_LOTS.len() {
-        let l = cloud_lot(n)
-        let at = points.len().to_u16()
-        stage.add(mut points, WalkPoint { x: l.door_x, z: l.door_z })
-        let (out, turn, away) = CLOUD_LOTS[n]
-        if away && out > RING_STREET {
-            // Along the rim to the next gap between the houses.
-            let gap = town.at(if std.f32.abs(turn) < 30.0 { 8.0 * turn / std.f32.abs(turn) } else { turn + 13.0 * turn / std.f32.abs(turn) }, out + CLOUD_PORCH)
-            stage.add(mut points, WalkPoint { x: gap.0, z: gap.1 })
-            stage.add(mut links, (at, at + 1))
-            stage.add(mut links, (at + 1, ring + on_ring(gap.0, gap.1)))
-        } else if out > RING_STREET || away {
-            stage.add(mut links, (at, ring + on_ring(l.door_x, l.door_z)))
-        } else {
-            stage.add(mut links, (at, middle + TOWN_ISLE.to_u16()))
-        }
-    }
-}
-
-/// The point of the ring street that is nearest to (x, z).
-fn on_ring(x: f32, z: f32) -> u16 {
-    let t = ISLES[TOWN_ISLE]
-    let a = std.f32.atan2(x - t.x, z - t.z) / std.f32.TAU
-    std.f32.round((if a < 0.0 { a + 1.0 } else { a }) * RING_PARTS.to_f32()).to_u16() % RING_PARTS
 }
 
 /// Where water falls from the islands: from which, how far round from the front, and how wide.
-const FALLS: [(u8, f32, f32); 6] = [(3, 58.0, 1.5), (3, -52.0, 1.2), (2, -24.0, 1.0), (4, 20.0, 1.1), (6, 30.0, 1.4), (1, 24.0, 0.5)]
+const FALLS: [(u8, f32, f32); 7] = [(3, 17.5, 0.9), (3, -17.5, 0.9), (3, 67.0, 1.3), (2, -24.0, 1.0), (4, 20.0, 1.1), (6, 30.0, 1.4), (1, 24.0, 0.5)]
