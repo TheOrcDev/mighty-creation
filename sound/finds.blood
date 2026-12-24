@@ -5,7 +5,9 @@ namespace sound
 
 /// The first find that is told of here.
 const FIRST_FIND: u8 = 140
-const MOST_FINDS: u64 = 100
+const MOST_FINDS: u64 = 115
+/// From this one on they float, dive and fly: the world lists where they are.
+const FIRST_LISTED: u8 = 240
 
 /// When a cue is heard, one bit each. As it is found; when it has its turn in the town, by day or
 /// after dark; when it is called: tapped, or its moment has come.
@@ -46,41 +48,49 @@ pub struct Cue {
 
 const CUE_BYTES: u64 = 10
 /// The last two bytes, so that an older file is not mistaken for one with sounds.
-const TABLE_MARK: [u8; 2] = [83, 78]
+const TABLE_MARK: [u8; 2] = [83, 79]
+/// How many cues there are, in two bytes, and the mark.
+const TABLE_END: u64 = 4
 
 pub struct Finds {
     cues: Vec<Cue>
     /// How near each find is, and on which side.
-    near: [f32; 100] = [0.0; 100]
-    side: [f32; 100] = [0.0; 100]
+    near: [f32; 115] = [0.0; 115]
+    side: [f32; 115] = [0.0; 115]
     /// The hour a moment ago.
     hour: f32 = 0.0
+    /// Which of the listed ones is being tapped, one bit each, and whose tap was not answered yet.
+    called: u32 = 0
+    calls: u32 = 0
 }
 
-/// Writes the table for the second file: the cues, how many there are, and the mark. It comes last.
+/// Writes the tables for the second file: first the ages after Stars, then the cues, how many there are, and the mark. It comes last.
 pub fn write_finds(mut out: Vec<u8>) {
+    write_ages(mut out)
     for l in CUES { for b in [l.item, l.sample.to_u8(), l.low, l.high, l.loud, l.times, l.gap, l.start, l.bend, l.when] { stage.add(mut out, b) } }
-    stage.add(mut out, CUES.len().to_u8())
+    stage.add(mut out, (CUES.len() % 256).to_u8())
+    stage.add(mut out, (CUES.len() / 256).to_u8())
     for b in TABLE_MARK { stage.add(mut out, b) }
 }
 
 /// Reads the table from the end of the second file's payload. Anything else is left alone.
 pub fn Sound.load_finds(mut s: Sound, payload: [u8]) -> bool {
     let n = payload.len()
-    if n < 3 || payload[n - 1] != TABLE_MARK[1] || payload[n - 2] != TABLE_MARK[0] { return false }
-    let count = payload[n - 3].to_u64()
-    if n < 3 + count * CUE_BYTES { return false }
+    if n < TABLE_END || payload[n - 1] != TABLE_MARK[1] || payload[n - 2] != TABLE_MARK[0] { return false }
+    let count = payload[n - 4].to_u64() + payload[n - 3].to_u64() * 256
+    if n < TABLE_END + count * CUE_BYTES { return false }
     let cues: Vec<Cue> = Vec.with_capacity(count)
     for i in 0..count {
-        let p = n - 3 - (count - i) * CUE_BYTES
+        let p = n - TABLE_END - (count - i) * CUE_BYTES
         let l = Cue {
             item: payload[p], sample: payload[p + 1].to_u32(), low: payload[p + 2], high: payload[p + 3], loud: payload[p + 4]
             times: payload[p + 5], gap: payload[p + 6], start: payload[p + 7], bend: payload[p + 8], when: payload[p + 9]
         }
-        if l.sample >= SAMPLES || l.item < FIRST_FIND || l.item >= FIRST_FIND + MOST_FINDS.to_u8() { return false }
+        if l.sample >= MOST_SAMPLES.to_u32() || l.item < FIRST_FIND || l.item >= FIRST_FIND + MOST_FINDS.to_u8() { return false }
         stage.add(mut cues, l)
     }
     s.finds.cues = move cues
+    s.ages.load(payload[0..n - TABLE_END - count * CUE_BYTES])
     true
 }
 
@@ -93,12 +103,12 @@ fn Sound.finds_need(s: Sound, id: u32) -> bool {
 }
 
 /// Where the finds are, seen from here. What moves about was listed by the world.
-fn Sound.place_finds(mut s: Sound, ear: Ear, view: stage.View) {
+fn Sound.place_finds(mut s: Sound, heard: [stage.Heard], ear: Ear, view: stage.View) {
     for n in 0..s.finds.cues.len() {
         let item = s.finds.cues[n].item
         if s.finds.cues[n].when & (LEADS | CALLED) == 0 || item.to_u64() >= content.ITEM_COUNT { continue }
         let k = find_index(item)
-        if !s.found.has(item) {
+        if item >= FIRST_LISTED || !s.found.has(item) {
             s.finds.near[k] = 0.0
         } else if item == content.ITEM_BIKE || item == content.ITEM_PHONE {
             let i = if item == content.ITEM_BIKE { BIKE } else { PHONE }
@@ -110,6 +120,29 @@ fn Sound.place_finds(mut s: Sound, ear: Ear, view: stage.View) {
             s.finds.side[k] = side_of(view, place)
         }
     }
+    let called: u32 = 0
+    for h in heard {
+        if h.noise is .Find { item } {
+            if item < FIRST_LISTED || !s.found.has(item) { continue }
+            let k = find_index(item)
+            s.finds.near[k] = ear.near_in_town(h.place)
+            s.finds.side[k] = side_of(view, h.place)
+            if h.called { called = called | 1u32 << (item - FIRST_LISTED).to_u32() }
+        }
+    }
+    s.finds.calls = s.finds.calls | (called & ~s.finds.called)
+    s.finds.called = called
+}
+
+/// Whoever was tapped answers, once for each tap.
+fn Sound.answer_finds(mut s: Sound, mut out: wire.Out) {
+    for i in 0..15u32 {
+        if s.finds.calls & 1u32 << i == 0 { continue }
+        let item = FIRST_LISTED + i.to_u8()
+        let ends = s.plays_find(item, CALLED, ANSWERED * 1.6, s.finds.side[find_index(item)], mut out)
+        s.town.rest = std.f32.max(s.town.rest, ends + 1.0)
+    }
+    s.finds.calls = 0
 }
 
 /// How near this cue's find is while it may have its turn, or 0.
