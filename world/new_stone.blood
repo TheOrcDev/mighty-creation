@@ -1,0 +1,136 @@
+/// The white stone of Glass and the ages after it: terraces with their walls and glass rails, stairs, and bridges.
+/// Everything here lies in the second file.
+namespace world
+
+const WALL: (u8, u8, u8, u8) = (240, 234, 220, 0)
+const WALL_SHADE: (u8, u8, u8, u8) = (222, 214, 200, 0)
+const CAPSTONE: (u8, u8, u8, u8) = (252, 249, 240, 0)
+const PAVING: [(u8, u8, u8, u8); 3] = [(226, 216, 198, 0), (234, 225, 208, 0), (218, 208, 190, 0)]
+const GLASS_PANE: (u8, u8, u8, u8) = (178, 230, 236, 0)
+/// How deep a wall goes, how far its top stands out, and how wide the paved way along the edge is.
+const WALL_DEEP: f32 = 1.62
+const COPING_OUT: f32 = 0.09
+const COPING_HIGH: f32 = 0.16
+const WAY_WIDE: f32 = 1.5
+/// The rail of glass along an edge.
+const GLASS_HIGH: f32 = 0.36
+const STEP_HIGH: f32 = 0.21
+
+fn on_round(x: f32, z: f32, a: f32, out: f32, y: f32) -> math.Vec3 { math.Vec3 { x: x + std.f32.sin(a) * out, y, z: z + std.f32.cos(a) * out } }
+
+/// A pane of glass from a to b, seen from both sides, with a white top.
+fn push_pane(mut out: Vec<wire.Vertex>, a: math.Vec3, b: math.Vec3) {
+    let up = math.Vec3 { x: 0.0, y: GLASS_HIGH, z: 0.0 }
+    let across = b.sub(a).cross(up).normalize_or_zero().scale(0.035)
+    face4(mut out, a, b, b.add(up), a.add(up), GLASS_PANE)
+    face4(mut out, b, a, a.add(up), b.add(up), GLASS_PANE)
+    let top = math.Vec3 { x: 0.0, y: GLASS_HIGH + 0.03, z: 0.0 }
+    face4(mut out, a.add(up).add(across), b.add(up).add(across), b.add(top).sub(across), a.add(top).sub(across), CAPSTONE)
+}
+
+/// A terrace: its wall, the paved way along the edge, and green ground up to the wall of the next one, which has
+/// `near` as the radius that is hidden under it; 0 when it is the highest.
+fn push_terrace(mut out: Vec<wire.Vertex>, f: Floor, near: f32, gap: f32) {
+    let parts = std.f32.clamp(std.f32.round(f.ra * 4.4), 20.0, 44.0).to_u32()
+    let y = f.ay
+    let way = std.f32.max(f.ra - WAY_WIDE, near)
+    for i in 0..parts {
+        // Half a part aside, so that the stairs meet the middle of one.
+        let a0 = (i.to_f32() - 0.5) / parts.to_f32() * std.f32.TAU
+        let a1 = (i.to_f32() + 0.5) / parts.to_f32() * std.f32.TAU
+        let luck = chance(i.to_i32(), (y * 10.0).to_i32(), f.plate.to_u32())
+        let edge = f.ra + COPING_OUT
+        // Angles grow against the clock as the player sees them from above, from the front to the right.
+        let o0 = on_round(f.ax, f.az, a0, edge, y)
+        let o1 = on_round(f.ax, f.az, a1, edge, y)
+        let c0 = on_round(f.ax, f.az, a0, edge, y - COPING_HIGH)
+        let c1 = on_round(f.ax, f.az, a1, edge, y - COPING_HIGH)
+        face4(mut out, c0, c1, o1, o0, CAPSTONE)
+        face4(mut out, on_round(f.ax, f.az, a0, f.ra, y - WALL_DEEP), on_round(f.ax, f.az, a1, f.ra, y - WALL_DEEP), on_round(f.ax, f.az, a1, f.ra, y - COPING_HIGH), on_round(f.ax, f.az, a0, f.ra, y - COPING_HIGH), if i % 2 == 0 { WALL } else { WALL_SHADE })
+        let w0 = on_round(f.ax, f.az, a0, way, y)
+        let w1 = on_round(f.ax, f.az, a1, way, y)
+        face4(mut out, w0, o0, o1, w1, PAVING[(luck * 2.99).to_u64()])
+        if way > near + 0.05 || near <= 0.0 {
+            let n0 = on_round(f.ax, f.az, a0, near, y)
+            let n1 = on_round(f.ax, f.az, a1, near, y)
+            let m = w0.add(n1).scale(0.5)
+            face3(mut out, n0, w0, w1, new_paint(f.plate, m, 1.0, luck, -3.0))
+            if near > 0.0 { face3(mut out, n0, w1, n1, new_paint(f.plate, m, 1.0, 1.0 - luck, -3.0)) }
+        }
+        // The rail leaves the stairs open, and nobody sees it behind the hill.
+        let a = i.to_f32() / parts.to_f32() * std.f32.TAU
+        if std.f32.cos(a) < -0.35 || (std.f32.cos(a) > 0.0 && std.f32.abs(std.f32.sin(a)) * f.ra < gap) { continue }
+        push_pane(mut out, on_round(f.ax, f.az, a0, f.ra, y), on_round(f.ax, f.az, a1, f.ra, y))
+    }
+}
+
+/// Stairs up a wall, away from the player.
+fn push_stairs(mut out: Vec<wire.Vertex>, f: Floor) {
+    let n = std.f32.round((f.by - f.ay) / STEP_HIGH).to_u32()
+    let left = f.ax - f.ra
+    let right = f.ax + f.ra
+    let floor = f.ay - 0.2
+    for i in 0..n {
+        let z0 = std.f32.lerp(f.az, f.bz, i.to_f32() / n.to_f32())
+        let z1 = std.f32.lerp(f.az, f.bz, (i + 1).to_f32() / n.to_f32())
+        let y = f.ay + (f.by - f.ay) * (i + 1).to_f32() / n.to_f32()
+        let low = f.ay + (f.by - f.ay) * i.to_f32() / n.to_f32()
+        face4(mut out, math.Vec3 { x: left, y: low, z: z0 }, math.Vec3 { x: right, y: low, z: z0 }, math.Vec3 { x: right, y, z: z0 }, math.Vec3 { x: left, y, z: z0 }, WALL_SHADE)
+        face4(mut out, math.Vec3 { x: left, y, z: z0 }, math.Vec3 { x: right, y, z: z0 }, math.Vec3 { x: right, y, z: z1 }, math.Vec3 { x: left, y, z: z1 }, CAPSTONE)
+    }
+    // A sloping wall on each side.
+    for s in [-1.0f32, 1.0] {
+        let x0 = f.ax + s * f.ra
+        let x1 = x0 + s * 0.16
+        let a = f.ay + 0.26
+        let b = f.by + 0.26
+        let z1 = f.bz - 0.05
+        let inner = [math.Vec3 { x: x0, y: floor, z: f.az }, math.Vec3 { x: x0, y: floor, z: z1 }, math.Vec3 { x: x0, y: b, z: z1 }, math.Vec3 { x: x0, y: a, z: f.az }]
+        let outer = [math.Vec3 { x: x1, y: floor, z: f.az }, math.Vec3 { x: x1, y: floor, z: z1 }, math.Vec3 { x: x1, y: b, z: z1 }, math.Vec3 { x: x1, y: a, z: f.az }]
+        // One seen from the left and one from the right.
+        let l = if s < 0.0 { outer } else { inner }
+        let r = if s < 0.0 { inner } else { outer }
+        face4(mut out, l[1], l[0], l[3], l[2], WALL_SHADE)
+        face4(mut out, r[0], r[1], r[2], r[3], WALL)
+        face4(mut out, l[3], r[3], r[2], l[2], CAPSTONE)
+        face4(mut out, l[0], r[0], r[3], l[3], WALL)
+    }
+}
+
+/// A bridge of white stone with rails of glass, on slender pillars.
+fn push_stone_bridge(mut out: Vec<wire.Vertex>, f: Floor) {
+    let dx = f.bx - f.ax
+    let dz = f.bz - f.az
+    let long = std.f32.max(0.001, std.f32.hypot(dx, dz))
+    let ux = dx / long
+    let uz = dz / long
+    let n = std.f32.ceil(long / 1.3).to_u32()
+    let deep = math.Vec3 { x: 0.0, y: -0.32, z: 0.0 }
+    for i in 0..n {
+        let t0 = i.to_f32() / n.to_f32()
+        let t1 = (i + 1).to_f32() / n.to_f32()
+        let a = deck_corner(f, ux, uz, t0, -f.ra, 0.0)
+        let b = deck_corner(f, ux, uz, t0, f.ra, 0.0)
+        let c = deck_corner(f, ux, uz, t1, f.ra, 0.0)
+        let d = deck_corner(f, ux, uz, t1, -f.ra, 0.0)
+        face4(mut out, a, b, c, d, PAVING[(i % 3).to_u64()])
+        face4(mut out, b, b.add(deep), c.add(deep), c, CAPSTONE)
+        face4(mut out, d, d.add(deep), a.add(deep), a, CAPSTONE)
+        push_pane(mut out, b, c)
+        push_pane(mut out, d, a)
+    }
+    let gaps = std.f32.max(2.0, std.f32.round(long / 4.6)).to_u32()
+    for i in 1..gaps {
+        let at = deck_corner(f, ux, uz, i.to_f32() / gaps.to_f32(), 0.0, -0.3)
+        push_pillar(mut out, at.x, at.z, 0.30, 0.0, at.y)
+    }
+}
+
+/// A round pillar of six sides, wider at its foot.
+fn push_pillar(mut out: Vec<wire.Vertex>, x: f32, z: f32, wide: f32, low: f32, high: f32) {
+    for k in 0..6u32 {
+        let a0 = k.to_f32() / 6.0 * std.f32.TAU
+        let a1 = (k + 1).to_f32() / 6.0 * std.f32.TAU
+        face4(mut out, on_round(x, z, a0, wide * 1.35, low), on_round(x, z, a1, wide * 1.35, low), on_round(x, z, a1, wide * 0.8, high), on_round(x, z, a0, wide * 0.8, high), if k % 2 == 0 { WALL } else { WALL_SHADE })
+    }
+}
