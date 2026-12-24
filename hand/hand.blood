@@ -35,6 +35,17 @@ pub const WHEEL_ZOOM_PER_PIXEL: f32 = 0.0012
 pub const TRACKPAD_PINCH_PER_PIXEL: f32 = 0.0085
 /// Pick radius around a crafting object in hand space, in world units.
 const PICK_MARGIN: f32 = 0.28
+/// A tapped thing draws back this fast, in units a second, and for so long, in seconds, before the magnet
+/// takes it to the other one. So a second tap still comes in time to put it back.
+const DRAWS_BACK: f32 = 2.6
+const DRAWS_BACK_FOR: f32 = 0.3
+/// How fast one hops up on its way home, in units a second.
+const HOPS_HOME: f32 = 12.0
+/// A thing that goes up faster than this is still on its way out of the Ring, in units a second.
+const RISING: f32 = 1.5
+/// After a second tap came down on it, a thing clashes with nothing for so long, in seconds.
+const SPARED: f32 = 0.3
+const NO_BODY: u64 = 1000
 /// Lifetime of a clash chip before it vanishes, in seconds.
 const CHIP_LIFETIME: f32 = 1.8
 
@@ -48,6 +59,18 @@ priv struct Chip {
     spin_y: f32 = 0.0
     age: f32 = 0.0
     size: f32 = 0.14
+}
+
+/// The thing in the air that was tapped last, and where and when. A second tap soon after puts it back.
+@derive(Copy, Eq)
+priv struct Tapped {
+    body: u64 = NO_BODY
+    x: f32 = 0.0
+    y: f32 = 0.0
+    /// In tenths of a millisecond, as events have it.
+    time: u32 = 0
+    /// The second tap is down.
+    again: bool = false
 }
 
 /// Complete hand, gesture and physics state. Held by `app` and stepped once a frame.
@@ -64,6 +87,9 @@ pub struct Hand {
     pub tracker: GestureTracker
     /// Pre-allocated rigid-body pool (`MAX_BODIES` slots).
     pub bodies: Vec<Body>
+    tapped: Tapped = Tapped {}
+    /// The body that came last.
+    latest: u64 = 0
     /// Pre-allocated contact buffer reused every fixed step.
     contacts: Vec<Contact>
     /// Pre-allocated per-frame knock reports.
@@ -143,8 +169,21 @@ pub fn Hand.know(mut h: Hand, found: game.Found, tried: game.TriedPairs) {
 
 /// Whether a finger that comes down here would take something that is held or hovers.
 pub fn Hand.is_over(h: Hand, e: wire.Event, view: stage.View) -> bool {
-    let lifted = lifted_pixels(e.x, e.y, e.a == 1)
-    h.pick_body(view.on_plane(lifted.0, lifted.1)).is_some()
+    h.pick_under(e, view).is_some()
+}
+
+/// The thing in the air under a finger. One that taps aims right at it, one that drags keeps below it.
+priv fn Hand.pick_under(h: Hand, e: wire.Event, view: stage.View) -> Option<u64> {
+    let there = h.pick_body(view.on_plane(e.x, e.y))
+    if there.is_some() || e.a != 1 { return there }
+    h.pick_body(view.on_plane(e.x, e.y - TOUCH_LIFT_PIXELS))
+}
+
+/// Whether this finger comes down for the second tap: soon, and on the same thing or where that was.
+priv fn Hand.is_second_tap(h: Hand, e: wire.Event, picked: Option<u64>) -> bool {
+    let t = h.tapped
+    if !h.is_puttable_body(t.body) || e.time.wrapping_sub(t.time).to_f32() > DOUBLE_TAP_SECONDS * 10000.0 { return false }
+    picked == .Some(t.body) || std.f32.hypot(e.x - t.x, e.y - t.y) <= DOUBLE_TAP_PIXELS
 }
 
 /// Feeds one pointer, wheel, key or lifecycle event into `Hand`.
@@ -164,18 +203,7 @@ pub fn Hand.touched(mut h: Hand, e: wire.Event, view: stage.View) {
         if e.id == wire.KEY_HOME {
             h.look.whole = true
         } else if e.id == wire.KEY_ESCAPE {
-            // Put back the most recently active crafting body onto the Ring.
-            if h.find_any_crafting_body() is .Some(bi) {
-                let item = h.bodies[bi].item
-                let place = h.bodies[bi].place
-                let vel = h.bodies[bi].velocity
-                let sc = h.bodies[bi].scale
-                h.detach_body_finger(bi)
-                h.bodies[bi].active = false
-                h.ring.back(item, place, vel, sc)
-                h.queue_happening(stage.Happening.PutBack { item })
-                h.sync_ring_know()
-            }
+            h.put_back_latest()
         }
         return
     }
@@ -186,12 +214,23 @@ pub fn Hand.touched(mut h: Hand, e: wire.Event, view: stage.View) {
         let spot = view.on_plane(lifted.0, lifted.1)
 
         // 1. Try picking an already-active crafting body first.
-        let picked = h.pick_body(spot)
+        let under = h.pick_under(e, view)
+        // What only just rises out of the Ring leaves the finger to the Ring: two quick taps there take a
+        // thing twice.
+        if under is .Some(rising) && h.bodies[rising].velocity.y > RISING && h.ring.covers(e.x, e.y, view) { under = .None }
+        let again = h.is_second_tap(e, under)
+        let picked: Option<u64> = if again { .Some(h.tapped.body) } else { under }
+        if again { h.tapped.again = true } else { h.tapped = Tapped {} }
         if picked.is_some() {
             let .Some(bi) = picked else { return }
             let .Some(slot) = h.tracker.on_event(e) else { return }
             h.attach_finger_to_body(slot, bi, clamp_to_hand_view(spot, view))
-            h.queue_happening(stage.Happening.Taken { item: h.bodies[bi].item, place: view.hand_to_world(h.bodies[bi].place) })
+            if again {
+                // The other one may be on its way already.
+                h.bodies[bi].clash_cooldown = SPARED
+            } else {
+                h.queue_happening(stage.Happening.Taken { item: h.bodies[bi].item, place: view.hand_to_world(h.bodies[bi].place) })
+            }
             return
         }
 
@@ -286,14 +325,18 @@ pub fn Hand.touched(mut h: Hand, e: wire.Event, view: stage.View) {
             if bi < h.bodies.len() && h.bodies[bi].active {
                 let item = h.bodies[bi].item
                 h.bodies[bi].finger_slot = -1
-                if was_tap {
-                    let other = h.find_other_crafting_body(bi)
-                    if other.is_some() {
-                        h.bodies[bi].mode = BodyMode.Hovering
-                        h.bodies[bi].magnet_seeking = true
+                if was_tap && h.tapped.again && h.tapped.body == bi {
+                    h.tapped = Tapped {}
+                    h.give_back(bi, math.Vec3 { x: 0.0, y: HOPS_HOME, z: 0.0 })
+                } else if was_tap {
+                    h.tapped = Tapped { body: bi, x: e.x, y: e.y, time: e.time }
+                    // It draws back a little and then goes for the other one. What is known to do nothing only hops.
+                    if h.find_partner(bi) is .Some(other) {
+                        let away = h.bodies[bi].place.sub(h.bodies[other].place).normalize_or_zero()
+                        h.bodies[bi].let_go(away.scale(DRAWS_BACK), true)
+                        h.bodies[bi].clash_cooldown = DRAWS_BACK_FOR
                     } else {
-                        h.bodies[bi].mode = BodyMode.Hovering
-                        h.bodies[bi].velocity = math.Vec3 { x: 0.0, y: 0.8, z: 0.0 }
+                        h.bodies[bi].let_go(math.Vec3 { x: 0.0, y: 0.8, z: 0.0 }, false)
                     }
                     h.queue_happening(stage.Happening.LetGo { item, place: view.hand_to_world(h.bodies[bi].place) })
                 } else {
@@ -303,11 +346,7 @@ pub fn Hand.touched(mut h: Hand, e: wire.Event, view: stage.View) {
                     // Use the finger's raw spot (not lifted) when checking if released over the Ring.
                     let over_ring = h.ring.covers(e.x, e.y, view)
                     if flick_down || over_ring {
-                        let place = h.bodies[bi].place
-                        let sc = h.bodies[bi].scale
-                        h.bodies[bi].active = false
-                        h.ring.back(item, place, throw_vel, sc)
-                        h.queue_happening(stage.Happening.PutBack { item })
+                        h.give_back(bi, throw_vel)
                     } else {
                         h.bodies[bi].let_go(throw_vel, false)
                         h.queue_happening(stage.Happening.LetGo { item, place: view.hand_to_world(h.bodies[bi].place) })
@@ -802,17 +841,30 @@ pub fn Hand.put_back_all(mut h: Hand, view: stage.View) {
     let returned = false
     for i in 0..h.bodies.len() {
         if !h.is_puttable_body(i) { continue }
-        let item = h.bodies[i].item
-        let place = h.bodies[i].place
-        let vel = h.bodies[i].velocity
-        let sc = h.bodies[i].scale
-        h.detach_body_finger(i)
-        h.bodies[i].active = false
-        h.ring.back(item, place, vel, sc)
-        h.queue_happening(stage.Happening.PutBack { item })
+        let speed = h.bodies[i].velocity
+        h.give_back(i, speed)
         returned = true
     }
     if returned { h.sync_ring_know() }
+}
+
+/// Only the last thing taken goes back, or another one when that is gone already.
+pub fn Hand.put_back_latest(mut h: Hand) {
+    let last: Option<u64> = if h.is_puttable_body(h.latest) { .Some(h.latest) } else { h.find_any_crafting_body() }
+    let .Some(bi) = last else { return }
+    h.give_back(bi, math.Vec3 { x: 0.0, y: HOPS_HOME, z: 0.0 })
+    h.sync_ring_know()
+}
+
+/// This one flies home to the Ring, and begins with this speed.
+priv fn Hand.give_back(mut h: Hand, bi: u64, speed: math.Vec3) {
+    let item = h.bodies[bi].item
+    let place = h.bodies[bi].place
+    let size = h.bodies[bi].scale
+    h.detach_body_finger(bi)
+    h.bodies[bi].active = false
+    h.ring.back(item, place, speed, size)
+    h.queue_happening(stage.Happening.PutBack { item })
 }
 
 /// Counts active clash chips currently flying.
@@ -928,6 +980,7 @@ priv fn Hand.spawn_crafting_body(mut h: Hand, item: u8, place: math.Vec3, veloci
     let .Some(idx) = slot else { return .None }
     let shape = Shape.for_item(item)
     init_body(mut h.bodies, idx, item, shape, mode, place, velocity, 1.2)
+    h.latest = idx
     .Some(idx)
 }
 
@@ -1136,9 +1189,10 @@ priv fn Hand.find_any_crafting_body(h: Hand) -> Option<u64> {
     .None
 }
 
-priv fn Hand.find_other_crafting_body(h: Hand, except: u64) -> Option<u64> {
+/// Another thing in the air that this one may still make something with.
+priv fn Hand.find_partner(h: Hand, bi: u64) -> Option<u64> {
     for i in 0..h.bodies.len() {
-        if i != except && h.is_puttable_body(i) { return .Some(i) }
+        if i != bi && h.is_puttable_body(i) && !h.known_tried.is_known_dud(h.bodies[bi].item, h.bodies[i].item) { return .Some(i) }
     }
     .None
 }

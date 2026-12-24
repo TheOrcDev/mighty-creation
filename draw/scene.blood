@@ -165,6 +165,9 @@ pub struct Scene {
     houses: u32 = 0
     rest: u32 = 0
     rest_most: f32 = 200000.0
+    /// What the island's shadows took the last time they were drawn, and whether this picture has them.
+    shadow_cost: u32 = 0
+    shadow_now: bool = false
     /// Models have just come, and `rest` was measured without them.
     rest_unknown: bool = false
     /// Which parts a phone shows plainly now.
@@ -433,6 +436,8 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         s.draw_baked_shade(mut out)
         if cast != 0 { s.draw_casters(mut out) }
         s.shadow_fresh = true
+        s.shadow_cost = s.drawn.triangles
+        s.shadow_now = true
     }
     if hand_due && !hand_waits && !crowded {
         let empty = !s.hand_shadow && s.may_rest_small()
@@ -492,6 +497,9 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     s.other_calls = s.drawn.calls - shadows - s.batches()
     s.calls_most = std.f32.max(s.calls_most - FORGETS_CALLS, s.drawn.calls.to_f32())
     s.rest = s.drawn.triangles - s.houses
+    // The island's shadows are not drawn in every picture, but the next one may have them again.
+    if !s.shadow_now { s.rest += s.shadow_cost }
+    s.shadow_now = false
 }
 
 /// The program for everything on the island.
@@ -1168,12 +1176,17 @@ fn Scene.detail_of(s: Scene, layer: u32, form: u16) -> forms.Detail {
     if (has_limbs(form) || form == forms.FORM_PAPER_LANTERN || s.rests_small() && !is_of_sky(form)) && layer != LAYER_HAND && layer != LAYER_HAND_CLEAR { .Far } else { s.detail(layer) }
 }
 
+/// The shadows of a few flowers or fences are not worth a draw call of a phone that looks at many lands from above.
+fn Scene.leaves_shade(s: Scene, triangles: u32) -> bool { triangles < SHADE_LEAST && s.may_rest_small() && !s.on_street() }
+
 fn Scene.draw_layer(mut s: Scene, mut out: wire.Out, layer: u32, program: u32) {
     for f in 0..FORMS {
         let at = slot(layer, f.to_u16())
         let n = s.counts[at]
-        if layer == LAYER_STILL_SHADOW && is_flower(f.to_u16()) && s.rests_small() { continue }
-        if n > 0 { s.one(mut out, program, at.to_u32(), s.shapes[s.mesh_in(layer, f.to_u16()).to_u64()].triangles * n) }
+        if n == 0 { continue }
+        let triangles = s.shapes[s.mesh_in(layer, f.to_u16()).to_u64()].triangles * n
+        if layer == LAYER_STILL_SHADOW && is_flower(f.to_u16()) && (s.rests_small() || s.leaves_shade(triangles)) { continue }
+        s.one(mut out, program, at.to_u32(), triangles)
     }
 }
 
@@ -1198,6 +1211,9 @@ fn Scene.draw_casters(mut s: Scene, mut out: wire.Out) {
         if casts { s.one(mut out, PROGRAM_SHADOW, slot(LAYER_WORLD, form).to_u32(), s.shapes[s.mesh_in(LAYER_WORLD, form).to_u64()].triangles * n) }
     }
 }
+
+/// Small shadows of so few triangles are left out then.
+const SHADE_LEAST: u32 = 450
 
 /// The plates of the golden ring. It lies low in the sea all round, and from afar its shadow is a line of dots.
 const RING_PLATE: u8 = 50
@@ -1225,7 +1241,12 @@ fn Scene.draw_ground_shade(mut s: Scene, mut out: wire.Out) {
         // On foot most of a region is far away, and there are draw calls to spare.
         if !several || (s.on_street() && s.may_rest_small()) { continue }
         rest = rest & ~mine
-        s.one(mut out, PROGRAM_SHADOW, BATCH_JOINED + part.to_u32(), s.stills.joined[part])
+        // Its plain shape throws the same shadow, and a phone needs the room.
+        if s.may_rest_small() && part >= FIRST_FAR_PART && s.stills.joined_far[part] > 0 {
+            s.one(mut out, PROGRAM_SHADOW, BATCH_JOINED_FAR + (part - FIRST_FAR_PART).to_u32(), s.stills.joined_far[part])
+        } else {
+            s.one(mut out, PROGRAM_SHADOW, BATCH_JOINED + part.to_u32(), s.stills.joined[part])
+        }
     }
     s.draw_lands(mut out, PROGRAM_SHADOW, rest)
 }
