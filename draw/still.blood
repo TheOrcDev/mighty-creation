@@ -13,6 +13,8 @@ const CLOSE_PHONE: f32 = 6.0
 const CLOSE_TRIANGLES_MOST: u32 = 90000
 /// The same on a laptop, where the whole island of the first five ages is in detail.
 const CLOSE_TRIANGLES_LAPTOP: u32 = 430000
+/// On foot the shadows, the sea and the people near by need more of the room, and houses hide what lies behind them.
+const CLOSE_TRIANGLES_STREET: u32 = 300000
 /// From so many units across a laptop shows simple shapes everywhere: a house is a few dots wide then.
 const FAR_LAPTOP: f32 = 175.0
 /// In the parts a phone shows plainly, a house is four walls and a roof, and what is smaller than this is left out.
@@ -34,16 +36,31 @@ const MESH_BAKED_FAR: u32 = 920
 /// For the shadow map.
 const MESH_BAKED_SHADE: u32 = 940
 const MESH_JOINED: u32 = 960
+/// The lands of a part as they are from afar: only for the ring of Suns, which is in view from everywhere.
+const MESH_JOINED_FAR: u32 = 972
+const FIRST_FAR_PART: u64 = 9
+/// A part of the ring is seen like that where a unit of it is smaller than this on the screen, in CSS pixels, and
+/// from near again only where it is this large. On foot everything is large, and the haze begins sooner.
+const LAND_IS_FAR: f32 = 7.5
+const LAND_IS_NEAR: f32 = 8.3
+const FAR_ON_FOOT: f32 = 1.7
 /// What a phone shows of a part that is far away.
 const MESH_BAKED_PLAIN: u32 = 985
 const BATCH_BAKED_PLAIN: u32 = 5185
-/// The sorts of shared meshes: in detail, simple, for the shadow map, and plain.
-const BAKED_SORTS: u64 = 4
+/// On a phone with the lands of the new ages: the shadows of what is too small for a plain part, for a closer look.
+const MESH_BAKED_SMALL: u32 = 1000
+const BATCH_BAKED_SMALL: u32 = 5200
+/// The sorts of shared meshes: in detail, simple, for the shadow map, plain, and the small shadows.
+const BAKED_SORTS: u64 = 5
 const FOR_SHADOWS: u64 = 2
 const PLAIN: u64 = 3
+const SMALL_SHADOWS: u64 = 4
+/// What reaches less far than this up or to the side has a small shadow, in units.
+const SMALL_SHADOW: f32 = 1.4
 const BATCH_BAKED: u32 = 5100
 const BATCH_BAKED_FAR: u32 = 5120
 const BATCH_JOINED: u32 = 5160
+const BATCH_JOINED_FAR: u32 = 5172
 /// The open country that is not joined yet, all of it in one.
 const MESH_COUNTRY: u32 = 980
 const BATCH_COUNTRY: u32 = 5180
@@ -112,8 +129,8 @@ pub struct Stills {
     flowers: f32 = 1.0
     /// What was baked into each part, as one number, so it is baked again only when it differs.
     baked: [u32; 12] = [0; 12]
-    /// In detail, in simple shapes, for the shadow map, and plain.
-    baked_triangles: [u32; 48] = [0; 48]
+    /// In detail, in simple shapes, for the shadow map, plain, and the small shadows.
+    baked_triangles: [u32; 60] = [0; 60]
     /// Shared meshes still to be baked, one bit each: one a frame, because each is about a megabyte.
     /// Until then the old one stays in the picture.
     waits: u64 = 0
@@ -132,6 +149,9 @@ pub struct Stills {
     /// Triangles of the lands of a part that rest, in one mesh, or 0 while they are drawn one by one,
     /// and which plates those are, one bit each.
     joined: [u32; 12] = [0; 12]
+    /// The same as they are from afar, or 0 for parts that have no such lands; and which parts show it now.
+    joined_far: [u32; 12] = [0; 12]
+    is_far: [bool; 12] = [false; 12]
     members: [u64; 12] = [0; 12]
     /// Triangles of the country that is drawn together because it is on its way, which plates those are, one
     /// bit each, and whether one of them changed since that mesh was sent.
@@ -282,6 +302,11 @@ fn Scene.measure_island(mut s: Scene) {
     s.camera.grown(math.Vec2 { x: high.x - low.x + 2.0, y: high.z - low.z + 2.0 }, s.middle)
 }
 
+/// The land of Suns with the World Tree, and how much room the start keeps over it before that tree stands, in units:
+/// enough for the young tree, and for the Little Sun that hangs beside it.
+const TREE_HILL: u8 = 50
+const ROOM_OVER_HILL: f32 = 34.0
+
 /// The land of each age after Stars that carries its town.
 fn is_main_land(plate: u8) -> bool { plate == 32 || plate == 36 || plate == 40 || plate == 46 || plate == 51 }
 
@@ -294,7 +319,7 @@ fn Scene.newest_town(mut s: Scene) -> Option<math.Vec3> {
         if l.plate <= newest || l.corners.len() == 0 || !is_main_land(l.plate) { continue }
         newest = l.plate
         // Glass has its right dome on a hill of its own, and beside the town of Moons hangs the moon.
-        s.camera.town_out = if newest == 36 { GLASS_REACH_OUT } else if newest == 46 { MOONS_REACH_OUT } else { TOWN_REACH }
+        s.camera.town_out = if newest == 36 { GLASS_REACH_OUT } else if newest == 46 { MOONS_REACH_OUT } else if newest == 51 { SUNS_REACH_OUT } else { TOWN_REACH }
         let low = corner_place(l.corners[0])
         let high = low
         for c in l.corners {
@@ -304,21 +329,26 @@ fn Scene.newest_town(mut s: Scene) -> Option<math.Vec3> {
         town = low.lerp(high, 0.5)
     }
     s.camera.town_top = .None
+    s.camera.hill = .None
     if newest == 0 { return .None }
+    if newest == 51 {
+        for l in s.kept.lands { if l.plate == TREE_HILL { s.camera.hill = .Some(l.middle.add(math.Vec3 { x: 0.0, y: ROOM_OVER_HILL, z: 0.0 })) } }
+        for g in s.tall { if g.plate == TREE_HILL { s.camera.hill = .Some(g.top) } }
+    }
     // What reaches highest in the picture: a giant, or land that floats. All of an age's lands come after its main one.
     // Suns closes the ring round all the others, so there every giant counts.
     let oldest = if newest == 51 { 0u8 } else { newest }
     let highest: f32 = -1.0e6
     for g in s.tall {
-        if g.plate < oldest || g.top.y - g.top.z <= highest { continue }
-        highest = g.top.y - g.top.z
+        if g.plate < oldest || seen_high(g.top) <= highest { continue }
+        highest = seen_high(g.top)
         s.camera.town_top = .Some(g.top)
     }
     for l in s.kept.lands {
         if l.plate <= newest || l.middle.y < HIGH_LAND { continue }
         for c in l.corners {
-            if c.y - c.z <= highest { continue }
-            highest = c.y - c.z
+            if seen_high(corner_place(c)) <= highest { continue }
+            highest = seen_high(corner_place(c))
             s.camera.town_top = .Some(corner_place(c))
         }
     }
@@ -414,6 +444,9 @@ fn Scene.send_island(mut s: Scene, mut out: wire.Out, seconds: f32) {
         s.still_sent = true
         s.sea_due = false
         s.due = 0
+        // So many lands one by one are more draw calls than a phone can take, even for the one picture in which a
+        // later file has just brought them.
+        if s.has_new_ages() { for _ in 0..PARTS { s.join_lands(mut out) } }
     }
     if s.sea_due {
         s.send_sea(mut out)
@@ -433,12 +466,18 @@ fn Scene.send_island(mut s: Scene, mut out: wire.Out, seconds: f32) {
     if grew && !grows {
         // The last picture of the growth was just sent. From here on everything stands.
         for i in 0..s.stills.loose.len() { s.stills.loose[i] = s.stills.loose[i] || s.growth.came(i) }
+        let plainly = s.growth.plainly
         s.growth.settle()
+        // What came up plainly gets its full shape now.
+        for i in 0..s.kept.lands.len() { if (plainly >> i.to_u32()) & 1 == 1 { s.send_land(mut out, i) } }
         for f in mut s.stills.stirs { f = false }
         s.things_due = true
         s.shadow_fresh = false
     }
 }
+
+/// So many corners of a land are on the chip.
+fn Scene.land_corners(s: Scene, i: u64) -> u64 { if s.growth.is_plain(i) { s.kept.lands[i].plain.len() } else { s.kept.lands[i].corners.len() } }
 
 fn Scene.send_land(mut s: Scene, mut out: wire.Out, i: u64) {
     let plate = s.kept.lands[i].plate
@@ -448,9 +487,9 @@ fn Scene.send_land(mut s: Scene, mut out: wire.Out, i: u64) {
         return
     }
     out.begin_mesh(land_mesh(plate))
-    write_surface(mut out, s.growth, s.kept.lands[i].corners, i)
+    if s.growth.is_plain(i) { write_surface(mut out, s.growth, s.kept.lands[i].plain, i) } else { write_surface(mut out, s.growth, s.kept.lands[i].corners, i) }
     out.end()
-    s.stills.corners[land_slot(plate)] = s.kept.lands[i].corners.len()
+    s.stills.corners[land_slot(plate)] = s.land_corners(i)
     once_ground(mut out, land_batch(plate), land_mesh(plate))
 }
 
@@ -492,18 +531,69 @@ fn Scene.join_lands(mut s: Scene, mut out: wire.Out) {
         if lands < 2 || rest == s.stills.members[part] { continue }
         let mesh = MESH_JOINED + part.to_u32()
         let corners: u64 = 0
+        let has_plain = false
         out.begin_mesh(mesh)
         for i in 0..s.kept.lands.len() {
             if (rest >> land_slot(s.kept.lands[i].plate).to_u32()) & 1 == 0 || part_of_plate(s.kept.lands[i].plate) != part { continue }
             for c in s.kept.lands[i].corners { out.vertex(c) }
             corners += s.kept.lands[i].corners.len()
+            has_plain = has_plain || s.kept.lands[i].plain.len() > 0
         }
         out.end()
         once_ground(mut out, BATCH_JOINED + part.to_u32(), mesh)
         s.stills.joined[part] = (corners / 3).to_u32()
         s.stills.members[part] = rest
+        s.stills.joined_far[part] = 0
+        // Only a land that the third file built has a plain one.
+        if part >= FIRST_FAR_PART && has_plain { s.join_far(mut out, part, rest) }
         return
     }
+}
+
+/// Whether a part has such lands, so the third file is here.
+fn Scene.has_far(s: Scene) -> bool {
+    for part in FIRST_FAR_PART..PARTS { if s.stills.joined_far[part] > 0 { return true } }
+    false
+}
+
+/// Joins the same lands as they are from afar. Lies in the third file (`tools/later.blood`).
+@inline(never)
+fn Scene.join_far(mut s: Scene, mut out: wire.Out, part: u64, rest: u64) {
+    let corners: u64 = 0
+    let mesh = MESH_JOINED_FAR + (part - FIRST_FAR_PART).to_u32()
+    out.begin_mesh(mesh)
+    for land in s.kept.lands {
+        if (rest >> land_slot(land.plate).to_u32()) & 1 == 0 || part_of_plate(land.plate) != part { continue }
+        for c in land.plain { out.vertex(c) }
+        corners += land.plain.len()
+    }
+    out.end()
+    once_ground(mut out, BATCH_JOINED_FAR + (part - FIRST_FAR_PART).to_u32(), mesh)
+    s.stills.joined_far[part] = (corners / 3).to_u32()
+}
+
+/// Which parts of the ring are so small on the screen that the plain one is enough.
+/// Lies in the third file (`tools/later.blood`).
+@inline(never)
+fn Scene.find_far(mut s: Scene, view: stage.View) {
+    // A ring that has just come up stays plain until everything stands, so that no piece changes in the middle of it.
+    if s.growth.plainly != 0 {
+        for part in FIRST_FAR_PART..PARTS { s.stills.is_far[part] = true }
+        return
+    }
+    let least: [f32; 12] = [1.0e6; 12]
+    for land in s.kept.lands {
+        let part = part_of_plate(land.plate)
+        if part < FIRST_FAR_PART { continue }
+        // A corner here and there is enough to know how near a long land comes.
+        let i: u64 = 0
+        while i < land.plain.len() {
+            least[part] = std.f32.min(least[part], corner_place(land.plain[i]).distance(view.eye))
+            i += 97
+        }
+    }
+    let size = view.width / std.f32.max(0.001, view.plane_width) * view.eye.distance(view.middle) / (if s.on_street() { FAR_ON_FOOT } else { 1.0 })
+    for part in FIRST_FAR_PART..PARTS { s.stills.is_far[part] = size / std.f32.max(1.0, least[part]) < (if s.stills.is_far[part] { LAND_IS_NEAR } else { LAND_IS_FAR }) }
 }
 
 /// Draws the lands in view: joined ones a part at a time, the others one by one.
@@ -511,7 +601,13 @@ fn Scene.draw_ground(mut s: Scene, mut out: wire.Out, seen: u64) {
     let visible = s.parts_in(seen)
     for part in 0..PARTS {
         let n = s.stills.joined[part]
-        if n > 0 && visible[part] { s.one(mut out, s.solid(), BATCH_JOINED + part.to_u32(), n) }
+        if n == 0 || !visible[part] { continue }
+        let from_afar = s.stills.joined_far[part]
+        if from_afar > 0 && s.stills.is_far[part] {
+            s.one(mut out, s.solid(), BATCH_JOINED_FAR + (part - FIRST_FAR_PART).to_u32(), from_afar)
+        } else {
+            s.one(mut out, s.solid(), BATCH_JOINED + part.to_u32(), n)
+        }
     }
     let apart: u64 = 0
     let sees_country = false
@@ -555,6 +651,12 @@ fn Scene.send_pools(mut s: Scene, mut out: wire.Out) {
 }
 
 fn Scene.send_sea(mut s: Scene, mut out: wire.Out) {
+    if s.still_sent && s.growth.per_radian != 0.0 && s.growth.brings_land() && s.old_sea_triangles == 0 && s.mesh.pack.has(forms.FORM_SUN_BARGE) {
+        s.send_running_sea(mut out)
+        return
+    }
+    s.old_sea_triangles = 0
+    s.other_sea = false
     if s.kept.sea.len() > 0 {
         out.begin_mesh(MESH_SEA)
         for c in s.kept.sea { out.vertex(c) }
@@ -738,11 +840,13 @@ fn Scene.plan_baking(mut s: Scene, mut out: wire.Out) {
         s.stills.baked[part] = wants[part]
         // The plain ones too, which stay as they were until then: without them the whole old town came back in full
         // for a moment after each find, and that is more than a phone can take.
-        for kind in 0..(if plainly { PLAIN + 1 } else { PLAIN }) { s.stills.waits = s.stills.waits | (1u64 << (part + kind * PARTS).to_u32()) }
+        for kind in 0..(if plainly { BAKED_SORTS } else { PLAIN }) { s.stills.waits = s.stills.waits | (1u64 << (part + kind * PARTS).to_u32()) }
     }
     if plainly {
         for part in 0..PARTS {
-            if s.stills.baked[part] != 1 && s.stills.baked_triangles[part + PARTS * PLAIN] == 0 { s.stills.waits = s.stills.waits | (1u64 << (part + PLAIN * PARTS).to_u32()) }
+            if s.stills.baked[part] == 1 || s.stills.baked_triangles[part + PARTS * PLAIN] != 0 { continue }
+            // Until now the small shadows were among the others.
+            for kind in FOR_SHADOWS..BAKED_SORTS { s.stills.waits = s.stills.waits | (1u64 << (part + kind * PARTS).to_u32()) }
         }
     }
     while s.stills.hurry && s.stills.waits != 0 { s.bake_next(mut out) }
@@ -761,13 +865,13 @@ fn Scene.bake_next(mut s: Scene, mut out: wire.Out) {
     s.stills.baked_triangles[at] = 0
     // 1 is a part with nothing in it.
     if s.stills.baked[part] != 1 {
-        let mesh = [MESH_BAKED, MESH_BAKED_FAR, MESH_BAKED_SHADE, MESH_BAKED_PLAIN][kind] + part.to_u32()
+        let mesh = [MESH_BAKED, MESH_BAKED_FAR, MESH_BAKED_SHADE, MESH_BAKED_PLAIN, MESH_BAKED_SMALL][kind] + part.to_u32()
         out.begin_mesh(mesh)
         s.stills.baked_triangles[at] = s.bake_part(mut out, part, kind)
         out.end()
-        once(mut out, [BATCH_BAKED, BATCH_BAKED_FAR, BATCH_BAKED_SHADE, BATCH_BAKED_PLAIN][kind] + part.to_u32(), mesh, 1.0)
+        once(mut out, [BATCH_BAKED, BATCH_BAKED_FAR, BATCH_BAKED_SHADE, BATCH_BAKED_PLAIN, BATCH_BAKED_SMALL][kind] + part.to_u32(), mesh, 1.0)
     }
-    if kind == FOR_SHADOWS { s.shadow_fresh = false }
+    if kind == FOR_SHADOWS || kind == SMALL_SHADOWS { s.shadow_fresh = false }
     if s.stills.waits != 0 { return }
     for l in mut s.stills.loose {
         if l { s.things_due = true }
@@ -780,8 +884,9 @@ fn Scene.is_baked(s: Scene, i: u64) -> bool { s.stills.few[known(s.kept.things[i
 /// Writes the corners of one part and answers how many triangles they are.
 fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, kind: u64) -> u32 {
     let detail: forms.Detail = if kind == 0 { .Near } else { .Far }
-    let shade = kind == FOR_SHADOWS
+    let shade = kind == FOR_SHADOWS || kind == SMALL_SHADOWS
     let phone = s.flags & wire.FLAG_TOUCH != 0
+    let apart = shade && phone && s.has_new_ages()
     let triangles: u32 = 0
     let built: u16 = 65535
     let size: f32 = PLAIN_LEAST
@@ -795,13 +900,14 @@ fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, kind: u64) -> u32
         // Things come sorted by form, so each mesh is built once.
         if built != t.form {
             let _ = s.mesh.build(t.form, detail)
-            if kind == PLAIN { size = s.make_plain(t.form) }
+            if kind == PLAIN { size = s.make_plain(t.form) } else if apart { size = size_of(s.mesh, t.form) }
             if shade && phone && is_home(t.form) { simplify(mut s.mesh) }
             if shade && phone && forms.is_tree(t.form) { simplify_tree(mut s.mesh) }
             if detail == .Far { leave_out_undersides(mut s.mesh) }
             built = t.form
         }
         if kind == PLAIN && size * t.wide < PLAIN_LEAST { continue }
+        if apart && (size * t.wide < SMALL_SHADOW) != (kind == SMALL_SHADOWS) { continue }
         if shade {
             triangles += bake_shade(mut out, s.mesh, t)
         } else {
@@ -979,6 +1085,14 @@ fn Scene.draw_baked_shade(mut s: Scene, mut out: wire.Out) {
         let n = s.stills.baked_triangles[part + PARTS * FOR_SHADOWS]
         if n > 0 && shown[part] { s.one(mut out, PROGRAM_SHADOW, BATCH_BAKED_SHADE + part.to_u32(), n) }
     }
+    // From afar the small things themselves are left out.
+    if s.rests_small() { return }
+    let aim = s.camera.aim()
+    let close = s.close_to(aim.x, aim.z)
+    for part in 0..PARTS {
+        let n = s.stills.baked_triangles[part + PARTS * SMALL_SHADOWS]
+        if n > 0 && !s.leaves_shade(n) && shown[part] && (close[part] || !s.on_street()) { s.one(mut out, PROGRAM_SHADOW, BATCH_BAKED_SMALL + part.to_u32(), n) }
+    }
 }
 
 /// The parts of the island whose buildings are drawn in detail: on a laptop as many as it can take, on a phone
@@ -1004,7 +1118,7 @@ fn Scene.parts_away(s: Scene, x: f32, z: f32) -> [f32; 12] {
 pub fn Scene.close_to(s: Scene, x: f32, z: f32) -> [bool; 12] {
     let phone = s.flags & wire.FLAG_TOUCH != 0
     let farthest: f32 = if phone { CLOSE_PHONE } else { 1.0e5 }
-    let most = if phone { CLOSE_TRIANGLES_MOST } else { CLOSE_TRIANGLES_LAPTOP }
+    let most = if phone { CLOSE_TRIANGLES_MOST } else if s.on_street() { CLOSE_TRIANGLES_STREET } else { CLOSE_TRIANGLES_LAPTOP }
     let close: [bool; 12] = [false; 12]
     let off = s.parts_away(x, z)
     let spent: u32 = 0

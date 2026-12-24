@@ -139,6 +139,9 @@ pub struct Scene {
     /// The tokens as they are in the mesh that was sent.
     ring_tokens: Vec<RingToken> = []
     sea_triangles: u32 = 0
+    /// The sea before the golden ring, while that runs round (`last_sea.blood`), and which of its two meshes the sea has.
+    old_sea_triangles: u32 = 0
+    other_sea: bool = false
     /// Real dots per CSS pixel.
     pixel_ratio: f32 = 1.0
     sprites: Sprites
@@ -162,12 +165,18 @@ pub struct Scene {
     houses: u32 = 0
     rest: u32 = 0
     rest_most: f32 = 200000.0
+    /// What the island's shadows took the last time they were drawn, and whether this picture has them.
+    shadow_cost: u32 = 0
+    shadow_now: bool = false
     /// Models have just come, and `rest` was measured without them.
     rest_unknown: bool = false
     /// Which parts a phone shows plainly now.
     plain_now: [bool; 12] = [false; 12]
     /// The parts near the player's eyes that a phone has no room to show in detail.
     rough_now: [bool; 12] = [false; 12]
+    /// The most draw calls of a picture lately, and how many kinds of things the joined Ring holds.
+    calls_most: f32 = 0.0
+    ring_kinds: u32 = 0
     /// 0 to 1: how dark the world goes, for example while the Keystone is held.
     pub dim: f32 = 0.0
     /// The beat a Turning wants for the next growth: when land stands, and how long its homes take.
@@ -295,6 +304,7 @@ pub fn Scene.load_pack(mut s: Scene, pack: [u8]) -> bool {
         }
         s.built[near] = false
         s.built[far] = false
+        s.built[(MESH_TREE_SHADE + f).to_u64()] = false
         s.stills.weights[near] = 0
     }
     s.rest_unknown = true
@@ -360,9 +370,18 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     let last_land_comes = s.growth.brings_land() && s.growth.way != .Heaves && s.mesh.pack.added
     for thing in things {
         let t = thing
-        if !t.in_hand {
+        if t.in_hand {
+            // While someone walks, the Ring rests far below the picture.
+            if !may_show(view, t.place, 2.5 * t.wide + 0.5) { continue }
+        } else {
             if !may_show(view, t.place, 2.5 * t.wide + 0.5) || (distant && (walks(t.form) || s.rests_small() && is_tiny(t.form))) { continue }
             if (is_person(t.form) || walks(t.form)) && s.growth.under_way(t.place.x, t.place.z) { continue }
+            if (is_person(t.form) || walks(t.form)) && s.on_street() && s.may_rest_small() {
+                let size = std.f32.clamp((GONE_IN_HAZE - t.place.distance(view.eye)) / FADES_OVER, 0.0, 1.0)
+                if size <= 0.0 { continue }
+                t.wide *= size
+                t.tall *= size
+            }
             if last_land_comes {
                 let size = s.growth.waits_for_land(t, s.kept.things)
                 if size <= 0.0 { continue }
@@ -411,12 +430,14 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     if !s.shadow_fresh && !island_waits {
         out.pass(wire.PASS_SHADOW, s.shadow_size(), wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
         out.state(wire.DRAW_SOLID)
-        s.draw_lands(mut out, PROGRAM_SHADOW, s.shaded_lands(s.tall_lands))
+        s.draw_ground_shade(mut out)
         s.draw_layer(mut out, LAYER_STILL_SHADOW, PROGRAM_SHADOW)
         s.draw_stirring(mut out, PROGRAM_SHADOW, 1)
         s.draw_baked_shade(mut out)
         if cast != 0 { s.draw_casters(mut out) }
         s.shadow_fresh = true
+        s.shadow_cost = s.drawn.triangles
+        s.shadow_now = true
     }
     if hand_due && !hand_waits && !crowded {
         let empty = !s.hand_shadow && s.may_rest_small()
@@ -445,9 +466,14 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     s.draw_baked(mut out, view, seen, close)
     s.draw_layer(mut out, LAYER_STILL, s.solid())
     s.draw_stirring(mut out, s.solid(), 0)
+    if s.has_far() { s.find_far(view) }
     s.draw_ground(mut out, seen)
     if s.pool_triangles > 0 { s.one(mut out, PROGRAM_SEA, BATCH_POOLS, s.pool_triangles) }
     s.one(mut out, PROGRAM_SEA, BATCH_SEA, s.sea_triangles)
+    if s.old_sea_triangles > 0 {
+        s.one(mut out, PROGRAM_SEA, BATCH_OLD_SEA, s.old_sea_triangles)
+        if !s.growth.is_rising() && s.growth.age > 0.5 || !s.growth.brings_land() { s.old_sea_triangles = 0 }
+    }
     s.one(mut out, PROGRAM_SEA, BATCH_RIM, 8)
     if s.has_layer(LAYER_WORLD_CLEAR) {
         out.state(s.solid_state() | wire.DRAW_BLEND)
@@ -469,11 +495,23 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     }
     s.draw_sprites(mut out, 2)
     s.other_calls = s.drawn.calls - shadows - s.batches()
+    s.calls_most = std.f32.max(s.calls_most - FORGETS_CALLS, s.drawn.calls.to_f32())
     s.rest = s.drawn.triangles - s.houses
+    // The island's shadows are not drawn in every picture, but the next one may have them again.
+    if !s.shadow_now { s.rest += s.shadow_cost }
+    s.shadow_now = false
 }
 
 /// The program for everything on the island.
 fn Scene.solid(s: Scene) -> u32 { if s.on_street() { PROGRAM_STREET } else { PROGRAM_SOLID } }
+
+/// Down in the town on a phone or tablet, a person or an animal so far away is a few dots between the houses, and is
+/// left out, once the island has the many lands of the new ages. They get smaller over the last units, so that nobody
+/// comes or goes at once.
+const GONE_IN_HAZE: f32 = 58.0
+const FADES_OVER: f32 = 12.0
+/// From the street a moving thing this far outside of the shadow map may still throw a shadow into it, in units.
+const CAST_ROOM: f32 = 6.0
 
 /// The camera is down in the town.
 fn Scene.on_street(s: Scene) -> bool { s.low() > 0.5 }
@@ -681,7 +719,7 @@ fn Scene.send_programs(mut s: Scene, mut out: wire.Out) {
     out.program(PROGRAM_HAND, solid_vertex(true), solid_fragment(true, false))
     out.program(PROGRAM_SHADOW, shadow_vertex(false), shadow_fragment())
     out.program(PROGRAM_SHADOW_HAND, shadow_vertex(true), shadow_fragment())
-    out.program(PROGRAM_SEA, sea_vertex(), sea_fragment("", "", ""))
+    out.program(PROGRAM_SEA, sea_vertex(""), sea_fragment("", "", ""))
     out.program(PROGRAM_SPRITE, sprite_vertex(), sprite_fragment())
     out.begin_mesh(MESH_SPRITE)
     let corners: [(f32, f32); 6] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
@@ -721,14 +759,19 @@ fn Scene.is_tree_shade(s: Scene, form: u16, layer: u32) -> bool { layer == LAYER
 
 /// The mesh of a form in a layer.
 fn Scene.mesh_in(s: Scene, layer: u32, form: u16) -> u32 {
-    if s.is_tree_shade(form, layer) { MESH_TREE_SHADE + form.to_u32() } else { mesh_of(form, s.detail_of(layer, form)) }
+    if s.is_tree_shade(form, layer) || layer == LAYER_WORLD && s.is_tiny_person(form) { MESH_TREE_SHADE + form.to_u32() } else { mesh_of(form, s.detail_of(layer, form)) }
 }
+
+/// Where a phone or tablet shows the whole island a person is a few dots tall.
+fn Scene.is_tiny_person(s: Scene, form: u16) -> bool { has_limbs(form) && s.rests_small() }
+/// So many triangles such a person has, or a little fewer.
+const TINY_PERSON: u64 = 76
 
 fn Scene.need_tree_shade(mut s: Scene, mut out: wire.Out, form: u16) {
     let at = MESH_TREE_SHADE + form.to_u32()
     if s.built[at.to_u64()] { return }
     let _ = s.mesh.build(form, .Far)
-    simplify_tree(mut s.mesh)
+    if has_limbs(form) { keep_largest(mut s.mesh, TINY_PERSON) } else { simplify_tree(mut s.mesh) }
     s.shapes[at.to_u64()].triangles = s.mesh.triangles().to_u32()
     s.mesh.send(mut out, at)
     s.built[at.to_u64()] = true
@@ -839,7 +882,7 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
             s.need(mut out, form, .Near)
             s.near_people[person_slot(form)] += 1
         } else {
-            if layer != LAYER_HAND || !is_hand_token_form(form) { s.need(mut out, form, s.detail_of(layer, form)) }
+            if layer == LAYER_WORLD && s.is_tiny_person(form) { s.need_tree_shade(mut out, form) } else if layer != LAYER_HAND || !is_hand_token_form(form) { s.need(mut out, form, s.detail_of(layer, form)) }
             s.counts[slot(layer, form)] += 1
         }
     }
@@ -850,7 +893,7 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
             let form = f.to_u16()
             if s.counts[slot(layer, form)] == 0 { continue }
             if layer == LAYER_HAND && is_hand_token_form(form) { s.need(mut out, form, .Near) }
-            out.begin_batch(slot(layer, form).to_u32(), mesh_of(form, s.detail_of(layer, form)))
+            out.begin_batch(slot(layer, form).to_u32(), s.mesh_in(layer, form))
             for t in s.all {
                 if known(t.form) == form && layer_of(t) == layer {
                     if layer == LAYER_WORLD && has_limbs(form) && s.person_near(t.place) { continue }
@@ -872,10 +915,15 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
     }
 }
 
-/// Whether a laptop joins the Ring now. Once joined for a flight or for new land it stays so until nothing grows and
-/// all that came is baked: up to then every new kind costs a draw call of its own.
+/// A laptop takes the Ring apart only where the picture then needs no more draw calls than this, and forgets a fuller
+/// picture this slowly, in calls a frame: the shadows are not drawn in each.
+const LAPTOP_CALLS: f32 = 186.0
+const FORGETS_CALLS: f32 = 0.25
+
+/// Whether a laptop joins the Ring now. Once joined for a flight or for new land it stays so until nothing grows, all
+/// that came is baked, and there is room for a draw call for each kind on it.
 fn Scene.ring_stays_joined(s: Scene) -> bool {
-    s.camera.gaze.is_some() || s.has_new_ages() && (s.growth.brings_land() || s.hand_tokens_triangles > 0 && (s.growth.busy() || s.stills.waits != 0))
+    s.camera.gaze.is_some() || s.has_new_ages() && (s.growth.brings_land() || s.hand_tokens_triangles > 0 && (s.growth.busy() || s.stills.waits != 0 || s.calls_most + s.ring_kinds.to_f32() > LAPTOP_CALLS))
 }
 
 /// On phones, and on a laptop while the camera flies by itself or new land and all it changes still come, joins many
@@ -904,6 +952,7 @@ fn Scene.send_hand_tokens(mut s: Scene, mut out: wire.Out, view: stage.View) {
             have_base = true
         }
     }
+    s.ring_kinds = kinds
     if kinds <= HAND_OWN_KINDS {
         s.hand_tokens_triangles = 0
         s.ring_tokens.clear()
@@ -1127,12 +1176,17 @@ fn Scene.detail_of(s: Scene, layer: u32, form: u16) -> forms.Detail {
     if (has_limbs(form) || form == forms.FORM_PAPER_LANTERN || s.rests_small() && !is_of_sky(form)) && layer != LAYER_HAND && layer != LAYER_HAND_CLEAR { .Far } else { s.detail(layer) }
 }
 
+/// The shadows of a few flowers or fences are not worth a draw call of a phone that looks at many lands from above.
+fn Scene.leaves_shade(s: Scene, triangles: u32) -> bool { triangles < SHADE_LEAST && s.may_rest_small() && !s.on_street() }
+
 fn Scene.draw_layer(mut s: Scene, mut out: wire.Out, layer: u32, program: u32) {
     for f in 0..FORMS {
         let at = slot(layer, f.to_u16())
         let n = s.counts[at]
-        if layer == LAYER_STILL_SHADOW && is_flower(f.to_u16()) && s.rests_small() { continue }
-        if n > 0 { s.one(mut out, program, at.to_u32(), s.shapes[s.mesh_in(layer, f.to_u16()).to_u64()].triangles * n) }
+        if n == 0 { continue }
+        let triangles = s.shapes[s.mesh_in(layer, f.to_u16()).to_u64()].triangles * n
+        if layer == LAYER_STILL_SHADOW && is_flower(f.to_u16()) && (s.rests_small() || s.leaves_shade(triangles)) { continue }
+        s.one(mut out, program, at.to_u32(), triangles)
     }
 }
 
@@ -1153,15 +1207,54 @@ fn Scene.draw_casters(mut s: Scene, mut out: wire.Out) {
         let n = s.counts[slot(LAYER_WORLD, form)]
         if n == 0 { continue }
         let casts = false
-        for t in s.all { if t.shadow && !t.in_hand && known(t.form) == form { casts = true } }
+        for t in s.all { if t.shadow && !t.in_hand && known(t.form) == form && (!s.on_street() || s.off_shade(t.place) < s.shade.reach + CAST_ROOM) { casts = true } }
         if casts { s.one(mut out, PROGRAM_SHADOW, slot(LAYER_WORLD, form).to_u32(), s.shapes[s.mesh_in(LAYER_WORLD, form).to_u64()].triangles * n) }
     }
+}
+
+/// Small shadows of so few triangles are left out then.
+const SHADE_LEAST: u32 = 450
+
+/// The plates of the golden ring. It lies low in the sea all round, and from afar its shadow is a line of dots.
+const RING_PLATE: u8 = 50
+const RING_PLATE_END: u8 = 58
+
+/// The land in the island's shadow map. That of the new ages is drawn as on the screen, a whole region in one call.
+fn Scene.draw_ground_shade(mut s: Scene, mut out: wire.Out) {
+    let rest = s.shaded_lands(s.tall_lands)
+    let low = s.rests_small()
+    for i in 0..s.kept.lands.len() {
+        let plate = s.kept.lands[i].plate
+        if low && plate >= RING_PLATE && plate < RING_PLATE_END { rest = rest & ~(1u64 << i.to_u32()) }
+    }
+    for part in part_of_plate(FIRST_NEW_PLATE.to_u8())..PARTS {
+        if s.stills.joined[part] == 0 { continue }
+        let mine: u64 = 0
+        let several = false
+        for i in 0..s.kept.lands.len() {
+            let plate = s.kept.lands[i].plate
+            let bit = 1u64 << i.to_u32()
+            if rest & bit == 0 || part_of_plate(plate) != part || (s.stills.members[part] >> land_slot(plate).to_u32()) & 1 == 0 { continue }
+            several = mine != 0
+            mine = mine | bit
+        }
+        // On foot most of a region is far away, and there are draw calls to spare.
+        if !several || (s.on_street() && s.may_rest_small()) { continue }
+        rest = rest & ~mine
+        // Its plain shape throws the same shadow, and a phone needs the room.
+        if s.may_rest_small() && part >= FIRST_FAR_PART && s.stills.joined_far[part] > 0 {
+            s.one(mut out, PROGRAM_SHADOW, BATCH_JOINED_FAR + (part - FIRST_FAR_PART).to_u32(), s.stills.joined_far[part])
+        } else {
+            s.one(mut out, PROGRAM_SHADOW, BATCH_JOINED + part.to_u32(), s.stills.joined[part])
+        }
+    }
+    s.draw_lands(mut out, PROGRAM_SHADOW, rest)
 }
 
 fn Scene.draw_lands(mut s: Scene, mut out: wire.Out, program: u32, seen: u64) {
     for i in 0..s.kept.lands.len() {
         if (seen >> i.to_u32()) & 1 == 0 { continue }
-        let triangles = (s.kept.lands[i].corners.len() / 3).to_u32()
+        let triangles = (s.land_corners(i) / 3).to_u32()
         s.one(mut out, program, land_batch(s.kept.lands[i].plate), triangles)
     }
 }
@@ -1216,7 +1309,7 @@ fn Scene.uniforms(s: Scene, mut out: wire.Out, view: stage.View) {
     let window = s.window(view)
     row(mut out, window.0, window.1)
     row(mut out, math.Vec3 { x: s.air.sky.wet, y: if calm { 0.0 } else { s.air.sky.rain }, z: s.air.sky.rough() * (if calm { 0.5 } else { 1.0 }) }, 0.0)
-    for i in 0..LAGOONS { row(mut out, s.lagoon(i), 0.0) }
+    for i in 0..LAGOONS { row(mut out, s.lagoon(i), if s.old_sea_triangles > 0 { s.growth.age } else { ALL_BEACHES }) }
     out.end()
 }
 

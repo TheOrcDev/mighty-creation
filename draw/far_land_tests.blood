@@ -1,0 +1,141 @@
+namespace draw
+
+/// Two pieces of the golden ring that lie side by side, so they are joined, with half as many corners from afar.
+fn ring_pieces() -> stage.Scenery {
+    let lands: Vec<stage.Land> = []
+    for plate in 52..54u8 {
+        let land = field(plate, (plate - 52).to_f32() * 16.0 - 16.0, 1.0, GREY)
+        for i in 0..land.corners.len() / 2 { land.plain.push(land.corners[i]) }
+        lands.push(move land)
+    }
+    stage.Scenery { version: 1, lands: move lands, sea: [], things: [] }
+}
+
+fn drawn_batch(out: wire.Out, batch: u32) -> bool {
+    for r in wire.records(out.words) { if r.op == wire.OUT_DRAW && out.words[r.at + 1] == batch { return true } }
+    false
+}
+
+test "A part of the ring is plain only while it is small on the screen" {
+    let s = Scene.new(0)
+    s.scenery(ring_pieces())
+    let out = wire.Out.new()
+    for _ in 0..4 { frame(mut s, mut out, 0.016) }
+    let part = part_of_plate(52)
+    let near = BATCH_JOINED + part.to_u32()
+    let far = BATCH_JOINED_FAR + (part - FIRST_FAR_PART).to_u32()
+    assert s.stills.joined[part] == 256 && s.stills.joined_far[part] == 128
+    let view = s.look(0.016, 390.0, 844.0, stage.Look {}, 0.0)
+    // From right above it, from far away, and back.
+    let whole = view.eye
+    for case in [(20.0f32, false), (4000.0, true), (20.0, false)] {
+        view.eye = view.middle.add(whole.sub(view.middle))
+        let from = math.Vec3 { x: 0.0, y: case.0, z: 0.0 }
+        view.middle = from.add(view.middle.sub(view.eye))
+        view.eye = from
+        s.find_far(view)
+        assert s.stills.is_far[part] == case.1
+        out.clear()
+        s.draw_ground(mut out, 3)
+        assert drawn_batch(out, far) == case.1 && drawn_batch(out, near) == !case.1
+    }
+}
+
+test "Between near and far there is room, so that nothing flickers" {
+    let s = Scene.new(0)
+    s.scenery(ring_pieces())
+    let out = wire.Out.new()
+    for _ in 0..4 { frame(mut s, mut out, 0.016) }
+    let part = part_of_plate(52)
+    let changes: u32 = 0
+    let was = s.stills.is_far[part]
+    let view = s.look(0.016, 390.0, 844.0, stage.Look {}, 0.0)
+    let back = view.middle.sub(view.eye)
+    // Slowly away, trembling all the time.
+    for i in 0..4000u32 {
+        view.eye = math.Vec3 { x: 0.0, y: 20.0 + i.to_f32() * 0.5 + (if i % 2 == 0 { 0.0 } else { 3.0 }), z: 0.0 }
+        view.middle = view.eye.add(back)
+        s.find_far(view)
+        if s.stills.is_far[part] != was { changes += 1 }
+        was = s.stills.is_far[part]
+    }
+    assert was && changes <= 2
+}
+
+test "The surf has small squares, and deep water has wide ones" {
+    let land: Vec<stage.Land> = [field(0, -8.0, 1.0, GREY)]
+    // Water all round it.
+    for c in mut land[0].corners { if std.f32.abs(c.x) > 7.0 || std.f32.abs(c.z) > 7.0 { c.y = -1.0 } }
+    let m = forms.Mesh.new()
+    build_sea(land, Ebb {}, mut m)
+    let wide: u32 = 0
+    let area: f32 = 0.0
+    for t in 0..m.corners.len() / 3 {
+        let (a, b, c) = (m.corners[t * 3], m.corners[t * 3 + 1], m.corners[t * 3 + 2])
+        area += std.f32.abs((b.x - a.x) * (c.z - a.z) - (b.z - a.z) * (c.x - a.x)) * 0.5
+        let long = std.f32.max(std.f32.abs(c.x - a.x), std.f32.abs(b.x - a.x))
+        // Whoever is wider than one square knows no shore that is nearer than the surf reaches.
+        if long > SEA_CELL * 1.5 {
+            wide += 1
+            for v in [a, b, c] { assert v.r.to_f32() / SHORE_STEPS - SHORE_BELOW >= SEA_WIDE_FROM - 0.11 }
+        }
+    }
+    assert wide > 40
+    // No hole and nothing twice, but for the land in the middle: it is 14 wide and 14 deep.
+    let whole = (SEA_EDGE * 2.0) * (SEA_EDGE * 2.0)
+    assert area < whole + 1.0 && area > whole - 197.0
+}
+
+test "The ring comes up in its plain shape, and stands in its full one" {
+    let s = ringed()
+    let out = wire.Out.new()
+    let full = s.kept.lands[1].corners.len()
+    let came_plainly = false
+    let came_in_full = false
+    while s.growth.busy() {
+        frame(mut s, mut out, 0.016)
+        let n = sent(out, land_mesh(50)).len()
+        if s.growth.busy() {
+            assert n == 0 || n == full / 2
+            came_plainly = came_plainly || n > 0
+        } else {
+            // The last picture has every piece as it stays, whether it was joined by then or not.
+            for plate in 50..58u8 {
+                let last = sent(out, land_mesh(plate)).len()
+                assert last == full || last == full / 2 + full
+            }
+            came_in_full = true
+        }
+        // And no piece changes its shape before everything stands, however near it is.
+        if s.growth.busy() { for part in FIRST_FAR_PART..PARTS { assert s.stills.joined[part] == 0 || s.stills.joined_far[part] == 0 || s.stills.is_far[part] } }
+        // What is drawn alone is as large as what was sent.
+        for i in 1..s.kept.lands.len() { assert s.stills.corners[land_slot(s.kept.lands[i].plate)] == s.land_corners(i) }
+    }
+    assert came_plainly && came_in_full
+    for c in s.kept.lands[1].corners { assert c.y == 1.6 }
+    for _ in 0..12 { frame(mut s, mut out, 0.016) }
+    let part = part_of_plate(50)
+    assert s.stills.joined[part].to_u64() * 3 == full * 3 && s.stills.joined_far[part].to_u64() * 3 == full * 3 / 2
+}
+
+test "A find in the middle of it keeps the ring where it is, and all of it stands in the end" {
+    let s = ringed()
+    let out = wire.Out.new()
+    let ends = s.growth.risen[7].ends
+    while s.growth.age < ends * 0.5 { frame(mut s, mut out, 0.016) }
+    let next = s.kept.clone()
+    next.version += 1
+    next.things.push(tree(3.0))
+    next.lands[0].corners[0].y += 0.5
+    next.grown = .Some(stage.Grown { item: content.ITEM_FOLK, place: spot(-8.0, 1.0, 0.0) })
+    s.scenery(next)
+    let frames: u32 = 0
+    while s.growth.busy() && frames < 2000 {
+        frame(mut s, mut out, 0.016)
+        frames += 1
+        for i in 1..s.kept.lands.len() { assert s.stills.corners[land_slot(s.kept.lands[i].plate)] == s.land_corners(i) }
+    }
+    assert !s.growth.busy()
+    for _ in 0..12 { frame(mut s, mut out, 0.016) }
+    for i in 1..s.kept.lands.len() { assert s.stills.corners[land_slot(s.kept.lands[i].plate)] == s.kept.lands[i].corners.len() }
+}
