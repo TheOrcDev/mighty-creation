@@ -1,0 +1,97 @@
+namespace draw
+
+/// The light of a sky as it is without the second file.
+fn light_at(sky: stage.Sky, ocean: bool) -> Mood { light_of(sky, by_hour(sky.hour), ocean) }
+
+/// Everything one can see of a light at one glance, as one number for each: how bright a street, how bright the
+/// haze, and how high and on which side the sun stands.
+fn seen_of(m: Mood) -> [f32; 5] {
+    let sun = m.sun.normalize_or_zero()
+    [m.sun_color.x * sun.y + m.sky.x, m.sun_color.z * sun.y + m.sky.z, m.haze.x, sun.x, sun.y]
+}
+
+test "the day never jumps, and one light melts into the next" {
+    let last = seen_of(by_fine_hour(0.0))
+    for i in 1..=2000u32 {
+        let now = seen_of(by_fine_hour((i % 2000).to_f32() / 2000.0))
+        for k in 0..5u64 { assert std.f32.abs(now[k] - last[k]) < 0.06 }
+        last = now
+    }
+}
+
+test "the sun comes up on the right, stands highest at noon and goes down on the left" {
+    let dawn = by_fine_hour(0.265).sun.normalize_or_zero()
+    let noon = by_fine_hour(0.5).sun.normalize_or_zero()
+    let dusk = by_fine_hour(0.72).sun.normalize_or_zero()
+    assert dawn.x > 0.6 && dusk.x < -0.6
+    assert noon.y > dawn.y + 0.3 && noon.y > dusk.y + 0.3
+    // Never lower than it was: the shadows on foot reach only so far.
+    for i in 0..400u32 { assert by_fine_hour(i.to_f32() / 400.0).sun.normalize_or_zero().y > DUSK.sun.normalize_or_zero().y - 0.001 }
+    assert sun_side(0.25) < -0.8 && sun_side(0.45) > 0.99
+}
+
+test "at noon nothing is brighter than its own paint, and in the blue hour the windows have the light for themselves" {
+    let noon = by_fine_hour(0.5)
+    let up = noon.sun_color.scale(noon.sun.normalize_or_zero().y).add(noon.sky)
+    assert up.x < 1.12 && up.y < 1.2 && up.z < 1.25
+    let blue = by_fine_hour(0.775)
+    assert blue.haze.z > blue.haze.x * 2.0 && blue.sun_color.x < 0.45
+}
+
+/// How often each program is sent while `s` draws one frame.
+fn programs_of(mut s: Scene, mut out: wire.Out) -> [u32; 8] {
+    out.clear()
+    let view = look(mut s)
+    s.draw(mut out, view, [], 0.016)
+    let n: [u32; 8] = [0; 8]
+    for r in wire.records(out.words) { if r.op == wire.OUT_PROGRAM { n[out.words[r.at].to_u64()] += 1 } }
+    n
+}
+
+test "the fine programs come with the second file, once, and again after a lost graphics context" {
+    let s = island_scene(0)
+    let out = wire.Out.new()
+    let before = programs_of(mut s, mut out)
+    assert before[PROGRAM_SOLID.to_u64()] == 1 && before[PROGRAM_SEA.to_u64()] == 1
+    assert s.load_pack(extra.build_pack())
+    let with = programs_of(mut s, mut out)
+    assert with[PROGRAM_SOLID.to_u64()] == 1 && with[PROGRAM_SEA.to_u64()] == 1 && with[PROGRAM_HAND.to_u64()] == 0
+    assert with[PROGRAM_STREET.to_u64()] == 0
+    let after = programs_of(mut s, mut out)
+    for n in after { assert n == 0 }
+    s.lost()
+    let again = programs_of(mut s, mut out)
+    assert again[PROGRAM_SOLID.to_u64()] == 2 && again[PROGRAM_SEA.to_u64()] == 2
+}
+
+test "every name the fine texts use stands in the programs they go into" {
+    let land = solid_vertex(false, DRIFTING, fine_land())
+    for name in ["vec3 p =", "vec3 n =", "float up =", "v_wet =", "v_haze =", "v_shadow =", "vec4 weather;"] { assert land.contains(name) }
+    let sea = sea_fragment(DRIFTING, FINE_DEPTH, FINE_WATER)
+    for name in ["float t =", "vec2 p =", "float lap =", "float edge =", "float sliver =", "vec3 way =", "float lively ="] { assert sea.contains(name) }
+}
+
+test "mist and lying snow share one number and never mix" {
+    for (mist, lying) in [(0.0f32, 0.0f32), (1.0f32, 1.0f32), (0.37f32, 0.5f32), (0.0f32, 1.0f32), (1.0f32, 0.0f32)] {
+        let both = std.f32.floor(mist * 100.0) + 0.99 * lying
+        assert std.f32.abs(std.f32.floor(both) / 100.0 - mist) < 0.011
+        assert std.f32.abs(both - std.f32.floor(both) - lying) < 0.02
+    }
+}
+
+test "rain and snow fall where the player looks, and not on the moon" {
+    for (rain, snow) in [(1.0f32, 0.0f32), (0.0f32, 1.0f32)] {
+        let s = island_scene(0)
+        assert s.load_pack(extra.build_pack())
+        let _ = look(mut s)
+        s.sky(stage.Sky { sun: 1.0, rain, snowfall: snow })
+        for _ in 0..40 { s.weather(0.05) }
+        assert s.sprites.count() > 20
+        let at = s.camera.aim()
+        for p in s.sprites.all { assert std.f32.hypot(p.place.x - at.x, p.place.z - at.z) < 40.0 }
+        s.sprites.all.clear()
+        s.camera.gaze = .Some(stage.Gaze { target: math.Vec3 { x: 83.0, y: 26.0, z: -40.0 }, across: 14.0 })
+        for _ in 0..40 { s.weather(0.05) }
+        assert s.sprites.count() == 0
+    }
+}
