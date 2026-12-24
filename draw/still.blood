@@ -664,6 +664,14 @@ fn Scene.wanted(s: Scene, i: u64, layer: u32) -> bool {
 
 // ---- Baking -------------------------------------------------------------------------------------
 
+/// The second file is here, and there is land of the ages after Stars.
+fn Scene.has_new_ages(s: Scene) -> bool {
+    if !s.mesh.pack.loaded { return false }
+    if s.kept.lagoons.len() > 0 { return true }
+    for l in s.kept.lands { if l.plate.to_u64() >= FIRST_NEW_PLATE { return true } }
+    false
+}
+
 /// Finds the parts whose few-of-a-kind things are not the ones baked before.
 fn Scene.plan_baking(mut s: Scene, mut out: wire.Out) {
     let wants: [u32; 12] = [1; 12]
@@ -677,7 +685,14 @@ fn Scene.plan_baking(mut s: Scene, mut out: wire.Out) {
     for part in 0..PARTS {
         if wants[part] == s.stills.baked[part] { continue }
         s.stills.baked[part] = wants[part]
-        for kind in 0..BAKED_SORTS { s.stills.waits = s.stills.waits | (1u64 << (part + kind * PARTS).to_u32()) }
+        for kind in 0..PLAIN { s.stills.waits = s.stills.waits | (1u64 << (part + kind * PARTS).to_u32()) }
+        s.stills.baked_triangles[part + PARTS * PLAIN] = 0
+    }
+    // Only a phone with the lands of the new ages shows anything plainly.
+    if s.flags & wire.FLAG_TOUCH != 0 && s.has_new_ages() {
+        for part in 0..PARTS {
+            if s.stills.baked[part] != 1 && s.stills.baked_triangles[part + PARTS * PLAIN] == 0 { s.stills.waits = s.stills.waits | (1u64 << (part + PLAIN * PARTS).to_u32()) }
+        }
     }
     while s.stills.hurry && s.stills.waits != 0 { s.bake_next(mut out) }
     s.stills.hurry = false
@@ -694,7 +709,7 @@ fn Scene.bake_next(mut s: Scene, mut out: wire.Out) {
     let kind = at / PARTS
     s.stills.baked_triangles[at] = 0
     // 1 is a part with nothing in it.
-    if s.stills.baked[part] != 1 && (kind != PLAIN || s.flags & wire.FLAG_TOUCH != 0) {
+    if s.stills.baked[part] != 1 {
         let mesh = [MESH_BAKED, MESH_BAKED_FAR, MESH_BAKED_SHADE, MESH_BAKED_PLAIN][kind] + part.to_u32()
         out.begin_mesh(mesh)
         s.stills.baked_triangles[at] = s.bake_part(mut out, part, kind)
@@ -728,8 +743,9 @@ fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, kind: u64) -> u32
         // Things come sorted by form, so each mesh is built once.
         if built != t.form {
             let _ = s.mesh.build(t.form, detail)
-            if (kind == PLAIN || (shade && phone)) && is_home(t.form) { simplify(mut s.mesh, kind == PLAIN) }
-            if (kind == PLAIN || (shade && phone)) && forms.is_tree(t.form) { simplify_tree(mut s.mesh, kind == PLAIN) }
+            if kind == PLAIN { s.make_plain(t.form) }
+            if shade && phone && is_home(t.form) { simplify(mut s.mesh) }
+            if shade && phone && forms.is_tree(t.form) { simplify_tree(mut s.mesh) }
             if detail == .Far { leave_out_undersides(mut s.mesh) }
             built = t.form
         }
@@ -749,9 +765,7 @@ fn is_home(form: u16) -> bool { forms.is_house(form) || (form >= forms.FORM_NEW_
 /// Turns a house into what its shadow needs: four walls where its walls are, and over them a roof as
 /// wide as its roof that goes in to the ridge. That is 18 triangles, and a phone draws the shadows of
 /// two hundred houses. Steps, chimneys and awnings are left out, so a wall in the sun stays in the sun.
-/// `seen` is for a house that is so far away that nobody can tell the difference: the walls and the roof get
-/// the strongest colours of the real ones, and every wall windows for the night.
-fn simplify(mut m: forms.Mesh, seen: bool) {
+fn simplify(mut m: forms.Mesh) {
     if m.triangles() <= 24 { return }
     let low = math.Vec3.splat(1.0e6)
     let high = math.Vec3.splat(-1.0e6)
@@ -761,8 +775,6 @@ fn simplify(mut m: forms.Mesh, seen: bool) {
     let area: [f32; 4] = [0.0; 4]
     let far: [f32; 4] = [0.0; 4]
     let tall: [f32; 4] = [0.0; 4]
-    let walls = Blend {}
-    let roof = Blend {}
     for t in 0..m.corners.len() / 3 {
         let a = corner_place(m.corners[t * 3])
         let b = corner_place(m.corners[t * 3 + 1])
@@ -777,7 +789,6 @@ fn simplify(mut m: forms.Mesh, seen: bool) {
             // A step or the top of the foundation is no roof.
             if up < ground + 0.4 { continue }
             ridge = std.f32.max(ridge, up)
-            roof.add(m.corners[t * 3], size)
             low = low.min(a.min(b.min(c)))
             high = high.max(a.max(b.max(c)))
         } else if over.y > -size * 0.3 {
@@ -787,7 +798,6 @@ fn simplify(mut m: forms.Mesh, seen: bool) {
             // The back of a door frame looks into the house.
             if (at > 0.0) != (way % 2 == 1) { continue }
             area[way] += size
-            walls.add(m.corners[t * 3], size)
             far[way] += size * at
             tall[way] = std.f32.max(tall[way], up)
         }
@@ -815,76 +825,10 @@ fn simplify(mut m: forms.Mesh, seen: bool) {
     for k in 0..4u64 {
         let n = (k + 1) % 4
         four(mut m, foot[k], foot[n], wall[n], wall[k])
-        if seen {
-            paint(mut m, walls, 6)
-            // The back is never seen.
-            if k != 2 { windows(mut m, foot[k], foot[n], wall[n], wall[k]) }
-        }
         four(mut m, edge[k], edge[n], top[n], top[k])
-        if seen { paint(mut m, roof, 6) }
     }
     four(mut m, top[0], top[1], top[2], top[3])
-    if seen { paint(mut m, roof, 6) }
 }
-
-/// The colours of a house or a tree and how much of it has each: the strongest one stands for all.
-struct Blend {
-    /// Red, green, blue and how large, up to six that differ.
-    parts: [[f32; 4]; 6] = [[0.0; 4]; 6]
-    /// How much of it takes the colour of the coat, and how much there is.
-    coat: f32 = 0.0
-    all: f32 = 0.0
-}
-
-/// Colours that differ by less than this are one, all three together.
-const SAME_COLOR: f32 = 48.0
-
-fn Blend.add(mut b: Blend, c: wire.Vertex, size: f32) {
-    b.all += size
-    if c.glow == forms.COAT { b.coat += size }
-    let color: [f32; 3] = [c.r.to_f32(), c.g.to_f32(), c.b.to_f32()]
-    for k in 0..6u64 {
-        let p = b.parts[k]
-        let off = std.f32.abs(p[0] - color[0]) + std.f32.abs(p[1] - color[1]) + std.f32.abs(p[2] - color[2])
-        if p[3] > 0.0 && off > SAME_COLOR { continue }
-        let sum = p[3] + size
-        for i in 0..3u64 { b.parts[k][i] = (p[i] * p[3] + color[i] * size) / std.f32.max(0.0001, sum) }
-        b.parts[k][3] = sum
-        return
-    }
-}
-
-/// Gives the last corners that colour.
-fn paint(mut m: forms.Mesh, b: Blend, corners: u64) {
-    let best: u64 = 0
-    for k in 1..6u64 { if b.parts[k][3] > b.parts[best][3] { best = k } }
-    let color = b.parts[best]
-    for i in m.corners.len() - corners..m.corners.len() {
-        m.corners[i].r = color[0].to_u8()
-        m.corners[i].g = color[1].to_u8()
-        m.corners[i].b = color[2].to_u8()
-        m.corners[i].glow = if b.coat * 2.0 > b.all { forms.COAT } else { 0 }
-    }
-}
-
-/// A band of panes for each storey of a wall, a little before it: three at most, so a tower is no more than that.
-fn windows(mut m: forms.Mesh, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3) {
-    let tall = d.y - a.y
-    let out = b.sub(a).cross(d.sub(a)).normalize_or_zero().scale(0.03)
-    let bands: u32 = if tall > 2.2 { 3 } else { 1 }
-    for k in 0..bands {
-        let low = (k.to_f32() + 0.42) / bands.to_f32()
-        let high = low + 0.3 / bands.to_f32()
-        four(mut m, a.lerp(b, 0.2).lerp(d.lerp(c, 0.2), low).add(out), a.lerp(b, 0.8).lerp(d.lerp(c, 0.8), low).add(out), a.lerp(b, 0.8).lerp(d.lerp(c, 0.8), high).add(out), a.lerp(b, 0.2).lerp(d.lerp(c, 0.2), high).add(out))
-        for i in m.corners.len() - 6..m.corners.len() {
-            m.corners[i].r = PANE_BY_DAY[0]
-            m.corners[i].g = PANE_BY_DAY[1]
-            m.corners[i].b = PANE_BY_DAY[2]
-            m.corners[i].glow = forms.PANE + (i / 6 % forms.PANES.to_u64()).to_u8()
-        }
-    }
-}
-const PANE_BY_DAY: [u8; 3] = [92, 132, 176]
 
 /// Twice the area, in square units, from which a triangle counts for a house's shadow.
 const BIG_SIDE: f32 = 0.2
@@ -963,10 +907,11 @@ priv fn bake_thing(mut out: wire.Out, m: forms.Mesh, t: stage.Thing) {
 /// player looks, and on a phone plain ones where it is far.
 fn Scene.draw_baked(mut s: Scene, mut out: wire.Out, seen: u64, close: [bool; 12]) {
     let visible = s.parts_in(seen)
-    let plain = s.plain_parts(visible, close)
+    let plain: [bool; 12] = [false; 12]
+    if s.flags & wire.FLAG_TOUCH != 0 && s.has_new_ages() { plain = s.plain_parts(visible, close) }
     for part in 0..PARTS {
         if !visible[part] { continue }
-        let kind: u64 = if close[part] { 0 } else if plain[part] { PLAIN } else { 1 }
+        let kind: u64 = if close[part] { 0 } else if plain[part] && s.stills.baked_triangles[part + PARTS * PLAIN] > 0 { PLAIN } else { 1 }
         let n = s.stills.baked_triangles[part + PARTS * kind]
         if n > 0 { s.one(mut out, s.solid(), [BATCH_BAKED, BATCH_BAKED_FAR, BATCH_BAKED_SHADE, BATCH_BAKED_PLAIN][kind] + part.to_u32(), n) }
     }
@@ -987,25 +932,6 @@ fn Scene.close_parts(s: Scene) -> [bool; 12] {
     if if s.flags & wire.FLAG_TOUCH == 0 { s.across > FAR_LAPTOP } else { s.distant } { return [false; 12] }
     let aim = s.camera.aim()
     s.close_to(aim.x, aim.z)
-}
-
-/// The parts a phone shows as plainly as can be: those farthest from where the player looks, once the others
-/// are all it can take.
-fn Scene.plain_parts(s: Scene, visible: [bool; 12], close: [bool; 12]) -> [bool; 12] {
-    let plain: [bool; 12] = [false; 12]
-    if s.flags & wire.FLAG_TOUCH == 0 { return plain }
-    let aim = s.camera.aim()
-    let off = s.parts_away(aim.x, aim.z)
-    let spent: u32 = 0
-    for _ in 0..PARTS {
-        let nearest: u64 = PARTS
-        for p in 0..PARTS { if off[p] < 1.0e6 && visible[p] && !close[p] && (nearest == PARTS || off[p] < off[nearest]) { nearest = p } }
-        if nearest == PARTS { break }
-        spent += s.stills.baked_triangles[nearest + PARTS]
-        plain[nearest] = spent > FAR_TRIANGLES_MOST
-        off[nearest] = 1.0e6
-    }
-    plain
 }
 
 /// How far each part begins from a spot of the ground, in units.
