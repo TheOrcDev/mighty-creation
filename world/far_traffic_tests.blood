@@ -142,17 +142,44 @@ test "The rovers of Moons drive beside the ways of the people, and the gliders o
     assert(castle >= 12.0)
 }
 
+/// So much air stays between two that fly.
+const GAP: f32 = 0.4
+
 /// One place where something was seen in the air, as an upright round tin that holds all of it however it turns.
 @derive(Copy)
 struct Flown { form: u16, p: math.Vec3, wide: f32, low: f32, high: f32 }
 
-/// Remembers a place, unless the same kind was already seen close to it.
-fn Flown.keep(f: Flown, mut list: Vec<Flown>) {
-    for o in list { if o.form == f.form && o.p.sub(f.p).length() < 0.6 { return } }
-    list.push(f)
+/// All such places, sorted into squares, so that a day and a night of them is searched fast.
+struct Seen { list: Vec<Flown>, next: Vec<u32>, first: Vec<u32> }
+
+fn Seen.new() -> Seen {
+    let s = Seen { list: [], next: [], first: [] }
+    for _ in 0..SQUARES * SQUARES { s.first.push(0) }
+    s
 }
 
-test "What flies over Clouds, Moons and Suns keeps clear of all else in the air: finds, people on high ways, the Little Sun on its walk" {
+/// Remembers a place, unless the same kind was already seen close to it.
+fn Seen.keep(mut s: Seen, f: Flown) {
+    for z in square_of(f.p.z - 0.6)..=square_of(f.p.z + 0.6) {
+        for x in square_of(f.p.x - 0.6)..=square_of(f.p.x + 0.6) {
+            let i = s.first[z * SQUARES + x]
+            while i != 0 {
+                let o = s.list[i.to_u64() - 1]
+                if o.form == f.form && o.p.sub(f.p).length() < 0.6 { return }
+                i = s.next[i.to_u64() - 1]
+            }
+        }
+    }
+    let c = square_of(f.p.z) * SQUARES + square_of(f.p.x)
+    s.next.push(s.first[c])
+    s.list.push(f)
+    s.first[c] = s.list.len().to_u32()
+}
+
+/// Counts where what flies over the new lands comes too near to something else in the air. All that belongs to the
+/// new ages moves for a day and a night. The rest of the world takes far longer to work out, so it moves for one half
+/// of that time only: the first or the second.
+fn too_near_in_the_air(second_half: bool) -> u32 {
     let w = full_world()
     // They are lives, not sites, so the plan of `full_world` does not have them.
     w.last_finds.sky.airship = true
@@ -163,17 +190,25 @@ test "What flies over Clouds, Moons and Suns keeps clear of all else in the air:
     let mesh = forms.Mesh.new()
     assert mesh.pack.load(extra.build_pack())
     let sizes: Vec<(u16, f32, f32, f32)> = []
-    let craft: Vec<Flown> = []
-    let others: Vec<Flown> = []
+    let craft = Seen.new()
+    let others = Seen.new()
     let sun_far: f32 = 0.0
     let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(4096)
     // A day and a night. Their rounds take different times, so in the end every place of one meets every place of the
     // other: places are compared, not moments.
-    for _ in 0..4500u32 {
-        w.step(0.1)
-        w.step(0.1)
+    for i in 0..4500u32 {
         things.clear()
-        w.things(mut things)
+        if (i >= 2250) == second_half {
+            w.step(0.05)
+            w.step(0.05)
+            w.things(mut things)
+        } else {
+            for _ in 0..2u32 {
+                w.laws.step(0.05)
+                w.step_new_ages(w.laws.sky(), 0.05)
+            }
+            w.things_of_new_ages(mut things)
+        }
         for t in things {
             let own = t.form == forms.FORM_CLOUD_AIRSHIP || t.form == forms.FORM_CLOUD_SKIFF || t.form == forms.FORM_MOON_SHUTTLE || t.form == forms.FORM_SUN_GLIDER
             if !own && (t.place.y < 3.0 || std.f32.hypot(t.place.x, t.place.z) < 25.0) { continue }
@@ -191,21 +226,40 @@ test "What flies over Clouds, Moons and Suns keeps clear of all else in the air:
             if s.1 * t.wide < 0.45 { continue }
             if t.form == forms.FORM_LITTLE_SUN { sun_far = std.f32.max(sun_far, std.f32.hypot(t.place.x - SUN_X, t.place.z - SUN_Z)) }
             let f = Flown { form: t.form, p: t.place, wide: s.1 * t.wide, low: s.2 * t.tall, high: s.3 * t.tall }
-            if own { f.keep(mut craft) } else { f.keep(mut others) }
+            if own { craft.keep(f) } else { others.keep(f) }
         }
     }
     // The Little Sun has been on its way over the old island.
     assert(sun_far > 60.0)
-    assert(craft.len() > 1000 && others.len() > 1000)
+    assert(craft.list.len() > 1000 && others.list.len() > 1000)
+    let widest: f32 = 0.0
+    for b in others.list { widest = std.f32.max(widest, b.wide) }
     let close: u32 = 0
-    for a in craft {
-        for b in others {
-            if a.p.y + a.high < b.p.y + b.low || b.p.y + b.high < a.p.y + a.low { continue }
-            let gap = std.f32.hypot(a.p.x - b.p.x, a.p.z - b.p.z) - a.wide - b.wide
-            if gap > 0.4 { continue }
-            if close < 8 { dbg("form ${a.form} at ${a.p.x}, ${a.p.y}, ${a.p.z} comes within $gap of form ${b.form} at ${b.p.x}, ${b.p.y}, ${b.p.z}") }
-            close += 1
+    for a in craft.list {
+        // Whatever is farther away than this cannot come near it.
+        let reach = a.wide + widest + GAP
+        for z in square_of(a.p.z - reach)..=square_of(a.p.z + reach) {
+            for x in square_of(a.p.x - reach)..=square_of(a.p.x + reach) {
+                let i = others.first[z * SQUARES + x]
+                while i != 0 {
+                    let b = others.list[i.to_u64() - 1]
+                    i = others.next[i.to_u64() - 1]
+                    if a.p.y + a.high < b.p.y + b.low || b.p.y + b.high < a.p.y + a.low { continue }
+                    let gap = std.f32.hypot(a.p.x - b.p.x, a.p.z - b.p.z) - a.wide - b.wide
+                    if gap > GAP { continue }
+                    if close < 8 { dbg("form ${a.form} at ${a.p.x}, ${a.p.y}, ${a.p.z} comes within $gap of form ${b.form} at ${b.p.x}, ${b.p.y}, ${b.p.z}") }
+                    close += 1
+                }
+            }
         }
     }
-    assert(close == 0)
+    close
+}
+
+test "What flies over Clouds, Moons and Suns keeps clear of all else in the air in the first half of a day: finds, people on high ways, the Little Sun" {
+    assert too_near_in_the_air(false) == 0
+}
+
+test "What flies over Clouds, Moons and Suns keeps clear of all else in the air in the second half of a day: finds, people on high ways, the Little Sun" {
+    assert too_near_in_the_air(true) == 0
 }
