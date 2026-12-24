@@ -10,23 +10,30 @@ fn Scene.plain_parts(s: Scene, view: stage.View, visible: [bool; 12], close: [bo
     let plain: [bool; 12] = [false; 12]
     // From under the player's eyes on, so what lies beside the middle comes before what lies behind it.
     let off = s.parts_away(view.eye.x, view.eye.z)
+    // Where nothing is near enough for detail, the far ones have that room too.
     let spent: u32 = 0
+    for p in 0..PARTS { if close[p] { spent += s.stills.baked_triangles[p] } }
     for _ in 0..PARTS {
         let nearest: u64 = PARTS
         for p in 0..PARTS { if off[p] < 1.0e6 && visible[p] && !close[p] && (nearest == PARTS || off[p] < off[nearest]) { nearest = p } }
         if nearest == PARTS { break }
         spent += s.stills.baked_triangles[nearest + PARTS]
-        plain[nearest] = spent > FAR_TRIANGLES_MOST
+        plain[nearest] = spent > HOUSES_MOST
         off[nearest] = 1.0e6
     }
     plain
 }
+
+/// How far a piece of a long line counts as reaching, so that none is ever left out for being small.
+const LONG_LINE: f32 = 10.0
 
 /// Makes the mesh that was just built as plain as can be: a house gets the walls and the roof its shadow has, in the
 /// strongest colours of the real one, and windows for the night; a tree its trunk and its crown. All else stays.
 /// Answers how far it reaches up or to the side, in units. Lies in the second file (`tools/later.blood`).
 @inline(never)
 fn Scene.make_plain(mut s: Scene, form: u16) -> f32 {
+    // A piece of a long line: each is small, but without them the line is gone.
+    if form == forms.FORM_MONORAIL_BEAM { return LONG_LINE }
     let size: f32 = 0.0
     for c in s.mesh.corners { size = std.f32.max(size, std.f32.max(c.y, std.f32.max(std.f32.abs(c.x), std.f32.abs(c.z)))) }
     if is_home(form) { plain_house(mut s.mesh) } else if forms.is_tree(form) { plain_tree(mut s.mesh) }
@@ -81,10 +88,12 @@ fn across(m: forms.Mesh, t: u64) -> math.Vec3 {
     corner_place(m.corners[t * 3 + 1]).sub(a).cross(corner_place(m.corners[t * 3 + 2]).sub(a))
 }
 
-/// The colours of a house or a tree and how much of it has each: the strongest one stands for all.
+/// The colours of a house or a tree and how much of it has each: the strongest one stands for all. What takes the
+/// colour of the coat is kept apart, because each house has another one.
 struct Blend {
-    /// Red, green, blue and how large, up to six that differ.
+    /// Red, green, blue and how large, up to six that differ, and which of them are painted.
     parts: [[f32; 4]; 6] = [[0.0; 4]; 6]
+    painted: [bool; 6] = [false; 6]
     /// How much of it takes the colour of the coat, and how much there is.
     coat: f32 = 0.0
     all: f32 = 0.0
@@ -92,32 +101,42 @@ struct Blend {
 
 /// Colours that differ by less than this are one, all three together.
 const SAME_COLOR: f32 = 48.0
+/// A roof counts as painted when this share of all that looks up is. The rest is chimneys, sills, porches and steps.
+const PAINTED_FROM: f32 = 0.22
 
 fn Blend.add(mut b: Blend, c: wire.Vertex, size: f32) {
     b.all += size
-    if c.glow == forms.COAT { b.coat += size }
+    let painted = c.glow == forms.COAT
+    if painted { b.coat += size }
     let color: [f32; 3] = [c.r.to_f32(), c.g.to_f32(), c.b.to_f32()]
     for k in 0..6u64 {
         let p = b.parts[k]
         let off = std.f32.abs(p[0] - color[0]) + std.f32.abs(p[1] - color[1]) + std.f32.abs(p[2] - color[2])
-        if p[3] > 0.0 && off > SAME_COLOR { continue }
+        if p[3] > 0.0 && (off > SAME_COLOR || b.painted[k] != painted) { continue }
         let sum = p[3] + size
         for i in 0..3u64 { b.parts[k][i] = (p[i] * p[3] + color[i] * size) / std.f32.max(0.0001, sum) }
         b.parts[k][3] = sum
+        b.painted[k] = painted
         return
     }
 }
 
 /// Gives so many corners that colour, from one of them on.
 fn paint(mut m: forms.Mesh, b: Blend, first: u64, corners: u64) {
+    let painted = b.coat > b.all * PAINTED_FROM
     let best: u64 = 0
-    for k in 1..6u64 { if b.parts[k][3] > b.parts[best][3] { best = k } }
+    let most: f32 = 0.0
+    for k in 0..6u64 {
+        if b.painted[k] != painted || b.parts[k][3] <= most { continue }
+        most = b.parts[k][3]
+        best = k
+    }
     let color = b.parts[best]
     for i in first..first + corners {
         m.corners[i].r = color[0].to_u8()
         m.corners[i].g = color[1].to_u8()
         m.corners[i].b = color[2].to_u8()
-        m.corners[i].glow = if b.coat * 2.0 > b.all { forms.COAT } else { 0 }
+        m.corners[i].glow = if painted { forms.COAT } else { 0 }
     }
 }
 

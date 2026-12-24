@@ -1,0 +1,164 @@
+/// What glides and flies over the new lands touches nothing that stands there, measured corner by corner.
+namespace world
+
+/// Every land and everything of the last finds that stands on them, but without the Monorail's own beam.
+fn full_world() -> World {
+    let w = World.living(7, 120)
+    let _ = w.load_pack(extra.build_pack())
+    let plan = plan_with(ALL_TIDES | ALL_GLASS | ALL_CLOUDS | ALL_MOONS | ALL_SUNS)
+    for site in SITE_ATOLL..=SITE_MIGHTY { if site != SITE_MONORAIL && !plan.sites.contains(site) { plan.sites.push(site) } }
+    w.apply(plan)
+    w
+}
+
+/// Every corner of what stands on the new lands, with the form it belongs to, if it lies within `far` of a place
+/// that `near` lists.
+fn corners_near(w: World, near: Vec<math.Vec3>, far: f32) -> Vec<(u16, math.Vec3)> {
+    let out: Vec<(u16, math.Vec3)> = []
+    let mesh = forms.Mesh.new()
+    mesh.pack.load(extra.build_pack())
+    for s in w.scenery_data.things {
+        let t = s.thing
+        let close = false
+        for p in near { if std.f32.hypot(p.x - t.place.x, p.z - t.place.z) < far { close = true } }
+        if !close { continue }
+        let _ = mesh.build(t.form, .Near)
+        for c in mesh.corners { stage.add(mut out, (t.form, t.place.add(t.turn.mul_vec3(math.Vec3 { x: c.x * t.wide, y: c.y * t.tall, z: c.z * t.wide })))) }
+    }
+    out
+}
+
+test "The Monorail glides over the hills of Glass and touches no house, no plant, no dome and no tower" {
+    let w = full_world()
+    let m = Monorail { on: true }
+    m.lay(w.height_grid)
+    let spots: Vec<math.Vec3> = []
+    let along: f32 = 0.0
+    let low: u32 = 0
+    while along < m.long() {
+        let p = m.spot(along)
+        // The ground stays well below it, to both sides as well.
+        for side in [-0.6f32, 0.0, 0.6] {
+            let free = p.y - BEAM_THICK - w.height_grid.height(p.x, p.z + side)
+            if free <= 1.4 {
+                dbg("ground: only $free under the beam at ${p.x}, ${p.z}, side $side")
+                low += 1
+            }
+        }
+        spots.push(p)
+        along += 0.25
+    }
+    let all = corners_near(w, spots, 9.0)
+    assert(all.len() > 3000)
+    let touched: u32 = 0
+    for c in all {
+        for p in spots {
+            // As wide and as high as the cars.
+            if std.f32.hypot(c.1.x - p.x, c.1.z - p.z) > 0.75 || c.1.y < p.y - BEAM_THICK || c.1.y > p.y + 1.25 { continue }
+            if touched < 12 { dbg("form ${c.0} at ${c.1.x}, ${c.1.y}, ${c.1.z}, beam ${p.y}") }
+            touched += 1
+            break
+        }
+    }
+    assert(low == 0 && touched == 0)
+}
+
+test "Neither a pillar nor a station of the Monorail stands in the way of people in Glass, or in a house or a garden" {
+    let w = full_world()
+    let m = Monorail { on: true }
+    m.lay(w.height_grid)
+    let still: Vec<stage.Still> = []
+    m.push_stills(w.terrain, w.height_grid, mut still)
+    let mesh = forms.Mesh.new()
+    mesh.pack.load(extra.build_pack())
+    let v = w.crowd.walks
+    let n = v.points.len()
+    let shut: u32 = 0
+    let looked: u32 = 0
+    for s in still {
+        let t = s.thing
+        if t.form == forms.FORM_MONORAIL_BEAM || t.place.z > -45.0 { continue }
+        let _ = mesh.build(t.form, .Near)
+        let low = math.Vec3 { x: 1.0e6, y: 1.0e6, z: 1.0e6 }
+        let high = low.neg()
+        let before = shut
+        for c in mesh.corners {
+            let p = t.place.add(t.turn.mul_vec3(math.Vec3 { x: c.x * t.wide, y: c.y * t.tall, z: c.z * t.wide }))
+            // Its box, seen in its own direction.
+            low = math.Vec3 { x: std.f32.min(low.x, c.x), y: std.f32.min(low.y, c.y), z: std.f32.min(low.z, c.z) }
+            high = math.Vec3 { x: std.f32.max(high.x, c.x), y: std.f32.max(high.y, c.y), z: std.f32.max(high.z, c.z) }
+            let ground = w.height_grid.height(p.x, p.z)
+            if ground < 0.5 || p.y > ground + 1.4 { continue }
+            looked += 1
+            for i in 0..n {
+                for j in 0..i {
+                    if v.next[i * n + j] != j.to_u16() { continue }
+                    let a = v.points[i]
+                    let b = v.points[j]
+                    let f = Floor { ax: a.x, az: a.z, bx: b.x, bz: b.z, ay: 0.0, by: 0.0, ra: 0.0, rb: 0.0, plate: 36 }
+                    let far = f.beside(p.x, p.z).1
+                    if far >= 0.3 { continue }
+                    if shut == before { dbg("form ${t.form} at ${t.place.x}, ${t.place.z}: its corner ${p.x}, ${p.z} is $far from a way") }
+                    shut += 1
+                }
+            }
+        }
+        if t.form != forms.FORM_MONORAIL_STATION {
+            for side in [-1.0f32, 1.0] {
+                let b = foot_pool(side)
+                if std.f32.hypot(b.0 - t.place.x, b.1 - t.place.z) < FOOT_POOL + 0.25 { dbg("pillar ${t.place.x}, ${t.place.z} in a basin"); shut += 1 }
+            }
+            for g in GLASS_GARDEN_PROPS {
+                let far = std.f32.hypot(g.x10.to_f32() / 10.0 - t.place.x, g.z10.to_f32() / 10.0 - t.place.z)
+                if far >= glass_prop_room(g.form) + 0.35 { continue }
+                dbg("pillar ${t.place.x}, ${t.place.z}: $far from form ${g.form} at ${g.x10}, ${g.z10}")
+                shut += 1
+            }
+            continue
+        }
+        let middle: Vec<math.Vec3> = [t.place]
+        for c in corners_near(w, middle, 8.0) {
+            let own = t.turn.conjugate().mul_vec3(c.1.sub(t.place)).scale(1.0 / t.wide)
+            if own.x < low.x || own.x > high.x || own.y < low.y || own.y > high.y || own.z < low.z || own.z > high.z { continue }
+            if shut < 12 { dbg("form ${c.0} at ${c.1.x}, ${c.1.y}, ${c.1.z} in the station") }
+            shut += 1
+        }
+    }
+    assert(looked > 100)
+    assert(shut == 0)
+}
+
+test "Airship, Space Station and Little Sun fly clear of every new land" {
+    let w = full_world()
+    let f = SkyFinds { airship: true, station: true, little_sun: true }
+    // Where each passes, and how far it reaches to each side.
+    let ways: Vec<math.Vec3> = []
+    let reach: Vec<f32> = []
+    for i in 0..96u32 {
+        ways.push(f.ship_at(i.to_f32() / 96.0))
+        reach.push(SHIP_SIZE)
+    }
+    ways.push(station_at(0.0))
+    reach.push(ROCKET_OUT + 0.6)
+    for i in 0..60u32 {
+        // From its place in the east to the old island, whichever way its walk begins.
+        for turn in 0..6u32 {
+            f.away = i.to_f32() / 60.0
+            f.time = turn.to_f32() / 6.0 * STROLL_ROUND
+            ways.push(f.sun_at())
+            reach.push(SUN_SIZE)
+        }
+    }
+    let all = corners_near(w, ways, 12.0)
+    assert(all.len() > 3000)
+    let touched: u32 = 0
+    for c in all {
+        for i in 0..ways.len() {
+            if std.f32.abs(c.1.y - ways[i].y) > reach[i] || c.1.distance(ways[i]) > reach[i] { continue }
+            if touched < 20 { dbg("form ${c.0} at ${c.1.x}, ${c.1.y}, ${c.1.z}, flyer $i at ${ways[i].x}, ${ways[i].y}, ${ways[i].z}") }
+            touched += 1
+            break
+        }
+    }
+    assert(touched == 0)
+}
