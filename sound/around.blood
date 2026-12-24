@@ -126,6 +126,45 @@ fn ear_of(view: stage.View) -> Ear {
     if std.f32.is_finite(e.x) && std.f32.is_finite(e.z) && std.f32.is_finite(across) { e } else { Ear { x: 0.0, z: 0.0, across: 40.0, close: 1.0 } }
 }
 
+/// Above this a walker leaves the sea behind, and so much higher hardly hears it, in units.
+const HIGH_FROM: f32 = 4.0
+const HIGH_AT: f32 = 14.0
+/// How much of the sea is gone up there, and how much stronger the wind is.
+const SEA_BELOW: f32 = 0.7
+const WIND_ABOVE: f32 = 0.7
+/// What the moon lets through of the sea, the wind and the animals: it has no air.
+const MOON_LETS: f32 = 0.06
+
+/// Where the little person stands while the player walks through the town, else `.None`. Call it before
+/// `town`. High up the sea is far and the wind near, and on the moon it is almost still.
+pub fn Sound.on_foot(mut s: Sound, feet: Option<math.Vec3>) {
+    s.feet = feet
+    s.high = 0.0
+    s.hush = 0.0
+    if feet is .Some(at) {
+        s.high = std.f32.clamp((at.y - HIGH_FROM) / (HIGH_AT - HIGH_FROM), 0.0, 1.0)
+        let moon = content.PLATES[content.PLATE_THE_MOON.to_u64()]
+        let off = std.f32.hypot(at.x - moon.center_x_centi.to_f32() / 100.0, at.z - moon.center_z_centi.to_f32() / 100.0)
+        s.hush = s.high * std.f32.clamp((moon.radius_centi.to_f32() / 100.0 - off) * 0.5, 0.0, 1.0)
+    }
+}
+
+/// How much of what needs air is heard here.
+fn Sound.air(s: Sound) -> f32 { std.f32.lerp(1.0, MOON_LETS, s.hush) }
+fn Sound.surf(s: Sound) -> f32 { s.day.surf() * (1.0 - SEA_BELOW * s.high) * s.air() }
+
+/// The ear now. Whoever walks hears what is around their feet, however high that street is.
+fn Sound.ear(s: Sound, view: stage.View) -> Ear {
+    let e = ear_of(view)
+    if s.feet is .Some(at) {
+        e.x = at.x
+        e.z = at.z
+        e.across = STREET_HEARS
+        e.close = 1.0
+    }
+    e
+}
+
 /// How loud a place is from here: 1 in the middle of the picture, a fifth at its edge.
 fn Ear.hears(e: Ear, x: f32, z: f32) -> f32 {
     let dx = (x - e.x) / e.across * 4.0
@@ -149,7 +188,7 @@ fn spot_of(item: u8) -> (f32, f32) {
 fn at(spot: (f32, f32)) -> math.Vec3 { math.Vec3 { x: spot.0, y: 0.5, z: spot.1 } }
 
 fn Sound.listen_around(mut s: Sound, view: stage.View, seconds: f32, mut out: wire.Out) {
-    let ear = ear_of(view)
+    let ear = s.ear(view)
     s.around.look -= seconds
     if s.around.look <= 0.0 {
         s.around.look = LOOK_AGAIN
@@ -161,7 +200,7 @@ fn Sound.listen_around(mut s: Sound, view: stage.View, seconds: f32, mut out: wi
         s.around.wave = s.dice.between(2.6, 6.2) * std.f32.lerp(1.25, 0.8, s.day.rough)
         let sample = if s.dice.next() % 3 == 0 { SAMPLE_WAVE_FAR } else { SAMPLE_WAVE }
         let pitch = s.dice.between(0.78, 1.12)
-        let loud = WAVE_LOUDNESS * s.day.surf() * s.dice.between(0.45, 1.0)
+        let loud = WAVE_LOUDNESS * s.surf() * s.dice.between(0.45, 1.0)
         let side = s.dice.between(-WIDEST, WIDEST)
         s.play_behind(sample, pitch, loud, side, 0.0, mut out)
     }
@@ -170,7 +209,7 @@ fn Sound.listen_around(mut s: Sound, view: stage.View, seconds: f32, mut out: wi
         let windy = s.found.has(content.ITEM_WIND)
         s.around.gust = if windy { s.dice.between(4.0, 9.0) } else { s.dice.between(9.0, 17.0) }
         let pitch = s.dice.between(0.7, 1.15)
-        let loud = WIND_LOUDNESS * s.dice.between(0.5, 1.0) * (if windy { 1.35f32 } else { 1.0 })
+        let loud = WIND_LOUDNESS * s.dice.between(0.5, 1.0) * (if windy { 1.35f32 } else { 1.0 }) * (1.0 + WIND_ABOVE * s.high) * s.air()
         let side = s.dice.between(-WIDEST, WIDEST)
         s.play_behind(SAMPLE_GUST, pitch, loud, side, 0.0, mut out)
     }
@@ -197,7 +236,7 @@ fn Sound.call(mut s: Sound, c: Call, ear: Ear, view: stage.View, mut out: wire.O
     let near = ear.hears(spot.0, spot.1)
     // The voices of the hour are in every tree and bush, so they are heard from high above as well.
     let is_everywhere = c.sample == SAMPLE_BIRD || c.sample == SAMPLE_CRICKET
-    let loud = c.loud * (if is_everywhere { std.f32.max(near, EVERYWHERE) } else { near }) * s.day.lets_call(c)
+    let loud = c.loud * (if is_everywhere { std.f32.max(near, EVERYWHERE) } else { near }) * s.day.lets_call(c) * s.air()
     if loud < 0.004 { return }
     let side = side_of(view, at(spot))
     let pitch = s.dice.between(c.low, c.high)
@@ -266,10 +305,10 @@ fn Sound.talk(mut s: Sound, syllables: u32, voice: f32, loud: f32, side: f32, st
 fn Sound.tend_the_endless(mut s: Sound, ear: Ear, mut out: wire.Out) {
     if !s.is_heard() { return }
     // From high above there is more sea to hear.
-    s.keep(SAMPLE_SEA, VOICE_SEA, 0.9, SEA_LOUDNESS * (1.4 - 0.4 * ear.close) * s.day.surf(), mut out)
+    s.keep(SAMPLE_SEA, VOICE_SEA, 0.9, SEA_LOUDNESS * (1.4 - 0.4 * ear.close) * s.surf(), mut out)
     let stream = STREAM_LOUDNESS * s.nearest(ear, STREAMS)
     s.keep(SAMPLE_STREAM, VOICE_STREAM, 0.94, stream, mut out)
-    s.keep(SAMPLE_STREAM, VOICE_RAIN, 2.4, RAIN_LOUDNESS * s.day.rain, mut out)
+    s.keep(SAMPLE_STREAM, VOICE_RAIN, 2.4, RAIN_LOUDNESS * s.day.rain * s.air(), mut out)
     let fire = FIRE_LOUDNESS * std.f32.max(s.nearest(ear, FIRES), s.town.near[CAMPFIRE])
     s.keep(SAMPLE_CRACKLE, VOICE_FIRE, 0.96, fire, mut out)
     let stone = content.SITE_SPOTS[content.SITE_KEYSTONE.to_u64()]
