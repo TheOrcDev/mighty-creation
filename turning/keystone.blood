@@ -90,6 +90,8 @@ const HURRY: f32 = 3.0
 const HURRY_FROM: f32 = 2.0
 /// With reduced motion: covered at this beat, and then straight on to this one.
 const CALM_COVERED: f32 = 0.8
+/// The greatest night takes its time: the beats of the Turning go slower, until the golden light has met.
+const GREAT_PACE: f32 = 0.575
 const CALM_RESUMES: f32 = stage.BEAT_BOATS
 
 /// How long the last night takes to fall, and to pass once the Turning is over.
@@ -196,6 +198,10 @@ pub struct Keystone {
     dusk: f32 = 0.0
     /// Seconds of the great celebration, or below 0. It goes on when the Turning is over.
     great: f32 = -1.0
+    /// Seconds since the very last find (`last_find.blood`), whether the camera still shows it, and whether it is day.
+    last: f32 = LAST_OVER
+    last_shows: bool = false
+    last_by_day: bool = false
 }
 
 pub fn Keystone.new(flags: u32) -> Keystone {
@@ -220,6 +226,8 @@ pub fn Keystone.settle(mut k: Keystone, asking: stage.Asking, lanterns: bool, sp
     k.dimmed = 0.0
     k.dusk = 0.0
     k.great = -1.0
+    k.last = LAST_OVER
+    k.last_shows = false
     k.lanterns.clear()
     k.go(if asking.era == 0 { .Hidden } else { .Standing })
     k.stand()
@@ -277,6 +285,8 @@ pub fn Keystone.touched(mut k: Keystone, e: wire.Event, view: stage.View, asking
     }
     if e.kind == wire.IN_DOWN {
         if k.on && k.clock > HURRY_FROM { k.hurried = true }
+        // Whoever touches the island has it back at once. The light goes on.
+        k.last_shows = false
         if k.finger.ours || !k.is_under(e.x, e.y, view) { return false }
         if k.stage == .Standing && !asking.ready {
             k.poke()
@@ -442,14 +452,14 @@ fn Keystone.is_dark(k: Keystone) -> bool {
 /// Whether the picture belongs to the island alone, without the Ring: while the golden ring closes, and while the
 /// signs of the great celebration go up.
 pub fn Keystone.clears_view(k: Keystone) -> bool {
-    k.on && !k.calm && (stage.arrival_of(k.era) == .Runs || k.era == stage.ERA_FINALE) && k.clock > stage.BEAT_FREEZE && k.clock < stage.BEAT_CRUMBLE
+    k.shows_last() || k.on && !k.calm && (stage.arrival_of(k.era) == .Runs || k.era == stage.ERA_FINALE) && k.clock > stage.BEAT_FREEZE && k.clock < stage.BEAT_CRUMBLE
 }
 
 /// How much of a night the last Turning asks for, 0 to 1. It holds, and then day comes back.
 pub fn Keystone.night(k: Keystone) -> f32 { std.f32.smoothstep(0.0, 0.7, k.dusk) }
 
 /// The great celebration, for the picture. `era` is the one this island is in.
-pub fn Keystone.great_night(k: Keystone, era: u8) -> stage.GreatNight { stage.GreatNight { time: k.great, place: k.aim, eras: era } }
+pub fn Keystone.great_night(k: Keystone, era: u8) -> stage.GreatNight { stage.GreatNight { time: k.great, place: k.aim, eras: era, gold: k.last_gold() } }
 
 /// The frame in which the island of the new era is to be shown.
 pub fn Keystone.land_now(k: Keystone) -> bool { k.reveal_now }
@@ -492,7 +502,8 @@ pub fn Keystone.step(mut k: Keystone, seconds: f32, view: stage.View, asking: st
         if k.great >= stage.GREAT_LASTS { k.great = -1.0 }
     }
     if k.great >= 0.0 || k.on && (k.era >= stage.ERA_LANTERNS || k.is_dark()) { k.dusk = std.f32.min(1.0, k.dusk + dt * k.pace() / DUSK_FALLS) } else { k.dusk = std.f32.max(0.0, k.dusk - dt * (if k.on { k.pace() / DUSK_FALLS } else { 1.0 / DUSK_LASTS })) }
-    if k.on && !k.calm && stage.arrival_of(k.era) == .Runs && k.clock >= stage.BEAT_SUNRISE { k.sunrise = std.f32.min(1.0, k.sunrise + dt * k.pace() / SUN_RISES) } else if !k.on { k.sunrise = std.f32.max(0.0, k.sunrise - dt / MORNING_LASTS) }
+    if k.on && !k.calm && stage.arrival_of(k.era) == .Runs && k.clock >= stage.BEAT_SUNRISE { k.sunrise = std.f32.min(1.0, k.sunrise + dt * k.pace() / SUN_RISES) } else if k.brings_morning() { k.sunrise = std.f32.min(1.0, k.sunrise + dt / SUN_RISES) } else if !k.on { k.sunrise = std.f32.max(0.0, k.sunrise - dt / MORNING_LASTS) }
+    k.last = std.f32.min(LAST_OVER, k.last + dt)
     k.lanterns.step(dt * k.pace())
     k.dimmed += (dark - k.dimmed) * (1.0 - std.f32.exp(-6.0 * dt))
     k.jolt = if k.jolt > 0.3 { k.jolt * std.f32.exp(-5.5 * dt) } else { 0.0 }
@@ -715,7 +726,9 @@ const SPENT: f32 = 1.25
 
 fn Keystone.turn(mut k: Keystone, dt: f32, mut told: Vec<stage.Happening>) {
     let was = k.clock
-    k.clock += dt * (if k.hurried { HURRY } else { 1.0 })
+    let holds = k.era == stage.ERA_FINALE && k.great < stage.GREAT_HOLDS
+    k.clock += dt * (if k.hurried { HURRY } else { 1.0 }) * (if holds && was > stage.BEAT_LAND { GREAT_PACE } else { 1.0 })
+    if holds { k.clock = std.f32.min(k.clock, stage.BEAT_CRUMBLE - 0.1) }
     k.wave_now = was < stage.BEAT_WAVE && k.clock >= stage.BEAT_WAVE
     if !k.revealed && k.clock >= (if k.calm { CALM_COVERED } else { stage.BEAT_LAND }) {
         k.revealed = true
