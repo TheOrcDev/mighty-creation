@@ -1,0 +1,194 @@
+/// The sounds of the ages after Stars: their voice in the music, what is heard in their land, their
+/// Turning, and the samples only they need. All of it is rows of numbers, written in
+/// `sound/ages_table.blood`, which travel in the second file. Until that has come, or before the
+/// first of these ages, nothing here is heard.
+namespace sound
+
+/// Samples that come as rows have the ids from here on. `ages_table.blood` has them in this order.
+pub const FIRST_BROUGHT: u32 = SAMPLES
+/// Water under the planks, a ship's bell far out, a round note under water, a submarine's ping, the
+/// sea as it draws away and as it rushes in, and a whale.
+pub const SAMPLE_LAP: u32 = 98
+pub const SAMPLE_BUOY: u32 = 99
+pub const SAMPLE_WAVELET: u32 = 100
+pub const SAMPLE_PING: u32 = 101
+pub const SAMPLE_EBB: u32 = 102
+pub const SAMPLE_RUSH: u32 = 103
+pub const SAMPLE_WHALE: u32 = 104
+/// `wire` keeps the ids 0 to 127 for sounds.
+const MOST_SAMPLES: u64 = 128
+
+/// The first age that is told of here, and the voice it has in the score: one after the melody's.
+const FIRST_NEW_AGE: u8 = 6
+const VOICE_NEW_AGE: u32 = VOICE_MELODY + 1
+
+/// What a row says; its other numbers are named in `ages_table.blood`.
+const ROW_SAMPLE: u16 = 1
+const ROW_SWELL: u16 = 2
+const ROW_SLIDE: u16 = 3
+const ROW_BREATH: u16 = 4
+const ROW_DROPS: u16 = 5
+const ROW_LINE: u16 = 6
+const ROW_CALL: u16 = 7
+const ROW_TUNE: u16 = 8
+
+/// Half tones and sides are stored so far above zero.
+const NOTE_ZERO: i32 = 64
+const SIDE_ZERO: f32 = 100.0
+const COLUMNS: u64 = 10
+const AGES_MARK: [u8; 2] = [65, 71]
+/// The most calls the table may have.
+const MOST_AGE_CALLS: u64 = 40
+
+const EBB_LOUDNESS: f32 = 0.34
+const RUSH_LOUDNESS: f32 = 0.5
+
+/// The rows, as they came.
+pub struct Ages {
+    rows: Vec<[u16; 10]>
+    /// Seconds until each call is heard again.
+    calls: [f32; 40] = [0.0; 40]
+}
+
+/// Reads the rows from the end of what lies before the finds' table. Anything else is left alone.
+fn Ages.load(mut a: Ages, payload: [u8]) {
+    let n = payload.len()
+    if n < 4 || payload[n - 1] != AGES_MARK[1] || payload[n - 2] != AGES_MARK[0] { return }
+    let count = payload[n - 4].to_u64() + payload[n - 3].to_u64() * 256
+    if n < 4 + count * COLUMNS * 2 { return }
+    let rows: Vec<[u16; 10]> = Vec.with_capacity(count)
+    let p = n - 4 - count * COLUMNS * 2
+    for _ in 0..count {
+        let row = [0u16; 10]
+        for k in 0..COLUMNS {
+            row[k] = payload[p].to_u16() + payload[p + 1].to_u16() * 256
+            p += 2
+        }
+        stage.add(mut rows, row)
+    }
+    a.rows = move rows
+}
+
+/// A thousandth of what stands in a row.
+fn part(of: u16) -> f32 { of.to_f32() * 0.001 }
+
+/// Where the rows of a sample begin, if it is one of these.
+fn Ages.row_of(a: Ages, sample: u32) -> Option<u64> {
+    if sample < FIRST_BROUGHT { return .None }
+    let left = sample - FIRST_BROUGHT
+    for i in 0..a.rows.len() {
+        if a.rows[i][0] != ROW_SAMPLE { continue }
+        if left == 0 { return .Some(i) }
+        left -= 1
+    }
+    .None
+}
+
+/// How many samples came.
+fn Ages.samples(a: Ages) -> u32 {
+    let many: u32 = 0
+    for r in a.rows { if r[0] == ROW_SAMPLE { many += 1 } }
+    many
+}
+
+/// The makings of one of these samples.
+fn made_as(row: [u16; 10]) -> Make { Make { seconds: part(row[2]), slow: row[3].to_u32(), level: part(row[4]) } }
+
+/// Writes down how such a sample is made: the layers are the rows after its own.
+fn Ages.write_recipe(a: Ages, at: u64, sample: u32, mut to: Recipe) {
+    let dice = Dice.new(0x51ED270B ^ (sample + 1) * 7919)
+    let slow = a.rows[at][3].to_f32()
+    let i = at + 1
+    while i < a.rows.len() && a.rows[i][0] > ROW_SAMPLE && a.rows[i][0] <= ROW_DROPS {
+        let r = a.rows[i]
+        i += 1
+        let start = part(r[1])
+        let hz = r[2].to_f32() * 0.5
+        let end_hz = r[3].to_f32() * 0.5
+        let loud = part(r[4])
+        let rise = part(r[5])
+        let long = part(r[6])
+        if r[0] == ROW_SWELL { slow_swell(mut to, slow, start, hz, loud, rise, long) }
+        if r[0] == ROW_SLIDE { slow_slide(mut to, slow, start, hz, end_hz, loud, rise, long) }
+        if r[0] == ROW_BREATH { slow_breath(mut to, mut dice, slow, start, hz, end_hz, r[7].to_f32() * 0.01, loud, rise, long) }
+        if r[0] == ROW_DROPS {
+            // Many small ones between two pitches, spread over `rise` seconds, each sliding by its bend.
+            for _ in 0..r[7] {
+                let own = dice.between(hz, end_hz)
+                let when = start + dice.between(0.0, rise)
+                let force = loud * dice.between(0.25, 1.0)
+                slow_slide(mut to, slow, when, own, own * r[8].to_f32() * 0.01, force, 0.004, long)
+            }
+        }
+    }
+    shape(mut to, a.rows[at][5].to_u64(), a.rows[at][6].to_u64())
+}
+
+/// The voice of an age in the score, as a bit. The first five stand before the melody, the others after.
+fn age_bit(age: u32) -> u32 { 1u32 << (if age < FIRST_NEW_AGE.to_u32() { VOICE_ERA + age - 1 } else { VOICE_NEW_AGE + age - FIRST_NEW_AGE.to_u32() }) }
+
+/// What an age's voice plays on this step of the score.
+fn Sound.play_lines(mut s: Sound, age: u32, step: u32, chord: [i32; 3], when: f32, mut out: wire.Out) {
+    let bar = (1u32 << (step / STEPS_IN_BAR)).to_u16()
+    for i in 0..s.ages.rows.len() {
+        let r = s.ages.rows[i]
+        if r[0] != ROW_LINE || r[1].to_u32() != age || r[3] & bar == 0 || r[4].to_u32() != step % STEPS_IN_BAR { continue }
+        if s.dice.between(0.0, 1.0) > r[9].to_f32() * 0.01 { continue }
+        let root = if r[5] < 3 { chord[r[5].to_u64()] } else { 0 }
+        s.note(r[2].to_u32(), root + r[6].to_i32() - NOTE_ZERO, part(r[7]), (r[8].to_f32() - SIDE_ZERO) * 0.01, when, mut out)
+    }
+}
+
+/// A note of the tune an age's homes play as they pop up, in half tones from D.
+fn Ages.tune_note(a: Ages, age: u8, at: u64) -> Option<i32> {
+    for r in a.rows { if r[0] == ROW_TUNE && r[1] == age.to_u16() { return .Some(r[4 + at % 6].to_i32() - NOTE_ZERO) } }
+    .None
+}
+
+/// The sample that says an age's name, and how fast it is played.
+fn Ages.names(a: Ages, age: u8) -> Option<(u32, f32)> {
+    for r in a.rows { if r[0] == ROW_TUNE && r[1] == age.to_u16() { return .Some((r[2].to_u32(), part(r[3]))) } }
+    .None
+}
+
+/// How near the nearest land of an age is, and on which side it is heard.
+fn near_land_of(age: u16, ear: Ear, view: stage.View) -> (f32, f32) {
+    let best = (0.0f32, 0.0f32)
+    for p in content.PLATES {
+        if p.quarter_era.to_u16() != age { continue }
+        let place = at((p.center_x_centi.to_f32() / 100.0, p.center_z_centi.to_f32() / 100.0))
+        let near = ear.near_in_town(place)
+        if near > best.0 { best = (near, side_of(view, place)) }
+    }
+    best
+}
+
+/// What is heard now and then in the lands of the new ages.
+fn Sound.listen_to_ages(mut s: Sound, ear: Ear, view: stage.View, seconds: f32, mut out: wire.Out) {
+    if s.era < FIRST_NEW_AGE { return }
+    let call: u64 = 0
+    for i in 0..s.ages.rows.len() {
+        let r = s.ages.rows[i]
+        if r[0] != ROW_CALL { continue }
+        let mine = call
+        call += 1
+        if mine >= MOST_AGE_CALLS || r[1] > s.era.to_u16() { continue }
+        s.ages.calls[mine] -= seconds
+        if s.ages.calls[mine] > 0.0 { continue }
+        let is_first = s.ages.calls[mine] <= -seconds
+        s.ages.calls[mine] = r[3].to_f32() * 0.1 * s.dice.between(0.6, 1.5)
+        // Not everybody at once when an island is opened.
+        if is_first { continue }
+        let (near, side) = near_land_of(r[1], ear, view)
+        if near <= FAR_OFF { continue }
+        let level = near * s.score.level * s.day.lets(1.0, r[9].to_f32() * 0.01)
+        let pitch = s.dice.between(part(r[7]), part(r[8]))
+        for n in 0..r[5] {
+            let loud = part(r[4]) * level * s.dice.between(0.7, 1.0)
+            s.play_behind(r[2].to_u32(), pitch, loud, std.f32.clamp(side + s.dice.between(-0.25, 0.25), -WIDEST, WIDEST), n.to_f32() * part(r[6]), mut out)
+        }
+    }
+}
+
+/// Whether this island is in an age that has these sounds, or about to be.
+fn Sound.ages_need(s: Sound) -> bool { s.era + 1 >= FIRST_NEW_AGE }
