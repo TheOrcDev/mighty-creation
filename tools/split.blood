@@ -3,6 +3,10 @@
 /// outside; the second file fills them when the loader links it to the running game, and calls
 /// back into the game by name. Both use the game's one memory, so nothing in the source changes.
 ///
+/// Tables and texts go along by themselves: whatever only the moved functions read (or another moved table
+/// points at) is written by the second file to its old place in memory. In the first file zeros lie there,
+/// which weigh nothing in a download. The linker's own records say who reads what (`--emit-relocs`).
+///
 /// It knows the files Blood 0.0.19 and its linker write, and nothing more. Whatever it does not know for
 /// certain stops the build: a wrong guess here would break the game for everybody.
 namespace tools
@@ -12,23 +16,36 @@ pub struct Halves {
     pub first: Vec<u8>
     /// Sections to put behind those the second file has already.
     pub later: Vec<u8>
-    /// How many functions moved, their bytes, and how many of them the game calls.
+    /// How many functions moved, how many of them the game calls, and the bytes of tables that went along.
     pub moved: u64
-    pub bytes: u64
     pub doors: u64
+    pub tables: u64
 }
 
 @derive(Copy)
 struct Span { from: u64, to: u64 }
 
 @derive(Copy, Eq)
-enum UseKind { Call, Type, Block }
+enum UseKind { Call, Type, Block, Number, Constant }
 
-/// A number in the code that means a function or a type: where the bytes to replace start and end.
+/// A number in the code that is written anew: where its bytes start and end. It means a function or a type,
+/// or the linker left it padded with zeros (`Number` and `Constant`, which has a sign).
 @derive(Copy)
 struct Use { kind: UseKind, from: u64, to: u64, number: u64 }
 
 struct Exported { name: Span, kind: u8, number: u64 }
+
+/// A piece of the game's first memory: where it goes, and where its bytes lie in the file.
+@derive(Copy)
+struct Segment { address: u64, bytes: Span }
+
+/// What the linker knows by a name. `size` is 0 for everything that is not a table or a text.
+@derive(Copy)
+struct Known { segment: u64, from: u64, size: u64 }
+
+/// A place that holds the address of something known: in a function, or in a table itself.
+@derive(Copy)
+struct Pointer { at: u64, to: u64 }
 
 /// The parts of a WebAssembly file that matter here. Every `Span` is a place in its bytes.
 struct Parts {
@@ -42,6 +59,11 @@ struct Parts {
     names: Vec<str>
     exports: Vec<Exported>
     slots: Vec<u64>
+    segments: Vec<Segment>
+    known: Vec<Known>
+    /// Places in functions, in the order of the file, and places in tables.
+    in_code: Vec<Pointer>
+    in_tables: Vec<Pointer>
 }
 
 const S_CUSTOM: u8 = 0
@@ -94,6 +116,14 @@ fn Place.number(mut p: Place, b: [u8]) -> u64 fails { Problem } {
     0
 }
 
+/// A whole number with a sign.
+fn Place.signed(mut p: Place, b: [u8]) -> i64 fails { Problem } {
+    let from = p.at
+    let n = p.number(b)?.to_i64()
+    if b[p.at - 1] & 0x40 != 0 { n -= 1i64 << (7 * (p.at - from)).to_i64() }
+    n
+}
+
 fn Place.skip(mut p: Place, count: u64) fails { Problem } {
     must(count <= p.end - p.at, "a section ends too early")?
     p.at += count
@@ -105,9 +135,19 @@ fn Place.skip_constant(mut p: Place, b: [u8], most: u32) fails { Problem } {
     no("a constant is too long")?
 }
 
-fn Place.skip_address(mut p: Place, b: [u8]) fails { Problem } {
+fn Place.skip_address(mut p: Place, b: [u8], mut uses: Vec<Use>) fails { Problem } {
     must(p.number(b)? < 16, "an address with a memory of its own")?
+    let from = p.at
     let _ = p.number(b)?
+    note_padded(b, from, p.at, .Number, mut uses)?
+}
+
+/// The linker leaves room for the largest number wherever it writes an address: five bytes, the last one 0.
+fn note_padded(b: [u8], from: u64, to: u64, kind: UseKind, mut uses: Vec<Use>) fails { Problem } {
+    if to - from < 5 || b[to - 1] != 0 { return }
+    let p = Place { at: from, end: to }
+    let number = p.number(b)?
+    uses.push(Use { kind, from, to, number })
 }
 
 fn Place.is_done(p: Place) -> bool { p.at == p.end }
@@ -116,9 +156,9 @@ fn parts_of(b: [u8]) -> Parts fails { Problem } {
     let head: [u8; 8] = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
     must(b.len() > 8, "the game is empty")?
     for i in 0..8u64 { must(b[i] == head[i], "the game is not a WebAssembly file")? }
-    let parts = Parts { sections: [], types: [], type_of: [], bodies: [], uses: [], used: [], names: [], exports: [], slots: [] }
+    let parts = Parts { sections: [], types: [], type_of: [], bodies: [], uses: [], used: [], names: [], exports: [], slots: [], segments: [], known: [], in_code: [], in_tables: [] }
     let p = Place { at: 8, end: b.len() }
-    let names: Option<Span> = .None
+    let notes: Vec<(str, Span)> = []
     while !p.is_done() {
         let id = p.byte(b)?
         let size = p.number(b)?
@@ -130,9 +170,9 @@ fn parts_of(b: [u8]) -> Parts fails { Problem } {
             let count = q.number(b)?
             let start = q.at
             q.skip(count)?
-            if same_bytes(b[start..q.at], "name") { names = .Some(Span { from: q.at, to: p.at }) }
+            notes.push((std.text.from_utf8(b[start..q.at].to_vec()) ?? "", Span { from: q.at, to: p.at }))
         } else {
-            must(names.is_none(), "code behind the names")?
+            must(notes.is_empty(), "code behind the names")?
             let n = parts.sections.len()
             if n >= ORDER.len() || ORDER[n] != id { no("section $id where another belongs")? }
             parts.sections.push((id, span))
@@ -143,9 +183,18 @@ fn parts_of(b: [u8]) -> Parts fails { Problem } {
     parts.read_small(b)?
     parts.read_exports(b)?
     parts.read_code(b)?
-    let .Some(list) = names else { fail Problem { why: "the game has no names of functions; ./mc must link it with them" } }
-    parts.read_names(b, list)?
+    parts.read_segments(b)?
+    parts.read_names(b, note(notes, "name")?)?
+    parts.read_known(b, note(notes, "linking")?)?
+    parts.read_pointers(b, note(notes, "reloc.CODE")?, S_CODE)?
+    parts.read_pointers(b, note(notes, "reloc.DATA")?, S_DATA)?
     parts
+}
+
+fn note(notes: [(str, Span)], name: str) -> Span fails { Problem } {
+    for n in notes { if n.0 == name { return n.1 } }
+    no("the linker's note `$name` is missing; ./mc must ask for it")?
+    Span { from: 0, to: 0 }
 }
 
 fn Parts.section(p: Parts, id: u8) -> Place {
@@ -234,6 +283,7 @@ fn Parts.read_code(mut parts: Parts, b: [u8]) fails { Problem } {
     }
     must(p.is_done(), "more code than counted")?
     for u in parts.uses {
+        if u.kind == .Number || u.kind == .Constant { continue }
         let most = if u.kind == .Call { parts.type_of.len() } else { parts.types.len() }
         must(u.number < most, "a use of something unknown")?
     }
@@ -266,19 +316,23 @@ fn read_body(b: [u8], mut p: Place, mut uses: Vec<Use>) fails { Problem } {
             let at = p.at
             let number = p.number(b)?
             uses.push(Use { kind: .Type, from: at, to: p.at, number })
-            must(p.byte(b)? == 0, "a second table")?
+            let table = p.at
+            must(p.number(b)? == 0, "a second table")?
+            note_padded(b, table, p.at, .Number, mut uses)?
         } else if op == 0x0E {
             for _ in 0..=p.number(b)? { let _ = p.number(b)? }
         } else if op == 0x0C || op == 0x0D || (op >= 0x20 && op <= 0x22) {
             let _ = p.number(b)?
         } else if op == 0x23 || op == 0x24 {
             must(p.number(b)? == 0, "another global than the stack's")?
+            note_padded(b, from + 1, p.at, .Number, mut uses)?
         } else if op >= 0x28 && op <= 0x3E {
-            p.skip_address(b)?
+            p.skip_address(b, mut uses)?
         } else if op == 0x3F || op == 0x40 {
             must(p.byte(b)? == 0, "a second memory")?
         } else if op == I32_CONST {
             p.skip_constant(b, 5)?
+            note_padded(b, from + 1, p.at, .Constant, mut uses)?
         } else if op == 0x42 {
             p.skip_constant(b, 10)?
         } else if op == 0x43 {
@@ -290,8 +344,8 @@ fn read_body(b: [u8], mut p: Place, mut uses: Vec<Use>) fails { Problem } {
             if more == 10 { must(p.byte(b)? == 0 && p.byte(b)? == 0, "a second memory")? } else if more == 11 { must(p.byte(b)? == 0, "a second memory")? } else if more >= 8 { no("the unknown instruction 0xFC $more")? }
         } else if op == 0xFD {
             let more = p.number(b)?
-            if more <= 11 || more == 92 || more == 93 { p.skip_address(b)? } else if more == 12 || more == 13 { p.skip(16)? } else if more >= 21 && more <= 34 { p.skip(1)? } else if more >= 84 && more <= 91 {
-                p.skip_address(b)?
+            if more <= 11 || more == 92 || more == 93 { p.skip_address(b, mut uses)? } else if more == 12 || more == 13 { p.skip(16)? } else if more >= 21 && more <= 34 { p.skip(1)? } else if more >= 84 && more <= 91 {
+                p.skip_address(b, mut uses)?
                 p.skip(1)?
             } else if more >= 256 {
                 no("the unknown instruction 0xFD $more")?
@@ -323,6 +377,101 @@ fn Parts.read_names(mut parts: Parts, b: [u8], list: Span) fails { Problem } {
         }
     }
     must(parts.names.len() == parts.type_of.len(), "not every function has a name")?
+}
+
+/// The game's first memory, piece by piece.
+fn Parts.read_segments(mut parts: Parts, b: [u8]) fails { Problem } {
+    let p = parts.section(S_DATA)
+    for _ in 0..p.number(b)? {
+        must(p.number(b)? == 0 && p.byte(b)? == I32_CONST, "a piece of memory filled in another way")?
+        let address = p.number(b)?
+        must(p.byte(b)? == END, "a piece of memory filled in another way")?
+        let size = p.number(b)?
+        let from = p.at
+        p.skip(size)?
+        parts.segments.push(Segment { address, bytes: Span { from, to: p.at } })
+    }
+    must(p.is_done(), "more memory than counted")?
+}
+
+/// The linker's list of everything with a name; here only tables and texts matter.
+fn Parts.read_known(mut parts: Parts, b: [u8], list: Span) fails { Problem } {
+    let p = Place { at: list.from, end: list.to }
+    must(p.number(b)? == 2, "another version of the linker's notes")?
+    while !p.is_done() {
+        let part = p.byte(b)?
+        let size = p.number(b)?
+        let q = Place { at: p.at, end: p.at + size }
+        p.skip(size)?
+        if part != 8 { continue }
+        for _ in 0..q.number(b)? {
+            let kind = q.byte(b)?
+            let flags = q.number(b)?
+            let is_absent = flags & 0x10 != 0
+            let known = Known { segment: 0, from: 0, size: 0 }
+            if kind == 1 {
+                let count = q.number(b)?
+                q.skip(count)?
+                if !is_absent {
+                    known = Known { segment: q.number(b)?, from: q.number(b)?, size: q.number(b)? }
+                    // The linker's own marks have no size and may point anywhere.
+                    if known.size > 0 { must(known.segment < parts.segments.len() && known.from + known.size <= parts.length_of(known.segment), "something that lies outside the memory")? }
+                }
+            } else if kind == 3 {
+                let _ = q.number(b)?
+            } else if kind == 0 || kind == 2 || kind == 5 {
+                let _ = q.number(b)?
+                if !is_absent || flags & 0x40 != 0 {
+                    let count = q.number(b)?
+                    q.skip(count)?
+                }
+            } else {
+                no("something unknown with a name")?
+            }
+            parts.known.push(known)
+        }
+        must(q.is_done(), "more names than counted")?
+    }
+}
+
+fn Parts.length_of(p: Parts, segment: u64) -> u64 { p.segments[segment].bytes.to - p.segments[segment].bytes.from }
+
+/// Every place where the linker wrote an address. What it wrote must be what its notes say.
+fn Parts.read_pointers(mut parts: Parts, b: [u8], list: Span, id: u8) fails { Problem } {
+    let p = Place { at: list.from, end: list.to }
+    let _ = p.number(b)?
+    let start = parts.section(id).at
+    let last: u64 = 0
+    for _ in 0..p.number(b)? {
+        let kind = p.byte(b)?
+        let at = start + p.number(b)?
+        let to = p.number(b)?
+        must(at >= last, "the linker's notes are not in order")?
+        last = at
+        // Functions, types, the stack and the table: the code itself says these.
+        if kind <= 2 || kind == 6 || kind == 7 || kind == 20 { continue }
+        let is_code = id == S_CODE && (kind == 3 || kind == 4)
+        let is_table = id == S_DATA && (kind == 5 || kind == 23)
+        if !is_code && !is_table { no("the unknown note $kind of the linker")? }
+        let ahead = p.signed(b)?
+        must(to < parts.known.len(), "an address of nothing")?
+        let known = parts.known[to]
+        // It may lie before its table: a loop that starts at 3 counts from there.
+        if known.size > 0 && kind != 23 {
+            let here = Place { at, end: b.len() }
+            let written = if is_code { here.number(b)? } else { here.whole(b)? }
+            must(written.to_i64() == (parts.segments[known.segment].address + known.from).to_i64() + ahead, "an address that is not what the linker's notes say")?
+        }
+        if is_code { parts.in_code.push(Pointer { at, to }) } else { parts.in_tables.push(Pointer { at, to }) }
+    }
+    must(p.is_done(), "more notes than counted")?
+}
+
+/// Four bytes, the lowest first.
+fn Place.whole(mut p: Place, b: [u8]) -> u64 fails { Problem } {
+    let n: u64 = 0
+    for i in 0..4u32 { n = n | (p.byte(b)?.to_u64() << (8 * i)) }
+    n
 }
 
 fn same_bytes(a: [u8], word: str) -> bool {
@@ -385,6 +534,48 @@ fn Parts.choose(parts: Parts, later: [str]) -> Vec<bool> fails { Problem } {
         }
     }
     moves
+}
+
+/// Which bytes of the file go along with the functions that move: tables that nothing that stays reads or
+/// points at. Only the first piece of memory holds what never changes. In the order of the file.
+fn Parts.choose_tables(parts: Parts, moves: [bool]) -> Vec<Span> fails { Problem } {
+    let count = parts.known.len()
+    let is_read: Vec<bool> = Vec.filled(count, false)
+    let stays: Vec<bool> = Vec.filled(count, false)
+    let f: u64 = 0
+    for p in parts.in_code {
+        while f < parts.bodies.len() && p.at >= parts.bodies[f].to { f += 1 }
+        must(f < parts.bodies.len() && p.at >= parts.bodies[f].from, "an address outside every function")?
+        is_read[p.to] = true
+        if !moves[f] { stays[p.to] = true }
+    }
+    for p in parts.in_tables { is_read[p.to] = true }
+    for i in 0..count { if parts.known[i].segment != 0 || !is_read[i] { stays[i] = true } }
+
+    // Two names may share their bytes, so what stays is decided byte by byte.
+    let start = parts.segments[0].bytes.from
+    let is_kept: Vec<bool> = Vec.filled(parts.length_of(0), true)
+    let grows = true
+    while grows {
+        for i in 0..count { if !stays[i] { for k in 0..parts.known[i].size { is_kept[parts.known[i].from + k] = false } } }
+        for i in 0..count { if stays[i] && parts.known[i].segment == 0 { for k in 0..parts.known[i].size { is_kept[parts.known[i].from + k] = true } } }
+        grows = false
+        for p in parts.in_tables {
+            if stays[p.to] { continue }
+            // A pointer in a table that stays, or in memory that changes.
+            if p.at < start || p.at + 4 > parts.segments[0].bytes.to || is_kept[p.at - start] || is_kept[p.at - start + 3] {
+                stays[p.to] = true
+                grows = true
+            }
+        }
+    }
+    let found: Vec<Span> = []
+    for i in 0..is_kept.len() {
+        if is_kept[i] { continue }
+        let at = start + i
+        if !found.is_empty() && found[found.len() - 1].to == at { found[found.len() - 1].to = at + 1 } else { found.push(Span { from: at, to: at + 1 }) }
+    }
+    found
 }
 
 // ---- Writing ---------------------------------------------------------------------------------
@@ -460,6 +651,10 @@ fn Parts.put_body(parts: Parts, b: [u8], f: u64, numbers: [u64], doors: [u64], t
                 put_number(mut body, types[parts.type_of[u.number]])
                 body.push(0)
             }
+        } else if u.kind == .Number {
+            put_number(mut body, u.number)
+        } else if u.kind == .Constant {
+            put_constant(mut body, u.number)
         } else {
             must(types[u.number] != NOWHERE, "a type that was left behind")?
             if u.kind == .Block { put_constant(mut body, types[u.number]) } else { put_number(mut body, types[u.number]) }
@@ -470,11 +665,56 @@ fn Parts.put_body(parts: Parts, b: [u8], f: u64, numbers: [u64], doors: [u64], t
     put_bytes(mut out, body)
 }
 
+/// The game's first memory, with zeros where a table went away. Memory is zero from the start, so a piece
+/// that is nothing else is left out.
+fn Parts.put_memory(parts: Parts, b: [u8], tables: [Span], mut out: Vec<u8>) {
+    let pieces: Vec<Segment> = []
+    for s in parts.segments { if !is_zero(b[s.bytes.from..s.bytes.to]) { pieces.push(s) } }
+    put_number(mut out, pieces.len())
+    for s in pieces {
+        put_bytes(mut out, [0, I32_CONST])
+        put_constant(mut out, s.address)
+        out.push(END)
+        put_number(mut out, s.bytes.to - s.bytes.from)
+        let at = s.bytes.from
+        for t in tables {
+            if t.from < s.bytes.from || t.to > s.bytes.to { continue }
+            put_bytes(mut out, b[at..t.from])
+            for _ in t.from..t.to { out.push(0) }
+            at = t.to
+        }
+        put_bytes(mut out, b[at..s.bytes.to])
+    }
+}
+
+fn is_zero(bytes: [u8]) -> bool {
+    for x in bytes { if x != 0 { return false } }
+    true
+}
+
 /// The game without names and other notes, all of it in one piece.
 pub fn in_one_piece(b: [u8]) -> Vec<u8> fails { Problem } {
     let parts = parts_of(b)?
+    let count = parts.type_of.len()
+    let same: Vec<u64> = []
+    for f in 0..count { same.push(f) }
+    let types: Vec<u64> = []
+    for t in 0..parts.types.len() { types.push(t) }
     let out = b[0..8].to_vec()
-    for s in parts.sections { put_section(mut out, s.0, b[s.1.from..s.1.to]) }
+    for s in parts.sections {
+        if s.0 == S_CODE {
+            let body: Vec<u8> = []
+            put_number(mut body, count)
+            for f in 0..count { parts.put_body(b, f, same, same, types, mut body)? }
+            put_section(mut out, s.0, body)
+        } else if s.0 == S_DATA {
+            let body: Vec<u8> = []
+            parts.put_memory(b, [], mut body)
+            put_section(mut out, s.0, body)
+        } else {
+            put_section(mut out, s.0, b[s.1.from..s.1.to])
+        }
+    }
     out
 }
 
@@ -482,6 +722,7 @@ pub fn in_one_piece(b: [u8]) -> Vec<u8> fails { Problem } {
 pub fn split(b: [u8], later: [str]) -> Halves fails { Problem } {
     let parts = parts_of(b)?
     let moves = parts.choose(later)?
+    let tables = parts.choose_tables(moves)?
     let count = parts.type_of.len()
 
     // Which of them the game calls (the doors), and what they call in the game.
@@ -501,7 +742,6 @@ pub fn split(b: [u8], later: [str]) -> Halves fails { Problem } {
     let stay: u64 = 0
     let lent: u64 = 0
     let door: u64 = 0
-    let bytes: u64 = 0
     for f in 0..count {
         if !moves[f] {
             in_first[f] = stay
@@ -522,14 +762,15 @@ pub fn split(b: [u8], later: [str]) -> Halves fails { Problem } {
         if moves[f] {
             in_later[f] = lent + moved
             moved += 1
-            bytes += parts.bodies[f].to - parts.bodies[f].from
         }
     }
 
-    Halves { first: parts.first_half(b, moves, is_lent, in_first, doors, stay, lent, door)?, later: parts.later_half(b, moves, is_door, is_lent, in_later, lent, moved, door)?, moved, bytes, doors: door }
+    let bytes: u64 = 0
+    for t in tables { bytes += t.to - t.from }
+    Halves { first: parts.first_half(b, moves, is_lent, in_first, doors, stay, lent, door, tables)?, later: parts.later_half(b, moves, is_door, is_lent, in_later, lent, moved, door, tables)?, moved, doors: door, tables: bytes }
 }
 
-fn Parts.first_half(parts: Parts, b: [u8], moves: [bool], is_lent: [bool], in_first: [u64], doors: [u64], stay: u64, lent: u64, door: u64) -> Vec<u8> fails { Problem } {
+fn Parts.first_half(parts: Parts, b: [u8], moves: [bool], is_lent: [bool], in_first: [u64], doors: [u64], stay: u64, lent: u64, door: u64, tables: [Span]) -> Vec<u8> fails { Problem } {
     let count = parts.type_of.len()
     let types: Vec<u64> = []
     for t in 0..parts.types.len() { types.push(t) }
@@ -571,6 +812,8 @@ fn Parts.first_half(parts: Parts, b: [u8], moves: [bool], is_lent: [bool], in_fi
         } else if id == S_CODE {
             put_number(mut body, stay)
             for f in 0..count { if !moves[f] { parts.put_body(b, f, in_first, doors, types, mut body)? } }
+        } else if id == S_DATA {
+            parts.put_memory(b, tables, mut body)
         } else {
             put_bytes(mut body, b[s.1.from..s.1.to])
         }
@@ -579,14 +822,14 @@ fn Parts.first_half(parts: Parts, b: [u8], moves: [bool], is_lent: [bool], in_fi
     out
 }
 
-fn Parts.later_half(parts: Parts, b: [u8], moves: [bool], is_door: [bool], is_lent: [bool], in_later: [u64], lent: u64, moved: u64, door: u64) -> Vec<u8> fails { Problem } {
+fn Parts.later_half(parts: Parts, b: [u8], moves: [bool], is_door: [bool], is_lent: [bool], in_later: [u64], lent: u64, moved: u64, door: u64, tables: [Span]) -> Vec<u8> fails { Problem } {
     let count = parts.type_of.len()
     // Only the types it uses, in their old order.
     let is_used: Vec<bool> = Vec.filled(parts.types.len(), false)
     for f in 0..count {
         if moves[f] || is_lent[f] { is_used[parts.type_of[f]] = true }
         if !moves[f] { continue }
-        for u in parts.uses.view_of()[parts.used[f].from..parts.used[f].to] { if u.kind != .Call { is_used[u.number] = true } }
+        for u in parts.uses.view_of()[parts.used[f].from..parts.used[f].to] { if u.kind == .Type || u.kind == .Block { is_used[u.number] = true } }
     }
     let types: Vec<u64> = Vec.filled(parts.types.len(), NOWHERE)
     let kinds: u64 = 0
@@ -643,6 +886,18 @@ fn Parts.later_half(parts: Parts, b: [u8], moves: [bool], is_door: [bool], is_le
     let nowhere: Vec<u64> = Vec.filled(count, NOWHERE)
     for f in 0..count { if moves[f] { parts.put_body(b, f, in_later, nowhere, types, mut body)? } }
     put_section(mut out, S_CODE, body)
+    if tables.is_empty() { return out }
+
+    body = []
+    put_number(mut body, tables.len())
+    for t in tables {
+        put_bytes(mut body, [0, I32_CONST])
+        put_constant(mut body, parts.segments[0].address + t.from - parts.segments[0].bytes.from)
+        body.push(END)
+        put_number(mut body, t.to - t.from)
+        put_bytes(mut body, b[t.from..t.to])
+    }
+    put_section(mut out, S_DATA, body)
     out
 }
 
