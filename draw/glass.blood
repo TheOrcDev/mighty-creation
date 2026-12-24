@@ -1,20 +1,27 @@
-/// Glass one can see through: the domes over whole hills, and balls of glass on towers and finds. Panes with six
-/// corners in white frames, as one mesh in as many copies as there are domes. They mirror the sky, flash in the sun
+/// Glass one can see through: the domes over whole hills, balls of glass on towers, and the panes of the Biodome. Panes
+/// with six corners in white frames, as one mesh in as many copies as there are domes; the Biodome has its own bars. They mirror the sky, flash in the sun
 /// and are warm inside after dark. All of it lies in the second file.
 namespace draw
 
 /// The glass of a form: its middle above the form's foot and how far it reaches, both in hundredths of a unit at the
-/// form's own size, and whether it is a whole ball or half of one.
+/// form's own size, and which of the meshes below it is.
 struct GlassAt {
     form: u16
     at: [i16; 3]
     reach: i16
-    whole: bool = false
+    mesh: u32 = GLASS_HALF
 }
 
-const GLASS: [GlassAt; 2] = [
+/// Half a ball, a whole one, and the flat panes between the bars of the Biodome.
+const GLASS_HALF: u32 = 0
+const GLASS_BALL: u32 = 1
+const GLASS_BARS: u32 = 2
+const GLASS_MESHES: u32 = 3
+
+const GLASS: [GlassAt; 3] = [
     GlassAt { form: forms.FORM_GLASS_DOME, at: [0, 20, 0], reach: 600 }
-    GlassAt { form: forms.FORM_GARDEN_CROWN, at: [0, 1120, 0], reach: 138, whole: true }
+    GlassAt { form: forms.FORM_GARDEN_CROWN, at: [0, 1120, 0], reach: 138, mesh: GLASS_BALL }
+    GlassAt { form: forms.FORM_BIODOME, at: [0, -39, 0], reach: 78, mesh: GLASS_BARS }
 ]
 
 /// How large the meshes are, in units: large enough that their corners are exact.
@@ -22,6 +29,10 @@ const GLASS_REACH: f32 = 8.0
 /// Into how many pieces each edge of the twenty great triangles is cut, for a dome and for a ball.
 const DOME_CUTS: u32 = 4
 const BALL_CUTS: u32 = 2
+/// How round the panes of the Biodome are for the light; 0 is flat.
+const BARS_BULGE: f32 = 2.0
+/// How strongly they flash beside the small panes of a dome, as the length of their normals: its square counts.
+const BARS_FLASH: f32 = 0.6
 /// The panes of a new dome close in so many seconds, once it stands.
 const PANES_CLOSE: f32 = 2.4
 
@@ -31,28 +42,32 @@ fn Scene.draw_glass(mut s: Scene, mut out: wire.Out, view: stage.View) {
     if !s.glass_sent {
         s.glass_sent = true
         out.program(PROGRAM_GLASS, glass_vertex(), glass_fragment())
-        glass_mesh(mut out, MESH_GLASS, DOME_CUTS, false)
-        glass_mesh(mut out, MESH_GLASS + 1, BALL_CUTS, true)
+        glass_mesh(mut out, MESH_GLASS + GLASS_HALF, DOME_CUTS, false)
+        glass_mesh(mut out, MESH_GLASS + GLASS_BALL, BALL_CUTS, true)
+        barred_mesh(mut out, MESH_GLASS + GLASS_BARS)
     }
-    for whole in [false, true] {
+    for which in 0..GLASS_MESHES {
         let last: f32 = 1.0e9
+        let last_one: u64 = 0
         let n: u32 = 0
-        let which: u32 = if whole { 1 } else { 0 }
         // There are few, so the next nearer one is simply looked for again.
         while true {
             let best: f32 = -1.0
+            let best_one: u64 = 0
             let found = wire.Instance { x: 0.0, y: 0.0, z: 0.0 }
             for i in 0..s.kept.things.len() {
                 let t = s.kept.things[i].thing
-                if t.form < forms.FORM_AGES || s.growth.unsettled(i) { continue }
+                if t.form < forms.FORM_BIODOME || s.growth.unsettled(i) { continue }
                 for g in GLASS {
-                    if g.form != t.form || g.whole != whole { continue }
+                    if g.form != t.form || g.mesh != which { continue }
                     let off = math.Vec3 { x: g.at[0].to_f32() * t.wide, y: g.at[1].to_f32() * t.tall, z: g.at[2].to_f32() * t.wide }.scale(0.01)
                     let place = t.place.add(t.turn.mul_vec3(off))
                     let reach = g.reach.to_f32() * 0.01
                     let away = view.eye.sub(place).length()
-                    if away >= last || away <= best || !may_show(view, place, reach * t.wide) { continue }
+                    // Of two that are equally far the first in the list goes first, and the other one is next.
+                    if away > last || (away == last && i <= last_one) || away <= best || !may_show(view, place, reach * t.wide) { continue }
                     best = away
+                    best_one = i
                     let shut = if s.growth.came(i) { std.f32.min(1.0, s.glass_age / PANES_CLOSE) } else { 1.0f32 }
                     found = wire.Instance {
                         x: place.x, y: place.y, z: place.z
@@ -64,6 +79,7 @@ fn Scene.draw_glass(mut s: Scene, mut out: wire.Out, view: stage.View) {
             }
             if best < 0.0 { break }
             last = best
+            last_one = best_one
             if n == 0 { out.begin_batch(BATCH_GLASS + which, MESH_GLASS + which) }
             out.instance(found)
             n += 1
@@ -71,12 +87,12 @@ fn Scene.draw_glass(mut s: Scene, mut out: wire.Out, view: stage.View) {
         if n == 0 { continue }
         out.end()
         out.state(wire.DRAW_DEPTH_TEST | wire.DRAW_CULL | wire.DRAW_BLEND)
-        s.one(mut out, PROGRAM_GLASS, BATCH_GLASS + which, n * glass_triangles(whole))
+        s.one(mut out, PROGRAM_GLASS, BATCH_GLASS + which, n * glass_triangles(which))
     }
 }
 
 /// How many triangles one copy has. A test compares this with the mesh.
-fn glass_triangles(whole: bool) -> u32 { if whole { 720 } else { 1240 } }
+fn glass_triangles(which: u32) -> u32 { if which == GLASS_BARS { 40 } else if which == GLASS_BALL { 720 } else { 1240 } }
 
 /// A place on the ball: `i` and `j` steps from the first corner of a great triangle toward the other two.
 fn on_ball(a: math.Vec3, b: math.Vec3, c: math.Vec3, i: f32, j: f32, cuts: f32) -> math.Vec3 {
@@ -107,6 +123,57 @@ fn glass_mesh(mut out: wire.Out, mesh: u32, cuts: u32, whole: bool) {
             }
             if f >= 15 && !whole { continue }
             great_triangle(mut out, great_corner(p), great_corner(q), great_corner(r), cuts, whole, inside)
+        }
+    }
+    out.end()
+}
+
+/// The corners of the Biodome's bars, as `BIODOME_PARTS` in `extra/finds_seven.blood` has them: ten at the foot, five
+/// higher up, one on top.
+fn bar_corner(k: u32) -> math.Vec3 {
+    if k == 15 { return math.Vec3 { x: 0.0, y: 1.086, z: 0.0 } }
+    let a = if k < 10 { k.to_f32() * std.f32.PI / 5.0 } else { (k - 10).to_f32() * std.f32.TAU / 5.0 }
+    let far: f32 = if k < 10 { 1.0 } else { 0.72 }
+    math.Vec3 { x: std.f32.sin(a) * far, y: if k < 10 { 0.0f32 } else { 0.767 }, z: std.f32.cos(a) * far }
+}
+
+/// The corners of pane `i` of four in fifth `k`, seen from outside: left, right and the third one, against the clock.
+fn bar_pane(k: u32, i: u32) -> [math.Vec3; 3] {
+    let foot = k * 2
+    let left = 10 + k
+    let right = 10 + (k + 1) % 5
+    let c = match i {
+        0 => (left, right, 15u32)
+        1 => (foot + 1, right, left)
+        2 => (foot, foot + 1, left)
+        _ => (foot + 1, (foot + 2) % 10, right)
+    }
+    [bar_corner(c.0), bar_corner(c.1), bar_corner(c.2)]
+}
+
+/// Which way a pane looks: out of the dome.
+fn faces(p: [math.Vec3; 3]) -> math.Vec3 { p[1].sub(p[0]).cross(p[2].sub(p[0])).normalize_or_zero() }
+
+/// Writes the twenty flat panes between those bars, first as seen from inside, then from outside. The bars are the
+/// frame, so every corner says that it is far from one. Such large panes bulge a little for the light: a flash wanders
+/// over them, where a flat one would turn white as a whole.
+fn barred_mesh(mut out: wire.Out, mesh: u32) {
+    out.begin_mesh(mesh)
+    for inside in [true, false] {
+        for k in 0..5u32 {
+            for i in 0..4u32 {
+                let p = bar_pane(k, i)
+                let luck = (chance(k.to_i32(), i.to_i32(), 7) * 255.0).to_u8()
+                for j in 0..3u64 {
+                    let v = p[if inside { 2 - j } else { j }]
+                    let n = faces(p).add(v.scale(BARS_BULGE)).normalize_or_zero().scale(if inside { -BARS_FLASH } else { BARS_FLASH })
+                    out.vertex(wire.Vertex {
+                        x: v.x * GLASS_REACH, y: v.y * GLASS_REACH, z: v.z * GLASS_REACH
+                        nx: n.x, ny: n.y, nz: n.z
+                        r: 255, g: luck, b: if inside { 255 } else { 0 }
+                    })
+                }
+            }
         }
     }
     out.end()
@@ -178,7 +245,7 @@ fn glass_vertex() -> str {
     """
 }
 
-// Each pane is flat, so it catches the sun as a whole. A band of light wanders over the dome now and then.
+// Each pane is flat, so it catches the sun as a whole. The shorter its normal, the weaker its flash. A band of light wanders over the dome now and then.
 // Far away the frames get no thinner than a dot, but fainter.
 // The whole sky in front of the dome is a soft light too, so there is always a bright patch at the upper left.
 // After dark there is light inside, strongest at the foot, and a third of the panes are brighter than the others.
@@ -201,9 +268,9 @@ fn glass_fragment() -> str {
       vec3 warm = vec3(1.0, 0.55, 0.16) * on;
       vec3 l = mix(haze.rgb, sky.rgb * 1.5 + 0.1 * sun_color.rgb, smoothstep(-0.3, 0.7, back.y)) * vec3(0.72, 1.0, 1.04);
       float a = 0.10 + 0.10 * luck + 0.62 * rim;
-      float flash = smoothstep(0.80, 0.97, dot(back, sun.xyz) + 0.06 * luck) * step(0.02, sun_color.r);
+      float flash = smoothstep(0.80, 0.97, dot(back, sun.xyz) + 0.06 * luck) * step(0.02, sun_color.r) * dot(v_out, v_out);
       float band = smoothstep(0.93, 1.0, sin(v_place.x * 0.21 + v_place.y * 0.33 - v_place.z * 0.12 - eye.w * 0.6));
-      float soft = smoothstep(0.80, 0.93, dot(back, vec3(-0.55, 0.62, 0.56)) + 0.05 * luck);
+      float soft = smoothstep(0.80, 0.93, dot(back, vec3(-0.55, 0.62, 0.56)) + 0.05 * luck) * dot(v_out, v_out);
       l += sun_color.rgb * (0.9 * flash + 0.3 * band) + sky.rgb * soft;
       a += (0.62 * flash + 0.20 * band + 0.34 * soft) * (1.0 - a);
       a = mix(a, 0.05 + 0.3 * flash, inside);

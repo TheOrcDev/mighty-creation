@@ -1,0 +1,111 @@
+/// From Tides on the old towns have boats of their own: small painted ones lie along the old shores, two at a post,
+/// first where the towns come near the water. They stand still and are baked with everything else, so they cost no draw
+/// call. All of it lies in the second file, behind `World.build_new_ages`.
+namespace world
+
+/// So many posts, and how far apart they are at least, in units.
+const POSTS: u32 = 11
+const POSTS_ON_A_PHONE: u32 = 5
+const POSTS_APART: f32 = 7.0
+const POSTS_APART_ON_A_PHONE: f32 = 13.0
+/// A boat lies so far from the shore, and its middle so far from its post.
+const TIED_OFF_SHORE: f32 = 0.85
+const FROM_ITS_POST: f32 = 1.05
+/// How far they are lifted, so that waves do not wash over them.
+const TIED_FLOATS: f32 = 0.05
+/// Nothing else stands so near to a boat. The shores with homes so near get theirs first.
+const BOAT_ROOM: f32 = 1.25
+const JETTY_ROOM: f32 = 3.6
+const STEERED_ROUND: f32 = 2.0
+const HOME_NEAR: f32 = 12.0
+/// A shore that looks farther away from the player than this has none: the towns would hide them.
+const TOWARDS_US: f32 = -0.15
+/// Directions tried round every land.
+const SHORE_TRIES: u32 = 24
+
+/// Adds the boats and their posts. Always the same ones for the same land.
+fn push_tied_boats(t: Terrain, has_rail: bool, on_phone: bool, taken: [math.Vec3; 5], mut still: Vec<stage.Still>) {
+    let most = if on_phone { POSTS_ON_A_PHONE } else { POSTS }
+    let apart = if on_phone { POSTS_APART_ON_A_PHONE } else { POSTS_APART }
+    let first = still.len()
+    let posts: u32 = 0
+    for n in 0..SHORE_TRIES * 2 {
+        let k = n % SHORE_TRIES
+        for i in 0..PLATE_COUNT {
+            if posts >= most { return }
+            if t.plates[i] < 0.999 { continue }
+            // Every land begins somewhere else, or all posts would lie on the same side.
+            let turn = ((k * 7 + i.to_u32() * 5) % SHORE_TRIES).to_f32() / SHORE_TRIES.to_f32() * std.f32.TAU
+            let spot = shore_spot(t, i, turn)
+            if spot.is_none() { continue }
+            let at = spot ?? (0.0, 0.0)
+            // Which way the sea is.
+            let out_x = t.shore(at.0 + 0.3, at.1) - t.shore(at.0 - 0.3, at.1)
+            let out_z = t.shore(at.0, at.1 + 0.3) - t.shore(at.0, at.1 - 0.3)
+            let steep = std.f32.hypot(out_x, out_z)
+            if steep < 0.2 || out_z / steep < TOWARDS_US { continue }
+            let along_x = out_z / steep * FROM_ITS_POST
+            let along_z = -out_x / steep * FROM_ITS_POST
+            if near_a_post(still, first, at.0, at.1, apart) || n < SHORE_TRIES && !near_a_home(still, first, at.0, at.1) { continue }
+            if !is_free_water(t, has_rail, taken, still, first, at.0 + along_x, at.1 + along_z) || !is_free_water(t, has_rail, taken, still, first, at.0 - along_x, at.1 - along_z) { continue }
+            let luck = hash_u32(i.to_u32(), k + 71)
+            let lies = std.f32.atan2(along_x, along_z)
+            let coat = (luck % 4).to_u64()
+            let plate = i.to_u8()
+            stage.set(mut still, plate, false, TIDE_FORM_POLE, at.0, SEA_LEVEL, at.1, hash_f32(luck, 1) * 6.0, 0.9, 0.9, TIDES_BOAT_COATS[(coat + 2) % 4], 0, false)
+            // Neither lies quite straight, and one looks the other way.
+            stage.set(mut still, plate, false, forms.FORM_TIDES_BOAT, at.0 + along_x, TIED_FLOATS, at.1 + along_z, lies + (hash_f32(luck, 2) - 0.5) * 0.5, 1.2, 1.3, TIDES_BOAT_COATS[coat], 0, false)
+            stage.set(mut still, plate, false, forms.FORM_TIDES_BOAT, at.0 - along_x, TIED_FLOATS, at.1 - along_z, lies + std.f32.PI + (hash_f32(luck, 3) - 0.5) * 0.5, 1.06, 1.15, TIDES_BOAT_COATS[(coat + 1) % 4], 0, false)
+            posts += 1
+        }
+    }
+}
+
+/// The spot in the water beside land `i` in direction `turn`, or none where another land joins on.
+fn shore_spot(t: Terrain, i: u64, turn: f32) -> Option<(f32, f32)> {
+    let far = plate_radius(i)
+    for n in 0..8 {
+        let off = TIED_OFF_SHORE - t.shore(plate_cx(i) + std.f32.sin(turn) * far, plate_cz(i) + std.f32.cos(turn) * far)
+        if std.f32.abs(off) < 0.06 { return .Some((plate_cx(i) + std.f32.sin(turn) * far, plate_cz(i) + std.f32.cos(turn) * far)) }
+        far += off * 0.8
+        if far > plate_radius(i) + 3.0 { return .None }
+    }
+    .None
+}
+
+fn near_a_post(still: [stage.Still], first: u64, x: f32, z: f32, apart: f32) -> bool {
+    for i in first..still.len() {
+        let p = still[i].thing.place
+        if std.f32.hypot(p.x - x, p.z - z) < apart { return true }
+    }
+    false
+}
+
+fn near_a_home(still: [stage.Still], first: u64, x: f32, z: f32) -> bool {
+    for i in 0..first {
+        let s = still[i].thing
+        if std.f32.hypot(s.place.x - x, s.place.z - z) < HOME_NEAR && wears_an_age(s.form) { return true }
+    }
+    false
+}
+
+/// Whether a boat can lie here: water with nothing in it, away from rails, landings, jetties, the quay and whoever swims.
+fn is_free_water(t: Terrain, has_rail: bool, taken: [math.Vec3; 5], still: [stage.Still], first: u64, x: f32, z: f32) -> bool {
+    let off = t.open_sea(x, z)
+    if off < 0.45 || off > 1.5 { return false }
+    if has_rail && content.from_rails(x, z) < 2.0 { return false }
+    if std.f32.abs(x - 1.0) < 6.5 && std.f32.abs(z - 35.5) < 6.5 || std.f32.hypot(x + 5.8, z - 35.5) < 6.5 { return false }
+    if std.f32.hypot(x - content.QUAY.x_centi.to_f32() / 100.0, z - content.QUAY.z_centi.to_f32() / 100.0) < 9.0 { return false }
+    // The boats at sea steer round these, close along the shore: `OnTheWater.keeps`.
+    for p in taken { if p.y > 0.0 && std.f32.hypot(x - p.x, z - p.z) < p.y + STEERED_ROUND { return false } }
+    // The boats that bring people come in along these lines.
+    for d in LANDING_WAYS {
+        if x * d.0 + z * d.1 > 0.0 && std.f32.abs(x * d.1 - z * d.0) / std.f32.hypot(d.0, d.1) < 2.2 { return false }
+    }
+    for i in 0..first {
+        let s = still[i].thing
+        let room = if s.form == forms.FORM_JETTY { JETTY_ROOM } else { BOAT_ROOM }
+        if std.f32.hypot(s.place.x - x, s.place.z - z) < room { return false }
+    }
+    true
+}
