@@ -14,12 +14,12 @@ const decoder = new TextDecoder();
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const contrast = matchMedia('(prefers-contrast: more)');
 
-let program, game, state = 0n, packBytes = null;
+let program, game, state = 0n, late, packBytes;
 const ROOM = 1 << 18;
 let inbox = 0, outbox = 0, room = ROOM;
 let words, floats, bytes, viewed, stopped = false;
 
-// ---- What happened ----
+// -- What happened
 const INBOX_EVENTS = 256;
 const waiting = [];
 const recent = []; // the last 50 events, for the crash report
@@ -120,7 +120,7 @@ function measure() {
   tell(W.IN_EDGES, 0, edge('Left'), edge('Top'), bits(edge('Right')), bits(edge('Bottom')));
 }
 
-// ---- Graphics: WebGL 2 ----
+// -- Graphics: WebGL 2
 let gl, meshes = [], batches = [], programs = [], uniforms, shadows = [];
 
 function graphics(anew) {
@@ -229,7 +229,7 @@ function drawState(b) {
   gl.depthMask(!!(b & W.DRAW_DEPTH_WRITE));
 }
 
-// ---- Sound: Web Audio ----
+// -- Sound: Web Audio
 let audio, master, volume = 1;
 const samples = [];
 const voices = new Map();
@@ -299,7 +299,7 @@ function sound(op, p, size) {
   }
 }
 
-// ---- Page and saves ----
+// -- Page and saves
 const labels = [];
 
 function region(index, html) {
@@ -322,7 +322,7 @@ const stored = (slot) => { try { return (localStorage.getItem(shelf + slot) || '
 const copy = (text) => navigator.clipboard?.writeText(text).catch(() => {});
 const link = (text) => (text[0] === '#' ? location.origin + location.pathname + text : text);
 
-// ---- Carrying out the list ----
+// -- Carrying out the list
 const text = (at) => decoder.decode(bytes.subarray((at + 1) * 4, (at + 1) * 4 + words[at])); // [bytes, text..]
 
 function carryOut(count) {
@@ -416,7 +416,7 @@ function carryOut(count) {
   }
 }
 
-// ---- Starting, running, and starting again ----
+// -- Starting, running, and starting again
 function look() {
   if (viewed === game.memory.buffer) return;
   viewed = game.memory.buffer;
@@ -425,19 +425,25 @@ function look() {
   bytes = new Uint8Array(viewed);
 }
 
-function lend(size) { // memory from the game, in bytes
+function lend(size) { // game memory, in bytes
   const at = game.blood_alloc(size, 16) >>> 0;
   if (!at) throw Error('out of memory');
   return at;
 }
 
 function givePack() {
-  if (!packBytes || !state) return;
-  const at = lend(packBytes.length);
-  look();
-  bytes.set(packBytes, at);
-  game.mc_pack(state, at, packBytes.length);
-  game.blood_free(at, packBytes.length);
+  if (!packBytes) return;
+  try {
+    new WebAssembly.Instance(late, { g: game }); // fills the game's table
+    const at = lend(packBytes.length);
+    look();
+    bytes.set(packBytes, at);
+    game.mc_pack(state, at, packBytes.length);
+    game.blood_free(at, packBytes.length);
+  } catch (error) { // go on without it
+    packBytes = null;
+    console.error(error);
+  }
 }
 
 function start(extra) {
@@ -467,7 +473,7 @@ function frame(now) {
     if (query.has('selftest') || query.has('bench')) tell(W.IN_TIMING, 0, spent[0], spent[1]);
     look();
     fit();
-    const told = waiting.splice(0, INBOX_EVENTS); // any more wait for the next frame
+    const told = waiting.splice(0, INBOX_EVENTS); // the rest waits
     const count = told.length;
     told.forEach((event, i) => words.set(event, inbox / 4 + i * W.EVENT_WORDS));
     recent.push(...told);
@@ -525,7 +531,7 @@ function trouble() {
   };
 }
 
-// A phone may take a hidden tab's graphics and never give them back.
+// A phone may never give a hidden tab's graphics back.
 const revive = () => setTimeout(() => {
   if (gl?.isContextLost() && !document.hidden && performance.now() > 2e4 && (stored(0) || stored(1))) location.reload();
 }, 3000);
@@ -539,15 +545,15 @@ function loop(now) {
 (async () => {
   try {
     const tag = document.querySelector('script[data-game]');
-    const extraUrl = tag.dataset.extra;
-    const fetchPack = () => extraUrl
-      ? fetch(extraUrl).then((r) => (r.ok ? r.arrayBuffer() : null)).then((b) => (b ? new Uint8Array(b) : null)).catch(() => null)
-      : Promise.resolve(null);
-    const eager = !!(stored(0) || stored(1) || location.hash || query.has('bench') || query.has('names'));
     const gameReq = fetch(tag.dataset.game, { mode: 'no-cors', credentials: 'include' });
-    const [answer, loadedPack] = eager ? await Promise.all([gameReq, fetchPack()]) : [await gameReq, null];
+    const second = async () => { // the second file: things and code
+      const b = await (await fetch(tag.dataset.extra)).arrayBuffer();
+      late = await WebAssembly.compile(b);
+      packBytes = new Uint8Array(b);
+    };
+    if (stored(0) || stored(1) || location.hash) await second().catch(() => {});
+    const answer = await gameReq;
     if (!answer.ok) throw Error('download ' + answer.status);
-    packBytes = loadedPack;
     program = await WebAssembly.compile(await answer.arrayBuffer());
     graphics();
     view.addEventListener('webglcontextlost', (e) => { e.preventDefault(); revive(); });
@@ -556,7 +562,9 @@ function loop(now) {
     listen();
     $('wait').hidden = true;
     requestAnimationFrame(loop);
-    if (!eager && extraUrl) fetchPack().then((b) => { if (!b) return; packBytes = b; if (!stopped) try { givePack(); } catch {} });
+    for (let wait = 1; packBytes === undefined; wait = Math.min(30, wait * 2)) {
+      await second().then(givePack, () => new Promise((go) => setTimeout(go, wait * 1000)));
+    }
   } catch (error) {
     report = String(error?.stack || error);
     console.error(report);
