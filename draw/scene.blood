@@ -168,6 +168,8 @@ pub struct Scene {
     /// What the island's shadows took the last time they were drawn, and whether this picture has them.
     shadow_cost: u32 = 0
     shadow_now: bool = false
+    /// The lands whose flowers and stones are drawn now, one bit each.
+    blooms: u64 = 0xFFFFFFFFFFFFFFFFu64
     /// Models have just come, and `rest` was measured without them.
     rest_unknown: bool = false
     /// Which parts a phone shows plainly now.
@@ -348,7 +350,9 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     let leaves = if s.camera.gaze.is_some() && s.has_new_ages() { FLOWN_SOONER } else { 1.0 }
     let distant = s.across > distant_span(view.width / view.height) * leaves
     let planned = s.things_due
-    if seen != s.seen || distant != s.distant || s.things_due {
+    let blooms = s.lands_with_flowers(view)
+    if seen != s.seen || distant != s.distant || blooms != s.blooms || s.things_due {
+        s.blooms = blooms
         if distant != s.distant && s.may_rest_small() { s.shadow_fresh = false }
         s.seen = seen
         s.distant = distant
@@ -376,7 +380,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         } else {
             if !may_show(view, t.place, 2.5 * t.wide + 0.5) || (distant && (walks(t.form) || s.rests_small() && is_tiny(t.form))) { continue }
             if (is_person(t.form) || walks(t.form)) && s.growth.under_way(t.place.x, t.place.z) { continue }
-            if (is_person(t.form) || walks(t.form)) && s.on_street() && s.may_rest_small() {
+            if s.on_street() && s.may_rest_small() && (is_person(t.form) || walks(t.form) || is_tiny(t.form) || is_small_life(t.form)) {
                 let size = std.f32.clamp((GONE_IN_HAZE - t.place.distance(view.eye)) / FADES_OVER, 0.0, 1.0)
                 if size <= 0.0 { continue }
                 t.wide *= size
@@ -509,6 +513,8 @@ fn Scene.solid(s: Scene) -> u32 { if s.on_street() { PROGRAM_STREET } else { PRO
 /// left out, once the island has the many lands of the new ages. They get smaller over the last units, so that nobody
 /// comes or goes at once.
 const GONE_IN_HAZE: f32 = 58.0
+/// The same for the flowers and stones of a land that begins farther away than this.
+const NO_FLOWERS_FROM: f32 = 40.0
 const FADES_OVER: f32 = 12.0
 /// From the street a moving thing this far outside of the shadow map may still throw a shadow into it, in units.
 const CAST_ROOM: f32 = 6.0
@@ -673,6 +679,11 @@ const TINY: [u16; 18] = [
     content.ITEM_TIMBER.to_u16(), content.ITEM_FOLK.to_u16()
 ]
 /// They stay in sight then, and only their shadows rest: a dot or two, on the water, or beside that of the Keystone.
+/// What moves and is no larger than a horse or a car, beside what is tiny: too small to see from the street far away.
+fn is_small_life(form: u16) -> bool {
+    form == content.ITEM_BIRD.to_u16() || form == content.ITEM_HORSE.to_u16() || form == forms.FORM_GULL || form == forms.FORM_TRAFFIC_CAR
+}
+
 fn has_tiny_shadow(form: u16) -> bool {
     form == forms.FORM_MOON_ROVER || form == forms.FORM_MONORAIL_CAR || form == forms.FORM_SUBMARINE || form == forms.FORM_SEA_DOME
         || (form >= forms.FORM_STONE_DRESS && form < forms.FORM_SEA_BED)
@@ -1143,6 +1154,17 @@ fn Scene.in_view(s: Scene, view: stage.View) -> u64 {
     seen
 }
 
+/// All of them, but on foot on a phone or tablet with the new ages only those near the player.
+fn Scene.lands_with_flowers(s: Scene, view: stage.View) -> u64 {
+    if !s.on_street() || !s.may_rest_small() { return ~0u64 }
+    let near: u64 = 0
+    for i in 0..s.kept.lands.len() {
+        let l = s.kept.lands[i].middle
+        if std.f32.hypot(l.x - view.eye.x, l.z - view.eye.z) < s.kept.lands[i].reach + NO_FLOWERS_FROM { near = near | (1u64 << i.to_u32()) }
+    }
+    near
+}
+
 fn Scene.has_layer(s: Scene, layer: u32) -> bool { s.layer_calls(layer) > 0 }
 
 /// How many draw calls a layer takes: one for each form in it.
@@ -1213,7 +1235,7 @@ fn Scene.draw_casters(mut s: Scene, mut out: wire.Out) {
 }
 
 /// Small shadows of so few triangles are left out then.
-const SHADE_LEAST: u32 = 450
+const SHADE_LEAST: u32 = 800
 
 /// The plates of the golden ring. It lies low in the sea all round, and from afar its shadow is a line of dots.
 const RING_PLATE: u8 = 50
