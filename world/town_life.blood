@@ -1,0 +1,275 @@
+/// Life in the towns of the new ages. In the town the player looks at people do what belongs to that place: they
+/// dive from the bridges of Tides, fly kites in Clouds, look at the stars from Moons. Each scene has its time of the
+/// day. Its people come out of a door, stay, and walk home again; a find or a Turning makes all of them glad for a
+/// while, as a finger does.
+///
+/// They are some of the island's people: `World.pegs` takes them off those who walk about, so that no picture shows
+/// more of them than before. Nobody sees the other towns from there, so only one of the five is alive like this.
+/// Each town has a file with its table, `TownFun`, and with what its people do. This file and those of Tides and
+/// Glass lie in the second file, the others in the third.
+namespace world
+
+const TOWN_TIDES: u8 = 0
+const TOWN_GLASS: u8 = 1
+const TOWN_CLOUDS: u8 = 2
+const TOWN_MOONS: u8 = 3
+const TOWN_SUNS: u8 = 4
+const NO_TOWN: u8 = 255
+
+/// A town comes to life when the player looks this near its middle, and rests when they look farther away, in units.
+/// It is off the screen at both.
+const TOWN_WAKES: f32 = 40.0
+const TOWN_RESTS: f32 = 48.0
+/// So many of its people are out at most.
+const TOWN_PHONE: u64 = 18
+const TOWN_LAPTOP: u64 = 28
+/// How fast they walk to their place, in units a second, and how far they walk behind each other, as a share of the way.
+const TOWN_WALKS: f32 = 1.55
+const TOWN_APART: f32 = 0.10
+/// How long they are glad about a find, a Turning or a finger, in seconds.
+const TOWN_GLAD: f32 = 7.0
+const TOWN_TAPPED: f32 = 3.2
+/// At first they turn to where the find is and point there, for so long.
+const TOWN_POINTS: f32 = 2.2
+const TOWN_TAP_REACH: f32 = 3.0
+/// The numbers of these people, far from those of all others, so that each keeps their looks.
+const TOWN_PEG: u32 = 9400
+const TOWN_SCENES: u64 = 8
+
+/// Straight from the door to the place.
+const NO_VIA: (f32, f32) = (1.0e6, 1.0e6)
+
+/// What people do somewhere in a town, and when. Hours go from 0 to 1 with noon at 0.5; the day is from 0.24 to 0.69,
+/// the evening until 0.78. A scene that ends before it begins goes on over midnight. The first ones of a town count
+/// most: on a phone the last ones wait until there is room.
+@derive(Copy)
+struct TownFun {
+    x: f32 = 0.0
+    z: f32 = 0.0
+    /// Degrees: 0 looks to the player.
+    yaw: i32 = 0
+    /// The door they come from, and a point on their way.
+    door: (f32, f32) = (0.0, 0.0)
+    via: (f32, f32) = NO_VIA
+    people: u8 = 0
+    from: f32 = 0.24
+    until: f32 = 0.69
+}
+
+/// Somebody in such a scene now.
+@derive(Copy)
+struct TownSpot {
+    x: f32
+    z: f32
+    /// Radians.
+    facing: f32
+    act: u8
+    beat: f32 = 0.0
+    child: bool = false
+    wears: u8 = stage.WEAR_OWN
+    /// How high over the ground; with `afloat` over the sea.
+    lift: f32 = 0.0
+    afloat: bool = false
+    /// In a boat or on something else that brings them: they never walk.
+    rides: bool = false
+}
+
+@derive(Copy)
+pub struct TownLife {
+    /// So many of the island's people are here.
+    pub people: u64 = 0
+    town: u8 = NO_TOWN
+    /// The land its middle lies on: Suns has eight such places.
+    plate: u8 = 0
+    /// Where its table begins: Suns has the same on each of its hills.
+    x: f32 = 0.0
+    z: f32 = 0.0
+    /// Its table is still to be read, for one of the third file by a door of that file.
+    waits: bool = false
+    phone: bool = false
+    count: u64 = 0
+    funs: [TownFun; 8] = [TownFun {}; 8]
+    /// How far each scene has come: 0 everybody is at home, 1 everybody is there.
+    into: [f32; 8] = [0.0; 8]
+    glad: f32 = 0.0
+    /// Where the last find stands.
+    news: (f32, f32) = (0.0, 0.0)
+    time: f32 = 0.0
+    hour: f32 = DEFAULT_HOUR
+    /// What the player has found of the things that people play with.
+    kite: bool = false
+    balloon: bool = false
+    butterfly: bool = false
+}
+
+/// Which town lies near where the player looks, on which land, and how far away.
+fn town_near(up: u64, x: f32, z: f32) -> (u8, u8, f32) {
+    let best: (u8, u8, f32) = (NO_TOWN, 0, 1.0e6)
+    // Who looks at Clouds looks at the ground far behind them.
+    let towns: [(u8, u8, f32, f32); 4] = [(TOWN_TIDES, PLATE_LAGOON, TIDES_X, TIDES_Z), (TOWN_GLASS, PLATE_GLASS_HILL, 48.0, -62.0), (TOWN_CLOUDS, PLATE_CLOUD_TOWN, -45.0, -70.0), (TOWN_MOONS, PLATE_LAUNCH_COAST, 78.0, 2.0)]
+    for t in towns {
+        if !stands(up, t.1) { continue }
+        let far = std.f32.hypot(x - t.2, z - t.3)
+        if far < best.2 { best = (t.0, t.1, far) }
+    }
+    if (up >> PLATE_TREE_GROVE.to_u64()) == 0u64 { return best }
+    // The nearest of the eight wide places of the golden ring.
+    let k = std.f32.round((std.f32.PI - std.f32.atan2(x, z)) / JEWEL_TURN).to_u8() % 8
+    let plate = PLATE_TREE_GROVE + k
+    let c = ring_at(ring_turn(plate), 0.0)
+    let far = std.f32.hypot(x - c.0, z - c.1)
+    if stands(up, plate) && far < best.2 { best = (TOWN_SUNS, plate, far) }
+    best
+}
+
+/// The scenes of a town, from its table.
+fn TownLife.read(mut l: TownLife, funs: [TownFun]) {
+    l.waits = false
+    l.count = std.num.min(funs.len(), TOWN_SCENES)
+    // Everybody is there already: the town was off the screen until now.
+    for i in 0..l.count {
+        l.funs[i] = funs[i]
+        l.into[i] = if l.is_time(i) { 1.0 } else { 0.0 }
+    }
+    l.count_people()
+}
+
+fn TownLife.is_time(l: TownLife, i: u64) -> bool {
+    let f = l.funs[i]
+    if f.from > f.until { l.hour >= f.from || l.hour < f.until } else { l.hour >= f.from && l.hour < f.until }
+}
+
+/// Counts those who are out. Returns how many places are left.
+fn TownLife.count_people(mut l: TownLife) -> u64 {
+    let most = if l.phone { TOWN_PHONE } else { TOWN_LAPTOP }
+    l.people = 0
+    for i in 0..l.count {
+        if l.into[i] <= 0.0 { continue }
+        let n = l.funs[i].people.to_u64()
+        if l.people + n > most { l.into[i] = 0.0 } else { l.people += n }
+    }
+    most - l.people
+}
+
+/// The way from the door to the place, in units, and to the point on the way.
+fn TownFun.way(f: TownFun) -> (f32, f32) {
+    if f.via.0 > 1.0e5 { return (std.f32.hypot(f.x - f.door.0, f.z - f.door.1), 0.0) }
+    let first = std.f32.hypot(f.via.0 - f.door.0, f.via.1 - f.door.1)
+    (first + std.f32.hypot(f.x - f.via.0, f.z - f.via.1), first)
+}
+
+/// Where the player looks, and what has changed on the island. `new_ages.blood` calls it before the tables are read.
+fn World.look_at_town(mut w: World) {
+    let l = w.town_life
+    // While an age turns the camera flies past many of them: only those who are out already see it, and cheer.
+    if w.needs.turning {
+        w.town_life.glad = std.f32.max(l.glad, 1.0)
+        return
+    }
+    let at = w.crowd.fun.look ?? (0.0, 0.0)
+    if w.visitor is .Some(v) { at = v }
+    let near = town_near(w.terrain.new_up, at.0, at.1)
+    if l.town != NO_TOWN && (near.0 != l.town || near.1 != l.plate || near.2 > TOWN_RESTS) { l = TownLife { phone: l.phone, time: l.time, hour: l.hour, glad: l.glad, news: l.news, kite: l.kite, balloon: l.balloon, butterfly: l.butterfly } }
+    if l.town == NO_TOWN && near.2 < TOWN_WAKES {
+        l.town = near.0
+        l.plate = near.1
+        l.waits = true
+        l.hour = w.laws.current.hour
+        if l.town == TOWN_TIDES { l.read(TIDES_FUN) }
+    }
+    w.town_life = l
+}
+
+fn TownLife.step(mut l: TownLife, sky: stage.Sky, seconds: f32) {
+    l.time = std.f32.rem_euclid(l.time + seconds, 3600.0)
+    l.hour = sky.hour
+    l.glad = std.f32.max(0.0, l.glad - seconds)
+    let left = l.count_people()
+    for i in 0..l.count {
+        let n = l.funs[i].people.to_u64()
+        let goes = l.is_time(i)
+        if goes && l.into[i] <= 0.0 {
+            if n > left { continue }
+            left -= n
+        }
+        let step = seconds * TOWN_WALKS / std.f32.max(1.0, l.funs[i].way().0 * (1.0 + TOWN_APART * n.to_f32()))
+        l.into[i] = std.f32.clamp(l.into[i] + (if goes { step } else { -step }), 0.0, 1.0)
+    }
+}
+
+/// How far person `k` of scene `i` is on their way, 0 at home and 1 there: one after the other.
+fn TownLife.share(l: TownLife, i: u64, k: u32) -> f32 {
+    let apart = TOWN_APART * k.to_f32()
+    std.f32.clamp(l.into[i] * (1.0 + TOWN_APART * l.funs[i].people.to_f32()) - apart, 0.0, 1.0)
+}
+
+/// Whether everybody of a scene is there.
+fn TownLife.is_on(l: TownLife, i: u64) -> bool { i < l.count && l.into[i] >= 1.0 }
+
+/// Adds person `k` of scene `i` to the picture: at what they do, or on their way.
+fn TownLife.show(l: TownLife, i: u64, k: u32, s: TownSpot, era: u8, grid: HeightGrid, mut things: Vec<stage.Thing>) {
+    let u = if s.rides && l.into[i] > 0.0 { 1.0 } else { l.share(i, k) }
+    if u <= 0.0 { return }
+    let at = math.Vec3 { x: l.x + s.x, y: s.lift, z: l.z + s.z }
+    let facing = s.facing
+    let act = s.act
+    let beat = s.beat
+    if u < 1.0 {
+        let f = l.funs[i]
+        let (long, first) = f.way()
+        let gone = u * long
+        let from = if gone < first { f.door } else if first > 0.0 { f.via } else { f.door }
+        let to = if gone < first { f.via } else { (s.x, s.z) }
+        let part = if gone < first { gone / first } else { (gone - first) / std.f32.max(0.01, long - first) }
+        at.x = l.x + std.f32.lerp(from.0, to.0, part)
+        at.z = l.z + std.f32.lerp(from.1, to.1, part)
+        let homeward = !l.is_time(i)
+        facing = std.f32.atan2(to.0 - from.0, to.1 - from.1) + (if homeward { std.f32.PI } else { 0.0 })
+        act = stage.pose(if k % 3 == 1 { stage.CHAT } else { stage.HANG }, stage.WALK)
+        beat = std.f32.fract(gone * STRIDE / std.f32.TAU)
+        if homeward { beat = 1.0 - beat }
+        // Nobody walks on the sea: up to the shoulders in it.
+        at.y = std.f32.max(grid.height(at.x, at.z), SEA_LEVEL - 0.62)
+    } else {
+        if !s.afloat { at.y += grid.height(at.x, at.z) }
+        let legs = act >> 4 & 7
+        if l.glad > TOWN_GLAD - TOWN_POINTS && (legs == stage.STAND || legs == stage.SIT) && !s.rides {
+            facing = std.f32.atan2(l.news.0 - at.x, l.news.1 - at.z)
+            act = stage.pose(stage.POINT, legs)
+        }
+    }
+    let who = person(TOWN_PEG + l.town.to_u32() * 64 + i.to_u32() * 8 + k, era, s.child, at, math.Quat.from_rotation_y(facing), act, beat * std.f32.TAU)
+    stage.show(mut things, if s.wears == stage.WEAR_OWN { who } else { wearing(who, s.wears) })
+}
+
+/// A finger on one of the scenes.
+fn TownLife.tap(mut l: TownLife, place: math.Vec3) -> bool {
+    for i in 0..l.count {
+        if !l.is_on(i) || std.f32.hypot(l.x + l.funs[i].x - place.x, l.z + l.funs[i].z - place.z) > TOWN_TAP_REACH { continue }
+        l.glad = std.f32.max(l.glad, TOWN_TAPPED)
+        return true
+    }
+    false
+}
+
+/// Hears of a find: everybody is glad, each town in its way.
+fn TownLife.apply(mut l: TownLife, plan: game.Plan, on_phone: bool, fresh: bool) {
+    l.phone = on_phone
+    l.kite = plan.has_life(ACTOR_KITE)
+    l.balloon = plan.has_life(ACTOR_BALLOON)
+    l.butterfly = plan_has(plan, content.ITEM_BUTTERFLY)
+    if fresh { l.glad = TOWN_GLAD }
+}
+
+/// A small jump of person `k`, over and over, `high` units at its top.
+fn town_hop(time: f32, k: u32, high: f32) -> f32 { std.f32.abs(std.f32.sin(time * 5.2 + k.to_f32() * 1.7)) * high }
+
+/// `u` along the line from `a` to `b`, and which way that goes.
+fn along(a: (f32, f32), b: (f32, f32), u: f32) -> (f32, f32, f32) {
+    (std.f32.lerp(a.0, b.0, u), std.f32.lerp(a.1, b.1, u), std.f32.atan2(b.0 - a.0, b.1 - a.1))
+}
+
+/// Everybody of the town, with what they hold and set in motion.
+fn TownLife.push_things(l: TownLife, boats: TidesTraffic, era: u8, grid: HeightGrid, mut things: Vec<stage.Thing>) {
+    if l.town == TOWN_TIDES { l.push_tides(boats, era, grid, mut things) }
+}
