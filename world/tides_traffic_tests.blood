@@ -1,0 +1,132 @@
+/// Tests for Age 6 (Tides) moving water traffic:
+/// - Canal ferries, bobbing moored boats, inner skiffs and fishermen appear only when Tides stands.
+/// - Every moving route clears all islets, boardwalks, Sea Gate towers, Submarine and Sea Dome.
+/// - Stepping and pushing take zero heap allocations per frame, and phone Turning stays clear.
+namespace world
+
+fn tides_world(phone: bool) -> World {
+    let cap: u32 = if phone { PHONE_PEOPLE_CAP } else { 240 }
+    let w = World.living(77, cap)
+    let _ = w.load_pack(extra.build_pack())
+    w.new_up = ALL_TIDES
+    w.apply(full_plan())
+    w
+}
+
+test "Tides traffic stays empty before Tides rises and brings ferries, bobbing boats and fishermen once Tides stands" {
+    let before = World.living(77, 240)
+    let _ = before.load_pack(extra.build_pack())
+    before.apply(full_plan())
+    assert !before.tides_traffic.active
+    let empty_things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(32)
+    before.tides_traffic.push_things(false, mut empty_things)
+    assert empty_things.len() == 0
+
+    let w = tides_world(false)
+    assert w.tides_traffic.active
+    assert w.tides_traffic.moored_count >= 8
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(32)
+    w.tides_traffic.push_things(false, mut things)
+    let ferries: u64 = 0
+    let boats: u64 = 0
+    let fishers: u64 = 0
+    for th in things {
+        if th.form == forms.FORM_TIDES_CANAL_BOAT { ferries += 1 }
+        if th.form == forms.FORM_TIDES_BOAT { boats += 1 }
+        if th.form == forms.FORM_FISHING_BOAT { fishers += 1 }
+    }
+    assert ferries == 3
+    assert boats >= 10
+    assert fishers == 2
+}
+
+test "Tides canal ferries, moored boats and fishermen move, bob, react to taps and allocate zero memory" {
+    let w = tides_world(false)
+    let sky = stage.Sky { hour: 0.45, sun: 1.0 }
+    let f0_start = (w.tides_traffic.ferries[0].x, w.tides_traffic.ferries[0].z)
+    let fish0_start = (w.tides_traffic.fishers[0].x, w.tides_traffic.fishers[0].z)
+    let m0_before = w.tides_traffic.moored[0]
+
+    // Warm up once, then verify zero heap allocations across 120 frames.
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(64)
+    let heard: Vec<stage.Heard> = Vec.with_capacity<stage.Heard>(16)
+    w.tides_traffic.step(sky, 0.05)
+    w.tides_traffic.push_things(false, mut things)
+    w.tides_traffic.push_heard(mut heard)
+
+    let allocs_before = std.perf.heap_allocs()
+    for _ in 0..120u32 {
+        things.clear()
+        heard.clear()
+        w.tides_traffic.step(sky, 0.1)
+        w.tides_traffic.push_things(false, mut things)
+        w.tides_traffic.push_heard(mut heard)
+    }
+    assert std.perf.heap_allocs() == allocs_before
+
+    // Ferries and fishermen travel real distance over 12 seconds.
+    assert std.f32.hypot(w.tides_traffic.ferries[0].x - f0_start.0, w.tides_traffic.ferries[0].z - f0_start.1) > 4.0
+    assert std.f32.hypot(w.tides_traffic.fishers[0].x - fish0_start.0, w.tides_traffic.fishers[0].z - fish0_start.1) > 4.0
+    assert heard.len() > 0
+
+    // Moored boats stay tethered at their dock while gently bobbing in y.
+    assert std.f32.hypot(w.tides_traffic.moored[0].x - m0_before.x, w.tides_traffic.moored[0].z - m0_before.z) < 0.001
+
+    // Tapping a ferry rocks it.
+    let hit = math.Vec3 { x: w.tides_traffic.ferries[0].x, y: 0.2, z: w.tides_traffic.ferries[0].z }
+    assert w.tides_traffic.tap(hit)
+    assert w.tides_traffic.ferries[0].tap_timer > 1.0
+}
+
+test "Tides boat routes keep clear of the central islet, outer islets, Sea Gate towers and Sea Dome" {
+    for route in 0..5u8 {
+        let n = route_len(route)
+        for i in 0..n {
+            let a = route_stop(route, i)
+            let b = route_stop(route, (i + 1) % n)
+            for s in 0..8u32 {
+                let u = s.to_f32() / 8.0
+                let x = a.x + (b.x - a.x) * u
+                let z = a.z + (b.z - a.z) * u
+                // Clear of central quay (radius 7.2).
+                let d_center = std.f32.hypot(x - TIDES_X, z - TIDES_Z)
+                assert d_center > QUAY_OUT + 0.8
+                // Clear of all 7 outer islets (each at SPOKE_LONG with radius s.round).
+                for sp in SPOKES {
+                    let end = sp.at(SPOKE_LONG, 0.0)
+                    let d_islet = std.f32.hypot(x - end.0, z - end.1)
+                    if d_islet <= sp.round + 0.5 { dbg("route=$route seg=$i u=$u ($x,$z) hit islet d=$d_islet") }
+                    assert d_islet > sp.round + 0.5
+                }
+                // Clear of both Sea Gate towers (-54, 44.3) and (-40, 44.3), radius ~2.6.
+                assert std.f32.hypot(x - (GATE_X - 7.0), z - GATE_Z) > 3.2
+                assert std.f32.hypot(x - (GATE_X + 7.0), z - GATE_Z) > 3.2
+                // Clear of Sea Dome (-67.4, 63.6, size 3.1) and all 3 Submarine surfacing spots.
+                assert std.f32.hypot(x - DOME_X, z - DOME_Z) > 3.4
+                for sub in SURFACES {
+                    let d_sub = std.f32.hypot(x - sub.0, z - sub.1)
+                    if d_sub <= 2.3 { dbg("route=$route seg=$i u=$u ($x,$z) hit sub (${sub.0},${sub.1}) d=$d_sub") }
+                    assert d_sub > 2.3
+                }
+                // Clear of every stilt-house and trade lot (matches beyond_tests 1.2 + 0.8 = 2.0).
+                for n in 0..TIDES_LOTS {
+                    let l = tides_lot(n)
+                    let d_lot = std.f32.hypot(x - l.x, z - l.z)
+                    if d_lot <= 2.0 { dbg("route=$route seg=$i u=$u ($x,$z) hit lot $n (${l.x},${l.z}) d=$d_lot") }
+                    assert d_lot > 2.0
+                }
+            }
+        }
+    }
+}
+
+test "Tides phone Turning pauses moving boats to stay inside the phone call cap" {
+    let w = tides_world(true)
+    let normal: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(32)
+    w.tides_traffic.push_things(false, mut normal)
+    assert normal.len() >= 8 && normal.len() <= 12
+
+    let turning: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(32)
+    w.tides_traffic.push_things(true, mut turning)
+    assert turning.len() == 0
+}
