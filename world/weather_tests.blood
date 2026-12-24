@@ -1,0 +1,229 @@
+/// Tests for whole-island weather timing (`world/weather.blood`): snowfall, lying snow & melt
+/// wetness, morning mist, drifting cloud shade, second-file arrival without jumps, and zero allocs.
+namespace world
+
+fn weather_world(items: [u8], with_second: bool) -> World {
+    let w = World.living(19, 120)
+    if with_second { w.has_models = true }
+    let f = game.Found.initial()
+    for item in items { f.insert(item) }
+    w.apply(game.plan(f, content.ERA_STARS, 19))
+    w
+}
+
+test "snowfall, lying, mist and shade stay zero before their finds and without the second file" {
+    let bare = weather_world([content.ITEM_SUN, content.ITEM_RAIN], true)
+    bare.laws.rain_timer = RAIN_SHOWER_S
+    for _ in 0..80 { bare.step(0.05) }
+    let s = bare.sky()
+    assert s.snowfall == 0.0 && s.lying == 0.0 && s.mist == 0.0 && s.shade == 0.0
+    assert s.rain > 0.8
+
+    // Without the second file, weather behaves as before and leaves the four fields at 0.
+    let no_second = weather_world([content.ITEM_SUN, content.ITEM_CLOUD, content.ITEM_TIME, content.ITEM_RAIN, content.ITEM_SNOW, content.ITEM_SEASONS], false)
+    no_second.wild_skies.season = SEASON_WINTER
+    no_second.laws.rain_timer = RAIN_SHOWER_S
+    for _ in 0..80 { no_second.step(0.05) }
+    let s2 = no_second.sky()
+    assert s2.snowfall == 0.0 && s2.lying == 0.0 && s2.mist == 0.0 && s2.shade == 0.0
+    assert s2.rain > 0.8
+}
+
+test "with Snow and without Seasons every third shower falls as snow with zero rain and dry ground, then melts over 70s" {
+    let w = weather_world([content.ITEM_SUN, content.ITEM_CLOUD, content.ITEM_RAIN, content.ITEM_SNOW], true)
+    // Showers 1 and 2 fall as rain, never snow.
+    for _ in 0..2 {
+        w.laws.rain_timer = 1.0
+        for _ in 0..25 { w.step(0.05) }
+        assert w.sky().rain > 0.3 && w.sky().snowfall < 0.01 && w.sky().lying == 0.0
+        // Dry out completely before the next shower.
+        w.laws.wet_timer = 0.0
+        for _ in 0..200 { w.step(0.05) }
+    }
+    assert w.sky().wet < 0.02
+
+    // Shower 3 falls as snow: rain stays 0, wet does not rise while snowing, lying grows to 1.
+    w.laws.rain_timer = RAIN_SHOWER_S
+    let max_rain_in_snow: f32 = 0.0
+    let max_wet_in_snow: f32 = 0.0
+    let saw_snowfall: f32 = 0.0
+    for _ in 0..360 {
+        w.step(0.05)
+        let s = w.sky()
+        if w.laws.rain_timer > 0.0 {
+            if s.rain > max_rain_in_snow { max_rain_in_snow = s.rain }
+            if s.wet > max_wet_in_snow { max_wet_in_snow = s.wet }
+        }
+        if s.snowfall > saw_snowfall { saw_snowfall = s.snowfall }
+    }
+    assert max_rain_in_snow == 0.0
+    assert max_wet_in_snow < 0.02
+    assert saw_snowfall > 0.95
+    assert w.sky().lying > 0.98
+
+    // After the snow shower ends, lying melts over ~70s and melt wetness rises up to 0.5.
+    let peak_melt_wet: f32 = 0.0
+    for _ in 0..700 { // 35 seconds into melt
+        w.step(0.05)
+        if w.sky().wet > peak_melt_wet { peak_melt_wet = w.sky().wet }
+    }
+    assert peak_melt_wet > 0.35 && peak_melt_wet <= 0.51
+    assert w.sky().lying > 0.35 && w.sky().lying < 0.65
+
+    // Another 40 seconds finishes the 70s melt and dries out.
+    for _ in 0..850 { w.step(0.05) }
+    assert w.sky().lying == 0.0
+    assert w.sky().wet < 0.05
+}
+
+test "with Seasons every winter shower snows, non-winter showers rain, and winter lying snow rests at 0.6" {
+    let w = weather_world([content.ITEM_SUN, content.ITEM_CLOUD, content.ITEM_RAIN, content.ITEM_SNOW, content.ITEM_SEASONS], true)
+    // Summer shower: rains, no snow.
+    w.wild_skies.season = SEASON_SUMMER
+    w.laws.rain_timer = 2.0
+    for _ in 0..30 { w.step(0.05) }
+    assert w.sky().rain > 0.8 && w.sky().snowfall == 0.0 && w.sky().lying == 0.0
+    for _ in 0..200 { w.step(0.05) }
+
+    // Switch to winter: lying settles smoothly to 0.6 between showers.
+    w.wild_skies.season = SEASON_WINTER
+    for _ in 0..320 { w.step(0.05) }
+    assert w.sky().lying > 0.58 && w.sky().lying < 0.62
+
+    // Every winter shower falls as snow (test two back-to-back showers).
+    for _ in 0..2 {
+        w.laws.rain_timer = 10.0
+        for _ in 0..180 {
+            w.step(0.05)
+            assert w.sky().rain == 0.0
+        }
+        assert w.sky().snowfall > 0.9 && w.sky().lying > 0.95
+        // After the shower it melts back down to the 0.6 winter resting level.
+        for _ in 0..700 { w.step(0.05) }
+        assert w.sky().lying > 0.58 && w.sky().lying < 0.62
+    }
+}
+
+test "morning mist appears on two of three mornings at hours 0.21..0.34, strongest at 0.26, and yields to rain, snow and festivals" {
+    let w = weather_world([content.ITEM_SUN, content.ITEM_CLOUD, content.ITEM_TIME, content.ITEM_RAIN, content.ITEM_FESTIVAL], true)
+    let misty_mornings: u32 = 0
+    let clear_mornings: u32 = 0
+    let peak_at_026: f32 = 0.0
+    let mist_at_noon: f32 = 0.0
+
+    for _ in 0..6u32 {
+        // Cross midnight into the next morning.
+        w.laws.day_phase = 0.98
+        w.laws.current.hour = 0.95
+        w.laws.rain_cooldown = 999.0
+        for _ in 0..5 { w.step(0.05) }
+        // Hold around hour 0.26 (day_phase = 0.1064 maps to 0.26 in warped_day_hour).
+        w.laws.day_phase = 0.1064
+        w.laws.current.hour = 0.26
+        let peak: f32 = 0.0
+        for _ in 0..80 {
+            w.laws.day_phase = 0.1064
+            w.laws.current.hour = 0.26
+            w.step(0.05)
+            if w.sky().mist > peak { peak = w.sky().mist }
+        }
+        if peak > 0.7 {
+            misty_mornings += 1
+            if peak > peak_at_026 { peak_at_026 = peak }
+        } else if peak < 0.05 {
+            clear_mornings += 1
+        }
+    }
+    assert misty_mornings == 4 && clear_mornings == 2
+    assert peak_at_026 > 0.85
+
+    // Noon has zero mist.
+    w.laws.day_phase = 0.26
+    w.laws.current.hour = 0.50
+    for _ in 0..100 {
+        w.laws.day_phase = 0.26
+        w.laws.current.hour = 0.50
+        w.step(0.05)
+    }
+    mist_at_noon = w.sky().mist
+    assert mist_at_noon < 0.02
+
+    // Festival suppresses mist even on a misty morning at hour 0.26.
+    w.weather.day_index = 0
+    w.laws.day_phase = 0.1064
+    w.laws.current.hour = 0.26
+    w.laws.festival_timer = FESTIVAL_DURATION_S
+    for _ in 0..100 {
+        w.laws.day_phase = 0.1064
+        w.laws.current.hour = 0.26
+        w.step(0.05)
+    }
+    assert w.sky().mist < 0.02
+
+    // Rain suppresses mist even on a misty morning at hour 0.26.
+    w.laws.festival_timer = 0.0
+    w.laws.rain_timer = RAIN_SHOWER_S
+    for _ in 0..100 {
+        w.laws.day_phase = 0.1064
+        w.laws.current.hour = 0.26
+        w.step(0.05)
+    }
+    assert w.sky().mist < 0.02
+}
+
+test "cloud shade varies smoothly between 0.55 and 1.0 by day and drops to 0 at night" {
+    let w = weather_world([content.ITEM_SUN, content.ITEM_CLOUD, content.ITEM_TIME], true)
+    // Daytime: hour 0.45.
+    w.laws.day_phase = 0.228
+    w.laws.current.hour = 0.45
+    for _ in 0..80 {
+        w.laws.day_phase = 0.228
+        w.laws.current.hour = 0.45
+        w.step(0.05)
+    }
+    let lo: f32 = 2.0
+    let hi: f32 = -1.0
+    let max_step: f32 = 0.0
+    let prev = w.sky().shade
+    for _ in 0..1600 {
+        w.laws.day_phase = 0.228
+        w.laws.current.hour = 0.45
+        w.step(0.05)
+        let sh = w.sky().shade
+        if sh < lo { lo = sh }
+        if sh > hi { hi = sh }
+        let diff = std.f32.abs(sh - prev)
+        if diff > max_step { max_step = diff }
+        prev = sh
+    }
+    assert lo >= 0.54 && hi <= 1.01 && hi - lo > 0.20
+    assert max_step < 0.05
+
+    // Nighttime: hour 0.02 -> glides smoothly to 0.
+    w.laws.day_phase = 0.008
+    w.laws.current.hour = 0.02
+    for _ in 0..120 {
+        w.laws.day_phase = 0.008
+        w.laws.current.hour = 0.02
+        w.step(0.05)
+    }
+    assert w.sky().shade < 0.01
+}
+
+test "second file arriving mid-rain never jumps rain or weather fields" {
+    let w = weather_world([content.ITEM_SUN, content.ITEM_CLOUD, content.ITEM_RAIN, content.ITEM_SNOW, content.ITEM_SEASONS], false)
+    w.wild_skies.season = SEASON_WINTER
+    w.laws.rain_timer = RAIN_SHOWER_S
+    for _ in 0..60 { w.step(0.05) }
+    let before = w.sky()
+    assert before.rain > 0.9
+
+    // Second file arrives mid-shower: nothing may jump on the next frame.
+    w.has_models = true
+    w.step(0.05)
+    let after = w.sky()
+    assert std.f32.abs(after.rain - before.rain) < 0.10
+    assert after.snowfall < 0.15
+    assert after.lying < 0.05
+    assert after.shade < 0.15
+}
