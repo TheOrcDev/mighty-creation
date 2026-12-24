@@ -1,0 +1,147 @@
+/// Per-age four-view cost limits (working, whole-island, on foot, Turning) on phone and laptop,
+/// with all core finds and every land of the age up. Ages past `content.LAST_ERA` are dormant until
+/// each age opens, then enforce limits immediately in small separate tests so no test nears 30 s.
+namespace app
+
+/// Checks working view and whole-island view (day & night) for `era` with every core find.
+fn age_views_fit(era: u8, touch: bool) needs { std.test.Asserts } fails { std.Malformed } {
+    if era > content.LAST_ERA { return }
+    let w: f32 = if touch { 390.0 } else { 1280.0 }
+    let h: f32 = if touch { 844.0 } else { 800.0 }
+    let flags: u32 = if touch { wire.FLAG_TOUCH } else { 0 }
+    let lim_c: u32 = if touch { PHONE_CALL_LIMIT } else { LAPTOP_CALL_LIMIT }
+    let lim_t: u32 = if touch { PHONE_TRIANGLE_LIMIT } else { LAPTOP_TRIANGLE_LIMIT }
+    let saved = "${game.encode_save_text(everything_in(era))}\n\n"
+    for whole in [false, true] {
+        let g = Game.new(std.bytes.of_str(saved), flags)
+        assert g.load_pack(extra.build_pack())
+        g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: w, y: h, a: (2.0f32).to_bits(), b: (16.0f32).to_bits() }]), 1000.25)
+        if whole { let _ = play(mut g, 2)?; g.scene.camera.follow(stage.Look { whole }, w / h) }
+        for k in 0..2u64 {
+            g.land.laws.day_phase = if k == 0 { 0.5 } else { 0.98 }
+            let _ = play(mut g, 30)?
+            let calls: u32 = 0
+            let tris: u32 = 0
+            for _ in 0..30 {
+                let _ = play(mut g, 1)?
+                calls = std.num.max(calls, g.scene.drawn.calls)
+                tris = std.num.max(tris, g.scene.drawn.triangles)
+            }
+            if calls > lim_c || tris > lim_t { dbg("age $era ${if touch { "phone" } else { "laptop" }} ${if whole { "whole" } else { "work" }}: $calls/$tris") }
+            assert calls <= lim_c && tris <= lim_t
+        }
+    }
+}
+
+/// Checks on-foot street views for `era` with every core find.
+fn age_walk_fits(era: u8, touch: bool) needs { std.test.Asserts } {
+    if era > content.LAST_ERA { return }
+    let w: f32 = if touch { 390.0 } else { 1280.0 }
+    let h: f32 = if touch { 844.0 } else { 800.0 }
+    let flags: u32 = if touch { wire.FLAG_TOUCH } else { 0 }
+    let lim_c: u32 = if touch { PHONE_CALL_LIMIT } else { LAPTOP_CALL_LIMIT }
+    let lim_t: u32 = if touch { PHONE_TRIANGLE_LIMIT } else { LAPTOP_TRIANGLE_LIMIT }
+    let g = Game.new(std.bytes.of_str("${game.encode_save_text(everything_in(era))}\n\n"), flags)
+    assert g.load_pack(extra.build_pack())
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: w, y: h, a: (2.0f32).to_bits(), b: (16.0f32).to_bits() }]), 1000.25)
+    rest(mut g, 90)
+    goes_down(mut g)
+    let calls: u32 = 0
+    let tris: u32 = 0
+    let i: u64 = 4
+    while i < g.land.roads.roads.len() {
+        let r = g.land.roads.roads[i]
+        i += 28
+        let x = (r.ax + r.bx) * 0.5
+        let z = (r.az + r.bz) * 0.5
+        if !g.land.walk_free(x, z) { continue }
+        g.walking.x = x
+        g.walking.z = z
+        g.walking.keys = UP
+        g.walking.yaw = std.f32.atan2(r.bx - r.ax, r.bz - r.az)
+        for k in 0..16u32 {
+            g.walking.yaw += 0.39
+            g.frame([], g.now_ms + 16.6667)
+            if k < 3 { continue }
+            calls = std.num.max(calls, g.scene.drawn.calls)
+            tris = std.num.max(tris, g.scene.drawn.triangles)
+        }
+    }
+    if calls > lim_c || tris > lim_t { dbg("age $era ${if touch { "phone" } else { "laptop" }} walk: $calls/$tris") }
+    assert calls <= lim_c && tris <= lim_t
+}
+
+/// Checks the Turning into `era` (from `era - 1`) with every core find, on phone or laptop.
+/// Steps 50 ms per frame across the full 12-second Turning so every age stays well under 30 s in debug.
+fn age_turning_fits(era: u8, touch: bool) needs { std.test.Asserts } fails { std.Malformed } {
+    if era > content.LAST_ERA { return }
+    let w: f32 = if touch { 390.0 } else { 1280.0 }
+    let h: f32 = if touch { 844.0 } else { 800.0 }
+    let flags: u32 = if touch { wire.FLAG_TOUCH } else { 0 }
+    let lim_c: u32 = if touch { PHONE_CALL_LIMIT } else { LAPTOP_CALL_LIMIT }
+    let lim_t: u32 = if touch { PHONE_TRIANGLE_LIMIT } else { LAPTOP_TRIANGLE_LIMIT }
+    let g = Game.new(std.bytes.of_str("${game.encode_save_text(everything_in(era - 1))}\n\n"), flags)
+    assert g.load_pack(extra.build_pack())
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: w, y: h, a: (2.0f32).to_bits(), b: (16.0f32).to_bits() }]), 1000.25)
+    let _ = play(mut g, 12)?
+    assert g.asks.asking().ready
+    g.carry_out(.SmashKeystone)
+    let calls: u32 = 0
+    let tris: u32 = 0
+    let turned = false
+    for _ in 0..240 {
+        g.frame([], g.now_ms + 50.0)
+        if g.stone.on { turned = true }
+        calls = std.num.max(calls, g.scene.drawn.calls)
+        tris = std.num.max(tris, g.scene.drawn.triangles)
+    }
+    assert turned && !g.stone.on && g.island.era == era
+    if calls > lim_c || tris > lim_t { dbg("turning to age $era ${if touch { "phone" } else { "laptop" }}: $calls/$tris") }
+    assert calls <= lim_c && tris <= lim_t
+}
+
+// Stars (age 5): closes the all-240-finds and laptop Turning/walk gaps immediately.
+test "age Stars working and whole views fit a phone with everything found" { age_views_fit(content.ERA_STARS, true)? }
+test "age Stars working and whole views fit a laptop with everything found" { age_views_fit(content.ERA_STARS, false)? }
+test "age Stars on foot fits a laptop with everything found" { age_walk_fits(content.ERA_STARS, false) }
+test "age Stars Turning fits a laptop with everything found" { age_turning_fits(content.ERA_STARS, false)? }
+
+// Tides (age 6): activates automatically when LAST_ERA reaches ERA_TIDES.
+test "age Tides working and whole views fit a phone" { age_views_fit(content.ERA_TIDES, true)? }
+test "age Tides working and whole views fit a laptop" { age_views_fit(content.ERA_TIDES, false)? }
+test "age Tides on foot fits a phone" { age_walk_fits(content.ERA_TIDES, true) }
+test "age Tides on foot fits a laptop" { age_walk_fits(content.ERA_TIDES, false) }
+test "age Tides Turning fits a phone" { age_turning_fits(content.ERA_TIDES, true)? }
+test "age Tides Turning fits a laptop" { age_turning_fits(content.ERA_TIDES, false)? }
+
+// Glass (age 7): activates automatically when LAST_ERA reaches ERA_GLASS.
+test "age Glass working and whole views fit a phone" { age_views_fit(content.ERA_GLASS, true)? }
+test "age Glass working and whole views fit a laptop" { age_views_fit(content.ERA_GLASS, false)? }
+test "age Glass on foot fits a phone" { age_walk_fits(content.ERA_GLASS, true) }
+test "age Glass on foot fits a laptop" { age_walk_fits(content.ERA_GLASS, false) }
+test "age Glass Turning fits a phone" { age_turning_fits(content.ERA_GLASS, true)? }
+test "age Glass Turning fits a laptop" { age_turning_fits(content.ERA_GLASS, false)? }
+
+// Clouds (age 8): activates automatically when LAST_ERA reaches ERA_CLOUDS.
+test "age Clouds working and whole views fit a phone" { age_views_fit(content.ERA_CLOUDS, true)? }
+test "age Clouds working and whole views fit a laptop" { age_views_fit(content.ERA_CLOUDS, false)? }
+test "age Clouds on foot fits a phone" { age_walk_fits(content.ERA_CLOUDS, true) }
+test "age Clouds on foot fits a laptop" { age_walk_fits(content.ERA_CLOUDS, false) }
+test "age Clouds Turning fits a phone" { age_turning_fits(content.ERA_CLOUDS, true)? }
+test "age Clouds Turning fits a laptop" { age_turning_fits(content.ERA_CLOUDS, false)? }
+
+// Moons (age 9): activates automatically when LAST_ERA reaches ERA_MOONS.
+test "age Moons working and whole views fit a phone" { age_views_fit(content.ERA_MOONS, true)? }
+test "age Moons working and whole views fit a laptop" { age_views_fit(content.ERA_MOONS, false)? }
+test "age Moons on foot fits a phone" { age_walk_fits(content.ERA_MOONS, true) }
+test "age Moons on foot fits a laptop" { age_walk_fits(content.ERA_MOONS, false) }
+test "age Moons Turning fits a phone" { age_turning_fits(content.ERA_MOONS, true)? }
+test "age Moons Turning fits a laptop" { age_turning_fits(content.ERA_MOONS, false)? }
+
+// Suns (age 10): activates automatically when LAST_ERA reaches ERA_SUNS.
+test "age Suns working and whole views fit a phone" { age_views_fit(content.ERA_SUNS, true)? }
+test "age Suns working and whole views fit a laptop" { age_views_fit(content.ERA_SUNS, false)? }
+test "age Suns on foot fits a phone" { age_walk_fits(content.ERA_SUNS, true) }
+test "age Suns on foot fits a laptop" { age_walk_fits(content.ERA_SUNS, false) }
+test "age Suns Turning fits a phone" { age_turning_fits(content.ERA_SUNS, true)? }
+test "age Suns Turning fits a laptop" { age_turning_fits(content.ERA_SUNS, false)? }
