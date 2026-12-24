@@ -5,6 +5,11 @@ namespace draw
 /// The sheet's finest squares, and how far from the shore they reach, in units.
 const SEA_CELL: f32 = 1.6
 const SEA_NEAR: f32 = 11.0
+/// Farther from the shore than this the water only gets deeper, so four squares are one. The surf and the foam
+/// reach 3 units out.
+const SEA_WIDE_FROM: f32 = 3.2
+/// From here on it is as deep as it gets.
+const SEA_DEEPEST: f32 = 10.0
 /// How a corner keeps its distance in one byte: from 5 units inside the land, in tenths.
 // `sea_vertex` has both numbers in its text.
 pub const SHORE_BELOW: f32 = 5.0
@@ -79,15 +84,18 @@ priv fn open_water(mut m: forms.Mesh, x0: f32, z0: f32, x1: f32, z1: f32) {
     for s in spots { sea_corner(mut m, s.0, s.1, 25.0) }
 }
 
-/// From here on the water only gets deeper, without bands or foam: four squares are drawn as one, in units.
-const CALM_FROM: f32 = 3.4
-
-/// Whether the four squares from this corner on are one: all of them calm, and none a piece of the open sea.
-fn is_calm(far: Vec<f32>, at: u64, row: u64) -> bool {
-    for k in 0..3u64 { for i in 0..3u64 { if far[at + k * row + i] < CALM_FROM { return false } } }
-    for k in 0..2u64 { for i in 0..2u64 { if far_from_shore(far, at + k * row + i) && far_from_shore(far, at + (k + 1) * row + i) { return false } } }
-    true
+/// A square of water, and how far its corners are from the shore: at x and z, then round it by way of the larger z.
+priv fn sea_square(mut m: forms.Mesh, x: f32, z: f32, size: f32, far: [f32; 4]) {
+    sea_corner(mut m, x, z, far[0])
+    sea_corner(mut m, x, z + size, far[1])
+    sea_corner(mut m, x + size, z + size, far[2])
+    sea_corner(mut m, x, z, far[0])
+    sea_corner(mut m, x + size, z + size, far[2])
+    sea_corner(mut m, x + size, z, far[3])
 }
+
+/// Whether the sea draws back so far that its bed is bare round here.
+priv fn bares(ebb: Ebb, x: f32, z: f32) -> bool { ebb.bares > 0.0 && std.f32.hypot(x - ebb.place.x, z - ebb.place.z) < ebb.bares + SEA_CELL * 3.0 }
 
 /// Whether no piece of shore wrote its distance into this corner or the next one in its row.
 priv fn far_from_shore(far: Vec<f32>, at: u64) -> bool { far[at] >= OPEN && far[at + 1] >= OPEN }
@@ -137,14 +145,39 @@ pub fn build_sea(lands: Vec<stage.Land>, ebb: Ebb, mut m: forms.Mesh) {
             }
         }
     }
+    for d in mut far { if d > SEA_DEEPEST { d = OPEN } }
+    // Squares that are part of a wide one are drawn with it.
+    let wide: Vec<bool> = Vec.filled((across + 1) * (deep + 1), false)
+    let k: u64 = 0
+    while k + 2 <= deep {
+        let i: u64 = 0
+        while i + 2 <= across {
+            let least: f32 = OPEN
+            let most: f32 = 0.0
+            for n in 0..9u64 {
+                let d = far[(k + n / 3) * (across + 1) + i + n % 3]
+                least = std.f32.min(least, d)
+                most = std.f32.max(most, d)
+            }
+            let x = x0 + i.to_f32() * SEA_CELL
+            let z = z0 + k.to_f32() * SEA_CELL
+            // Where all of it is open water a row of squares becomes one long piece, which is better still.
+            if least > SEA_WIDE_FROM && least < OPEN && !bares(ebb, x + SEA_CELL, z + SEA_CELL) {
+                for n in 0..4u64 { wide[(k + n / 2) * (across + 1) + i + n % 2] = true }
+                sea_square(mut m, x, z, SEA_CELL * 2.0, [far[k * (across + 1) + i], far[(k + 2) * (across + 1) + i], far[(k + 2) * (across + 1) + i + 2], far[k * (across + 1) + i + 2]])
+            }
+            i += 2
+        }
+        k += 2
+    }
     for k in 0..deep {
         // Cells no shore comes near are all alike, so a row of them is one long piece.
         let alike: u64 = 0
         for i in 0..across {
             let x = x0 + i.to_f32() * SEA_CELL
             let z = z0 + k.to_f32() * SEA_CELL
-            let is_bared = bared > 0.0 && std.f32.hypot(x - ebb.place.x, z - ebb.place.z) < bared + SEA_CELL * 3.0
-            if !is_bared && far_from_shore(far, k * (across + 1) + i) && far_from_shore(far, (k + 1) * (across + 1) + i) {
+            let is_wide = wide[k * (across + 1) + i]
+            if !is_wide && !bares(ebb, x, z) && far_from_shore(far, k * (across + 1) + i) && far_from_shore(far, (k + 1) * (across + 1) + i) {
                 alike += 1
                 if i + 1 < across { continue }
                 open_water(mut m, x0 + (i + 1 - alike).to_f32() * SEA_CELL, z, x + SEA_CELL, z + SEA_CELL)
@@ -152,27 +185,11 @@ pub fn build_sea(lands: Vec<stage.Land>, ebb: Ebb, mut m: forms.Mesh) {
             }
             open_water(mut m, x0 + (i - alike).to_f32() * SEA_CELL, z, x, z + SEA_CELL)
             alike = 0
-            let wide = SEA_CELL
-            let step: u64 = 1
-            let i0 = i - i % 2
-            let k0 = k - k % 2
-            if bared == 0.0 && i0 + 2 <= across && k0 + 2 <= deep && is_calm(far, k0 * (across + 1) + i0, across + 1) {
-                if i != i0 || k != k0 { continue }
-                wide = SEA_CELL * 2.0
-                step = 2
-            }
-            let a = far[k * (across + 1) + i]
-            let b = far[(k + step) * (across + 1) + i]
-            let c = far[(k + step) * (across + 1) + i + step]
-            let d = far[k * (across + 1) + i + step]
+            if is_wide { continue }
+            let near = [far[k * (across + 1) + i], far[(k + 1) * (across + 1) + i], far[(k + 1) * (across + 1) + i + 1], far[k * (across + 1) + i + 1]]
             // Well inland the ground hides it.
-            if std.f32.max(std.f32.max(a, b), std.f32.max(c, d)) < -INLAND { continue }
-            sea_corner(mut m, x, z, a)
-            sea_corner(mut m, x, z + wide, b)
-            sea_corner(mut m, x + wide, z + wide, c)
-            sea_corner(mut m, x, z, a)
-            sea_corner(mut m, x + wide, z + wide, c)
-            sea_corner(mut m, x + wide, z, d)
+            if std.f32.max(std.f32.max(near[0], near[1]), std.f32.max(near[2], near[3])) < -INLAND { continue }
+            sea_square(mut m, x, z, SEA_CELL, near)
         }
     }
     let x1 = x0 + across.to_f32() * SEA_CELL

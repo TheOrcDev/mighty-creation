@@ -36,6 +36,14 @@ const MESH_BAKED_FAR: u32 = 920
 /// For the shadow map.
 const MESH_BAKED_SHADE: u32 = 940
 const MESH_JOINED: u32 = 960
+/// The lands of a part as they are from afar: only for the ring of Suns, which is in view from everywhere.
+const MESH_JOINED_FAR: u32 = 972
+const FIRST_FAR_PART: u64 = 9
+/// A part of the ring is seen like that where a unit of it is smaller than this on the screen, in CSS pixels, and
+/// from near again only where it is this large. On foot everything is large, and the haze begins sooner.
+const LAND_IS_FAR: f32 = 7.5
+const LAND_IS_NEAR: f32 = 8.3
+const FAR_ON_FOOT: f32 = 1.7
 /// What a phone shows of a part that is far away.
 const MESH_BAKED_PLAIN: u32 = 985
 const BATCH_BAKED_PLAIN: u32 = 5185
@@ -52,6 +60,7 @@ const SMALL_SHADOW: f32 = 1.4
 const BATCH_BAKED: u32 = 5100
 const BATCH_BAKED_FAR: u32 = 5120
 const BATCH_JOINED: u32 = 5160
+const BATCH_JOINED_FAR: u32 = 5172
 /// The open country that is not joined yet, all of it in one.
 const MESH_COUNTRY: u32 = 980
 const BATCH_COUNTRY: u32 = 5180
@@ -140,6 +149,9 @@ pub struct Stills {
     /// Triangles of the lands of a part that rest, in one mesh, or 0 while they are drawn one by one,
     /// and which plates those are, one bit each.
     joined: [u32; 12] = [0; 12]
+    /// The same as they are from afar, or 0 for parts that have no such lands; and which parts show it now.
+    joined_far: [u32; 12] = [0; 12]
+    is_far: [bool; 12] = [false; 12]
     members: [u64; 12] = [0; 12]
     /// Triangles of the country that is drawn together because it is on its way, which plates those are, one
     /// bit each, and whether one of them changed since that mesh was sent.
@@ -500,18 +512,64 @@ fn Scene.join_lands(mut s: Scene, mut out: wire.Out) {
         if lands < 2 || rest == s.stills.members[part] { continue }
         let mesh = MESH_JOINED + part.to_u32()
         let corners: u64 = 0
+        let has_plain = false
         out.begin_mesh(mesh)
         for i in 0..s.kept.lands.len() {
             if (rest >> land_slot(s.kept.lands[i].plate).to_u32()) & 1 == 0 || part_of_plate(s.kept.lands[i].plate) != part { continue }
             for c in s.kept.lands[i].corners { out.vertex(c) }
             corners += s.kept.lands[i].corners.len()
+            has_plain = has_plain || s.kept.lands[i].plain.len() > 0
         }
         out.end()
         once_ground(mut out, BATCH_JOINED + part.to_u32(), mesh)
         s.stills.joined[part] = (corners / 3).to_u32()
         s.stills.members[part] = rest
+        s.stills.joined_far[part] = 0
+        // Only a land that the third file built has a plain one.
+        if part >= FIRST_FAR_PART && has_plain { s.join_far(mut out, part, rest) }
         return
     }
+}
+
+/// Whether a part has such lands, so the third file is here.
+fn Scene.has_far(s: Scene) -> bool {
+    for part in FIRST_FAR_PART..PARTS { if s.stills.joined_far[part] > 0 { return true } }
+    false
+}
+
+/// Joins the same lands as they are from afar. Lies in the third file (`tools/later.blood`).
+@inline(never)
+fn Scene.join_far(mut s: Scene, mut out: wire.Out, part: u64, rest: u64) {
+    let corners: u64 = 0
+    let mesh = MESH_JOINED_FAR + (part - FIRST_FAR_PART).to_u32()
+    out.begin_mesh(mesh)
+    for land in s.kept.lands {
+        if (rest >> land_slot(land.plate).to_u32()) & 1 == 0 || part_of_plate(land.plate) != part { continue }
+        for c in land.plain { out.vertex(c) }
+        corners += land.plain.len()
+    }
+    out.end()
+    once_ground(mut out, BATCH_JOINED_FAR + (part - FIRST_FAR_PART).to_u32(), mesh)
+    s.stills.joined_far[part] = (corners / 3).to_u32()
+}
+
+/// Which parts of the ring are so small on the screen that the plain one is enough.
+/// Lies in the third file (`tools/later.blood`).
+@inline(never)
+fn Scene.find_far(mut s: Scene, view: stage.View) {
+    let least: [f32; 12] = [1.0e6; 12]
+    for land in s.kept.lands {
+        let part = part_of_plate(land.plate)
+        if part < FIRST_FAR_PART { continue }
+        // A corner here and there is enough to know how near a long land comes.
+        let i: u64 = 0
+        while i < land.plain.len() {
+            least[part] = std.f32.min(least[part], corner_place(land.plain[i]).distance(view.eye))
+            i += 97
+        }
+    }
+    let size = view.width / std.f32.max(0.001, view.plane_width) * view.eye.distance(view.middle) / (if s.on_street() { FAR_ON_FOOT } else { 1.0 })
+    for part in FIRST_FAR_PART..PARTS { s.stills.is_far[part] = size / std.f32.max(1.0, least[part]) < (if s.stills.is_far[part] { LAND_IS_NEAR } else { LAND_IS_FAR }) }
 }
 
 /// Draws the lands in view: joined ones a part at a time, the others one by one.
@@ -519,7 +577,13 @@ fn Scene.draw_ground(mut s: Scene, mut out: wire.Out, seen: u64) {
     let visible = s.parts_in(seen)
     for part in 0..PARTS {
         let n = s.stills.joined[part]
-        if n > 0 && visible[part] { s.one(mut out, s.solid(), BATCH_JOINED + part.to_u32(), n) }
+        if n == 0 || !visible[part] { continue }
+        let from_afar = s.stills.joined_far[part]
+        if from_afar > 0 && s.stills.is_far[part] {
+            s.one(mut out, s.solid(), BATCH_JOINED_FAR + (part - FIRST_FAR_PART).to_u32(), from_afar)
+        } else {
+            s.one(mut out, s.solid(), BATCH_JOINED + part.to_u32(), n)
+        }
     }
     let apart: u64 = 0
     let sees_country = false
