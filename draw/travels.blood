@@ -1,0 +1,201 @@
+/// How a piece of new land gets to its place, for each `stage.Arrival` but the first: when each of its corners
+/// sets out, from how high, and which way it takes. All of it lies in the second file.
+namespace draw
+
+/// Land that floats begins so far under the water, and land that comes down so high in the sky, in units.
+const FLOATS_FROM: f32 = 5.0
+const COMES_FROM: f32 = 60.0
+/// Waiting at the water's face, an island shows so much of itself, in units.
+const SHOWS: f32 = 0.5
+/// Floating land comes to the water's face within this share of its time, waits there until the next one, and rises.
+const SURFACES: f32 = 0.2
+const TEARS: f32 = 0.34
+/// Land higher than this floats, in units.
+const FLOATING: f32 = 9.0
+/// The coast stands after this share of its time, and the moon comes down over it.
+const COAST_STANDS: f32 = 0.5
+/// How long the World Tree grows, in seconds.
+const GROWS: f32 = 1.7
+
+/// How much of the time for the land one piece takes. The pieces share out the rest, so one is still on its way
+/// when the next begins.
+fn each_takes(way: stage.Arrival) -> f32 {
+    match way { .Petals => 0.75, .Lifts => 0.72, .Descends => 0.82, .Runs => 0.34, _ => 0.6 }
+}
+
+/// The last corner of a piece sets out after this share of its time.
+fn late_share(way: stage.Arrival) -> f32 {
+    match way { .Petals => 0.5, .Lifts | .Descends => 0.0, .Runs => 0.3, _ => 0.16 }
+}
+
+/// How late a spot sets out, in seconds, `far` from the middle of its piece (1 at its edge): the shore follows
+/// the middle, but terraces climb from the shore inward.
+fn late(way: stage.Arrival, r: Rising, far: f32) -> f32 {
+    let share = std.f32.min(1.0, far)
+    (r.ends - r.begin) * late_share(way) * (if way == .Petals { 1.0 - share } else { share })
+}
+
+fn highest(corners: Vec<wire.Vertex>) -> f32 {
+    let high: f32 = 0.0
+    for c in corners { high = std.f32.max(high, c.y) }
+    high
+}
+
+/// From how high a corner of the land sets out, and when, or `.None` where nothing new comes. Water has no plate
+/// of its own: what lies or falls on a new piece comes with it.
+@inline(never)
+fn Growth.comes_from(g: Growth, plate: u8, p: math.Vec3, pool: bool) -> Option<(f32, f32)> {
+    if pool && g.way != .Lifts && g.way != .Petals { return .None }
+    let nearest: f32 = OWN_SHORE
+    let found: Option<(f32, f32)> = .None
+    for r in g.risen {
+        if pool {
+            let far = std.f32.hypot(p.x - r.place.x, p.z - r.place.z) / std.f32.max(1.0, r.reach)
+            if far >= nearest { continue }
+            nearest = far
+        } else if r.plate != plate { continue }
+        let out = sets_out(g.way, r, p)
+        // A fall ends on the sea from the first moment on, and grows longer as its island rises.
+        if pool && g.way == .Lifts && p.y < FALLS_END { out.0 = p.y }
+        found = .Some(out)
+        if !pool { break }
+    }
+    found
+}
+/// Water lower than this is where a fall meets the sea.
+const FALLS_END: f32 = 1.0
+
+/// From how high a corner of a new piece sets out, and when.
+fn sets_out(way: stage.Arrival, r: Rising, p: math.Vec3) -> (f32, f32) {
+    let far = std.f32.hypot(p.x - r.place.x, p.z - r.place.z) / std.f32.max(1.0, r.reach)
+    let begin = r.begin + late(way, r, far)
+    if way == .Lifts { return (p.y - r.high - FLOATS_FROM, begin) }
+    if way == .Descends && r.high > FLOATING { return (p.y + COMES_FROM, begin) }
+    (SEA_BED, begin)
+}
+
+/// Where a corner is on its way from one height to the other, at `t` (0 to 1) of its time.
+@inline(never)
+fn travels(from: f32, to: f32, t: f32, clock: f32) -> f32 { on_its_way(from, to, t, clock) }
+
+/// The same for whoever is in the second file already: a door may be called from one place only.
+fn on_its_way(from: f32, to: f32, t: f32, clock: f32) -> f32 {
+    if from > to {
+        // Out of the sky: fast at first, then slower and slower, and it settles as on water.
+        let u = 1.0 - t
+        return to + (from - to) * u * u + 0.35 * std.f32.sin(t * 16.0) * u * t
+    }
+    // Whether it floats is said by how far it goes.
+    let way = to - from
+    if way < FLOATS_FROM + 2.0 { return from + way * std.f32.smoothstep(0.0, COAST_STANDS, t) }
+    let up = (FLOATS_FROM + SHOWS) * std.f32.smoothstep(0.0, SURFACES, t)
+    // It strains and trembles before it tears loose.
+    let strains = std.f32.smoothstep(SURFACES * 0.7, TEARS, t) * (1.0 - std.f32.smoothstep(TEARS, TEARS + 0.08, t))
+    let u = std.f32.clamp((t - TEARS) / (1.0 - TEARS), 0.0, 1.0)
+    // Out of the water with a jerk, a little too high, and it sinks back to rest.
+    from + up + (way - FLOATS_FROM - SHOWS) * heave(stage.power(u, 0.75)) + strains * 0.09 * std.f32.sin(clock * 47.0)
+}
+
+/// Whether a thing on new land comes at its full size, out of the water.
+fn comes_whole(way: stage.Arrival, form: u16) -> bool {
+    way == .Tide && is_built(form)
+}
+
+/// The moon comes into view after this share of its way.
+const MOON_SEEN: f32 = 0.24
+
+/// Tells the steps of land that comes piece by piece (`LandComes`), as they begin. What floats is not told as land
+/// that rises from the sea and stands: no ground rumbles there. Lies in the second file.
+@inline(never)
+fn Growth.tell_pieces(mut g: Growth, before: f32) {
+    let era = match g.way { .Lifts => content.ERA_CLOUDS, .Descends => content.ERA_MOONS, .Runs => content.ERA_SUNS, _ => 0u8 }
+    if era == 0 { return }
+    let ends: f32 = 0.0
+    let shows: f32 = 1.0e6
+    let middle = math.Vec3.ZERO
+    for i in 0..g.risen.len() {
+        let r = g.risen[i]
+        let takes = r.ends - r.begin
+        let floats = r.high > FLOATING || g.way == .Lifts
+        if floats { g.risen[i].told = 2 }
+        ends = std.f32.max(ends, r.ends)
+        shows = std.f32.min(shows, r.begin + takes * SURFACES)
+        middle = middle.add(r.place.scale(1.0 / g.risen.len().to_f32()))
+        let nth = std.num.min(i, 7u64).to_u8()
+        match g.way {
+            .Lifts => g.step_begins(before, r.begin + takes * TEARS, era, nth + 1, r.place)
+            .Runs => g.step_begins(before, r.begin, era, nth, r.place)
+            _ => if floats {
+                g.step_begins(before, r.begin + takes * MOON_SEEN, era, 1, r.place)
+                g.step_begins(before, r.ends, era, 2, r.place)
+            }
+        }
+    }
+    if g.risen.len() == 0 || g.way == .Descends { return }
+    if g.way == .Lifts { g.step_begins(before, shows, era, 0, middle) }
+    g.step_begins(before, ends, era, 9, middle)
+}
+
+/// Tells a step when its time lies in this frame.
+fn Growth.step_begins(mut g: Growth, before: f32, at: f32, era: u8, step: u8, place: math.Vec3) {
+    if before < at && g.age >= at { g.tell(.LandComes { era, step, pace: g.pace, place }) }
+}
+
+/// The spray, the stones and the light round a piece that is on its way. Answers whether that is all there is to
+/// see: other land has the foam of the old eras.
+@inline(never)
+fn Scene.travelling(mut s: Scene, r: Rising, seconds: f32) -> bool {
+    let t = (s.growth.age - r.begin) / (r.ends - r.begin)
+    match s.growth.way {
+        .Lifts => {
+            let from = r.high - (r.high + FLOATS_FROM)
+            let high = on_its_way(from, r.high, t, 0.0)
+            if high < 1.0 && t < TEARS { return false }
+            // Water runs off it and stones break away, all round its edge.
+            let n = (170.0 * seconds + s.sprites.chance()).to_u32()
+            for i in 0..n {
+                let a = s.sprites.chance() * std.f32.TAU
+                let far = r.reach * (0.35 + 0.55 * s.sprites.chance())
+                let place = math.Vec3 { x: r.place.x + std.f32.cos(a) * far, y: high - 2.0, z: r.place.z + std.f32.sin(a) * far }
+                if i % 3 == 0 {
+                    s.sprites.add(Sprite { look: .Dust, place, speed: math.Vec3 { x: 0.0, y: -1.0, z: 0.0 }, fall: 16.0, life: 1.1, size: 0.55, grown: 0.4, color: SOOT, strength: 0.9, in_hand: false })
+                } else {
+                    s.sprites.add(Sprite { look: .Spark, place, speed: math.Vec3 { x: 0.0, y: -2.0, z: 0.0 }, fall: 14.0, life: 1.0, size: 0.5, grown: 0.25, color: SPRAY, strength: 0.95, in_hand: false })
+                }
+            }
+            // And the hole in the sea closes under it.
+            if s.sprites.chance() < seconds * 9.0 {
+                s.sprites.add(Sprite { look: .Ripple, place: math.Vec3 { x: r.place.x, y: 0.12, z: r.place.z }, life: 1.2, size: r.reach * 0.4, grown: r.reach * 1.25, color: WHITE, strength: 0.5, in_hand: false })
+            }
+            true
+        }
+        .Descends if r.high > FLOATING => {
+            // It shines on its way down, and stardust stays behind it.
+            let high = on_its_way(r.high + COMES_FROM, r.high, t, 0.0)
+            let middle = math.Vec3 { x: r.place.x, y: high - 2.0, z: r.place.z }
+            if s.sprites.chance() < seconds * 14.0 {
+                s.sprites.add(Sprite { look: .Glow, place: middle, life: 0.8, size: r.reach * 1.9, grown: r.reach * 2.4, color: MOONLIGHT, strength: 0.34 * (1.0 - t * 0.5), in_hand: false })
+            }
+            for _ in 0..(110.0 * seconds + s.sprites.chance()).to_u32() {
+                let way = s.sprites.any_way()
+                s.sprites.add(Sprite { look: .Flash, place: middle.add(way.scale(r.reach * 0.9)).add(math.Vec3 { x: 0.0, y: 3.0, z: 0.0 }), speed: math.Vec3 { x: 0.0, y: 1.5, z: 0.0 }, life: 1.3, size: 0.5, grown: 0.1, color: MOONLIGHT, strength: 0.9, in_hand: false })
+            }
+            true
+        }
+        .Runs => {
+            // A comet of gold runs over the piece as it comes up, and sparks fly off behind it.
+            let next = r.place
+            for q in s.growth.risen { if q.begin > r.begin && q.begin - r.begin < r.ends - r.begin { next = q.place; break } }
+            let at = r.place.lerp(next, std.f32.min(1.0, t))
+            at.y = 2.2 + 1.2 * std.f32.sin(t * std.f32.PI)
+            s.sprites.add(Sprite { look: .Glow, place: at, life: 0.45, size: 4.2, grown: 1.0, color: GOLD, strength: 0.7, in_hand: false })
+            for _ in 0..(120.0 * seconds + s.sprites.chance()).to_u32() {
+                let way = s.sprites.any_way()
+                s.sprites.add(Sprite { look: .Spark, place: at, speed: way.scale(5.0).add(math.Vec3 { x: 0.0, y: 4.0, z: 0.0 }), fall: 8.0, life: 1.2, size: 0.4, grown: 0.1, color: GOLD, in_hand: false })
+            }
+            false
+        }
+        _ => false
+    }
+}
+const MOONLIGHT: [u8; 3] = [214, 226, 255]
