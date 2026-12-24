@@ -54,7 +54,7 @@ fn Growth.comes_from(g: Growth, plate: u8, p: math.Vec3, pool: bool) -> Option<(
             if far >= nearest { continue }
             nearest = far
         } else if r.plate != plate { continue }
-        let out = sets_out(g.way, r, p)
+        let out = if g.per_radian != 0.0 { (SEA_BED, g.passes(r, p.x, p.z)) } else { sets_out(g.way, r, p) }
         // A fall ends on the sea from the first moment on, and grows longer as its island rises.
         if pool && g.way == .Lifts && p.y < FALLS_END { out.0 = p.y }
         found = .Some(out)
@@ -94,6 +94,53 @@ fn on_its_way(from: f32, to: f32, t: f32, clock: f32) -> f32 {
     let u = std.f32.clamp((t - TEARS) / (1.0 - TEARS), 0.0, 1.0)
     // Out of the water with a jerk, a little too high, and it sinks back to rest.
     from + up + (way - FLOATS_FROM - SHOWS) * heave(stage.power(u, 0.75)) + strains * 0.09 * std.f32.sin(clock * 47.0)
+}
+
+/// So many pieces make a ring.
+const RING_PIECES: u32 = 4
+/// How long a spot of the ring takes to come up, as a share of the time for all of it.
+const RING_RISES: f32 = 0.24
+/// Things may stand on a spot after this share of its rise.
+const STANDS_FROM: f32 = 0.95
+
+/// The way from one direction to another, the shorter way round, in radians.
+fn turns_by(from: f32, to: f32) -> f32 { std.f32.rem_euclid(to - from + std.f32.PI, std.f32.TAU) - std.f32.PI }
+
+/// The pieces of a ring come in one single run round the world: every spot has its turn when the light passes it.
+/// All of them together take `all` seconds.
+fn Growth.runs_round(mut g: Growth, all: f32) {
+    let n = g.risen.len().to_f32()
+    g.middle = math.Vec3.ZERO
+    for r in g.risen { g.middle = g.middle.add(r.place.scale(1.0 / n)) }
+    g.rise = all * RING_RISES
+    for r in mut g.risen { r.around = std.f32.atan2(r.place.z - g.middle.z, r.place.x - g.middle.x) }
+    let round = all - g.rise
+    g.per_radian = round / std.f32.TAU * (if turns_by(g.risen[0].around, g.risen[1].around) < 0.0 { -1.0 } else { 1.0 })
+    for i in 0..g.risen.len() {
+        g.risen[i].begin = 0.01 + round * i.to_f32() / n
+        g.risen[i].ends = 0.01 + round * (i.to_f32() + 1.0) / n + g.rise
+    }
+}
+
+/// When the light passes a spot on this piece of the ring, in seconds.
+fn Growth.passes(g: Growth, r: Rising, x: f32, z: f32) -> f32 {
+    let last = g.risen[g.risen.len() - 1]
+    let off = turns_by(r.around, std.f32.atan2(z - g.middle.z, x - g.middle.x))
+    std.f32.clamp((r.begin + r.ends - g.rise) * 0.5 + off * g.per_radian, 0.01, last.ends - g.rise)
+}
+
+/// Where the light is `at` seconds after it set out: on the ring, between the middles of its pieces.
+fn Growth.light_at(g: Growth, at: f32) -> math.Vec3 {
+    let n = g.risen.len()
+    let last = g.risen[n - 1]
+    let t = std.f32.rem_euclid((at - 0.01) / (last.ends - g.rise - 0.01), 1.0) * n.to_f32() - 0.5
+    let i = std.f32.floor(t)
+    let u = t - i
+    let a = g.risen[(i.to_i32() + n.to_i32()).to_u64() % n]
+    let b = g.risen[(i.to_i32() + 1).to_u64() % n]
+    let turn = a.around + turns_by(a.around, b.around) * u
+    let far = std.f32.lerp(std.f32.hypot(a.place.x - g.middle.x, a.place.z - g.middle.z), std.f32.hypot(b.place.x - g.middle.x, b.place.z - g.middle.z), u)
+    math.Vec3 { x: g.middle.x + std.f32.cos(turn) * far, y: 0.0, z: g.middle.z + std.f32.sin(turn) * far }
 }
 
 /// Whether a thing on new land comes at its full size, out of the water.
@@ -226,19 +273,48 @@ fn Scene.travelling(mut s: Scene, r: Rising, seconds: f32) -> bool {
             true
         }
         .Runs => {
-            // A comet of gold runs over the piece as it comes up, and sparks fly off behind it.
-            let next = r.place
-            for q in s.growth.risen { if q.begin > r.begin && q.begin - r.begin < r.ends - r.begin { next = q.place; break } }
-            let at = r.place.lerp(next, std.f32.min(1.0, t))
-            at.y = 2.2 + 1.2 * std.f32.sin(t * std.f32.PI)
-            s.sprites.add(Sprite { look: .Glow, place: at, life: 0.45, size: 4.2, grown: 1.0, color: GOLD, strength: 0.7, in_hand: false })
-            for _ in 0..(120.0 * seconds + s.sprites.chance()).to_u32() {
-                let way = s.sprites.any_way()
-                s.sprites.add(Sprite { look: .Spark, place: at, speed: way.scale(5.0).add(math.Vec3 { x: 0.0, y: 4.0, z: 0.0 }), fall: 8.0, life: 1.2, size: 0.4, grown: 0.1, color: GOLD, in_hand: false })
-            }
-            false
+            s.golden_light(r, seconds)
+            s.growth.per_radian != 0.0
         }
         _ => false
     }
 }
 const MOONLIGHT: [u8; 3] = [214, 226, 255]
+
+/// How high the light flies over the ring, and how large it and its tail are, in units.
+const LIGHT_HIGH: f32 = 5.0
+const LIGHT_LARGE: f32 = 24.0
+/// So many lights go up round the ring when it is closed.
+const FLARES: u32 = 40
+
+/// The light that draws the ring: a small sun with a long tail that throws sparks into the sea and lets the land behind it
+/// glow. When it is back where it set out, the ring flares up once, all round.
+fn Scene.golden_light(mut s: Scene, r: Rising, seconds: f32) {
+    let g = s.growth.age
+    if s.growth.per_radian == 0.0 || g < r.begin { return }
+    // Each piece has the light for its own share of the way.
+    if g < r.ends - s.growth.rise {
+        for i in 0..2u32 {
+            let at = s.growth.light_at(g - seconds * i.to_f32() / 2.0)
+            at.y = LIGHT_HIGH
+            s.sprites.add(Sprite { look: .Glow, place: at, life: 0.55, size: LIGHT_LARGE, grown: 5.0, color: GOLD, strength: 0.42, in_hand: false })
+        }
+        let at = s.growth.light_at(g)
+        at.y = LIGHT_HIGH
+        s.sprites.add(Sprite { look: .Flash, place: at, life: 0.12, size: LIGHT_LARGE * 0.6, grown: LIGHT_LARGE * 0.5, color: WHITE, strength: 1.0, in_hand: false })
+        for _ in 0..(110.0 * seconds + s.sprites.chance()).to_u32() {
+            let way = s.sprites.any_way()
+            s.sprites.add(Sprite { look: .Spark, place: at.add(way.scale(2.0)), speed: way.scale(11.0).add(math.Vec3 { x: 0.0, y: 7.0, z: 0.0 }), fall: 15.0, life: 1.1, size: 1.5, grown: 0.3, color: GOLD, in_hand: false })
+        }
+    }
+    let last = s.growth.risen[s.growth.risen.len() - 1]
+    let closes = last.ends - s.growth.rise
+    if r.plate == last.plate && g >= closes && g - seconds < closes {
+        for i in 0..FLARES {
+            let at = s.growth.light_at(closes * i.to_f32() / FLARES.to_f32() + 0.01)
+            at.y = 1.5
+            s.sprites.add(Sprite { look: .Glow, place: at, life: 1.7, size: 19.0, grown: 27.0, color: GOLD, strength: 0.6, in_hand: false })
+            s.sprites.add(Sprite { look: .Spark, place: at, speed: math.Vec3 { x: 0.0, y: 17.0 + 9.0 * s.sprites.chance(), z: 0.0 }, fall: 13.0, life: 1.9, size: 1.8, grown: 0.4, color: GOLD, in_hand: false })
+        }
+    }
+}
