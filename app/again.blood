@@ -1,0 +1,95 @@
+/// The self-test page plays the same fixed games every time and writes one number for each: a sum of
+/// every record the game sent. `./mc check` opens the page twice, with the game in one piece and as
+/// players get it, with a part of its code in the second file. All numbers must be alike.
+namespace app
+
+const PLAYS: [str; 8] = [
+    "new island"
+    "half-grown island"
+    "full island"
+    "new island as a list"
+    "half-grown island as a list"
+    "full island as a list"
+    "bench"
+    "names test"
+]
+/// The second file arrives in this frame of a new island, as it does for a new player.
+const SECOND_COMES_AT: u32 = 100
+
+/// Plays the next of the games and writes its number, one in each frame of the page. Lies in the
+/// second file (`tools/later.blood`).
+@inline(never)
+fn Game.play_again(mut g: Game) {
+    let which = g.trial.plays
+    g.trial.plays += 1
+    if which.to_u64() < PLAYS.len() {
+        g.out.text(wire.OUT_REPORT, [], "sum  ${PLAYS[which.to_u64()]}: ${content.number(sum_of(which, g.trial.pack).to_u64())}")
+    } else {
+        g.trial.finish(mut g.out)
+    }
+}
+
+/// An island with the first finds of the list, saved in slot 0. All of them make the full one.
+fn save_with_finds(finds: u8, era: u8) -> str {
+    let state = game.SaveData.new(11)
+    for item in 0..finds { state.found.insert(item) }
+    state.era = era
+    game.encode_save_text(state)
+}
+
+fn sum_of(which: u32, pack: [u8]) -> u32 {
+    let saves = match which % 3 {
+        0 => ""
+        1 => save_with_finds(76, content.ERA_CLAY)
+        _ => save_with_finds(content.item_count().to_u8(), content.ERA_STARS)
+    }
+    let flags = if which < 3 { wire.FLAG_TOUCH } else if which < 6 { wire.FLAG_NO_GRAPHICS } else if which == 6 { wire.FLAG_BENCH } else { wire.FLAG_NAMES_TEST }
+    // The bench and the names test bring their own island and last minutes, so they take larger steps.
+    let is_long = which >= 6
+    let step: f64 = if is_long { 200.0 } else { 16.75 }
+    let frames: u32 = if is_long { 340 } else if which < 3 { 420 } else { 160 }
+    let g = Game.new(std.bytes.of_str(if is_long { "" } else { saves }), flags)
+    let sum: u32 = 0x811C9DC5
+    for i in 0..frames {
+        if i == (if which == 0 { SECOND_COMES_AT } else { 0 }) { let _ = g.load_pack(pack) }
+        let events = if which >= 3 && which < 6 { list_touches(i) } else { touches(i) }
+        // The names test gets what it asks for, up to its result.
+        if which == 7 && i % 10 == 9 && g.names.finding.at < hand.FINDS { g.hand.take(g.names.finding.wanted[g.names.finding.at]) }
+        g.frame(wire.encode_events(events), 1000.0 + i.to_f64() * step)
+        sum = sum_with(sum, g.out.words)
+    }
+    sum
+}
+
+/// What the fingers do in frame `i`: sizes first, then a drag over the island, a throw from the Ring,
+/// a tap, the wheel, and now and then a letter.
+fn touches(i: u32) -> Vec<wire.Event> {
+    if i == 0 { return [wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: (2.0f32).to_bits(), b: (16.0f32).to_bits() }, wire.Event { kind: wire.IN_SOUND_READY }] }
+    let c = i % 120
+    let t = c.to_f32()
+    if c == 5 { return [wire.Event { kind: wire.IN_DOWN, id: 1, x: 140.0, y: 330.0, a: 1 }] }
+    if c > 5 && c < 30 { return [wire.Event { kind: wire.IN_MOVE, id: 1, x: 140.0 + t * 4.0, y: 330.0 + t * 2.0, a: 1 }] }
+    if c == 30 { return [wire.Event { kind: wire.IN_UP, id: 1, x: 260.0, y: 390.0, a: 1 }] }
+    if c == 40 { return [wire.Event { kind: wire.IN_DOWN, id: 2, x: 130.0 + (i % 7).to_f32() * 20.0, y: 740.0, a: 1 }] }
+    if c > 40 && c < 60 { return [wire.Event { kind: wire.IN_MOVE, id: 2, x: 195.0, y: 740.0 - (t - 40.0) * 16.0, a: 1 }] }
+    if c == 60 { return [wire.Event { kind: wire.IN_UP, id: 2, x: 195.0, y: 420.0, a: 1 }] }
+    if c == 70 { return [wire.Event { kind: wire.IN_DOWN, id: 3, x: 200.0, y: 400.0, a: 1 }, wire.Event { kind: wire.IN_UP, id: 3, x: 200.0, y: 400.0, a: 1 }] }
+    if c == 80 { return [wire.Event { kind: wire.IN_WHEEL, x: 200.0, y: 400.0, b: (if i % 240 < 120 { -300.0f32 } else { 300.0f32 }).to_bits() }] }
+    if c == 90 || c == 100 { return [wire.Event { kind: wire.IN_KEY, id: if c == 90 { 'w' } else { 'f' } }] }
+    []
+}
+
+/// In the plain list: every family in turn, and between them two things that clash.
+fn list_touches(i: u32) -> Vec<wire.Event> {
+    if i == 0 { return touches(0) }
+    if i % 10 == 3 { return [wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_FAMILY + i / 10 % 13 }] }
+    if i % 10 == 6 { return [wire.Event { kind: wire.IN_CLICK, id: i / 20 % 4 }] }
+    []
+}
+
+@overflow(wrap)
+fn sum_with(sum: u32, words: [u32]) -> u32 {
+    let h = sum
+    for w in words { h = ((h ^ w) * 0x01000193) ^ (h >> 15) }
+    h
+}

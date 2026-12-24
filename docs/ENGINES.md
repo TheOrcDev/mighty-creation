@@ -6,7 +6,8 @@ says how to try it in WebKit and Firefox, and what only a phone in the hand can 
 ## `./mc engines`
 
 It builds the game and opens the self-test page in Firefox and in WebKit: starting, coming back after
-a crash, and coming back after the graphics were lost. It takes a few seconds after the build. It is
+a crash, coming back after the graphics were lost, and playing eight games with the second file linked
+in. The `sum` of each game must be the one Chrome writes. It takes a few seconds after the build. It is
 not part of `./mc check`, because the two are 700 MB; run it after changing `web/loader.js`, `wire/`
 or a shader. A machine without them says so and fails.
 

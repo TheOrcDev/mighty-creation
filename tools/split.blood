@@ -1,0 +1,673 @@
+/// Moves functions of the finished game into the second file, which then is a WebAssembly file with
+/// code of its own. The game keeps an empty place in its table for each function that is called from
+/// outside; the second file fills them when the loader links it to the running game, and calls
+/// back into the game by name. Both use the game's one memory, so nothing in the source changes.
+///
+/// It knows the files Blood 0.0.19 and its linker write, and nothing more. Whatever it does not know for
+/// certain stops the build: a wrong guess here would break the game for everybody.
+namespace tools
+
+pub struct Halves {
+    /// The game without the functions that moved.
+    pub first: Vec<u8>
+    /// Sections to put behind those the second file has already.
+    pub later: Vec<u8>
+    /// How many functions moved, their bytes, and how many of them the game calls.
+    pub moved: u64
+    pub bytes: u64
+    pub doors: u64
+}
+
+@derive(Copy)
+struct Span { from: u64, to: u64 }
+
+@derive(Copy, Eq)
+enum UseKind { Call, Type, Block }
+
+/// A number in the code that means a function or a type: where the bytes to replace start and end.
+@derive(Copy)
+struct Use { kind: UseKind, from: u64, to: u64, number: u64 }
+
+struct Exported { name: Span, kind: u8, number: u64 }
+
+/// The parts of a WebAssembly file that matter here. Every `Span` is a place in its bytes.
+struct Parts {
+    sections: Vec<(u8, Span)>
+    types: Vec<Span>
+    /// The type of each function, its body without the length, and which part of `uses` is its own.
+    type_of: Vec<u64>
+    bodies: Vec<Span>
+    uses: Vec<Use>
+    used: Vec<Span>
+    names: Vec<str>
+    exports: Vec<Exported>
+    slots: Vec<u64>
+}
+
+const S_CUSTOM: u8 = 0
+const S_TYPE: u8 = 1
+const S_IMPORT: u8 = 2
+const S_FUNCTION: u8 = 3
+const S_TABLE: u8 = 4
+const S_MEMORY: u8 = 5
+const S_GLOBAL: u8 = 6
+const S_EXPORT: u8 = 7
+const S_ELEMENT: u8 = 9
+const S_CODE: u8 = 10
+const S_DATA: u8 = 11
+/// The order lld writes them in, each once.
+const ORDER: [u8; 9] = [S_TYPE, S_FUNCTION, S_TABLE, S_MEMORY, S_GLOBAL, S_EXPORT, S_ELEMENT, S_CODE, S_DATA]
+
+const I32: u8 = 0x7F
+const FUNCTION_TYPE: u8 = 0x60
+const FUNCTION_TABLE: u8 = 0x70
+const END: u8 = 0x0B
+const CALL: u8 = 0x10
+const CALL_INDIRECT: u8 = 0x11
+const I32_CONST: u8 = 0x41
+
+fn no(why: str) fails { Problem } { fail Problem { why: "the splitter stops: $why (MOVES_CODE in tools/later.blood turns it off)" } }
+
+fn must(is_so: bool, why: str) fails { Problem } { if !is_so { no(why)? } }
+
+// ---- Reading ---------------------------------------------------------------------------------
+
+/// Reads a file from one place on; every read moves the place.
+@derive(Copy)
+struct Place { at: u64, end: u64 }
+
+fn Place.byte(mut p: Place, b: [u8]) -> u8 fails { Problem } {
+    must(p.at < p.end && p.end <= b.len(), "a section ends too early")?
+    p.at += 1
+    b[p.at - 1]
+}
+
+/// A whole number of at most 32 bits.
+fn Place.number(mut p: Place, b: [u8]) -> u64 fails { Problem } {
+    let n: u64 = 0
+    for i in 0..5u32 {
+        let x = p.byte(b)?
+        n = n | ((x & 0x7F).to_u64() << (7 * i))
+        if x < 0x80 { return n }
+    }
+    no("a number is longer than 32 bits")?
+    0
+}
+
+fn Place.skip(mut p: Place, count: u64) fails { Problem } {
+    must(count <= p.end - p.at, "a section ends too early")?
+    p.at += count
+}
+
+/// Passes over a constant, which may have any sign.
+fn Place.skip_constant(mut p: Place, b: [u8], most: u32) fails { Problem } {
+    for _ in 0..most { if p.byte(b)? < 0x80 { return } }
+    no("a constant is too long")?
+}
+
+fn Place.skip_address(mut p: Place, b: [u8]) fails { Problem } {
+    must(p.number(b)? < 16, "an address with a memory of its own")?
+    let _ = p.number(b)?
+}
+
+fn Place.is_done(p: Place) -> bool { p.at == p.end }
+
+fn parts_of(b: [u8]) -> Parts fails { Problem } {
+    let head: [u8; 8] = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
+    must(b.len() > 8, "the game is empty")?
+    for i in 0..8u64 { must(b[i] == head[i], "the game is not a WebAssembly file")? }
+    let parts = Parts { sections: [], types: [], type_of: [], bodies: [], uses: [], used: [], names: [], exports: [], slots: [] }
+    let p = Place { at: 8, end: b.len() }
+    let names: Option<Span> = .None
+    while !p.is_done() {
+        let id = p.byte(b)?
+        let size = p.number(b)?
+        let from = p.at
+        p.skip(size)?
+        let span = Span { from, to: p.at }
+        if id == S_CUSTOM {
+            let q = Place { at: from, end: p.at }
+            let count = q.number(b)?
+            let start = q.at
+            q.skip(count)?
+            if same_bytes(b[start..q.at], "name") { names = .Some(Span { from: q.at, to: p.at }) }
+        } else {
+            must(names.is_none(), "code behind the names")?
+            let n = parts.sections.len()
+            if n >= ORDER.len() || ORDER[n] != id { no("section $id where another belongs")? }
+            parts.sections.push((id, span))
+        }
+    }
+    must(parts.sections.len() == ORDER.len(), "a section is missing")?
+    parts.read_types(b)?
+    parts.read_small(b)?
+    parts.read_exports(b)?
+    parts.read_code(b)?
+    let .Some(list) = names else { fail Problem { why: "the game has no names of functions; ./mc must link it with them" } }
+    parts.read_names(b, list)?
+    parts
+}
+
+fn Parts.section(p: Parts, id: u8) -> Place {
+    for s in p.sections { if s.0 == id { return Place { at: s.1.from, end: s.1.to } } }
+    Place { at: 0, end: 0 }
+}
+
+fn Parts.read_types(mut parts: Parts, b: [u8]) fails { Problem } {
+    let p = parts.section(S_TYPE)
+    for _ in 0..p.number(b)? {
+        let from = p.at
+        must(p.byte(b)? == FUNCTION_TYPE, "a type that is no function")?
+        for _ in 0..2u32 {
+            for _ in 0..p.number(b)? { must(is_value(p.byte(b)?), "a value of an unknown type")? }
+        }
+        parts.types.push(Span { from, to: p.at })
+    }
+    must(p.is_done(), "more types than counted")?
+    p = parts.section(S_FUNCTION)
+    for _ in 0..p.number(b)? {
+        let t = p.number(b)?
+        must(t < parts.types.len(), "a function of an unknown type")?
+        parts.type_of.push(t)
+    }
+    must(p.is_done(), "more functions than counted")?
+}
+
+fn is_value(b: u8) -> bool { b >= 0x7B && b <= I32 }
+
+/// The table, the one memory, the stack's one global, and what lies in the table.
+fn Parts.read_small(mut parts: Parts, b: [u8]) fails { Problem } {
+    let p = parts.section(S_ELEMENT)
+    must(p.number(b)? == 1 && p.number(b)? == 0, "a table filled in another way")?
+    must(p.byte(b)? == I32_CONST && p.number(b)? == 1 && p.byte(b)? == END, "a table that does not start at 1")?
+    for _ in 0..p.number(b)? {
+        let f = p.number(b)?
+        must(f < parts.type_of.len(), "an unknown function in the table")?
+        parts.slots.push(f)
+    }
+    must(p.is_done(), "more in the table than counted")?
+
+    p = parts.section(S_TABLE)
+    must(p.number(b)? == 1 && p.byte(b)? == FUNCTION_TABLE && p.byte(b)? == 1, "another kind of table")?
+    let size = parts.slots.len() + 1
+    must(p.number(b)? == size && p.number(b)? == size && p.is_done(), "a table with empty places")?
+
+    p = parts.section(S_MEMORY)
+    must(p.number(b)? == 1, "more than one memory")?
+    p = parts.section(S_GLOBAL)
+    must(p.number(b)? == 1 && p.byte(b)? == I32 && p.byte(b)? == 1, "another global than the stack's")?
+}
+
+fn Parts.read_exports(mut parts: Parts, b: [u8]) fails { Problem } {
+    let p = parts.section(S_EXPORT)
+    for _ in 0..p.number(b)? {
+        let count = p.number(b)?
+        let from = p.at
+        p.skip(count)?
+        let name = Span { from, to: p.at }
+        let kind = p.byte(b)?
+        let number = p.number(b)?
+        must((kind == 0 && number < parts.type_of.len()) || (kind == 2 && number == 0), "an export that is neither a function nor the memory")?
+        // Short names are ours, for what the second file calls.
+        must(count > 2, "an export with a name as short as ours")?
+        parts.exports.push(Exported { name, kind, number })
+    }
+    must(p.is_done(), "more exports than counted")?
+}
+
+fn Parts.read_code(mut parts: Parts, b: [u8]) fails { Problem } {
+    let p = parts.section(S_CODE)
+    must(p.number(b)? == parts.type_of.len(), "more functions than bodies")?
+    for _ in 0..parts.type_of.len() {
+        let size = p.number(b)?
+        let from = p.at
+        p.skip(size)?
+        parts.bodies.push(Span { from, to: p.at })
+        let first = parts.uses.len()
+        let q = Place { at: from, end: p.at }
+        for _ in 0..q.number(b)? {
+            let _ = q.number(b)?
+            must(is_value(q.byte(b)?), "a variable of an unknown type")?
+        }
+        read_body(b, mut q, mut parts.uses)?
+        parts.used.push(Span { from: first, to: parts.uses.len() })
+    }
+    must(p.is_done(), "more code than counted")?
+    for u in parts.uses {
+        let most = if u.kind == .Call { parts.type_of.len() } else { parts.types.len() }
+        must(u.number < most, "a use of something unknown")?
+    }
+}
+
+/// Walks over one function's instructions and notes every function and type they name.
+fn read_body(b: [u8], mut p: Place, mut uses: Vec<Use>) fails { Problem } {
+    let depth: u32 = 1
+    while !p.is_done() {
+        must(depth > 0, "code behind the end of a function")?
+        let from = p.at
+        let op = p.byte(b)?
+        if op == 0x02 || op == 0x03 || op == 0x04 {
+            depth += 1
+            let at = p.at
+            let first = p.byte(b)?
+            // Nothing, one value, or the number of a type.
+            if first != 0x40 && !is_value(first) {
+                p.at = at
+                let number = p.number(b)?
+                must(b[p.at - 1] < 0x40, "a block of an unknown type")?
+                uses.push(Use { kind: .Block, from: at, to: p.at, number })
+            }
+        } else if op == END {
+            depth -= 1
+        } else if op == CALL {
+            let number = p.number(b)?
+            uses.push(Use { kind: .Call, from, to: p.at, number })
+        } else if op == CALL_INDIRECT {
+            let at = p.at
+            let number = p.number(b)?
+            uses.push(Use { kind: .Type, from: at, to: p.at, number })
+            must(p.byte(b)? == 0, "a second table")?
+        } else if op == 0x0E {
+            for _ in 0..=p.number(b)? { let _ = p.number(b)? }
+        } else if op == 0x0C || op == 0x0D || (op >= 0x20 && op <= 0x22) {
+            let _ = p.number(b)?
+        } else if op == 0x23 || op == 0x24 {
+            must(p.number(b)? == 0, "another global than the stack's")?
+        } else if op >= 0x28 && op <= 0x3E {
+            p.skip_address(b)?
+        } else if op == 0x3F || op == 0x40 {
+            must(p.byte(b)? == 0, "a second memory")?
+        } else if op == I32_CONST {
+            p.skip_constant(b, 5)?
+        } else if op == 0x42 {
+            p.skip_constant(b, 10)?
+        } else if op == 0x43 {
+            p.skip(4)?
+        } else if op == 0x44 {
+            p.skip(8)?
+        } else if op == 0xFC {
+            let more = p.number(b)?
+            if more == 10 { must(p.byte(b)? == 0 && p.byte(b)? == 0, "a second memory")? } else if more == 11 { must(p.byte(b)? == 0, "a second memory")? } else if more >= 8 { no("the unknown instruction 0xFC $more")? }
+        } else if op == 0xFD {
+            let more = p.number(b)?
+            if more <= 11 || more == 92 || more == 93 { p.skip_address(b)? } else if more == 12 || more == 13 { p.skip(16)? } else if more >= 21 && more <= 34 { p.skip(1)? } else if more >= 84 && more <= 91 {
+                p.skip_address(b)?
+                p.skip(1)?
+            } else if more >= 256 {
+                no("the unknown instruction 0xFD $more")?
+            }
+        } else if !(op <= 0x01 || op == 0x05 || op == 0x0F || op == 0x1A || op == 0x1B || (op >= 0x45 && op <= 0xC4)) {
+            // What is left has one byte. Everything else is refused, above all other ways to call.
+            no("the unknown instruction $op")?
+        }
+    }
+    must(depth == 0, "a function without its end")?
+}
+
+fn Parts.read_names(mut parts: Parts, b: [u8], list: Span) fails { Problem } {
+    let p = Place { at: list.from, end: list.to }
+    while !p.is_done() {
+        let part = p.byte(b)?
+        let size = p.number(b)?
+        let from = p.at
+        p.skip(size)?
+        if part != 1 { continue }
+        let q = Place { at: from, end: p.at }
+        must(q.number(b)? == parts.type_of.len(), "not every function has a name")?
+        for i in 0..parts.type_of.len() {
+            must(q.number(b)? == i, "the names of the functions are not in order")?
+            let count = q.number(b)?
+            let start = q.at
+            q.skip(count)?
+            parts.names.push(std.text.from_utf8(b[start..q.at].to_vec()) ?? "")
+        }
+    }
+    must(parts.names.len() == parts.type_of.len(), "not every function has a name")?
+}
+
+fn same_bytes(a: [u8], word: str) -> bool {
+    let b: [u8] = word
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i] != b[i] { return false } }
+    true
+}
+
+// ---- Choosing --------------------------------------------------------------------------------
+
+/// `page.List.write` is `blood$page_page.List.write$` and a long number to the linker.
+fn linker_name(name: str) -> str {
+    let package = name.split(".")[0]
+    "blood$$${package}_$name$$"
+}
+
+/// Which functions move: those of the list, and what only they call.
+fn Parts.choose(parts: Parts, later: [str]) -> Vec<bool> fails { Problem } {
+    let count = parts.type_of.len()
+    let stays: Vec<bool> = Vec.filled(count, false)
+    for e in parts.exports { if e.kind == 0 { stays[e.number] = true } }
+    for f in parts.slots { stays[f] = true }
+    let moves: Vec<bool> = Vec.filled(count, false)
+    for name in later {
+        let start = linker_name(name)
+        let found: u64 = 0
+        for f in 0..count {
+            if !parts.names[f].starts_with(start) { continue }
+            found += 1
+            if stays[f] { no("$name is called in other ways too, so it has to stay")? }
+            moves[f] = true
+        }
+        if found != 1 { no("$found functions are called $name; it may have a new name, or need @inline(never)")? }
+    }
+    // One place to call each, or a guard is forgotten one day.
+    for f in 0..count {
+        if !moves[f] { continue }
+        let calls: u64 = 0
+        for u in parts.uses { if u.kind == .Call && u.number == f { calls += 1 } }
+        if calls != 1 { no("${parts.names[f]} is called in $calls places; each call has to ask first whether the second file is here, so let there be one")? }
+    }
+    let grows = true
+    while grows {
+        grows = false
+        // A function goes along when it is called, and by none that stays.
+        let by_later: Vec<bool> = Vec.filled(count, false)
+        let by_first: Vec<bool> = Vec.filled(count, false)
+        for f in 0..count {
+            for u in parts.uses.view_of()[parts.used[f].from..parts.used[f].to] {
+                if u.kind != .Call || u.number == f { continue }
+                if moves[f] { by_later[u.number] = true } else { by_first[u.number] = true }
+            }
+        }
+        for f in 0..count {
+            if !moves[f] && !stays[f] && by_later[f] && !by_first[f] {
+                moves[f] = true
+                grows = true
+            }
+        }
+    }
+    moves
+}
+
+// ---- Writing ---------------------------------------------------------------------------------
+
+fn put_number(mut out: Vec<u8>, n: u64) {
+    let left = n
+    while left >= 0x80 {
+        out.push((left & 0x7F).to_u8() | 0x80)
+        left = left >> 7
+    }
+    out.push(left.to_u8())
+}
+
+/// The same for a constant, whose highest bit is its sign.
+fn put_constant(mut out: Vec<u8>, n: u64) {
+    let left = n
+    while left >= 0x40 {
+        out.push((left & 0x7F).to_u8() | 0x80)
+        left = left >> 7
+    }
+    out.push(left.to_u8())
+}
+
+fn put_bytes(mut out: Vec<u8>, bytes: [u8]) { for b in bytes { out.push(b) } }
+
+fn put_name(mut out: Vec<u8>, name: str) {
+    put_number(mut out, name.len())
+    put_bytes(mut out, name)
+}
+
+fn put_section(mut out: Vec<u8>, id: u8, body: [u8]) {
+    out.push(id)
+    put_number(mut out, body.len())
+    put_bytes(mut out, body)
+}
+
+/// The short name under which the game gives function number `i` to the second file.
+fn short_name(i: u64) -> str {
+    let letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    let one: view str = letters[i % 52..i % 52 + 1]
+    if i < 52 { return "$one" }
+    let ten = i / 52 - 1
+    let first: view str = letters[ten..ten + 1]
+    "$first$one"
+}
+/// Two letters are enough for so many.
+const MOST_SHORT_NAMES: u64 = 52 * 53
+/// The game's stack and its table, among the short names.
+const STACK_NAME: str = "$$"
+const TABLE_NAME: str = "_"
+/// What the loader calls the game when it links the second file to it.
+const GAME_NAME: str = "g"
+
+const NOWHERE: u64 = 0xFFFFFFFF
+
+/// The same function with new numbers for what it calls and for its types.
+fn Parts.put_body(parts: Parts, b: [u8], f: u64, numbers: [u64], doors: [u64], types: [u64], mut out: Vec<u8>) fails { Problem } {
+    let body: Vec<u8> = []
+    let at = parts.bodies[f].from
+    for u in parts.uses.view_of()[parts.used[f].from..parts.used[f].to] {
+        put_bytes(mut body, b[at..u.from])
+        at = u.to
+        if u.kind == .Call {
+            if numbers[u.number] != NOWHERE {
+                body.push(CALL)
+                put_number(mut body, numbers[u.number])
+            } else {
+                // Through the table: which place, then what kind of function lies there.
+                must(doors[u.number] != NOWHERE, "a call that leads nowhere")?
+                body.push(I32_CONST)
+                put_constant(mut body, doors[u.number])
+                body.push(CALL_INDIRECT)
+                put_number(mut body, types[parts.type_of[u.number]])
+                body.push(0)
+            }
+        } else {
+            must(types[u.number] != NOWHERE, "a type that was left behind")?
+            if u.kind == .Block { put_constant(mut body, types[u.number]) } else { put_number(mut body, types[u.number]) }
+        }
+    }
+    put_bytes(mut body, b[at..parts.bodies[f].to])
+    put_number(mut out, body.len())
+    put_bytes(mut out, body)
+}
+
+/// The game without names and other notes, all of it in one piece.
+pub fn in_one_piece(b: [u8]) -> Vec<u8> fails { Problem } {
+    let parts = parts_of(b)?
+    let out = b[0..8].to_vec()
+    for s in parts.sections { put_section(mut out, s.0, b[s.1.from..s.1.to]) }
+    out
+}
+
+/// Moves the functions called `later`, and what only they need.
+pub fn split(b: [u8], later: [str]) -> Halves fails { Problem } {
+    let parts = parts_of(b)?
+    let moves = parts.choose(later)?
+    let count = parts.type_of.len()
+
+    // Which of them the game calls (the doors), and what they call in the game.
+    let is_door: Vec<bool> = Vec.filled(count, false)
+    let is_lent: Vec<bool> = Vec.filled(count, false)
+    for f in 0..count {
+        for u in parts.uses.view_of()[parts.used[f].from..parts.used[f].to] {
+            if u.kind != .Call || moves[f] == moves[u.number] { continue }
+            if moves[f] { is_lent[u.number] = true } else { is_door[u.number] = true }
+        }
+    }
+
+    // New numbers. In the second file what it borrows comes first.
+    let in_first: Vec<u64> = Vec.filled(count, NOWHERE)
+    let in_later: Vec<u64> = Vec.filled(count, NOWHERE)
+    let doors: Vec<u64> = Vec.filled(count, NOWHERE)
+    let stay: u64 = 0
+    let lent: u64 = 0
+    let door: u64 = 0
+    let bytes: u64 = 0
+    for f in 0..count {
+        if !moves[f] {
+            in_first[f] = stay
+            stay += 1
+        }
+        if is_lent[f] {
+            in_later[f] = lent
+            lent += 1
+        }
+        if is_door[f] {
+            doors[f] = parts.slots.len() + 1 + door
+            door += 1
+        }
+    }
+    must(lent <= MOST_SHORT_NAMES, "the second file borrows too much")?
+    let moved: u64 = 0
+    for f in 0..count {
+        if moves[f] {
+            in_later[f] = lent + moved
+            moved += 1
+            bytes += parts.bodies[f].to - parts.bodies[f].from
+        }
+    }
+
+    Halves { first: parts.first_half(b, moves, is_lent, in_first, doors, stay, lent, door)?, later: parts.later_half(b, moves, is_door, is_lent, in_later, lent, moved, door)?, moved, bytes, doors: door }
+}
+
+fn Parts.first_half(parts: Parts, b: [u8], moves: [bool], is_lent: [bool], in_first: [u64], doors: [u64], stay: u64, lent: u64, door: u64) -> Vec<u8> fails { Problem } {
+    let count = parts.type_of.len()
+    let types: Vec<u64> = []
+    for t in 0..parts.types.len() { types.push(t) }
+    let out = b[0..8].to_vec()
+    for s in parts.sections {
+        let id = s.0
+        let body: Vec<u8> = []
+        if id == S_FUNCTION {
+            put_number(mut body, stay)
+            for f in 0..count { if !moves[f] { put_number(mut body, parts.type_of[f]) } }
+        } else if id == S_TABLE {
+            // The places for the doors stay empty until the second file fills them.
+            put_bytes(mut body, [1, FUNCTION_TABLE, 1])
+            for _ in 0..2u32 { put_number(mut body, parts.slots.len() + 1 + door) }
+        } else if id == S_EXPORT {
+            put_number(mut body, parts.exports.len() + 2 + lent)
+            for e in parts.exports {
+                put_number(mut body, e.name.to - e.name.from)
+                put_bytes(mut body, b[e.name.from..e.name.to])
+                body.push(e.kind)
+                put_number(mut body, if e.kind == 0 { in_first[e.number] } else { e.number })
+            }
+            put_name(mut body, STACK_NAME)
+            put_bytes(mut body, [3, 0])
+            put_name(mut body, TABLE_NAME)
+            put_bytes(mut body, [1, 0])
+            let i: u64 = 0
+            for f in 0..count {
+                if !is_lent[f] { continue }
+                put_name(mut body, short_name(i))
+                body.push(0)
+                put_number(mut body, in_first[f])
+                i += 1
+            }
+        } else if id == S_ELEMENT {
+            put_bytes(mut body, [1, 0, I32_CONST, 1, END])
+            put_number(mut body, parts.slots.len())
+            for f in parts.slots { put_number(mut body, in_first[f]) }
+        } else if id == S_CODE {
+            put_number(mut body, stay)
+            for f in 0..count { if !moves[f] { parts.put_body(b, f, in_first, doors, types, mut body)? } }
+        } else {
+            put_bytes(mut body, b[s.1.from..s.1.to])
+        }
+        put_section(mut out, id, body)
+    }
+    out
+}
+
+fn Parts.later_half(parts: Parts, b: [u8], moves: [bool], is_door: [bool], is_lent: [bool], in_later: [u64], lent: u64, moved: u64, door: u64) -> Vec<u8> fails { Problem } {
+    let count = parts.type_of.len()
+    // Only the types it uses, in their old order.
+    let is_used: Vec<bool> = Vec.filled(parts.types.len(), false)
+    for f in 0..count {
+        if moves[f] || is_lent[f] { is_used[parts.type_of[f]] = true }
+        if !moves[f] { continue }
+        for u in parts.uses.view_of()[parts.used[f].from..parts.used[f].to] { if u.kind != .Call { is_used[u.number] = true } }
+    }
+    let types: Vec<u64> = Vec.filled(parts.types.len(), NOWHERE)
+    let kinds: u64 = 0
+    for t in 0..parts.types.len() {
+        if is_used[t] {
+            types[t] = kinds
+            kinds += 1
+        }
+    }
+    let out: Vec<u8> = []
+
+    let body: Vec<u8> = []
+    put_number(mut body, kinds)
+    for t in 0..parts.types.len() { if is_used[t] { put_bytes(mut body, b[parts.types[t].from..parts.types[t].to]) } }
+    put_section(mut out, S_TYPE, body)
+
+    body = []
+    put_number(mut body, 3 + lent)
+    put_name(mut body, GAME_NAME)
+    put_name(mut body, "memory")
+    put_bytes(mut body, [2, 0, 1])
+    put_name(mut body, GAME_NAME)
+    put_name(mut body, TABLE_NAME)
+    put_bytes(mut body, [1, FUNCTION_TABLE, 0, 1])
+    put_name(mut body, GAME_NAME)
+    put_name(mut body, STACK_NAME)
+    put_bytes(mut body, [3, I32, 1])
+    let i: u64 = 0
+    for f in 0..count {
+        if !is_lent[f] { continue }
+        put_name(mut body, GAME_NAME)
+        put_name(mut body, short_name(i))
+        body.push(0)
+        put_number(mut body, types[parts.type_of[f]])
+        i += 1
+    }
+    put_section(mut out, S_IMPORT, body)
+
+    body = []
+    put_number(mut body, moved)
+    for f in 0..count { if moves[f] { put_number(mut body, types[parts.type_of[f]]) } }
+    put_section(mut out, S_FUNCTION, body)
+
+    body = []
+    put_bytes(mut body, [1, 0, I32_CONST])
+    put_constant(mut body, parts.slots.len() + 1)
+    body.push(END)
+    put_number(mut body, door)
+    for f in 0..count { if is_door[f] { put_number(mut body, in_later[f]) } }
+    put_section(mut out, S_ELEMENT, body)
+
+    body = []
+    put_number(mut body, moved)
+    let nowhere: Vec<u64> = Vec.filled(count, NOWHERE)
+    for f in 0..count { if moves[f] { parts.put_body(b, f, in_later, nowhere, types, mut body)? } }
+    put_section(mut out, S_CODE, body)
+    out
+}
+
+/// True when a WebAssembly file asks for nothing but the game's own things: JavaScript gives neither
+/// file anything.
+pub fn imports_only_the_game(wasm: [u8]) -> bool {
+    let p = Place { at: 8, end: wasm.len() }
+    try {
+        while !p.is_done() {
+            let id = p.byte(wasm)?
+            let size = p.number(wasm)?
+            let q = Place { at: p.at, end: p.at + size }
+            p.skip(size)?
+            if id != S_IMPORT { continue }
+            for _ in 0..q.number(wasm)? {
+                for part in 0..2u32 {
+                    let count = q.number(wasm)?
+                    let from = q.at
+                    q.skip(count)?
+                    if part == 0 && !same_bytes(wasm[from..q.at], GAME_NAME) { return false }
+                }
+                let kind = q.byte(wasm)?
+                if kind == 0 { let _ = q.number(wasm)? } else if kind == 1 { q.skip(3)? } else { q.skip(2)? }
+            }
+        }
+        true
+    } catch { Problem { .. } => false }
+}

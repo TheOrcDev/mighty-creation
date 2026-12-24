@@ -62,19 +62,22 @@ env_ready() {
   if [ ! -x "$BLOOD_DIR/blood" ] || { ! find_lld && [ ! -x "$LLD_DIR/bin/lld" ]; }; then setup; fi
   # Blood 0.0.19 cannot link native tests with GNU ld, so `ld.lld` goes on PATH under its plain name.
   # The game's file goes through `wasm-ld` with its padding taken out: Blood 0.0.19 leaves it in.
+  # It keeps the names of its functions, against Blood's `--strip-all`: `tools/split.blood` finds by them what
+  # moves to the second file, and then takes them out.
   # A small function is copied into its callers only where that makes the file smaller. What runs for
   # every corner of a model says `@inline(always)` in Blood, as `forms.turned` does.
   # Loops keep one counter instead of one for every list they walk, and equal ends of branches are
   # written once. Both also run a little faster in Chrome.
-  local bin=$KEEP/bin-$BLOOD_VERSION-$CLANG_V-short-3
+  local bin=$KEEP/bin-$BLOOD_VERSION-$CLANG_V-short-4
   if [ ! -x "$bin/wasm-ld" ]; then
+    local keep='for x do shift; [ "$x" = --strip-all ] || set -- "$@" "$x"; done'
     local new; new=$(mktemp -d "$KEEP/bin.XXXXXX")
     if find_lld; then
-      printf '#!/bin/sh\nexec "%s" "$@" --strip-all --compress-relocations --mllvm=-inline-threshold=0 --mllvm=-disable-lsr --mllvm=-tail-merge-size=1\n' "$WASM_LD" > "$new/wasm-ld"
+      printf '#!/bin/sh\n%s\nexec "%s" "$@" --strip-debug --compress-relocations --mllvm=-inline-threshold=0 --mllvm=-disable-lsr --mllvm=-tail-merge-size=1\n' "$keep" "$WASM_LD" > "$new/wasm-ld"
       ln -s "$ELF_LD" "$new/ld.lld"; chmod +x "$new/wasm-ld"
     else
-      for x in "wasm-ld --strip-all --compress-relocations --mllvm=-inline-threshold=0 --mllvm=-disable-lsr --mllvm=-tail-merge-size=1" ld.lld; do
-        printf '#!/bin/sh\nLD_LIBRARY_PATH="%s/lib" exec "%s/bin/%s" "$@"%s\n' "$LLD_DIR" "$LLD_DIR" "${x%% *}" "${x#"${x%% *}"}" > "$new/${x%% *}"
+      for x in "wasm-ld --strip-debug --compress-relocations --mllvm=-inline-threshold=0 --mllvm=-disable-lsr --mllvm=-tail-merge-size=1" ld.lld; do
+        printf '#!/bin/sh\n%s\nLD_LIBRARY_PATH="%s/lib" exec "%s/bin/%s" "$@"%s\n' "$keep" "$LLD_DIR" "$LLD_DIR" "${x%% *}" "${x#"${x%% *}"}" > "$new/${x%% *}"
         chmod +x "$new/${x%% *}"
       done
     fi

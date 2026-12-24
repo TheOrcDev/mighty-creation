@@ -218,6 +218,8 @@ Numbers for new models: `forms/buildings.blood` 320 to 359 (homes, city), `forms
 
 - **Small `Copy` structs in a flat `Vec`** for anything touched every frame. Size it once at the start. A test in `app` fails if playing takes any memory; write one like it for your package.
 - **Lists grow through `stage/lists.blood`,** because a `push` written out at every place is a hundred bytes of the first download each time: `stage.put(..)` for an upright thing, `stage.put_turned(..)` for one that leans, `stage.set(..)` and `stage.set_turned(..)` for what stands still, `stage.tell(..)`, `stage.hears(..)`, and `stage.add(..)` for any other list (`content.add` in `game/`).
+- **Code a new player does not need can wait for the second file:** `tools/later.blood` lists such functions and says what each needs: `@inline(never)`, one single call that asks `g.second` first, something sensible while the answer is no, and a game in `app/again.blood` that plays it. Ask thread A before you add one. The build stops when a rule is broken.
+- **Code a new player does not need can wait for the second file:** `tools/later.blood` lists such functions and says what each needs: `@inline(never)`, one single call that asks `g.second` first, something sensible while the answer is no, and a game in `app/again.blood` that plays it. Ask thread A before you add one. The build stops when a rule is broken.
 - `stage.power`, `stage.tangent` and `stage.arcsine` instead of `std.f32.pow`, `tan` and `asin`: the exact ones bring 5 KB of tables. In the same way `content.number(n)` instead of `$n` for a whole number in a text, and `[u8]` for saves and links: `std.text.from_utf8` and the library's numbers cost 2 KB.
 - Notes on a shader stand above its text, not in it: players download what is inside.
 - `pub` on what other packages use, `priv` or nothing on the rest. Names are whole words.
@@ -228,4 +230,4 @@ Numbers for new models: `forms/buildings.blood` 320 to 359 (homes, city), `forms
 
 ## Upgrading Blood
 
-Only thread A, only between milestones. Change `toolchain` in `workspace.blood` and the version, address and checksum in `tools/versions.env`; read the release's `UPGRADE.md`; run `./mc blood pkg update` and `./mc check`; compare sizes and pictures. If a test in `faults/` now fails, the fault is fixed: remove it there and here.
+Only thread A, only between milestones. Change `toolchain` in `workspace.blood` and the version, address and checksum in `tools/versions.env`; read the release's `UPGRADE.md`; run `./mc blood pkg update` and `./mc check`; compare sizes and pictures. If the splitter stops at something new, teach it in `tools/split.blood`, or set `MOVES_CODE` to `false` first. If the splitter stops at something new, teach it in `tools/split.blood`, or set `MOVES_CODE` to `false` first. If a test in `faults/` now fails, the fault is fixed: remove it there and here.

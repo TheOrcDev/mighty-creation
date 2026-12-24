@@ -144,7 +144,7 @@ pub fn check_web() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, 
     check_what_is_published()?
     check_sizes()?
     check_same_again()?
-    self_test()?
+    check_both_halves(self_test("dist")?)?
 }
 
 pub fn check_everything() needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed, Problem } {
@@ -296,14 +296,47 @@ pub fn never_deploys(settings: str) -> bool {
 }
 
 /// The same source must give the same bytes, or nobody can tell what is really published.
-fn check_same_again() needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, Problem } {
+fn check_same_again() needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed, Problem } {
     let to = ".blood/again.wasm"
     build_clean(to)?
-    let name = named("game", "wasm", std.sys.Fs.read(to)?)
+    let files = files_of(std.sys.Fs.read(to)?, MOVES_CODE)?
+    let name = named("game", "wasm", files.game)
     if !std.sys.Fs.exists("dist/$name")? { fail Problem { why: "two builds of the same source differ" } }
-    let extra_name = named("extra", "wasm", extra.build_pack())
+    let extra_name = named("extra", "wasm", files.extra)
     if !std.sys.Fs.exists("dist/$extra_name")? { fail Problem { why: "two builds of the second file differ" } }
     say("  two builds give the same bytes")
+}
+
+/// The games the self-test page plays for this, as `app/again.blood` lists them.
+const GAMES_COMPARED: u64 = 8
+
+/// Code in the second file must change nothing. `report` is the self-test's of `dist/`, as players get it.
+/// The same page is opened with the game in one piece, and once more where the second file is missing.
+fn check_both_halves(report: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed, Problem } {
+    let split = sums_of(report)
+    if split.len() != GAMES_COMPARED { fail Problem { why: "the self-test compared ${split.len()} games instead of $GAMES_COMPARED" } }
+    if !MOVES_CODE { return }
+    let linked = std.sys.Fs.read(LINKED)?
+    write_site(WHOLE, files_of(linked, false)?)?
+    let whole = sums_of(self_test(WHOLE)?)
+    for i in 0..GAMES_COMPARED {
+        if i >= whole.len() || whole[i] != split[i] { fail Problem { why: "the split game plays differently: ${split[i]}" } }
+    }
+    write_site(ALONE, files_of(linked, true)?)?
+    for file in std.sys.Fs.list(ALONE)? { if file.name.starts_with("extra-") { std.sys.Fs.remove("$ALONE/${file.name}")? } }
+    if !self_test(ALONE)?.contains("goes on without it") { fail Problem { why: "the game does not go on when the second file is missing" } }
+    for folder in [WHOLE, ALONE] { std.sys.Fs.remove_tree(folder)? }
+    say("  the split game plays like the whole one, and goes on without its second file")
+}
+
+const WHOLE: str = ".blood/whole"
+const ALONE: str = ".blood/alone"
+
+/// The lines of a self-test's report that hold a number for a whole game.
+pub fn sums_of(report: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for line in report.lines() { if line.starts_with("sum  ") { found.push(line.clone()) } }
+    found
 }
 
 /// What a phone has to download, against the limits. `./mc web` first.
@@ -312,7 +345,8 @@ pub fn check_sizes() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError
     let whole: u64 = 0
     for file in std.sys.Fs.list("dist")? {
         let bytes = std.sys.Fs.read("dist/${file.name}")?
-        if file.name.ends_with(".wasm") && !imports_nothing(bytes) {
+        // The second file may use the game's own things and nothing else.
+        if file.name.ends_with(".wasm") && !(if file.name.starts_with("extra-") { imports_only_the_game(bytes) } else { imports_nothing(bytes) }) {
             fail Problem { why: "the game imports something from JavaScript" }
         }
         if file.name == "vercel.json" { continue }
