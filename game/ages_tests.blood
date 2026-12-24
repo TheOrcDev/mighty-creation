@@ -694,6 +694,179 @@ test "when Clouds is open, its finds resolve, raise only their own plates, and C
     }
 }
 
+test "while Moons is closed, nothing of Moons can be found, seen or asked for" {
+    if content.LAST_ERA >= content.ERA_MOONS { return }
+    for item in [content.ITEM_SPACE_LIFT, content.ITEM_SPACE_STATION, content.ITEM_MOON_GARDEN] {
+        assert !content.is_valid_item(item)
+        assert content.name(item) == ""
+        assert content.item_of_shape(content.shape(item)).is_none()
+    }
+    assert content.item_by_name("Space Lift").is_none()
+    assert content.item_by_name("Space Station").is_none()
+    assert content.item_by_name("Moon Garden").is_none()
+
+    let all = Found.all_core()
+    for pair in [
+        (content.ITEM_CLOUD_CASTLE, content.ITEM_MOONBASE),
+        (content.ITEM_CLOUD_CASTLE, content.ITEM_CABLE_CAR),
+        (content.ITEM_SPACE_LIFT, content.ITEM_SATELLITE),
+        (content.ITEM_SPACE_LIFT, content.ITEM_STATION),
+        (content.ITEM_SPACE_LIFT, content.ITEM_GARDEN),
+        (content.ITEM_SPACE_LIFT, content.ITEM_FLOWER),
+    ] {
+        assert resolve(pair.0, pair.1).is_none()
+        assert clash(all, pair.0, pair.1) == .Nothing
+    }
+    assert open_discoveries(all).is_empty()
+    let cap_era = content.LAST_ERA
+    for n in 0..content.NEED_COUNT {
+        let answers = shortage_answers(Found.initial(), cap_era, n.to_u8())
+        for item in [content.ITEM_SPACE_LIFT, content.ITEM_SPACE_STATION, content.ITEM_MOON_GARDEN] {
+            assert !answers.contains(item)
+        }
+    }
+    let p = plan(all, cap_era, 99u32)
+    for plate in [content.PLATE_LAUNCH_COAST, content.PLATE_CRATER_SHORE, content.PLATE_THE_MOON, content.PLATE_TRANQUIL_SHORE] {
+        assert !plate_is_risen(p.plates, plate)
+    }
+    for site in [114u8, 115u8] { assert !p.sites.contains(site) }
+    assert !p.has_life(44u8)
+    for s in p.supplies { assert s.need != content.NEED_TRAVEL }
+
+    // Even a future Moons save opened while Moons is closed exposes no Moons land, sites, Space Station or Travel.
+    let future = SaveData.new(99u32)
+    future.found = Found.first_items(252)
+    future.era = content.ERA_MOONS
+    let fp = future.plan()
+    assert fp.people == content.ERAS[cap_era.to_u64()].full_at
+    for plate in [content.PLATE_LAUNCH_COAST, content.PLATE_CRATER_SHORE, content.PLATE_THE_MOON, content.PLATE_TRANQUIL_SHORE] {
+        assert !plate_is_risen(fp.plates, plate)
+    }
+    for site in [114u8, 115u8] { assert !fp.sites.contains(site) }
+    assert !fp.has_life(44u8)
+    for s in fp.supplies { assert s.need != content.NEED_TRAVEL }
+    assert !future.can_turn()
+}
+
+test "when Moons is open, its finds resolve, Travel activates, and nobody can be locked out even with only the last find left" {
+    if content.LAST_ERA < content.ERA_MOONS { return }
+    assert content.ITEM_COUNT >= 252 && content.DISCOVERY_COUNT >= 248
+    assert content.open_recipe_count() >= 446
+
+    assert resolve(content.ITEM_CLOUD_CASTLE, content.ITEM_MOONBASE) == .Some(content.ITEM_SPACE_LIFT)
+    assert resolve(content.ITEM_CLOUD_CASTLE, content.ITEM_CABLE_CAR) == .Some(content.ITEM_SPACE_LIFT)
+    assert resolve(content.ITEM_SPACE_LIFT, content.ITEM_SATELLITE) == .Some(content.ITEM_SPACE_STATION)
+    assert resolve(content.ITEM_SPACE_LIFT, content.ITEM_STATION) == .Some(content.ITEM_SPACE_STATION)
+    assert resolve(content.ITEM_SPACE_LIFT, content.ITEM_GARDEN) == .Some(content.ITEM_MOON_GARDEN)
+    assert resolve(content.ITEM_SPACE_LIFT, content.ITEM_FLOWER) == .Some(content.ITEM_MOON_GARDEN)
+
+    let base = Found.initial()
+    let l_land = land(base.with(content.ITEM_SPACE_LIFT), content.ERA_CLOUDS)
+    assert plate_is_risen(l_land, content.PLATE_CRATER_SHORE)
+    assert !plate_is_risen(l_land, content.PLATE_LAUNCH_COAST)
+    assert !plate_is_risen(l_land, content.PLATE_THE_MOON)
+
+    let mg_land = land(base.with(content.ITEM_MOON_GARDEN), content.ERA_CLOUDS)
+    assert plate_is_risen(mg_land, content.PLATE_THE_MOON)
+    assert !plate_is_risen(mg_land, content.PLATE_LAUNCH_COAST)
+    assert !plate_is_risen(mg_land, content.PLATE_CRATER_SHORE)
+
+    let st_plan = plan(base.with(content.ITEM_SPACE_STATION), content.ERA_CLOUDS, 99u32)
+    assert st_plan.has_life(44u8)
+    assert !plate_is_risen(st_plan.plates, content.PLATE_LAUNCH_COAST)
+
+    let m_land = land(base, content.ERA_MOONS)
+    for plate in [content.PLATE_LAUNCH_COAST, content.PLATE_CRATER_SHORE, content.PLATE_THE_MOON, content.PLATE_TRANQUIL_SHORE] {
+        assert plate_is_risen(m_land, plate)
+    }
+
+    // Travel activates in Moons and is answered by Space Lift.
+    let all = Found.all_core()
+    let mp = plan(all, content.ERA_MOONS, 99u32)
+    assert mp.people == 1200 && mp.full
+    let saw_travel = false
+    for s in mp.supplies { if s.need == content.NEED_TRAVEL { saw_travel = true } }
+    assert saw_travel
+
+    // No lockout: starting from ANY earlier age (1..8) with everything found, OR everything except the last find
+    // (ITEM_MOON_GARDEN), reaches Moons full (1,200) and celebrates without ever locking out.
+    for missing_last in [false, true] {
+        for start_era in content.ERA_EMBERS..content.ERA_MOONS {
+            let st = SaveData.new(9100u32 + start_era.to_u32())
+            st.found = if missing_last { all.without(content.ITEM_MOON_GARDEN) } else { all }
+            st.era = start_era
+            st.era_started_at = st.found.discovery_count()
+            st.celebrated_era = if start_era > content.ERA_STARS { content.ERA_STARS } else { 0u8 }
+            let guard: u64 = 0
+            while st.era < content.ERA_MOONS && guard < 30 {
+                guard += 1
+                if can_celebrate_at(st.found, st.era, st.celebrated_era, content.ERA_MOONS) {
+                    st = apply_turning_with_last(st, content.ERA_MOONS).state
+                    continue
+                }
+                if can_turn_before(st.found, st.era, st.era_started_at, st.celebrated_era, content.ERA_MOONS) {
+                    st = apply_turning_with_last(st, content.ERA_MOONS).state
+                    continue
+                }
+                let open = open_discoveries(st.found)
+                assert !open.is_empty()
+                let .Some(r) = first_open_recipe_for(st.found, open[0]) else { assert false; return }
+                st = apply_clash(st, r.first, r.second).state
+            }
+            assert st.era == content.ERA_MOONS
+            if !is_full(st.found, st.era) {
+                let open = open_discoveries(st.found)
+                assert !open.is_empty()
+                let .Some(r) = first_open_recipe_for(st.found, open[0]) else { assert false; return }
+                st = apply_clash(st, r.first, r.second).state
+            }
+            assert people(st.found, st.era) == 1200 && is_full(st.found, st.era)
+            assert can_celebrate_at(st.found, st.era, st.celebrated_era, content.ERA_MOONS)
+        }
+    }
+
+    // Play from Stars full (90, 120, 160, 236) through Tides, Glass, Clouds and Moons to 1,200 people.
+    for count in [90u32, 120u32, 160u32, 236u32] {
+        let st = guided_stars_island(109000u32 + count, count, true)
+        let turned = apply_turning_with_last(st, content.ERA_MOONS).state
+        let last = people(turned.found, turned.era)
+        let guard: u64 = 0
+        while turned.era < content.ERA_MOONS && guard < 500 {
+            guard += 1
+            if can_turn_before(turned.found, turned.era, turned.era_started_at, turned.celebrated_era, content.ERA_MOONS) {
+                turned = apply_turning_with_last(turned, content.ERA_MOONS).state
+                assert people(turned.found, turned.era) > last
+                last = people(turned.found, turned.era)
+                continue
+            }
+            let .Some(step) = step_for_shortage(turned.found, turned.era) else {
+                let open = open_discoveries(turned.found)
+                assert !open.is_empty()
+                let .Some(r) = first_open_recipe_for(turned.found, open[0]) else { assert false; return }
+                turned = apply_clash(turned, r.first, r.second).state
+                assert people(turned.found, turned.era) >= last
+                last = people(turned.found, turned.era)
+                continue
+            }
+            let .Some(r) = first_open_recipe_for(turned.found, step) else { assert false; return }
+            turned = apply_clash(turned, r.first, r.second).state
+            assert people(turned.found, turned.era) >= last
+            last = people(turned.found, turned.era)
+        }
+        assert turned.era == content.ERA_MOONS
+        while !is_full(turned.found, turned.era) && guard < 900 {
+            guard += 1
+            let .Some(step) = step_for_shortage(turned.found, turned.era) else { assert false; return }
+            let .Some(r) = first_open_recipe_for(turned.found, step) else { assert false; return }
+            turned = apply_clash(turned, r.first, r.second).state
+            assert people(turned.found, turned.era) >= last
+            last = people(turned.found, turned.era)
+        }
+        assert last == content.ERAS[content.ERA_MOONS.to_u64()].full_at
+        assert turned.can_celebrate_final_era() == (content.LAST_ERA == content.ERA_MOONS)
+    }
+}
+
 test "warm_in_before agrees with can_turn_before across every age, celebration, and late-game pause" {
     let f90 = guided_stars_island(88090u32, 90u32, false).found
     let f_all = Found.all_core()
