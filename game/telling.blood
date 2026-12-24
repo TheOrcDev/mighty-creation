@@ -107,56 +107,129 @@ pub fn best_for(found: Found, era: u8, need: u8) -> Option<u8> {
 /// Two names together may be this long, in letters.
 const LONGEST_PAIR: u64 = 14
 
-fn ends_with_s(name: str) -> bool {
+/// "The Well brings", but "The Herbs bring".
+fn ending(name: str) -> str {
     let raw: [u8] = name
-    raw.len() > 0 && raw[raw.len() - 1] == 115u8
+    if raw[raw.len() - 1] == 115u8 { "" } else { "s" }
 }
 
-/// Says a shortage so that a new player knows what is wrong and what kind of thing helps. What was
-/// found for it is named, because the island has outgrown it; what is still to find never is.
+/// `std.text.upper` would bring five thousand bytes of other alphabets.
+const CAPITALS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+/// Adds to a sentence. A `$` in a text takes some two hundred bytes of the first download, this takes ten.
+fn add(mut text: str, more: str) { text.push(more) }
+
+/// The same for a number. The space before it does not break.
+fn add_number(mut text: str, number: u32) {
+    add(mut text, "\u{a0}")
+    add(mut text, content.number(number.to_u64()))
+}
+
+/// How far a need has come, as a headline: "Water for 46 of 60.", or "Water for all 60!" once everybody
+/// has it. A line break ends it; `page` writes it large, with a bar.
+fn headline(need: u8, serves: u32, era: u8) -> str {
+    let stock = content.NEEDS[need.to_u64()].stock
+    let enough = content.era_of(era).full_at
+    let raw: [u8] = stock
+    let at = (raw[0] - 97).to_u64()
+    let text = ""
+    add(mut text, CAPITALS[at..at + 1])
+    add(mut text, stock[1..raw.len()])
+    add(mut text, " for")
+    if serves < enough { add_number(mut text, serves) }
+    add(mut text, if serves < enough { "\u{a0}of" } else { "\u{a0}all" })
+    add_number(mut text, enough)
+    add(mut text, if serves < enough { ".\n" } else { "!\n" })
+    text
+}
+
+/// Says a shortage so that a new player knows how many have enough, how many this age has room for, and
+/// what kind of thing helps. What was found for it is named, because it counts; what is still to find never is.
 pub fn shortage_words(found: Found, era: u8, need: u8, serves: u32) -> str {
     if !content.is_valid_need(need) { return "" }
     let about = content.NEEDS[need.to_u64()]
-    let .Some(best) = best_for(found, era, need) else { return about.line.clone() }
-    let next: Option<u8> = .None
-    let next_people: u32 = 0
+    let text = headline(need, serves, era)
+    let .Some(best) = best_for(found, era, need) else {
+        // The headline says already what the first sentence of the line does.
+        let raw: [u8] = about.line
+        let from: u64 = 0
+        while raw[from] != 46u8 { from += 1 }
+        add(mut text, about.line[from + 2..raw.len()])
+        return text
+    }
+    let other: Option<u8> = .None
     let count: u32 = 0
     for serve in content.SERVES {
         if serve.need != need || serve.from_era > era || !found.has(serve.item) { continue }
         count += 1
-        if serve.item != best && serve.people > next_people {
-            next = .Some(serve.item)
-            next_people = serve.people
-        }
+        if serve.item != best { other = .Some(serve.item) }
     }
     let name = content.name(best)
-    let are = if ends_with_s(name) { "are" } else { "is" }
-    // Two are both named while that fits two lines on a phone; of more only the best.
-    let other = if count == 2 { content.name(next ?? best) } else { "" }
-    let have = if count == 1 {
-        "The $name $are not enough any more"
-    } else if count == 2 && name.len() + other.len() <= LONGEST_PAIR {
-        "$name and $other are not enough now"
-    } else {
-        "Even the $name $are not enough now"
+    let second = content.name(other ?? best)
+    add(mut text, "Your ")
+    add(mut text, name)
+    if count > 1 { add(mut text, " and") }
+    // Two are both named while that is short; of more only the best.
+    if count == 2 && name.len() + second.len() <= LONGEST_PAIR {
+        add(mut text, " ")
+        add(mut text, second)
+    } else if count > 1 {
+        add_number(mut text, count - 1)
+        add(mut text, " more")
     }
-    "$have: ${about.stock} for\u{a0}${content.number(serves.to_u64())}. ${about.another}"
+    add(mut text, " help")
+    if count == 1 { add(mut text, ending(name)) }
+    let left = content.era_of(era).full_at.saturating_sub(serves)
+    add(mut text, ", but")
+    add_number(mut text, left)
+    add(mut text, if left == 1 { " still waits offshore. " } else { " still wait offshore. " })
+    add(mut text, about.another)
+    text
 }
 
-/// Says that a discovery helped: "The River brings water for 23 more." While the era needs still more
-/// of it, it says how far it is: "... for 23 more: 100 of 120." `before` is what was found until now,
-/// and `more` how many more people it is enough for.
-pub fn answer_words(before: Found, found: Found, era: u8, need: u8, more: u32) -> str {
-    if !content.is_valid_need(need) || more == 0 { return "" }
-    let stock = content.NEEDS[need.to_u64()].stock
+/// Says that a discovery helped: "Water for 100 of 120." and "The River brings water for 23 more."
+/// `before` is what was found until now. What is short next is said too: often it is just as short, and then
+/// nobody new comes, or only a few.
+pub fn answer_words(before: Found, found: Found, era: u8, need: u8) -> str {
     let clamped_era = content.clamp_era(era)
     let has = supply(found, clamped_era, need)
-    let enough = content.ERAS[clamped_era.to_u64()].full_at
-    let far = if has < enough { ": ${content.number(has.to_u64())}\u{a0}of\u{a0}${content.number(enough.to_u64())}." } else { "." }
+    let had = supply(before, clamped_era, need)
+    if has <= had { return "" }
+    let text = headline(need, has, clamped_era)
+    let maker: Option<u8> = .None
     for serve in content.SERVES {
-        if serve.need != need || serve.from_era > clamped_era || before.has(serve.item) || !found.has(serve.item) { continue }
-        let name = content.name(serve.item)
-        return "The $name ${if ends_with_s(name) { "bring" } else { "brings" }} $stock for\u{a0}${content.number(more.to_u64())} more$far"
+        if serve.need == need && serve.from_era <= clamped_era && !before.has(serve.item) && found.has(serve.item) { maker = .Some(serve.item) }
     }
-    "Now there is $stock for\u{a0}${content.number(more.to_u64())} more$far"
+    if maker is .Some(item) {
+        let name = content.name(item)
+        add(mut text, "The ")
+        add(mut text, name)
+        add(mut text, " bring")
+        add(mut text, ending(name))
+    } else {
+        add(mut text, "That is")
+    }
+    add(mut text, " ")
+    add(mut text, content.NEEDS[need.to_u64()].stock)
+    add(mut text, " for")
+    add_number(mut text, has - had)
+    add(mut text, " more.")
+    let short = shortage_need(found, clamped_era) ?? need
+    if short != need {
+        add(mut text, " Next they need ")
+        add(mut text, WANTS[short.to_u64()])
+        add(mut text, ".")
+    }
+    text
+}
+
+/// The need a new find helps although something else is shorter, or `.None`. Only one that has begun and
+/// that not everybody has enough of: a find must never seem to go unnoticed.
+pub fn also_helped(before: Found, found: Found, era: u8) -> Option<u8> {
+    if era == 0u8 || !before.has(content.ITEM_FOLK) { return .None }
+    for serve in content.SERVES {
+        if serve.from_era > era || content.NEEDS[serve.need.to_u64()].from_era > era || before.has(serve.item) || !found.has(serve.item) { continue }
+        if supply(before, era, serve.need) < content.ERAS[era.to_u64()].full_at { return .Some(serve.need) }
+    }
+    .None
 }
