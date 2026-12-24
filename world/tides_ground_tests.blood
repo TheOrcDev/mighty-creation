@@ -1,0 +1,107 @@
+/// Verification tests for Age 6 (Tides) ground colouring, central square fountain, distinct outer
+/// islets, `free_of_ways` clearance, and Near/Far triangle shares.
+namespace world
+
+test "tides_paint gives crisp tide sand, beach, warm central square and sunlit islet greens" {
+    for plate in [PLATE_LAGOON, PLATE_NETS, PLATE_GATE, PLATE_ATOLL] {
+        let under = tides_paint(plate, math.Vec3 { x: -47.0, y: -0.10, z: 58.0 }, 0.78, 0.5, 0.525)
+        let tide = tides_paint(plate, math.Vec3 { x: -47.0, y: 0.20, z: 58.0 }, 0.86, 0.5, -0.175)
+        assert under.0 > 180 && under.1 > 140 && under.0 > under.2 && under.3 == 0
+        assert tide.0 > 210 && tide.1 > 180 && tide.3 == 0
+        let sand = tides_paint(plate, math.Vec3 { x: -41.5, y: 0.65, z: 58.0 }, 0.92, 0.5, -0.75)
+        if plate == PLATE_LAGOON {
+            assert sand.1 > sand.0 && sand.1 > 180 && sand.3 == 0
+        } else {
+            assert sand.0 > 225 && sand.1 > 200 && sand.2 > 140 && sand.3 == 0
+        }
+    }
+    let sq = tides_paint(PLATE_LAGOON, math.Vec3 { x: -47.0, y: 0.90, z: 58.0 }, 0.98, 0.5, -3.5)
+    let lawn = tides_paint(PLATE_LAGOON, math.Vec3 { x: -43.0, y: 0.90, z: 58.0 }, 0.98, 0.5, -1.725)
+    assert sq.0 > 230 && sq.1 > 215 && sq.2 > 185 && sq.3 == 0
+    assert lawn.1 > lawn.0 && lawn.1 > 185 && lawn.3 == 0
+    let atoll_sand = tides_paint(PLATE_ATOLL, math.Vec3 { x: -78.0, y: 0.44, z: 48.0 }, 0.95, 0.5, -0.75)
+    let atoll_crest = tides_paint(PLATE_ATOLL, math.Vec3 { x: -78.0, y: 0.68, z: 48.0 }, 0.98, 0.5, -1.25)
+    assert atoll_sand.0 > 245 && atoll_sand.1 > 230
+    assert atoll_crest.1 > atoll_crest.0
+}
+
+test "every Tides garden prop clears free_of_ways, lands on valid ground and stays inside triangle shares" {
+    let w = World.living(7, 240)
+    assert w.load_pack(extra.build_pack())
+    let t = Terrain.full_island(7)
+    let up = (1u64 << PLATE_LAGOON.to_u64()) | (1u64 << PLATE_NETS.to_u64()) | (1u64 << PLATE_GATE.to_u64()) | (1u64 << PLATE_ATOLL.to_u64())
+    let floors: Vec<Floor> = Vec.with_capacity<Floor>(64)
+    tides_floors(up, t.height(SHORE_END.0, SHORE_END.1), mut floors)
+    let hgrid = HeightGrid.build(t, WALKER_MIN_SLOPE, WALKER_VOLCANO_CLEAR)
+    hgrid.beyond = Beyond.of(move floors)
+
+    // Verify every single authored row passes `free_of_ways` and lands on dry earth when mode == 0.
+    let bad: u64 = 0
+    for p in TIDE_GARDEN_PROPS {
+        let x = p.x10.to_f32() / 10.0
+        let z = p.z10.to_f32() / 10.0
+        let room = tide_prop_room(p.form)
+        if !free_of_ways(x, z, room) {
+            let _ = dbg("BLOCKED form ${p.form} at ($x, $z) plate ${p.plate}")
+            bad += 1
+        }
+        if p.mode == 0 {
+            let h = hgrid.height(x, z)
+            if h < 0.40 {
+                let _ = dbg("LOW_H form ${p.form} at ($x, $z) plate ${p.plate} h=$h")
+                bad += 1
+            }
+        }
+    }
+    assert bad == 0
+
+    // Verify actual placed count, fountain presence, per-plate spread and exact packed Near/Far tris.
+    let still: Vec<stage.Still> = []
+    tides_garden(up, 7, hgrid, mut still)
+    assert still.len() == TIDE_GARDEN_PROPS.len()
+
+    let m = forms.Mesh.new()
+    assert m.pack.load(extra.build_pack())
+    let near_tris: u64 = 0
+    let far_tris: u64 = 0
+    let fountains: u64 = 0
+    let per_plate: [u64; 4] = [0; 4]
+    let mesh_hits: u64 = 0
+    for s in still {
+        per_plate[(s.plate - PLATE_LAGOON).to_u64()] += 1
+        let t = s.thing
+        if t.form == TIDE_FORM_FOUNTAIN { fountains += 1 }
+        let _ = m.build(t.form, .Near)
+        if !s.fine {
+            near_tris += m.triangles()
+        }
+        // Measure real Near mesh vertices against `free_of_ways` so nothing hangs over a walkway,
+        // bridge, canal fairway, stilt house or Sea Gate at walking height (`0.1..0.9` up).
+        let step = m.corners.len() / 24 + 1
+        for k in 0..m.corners.len() {
+            if k % step != 0 { continue }
+            let c = m.corners[k]
+            let q = t.turn.mul_vec3(math.Vec3 { x: c.x * t.wide, y: c.y * t.tall, z: c.z * t.wide })
+            let vx = t.place.x + q.x
+            let vz = t.place.z + q.z
+            let up_y = t.place.y + q.y - hgrid.height(vx, vz)
+            if up_y < 0.10 || up_y > 0.90 { continue }
+            if !free_of_ways(vx, vz, 0.0) {
+                let _ = dbg("MESH_HIT form ${t.form} at (${t.place.x}, ${t.place.z}) vert ($vx, $vz)")
+                mesh_hits += 1
+                break
+            }
+        }
+        if !s.fine {
+            let _ = m.build(t.form, .Far)
+            far_tris += m.triangles()
+        }
+    }
+    assert mesh_hits == 0
+    assert fountains == 1
+    assert per_plate[0] >= 20 && per_plate[1] >= 35 && per_plate[2] >= 12 && per_plate[3] >= 18
+    if near_tris > 8000 || far_tris > 2500 {
+        let _ = dbg("Tides garden tris: near=$near_tris / 8000, far=$far_tris / 2500")
+    }
+    assert near_tris <= 8000 && far_tris <= 2500
+}
