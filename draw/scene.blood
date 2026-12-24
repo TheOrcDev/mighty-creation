@@ -170,6 +170,11 @@ pub struct Scene {
     houses: u32 = 0
     rest: u32 = 0
     rest_most: f32 = 200000.0
+    /// What the island's shadows took the last time they were drawn, and whether this picture has them.
+    shadow_cost: u32 = 0
+    shadow_now: bool = false
+    /// The lands whose flowers and stones are drawn now, one bit each.
+    blooms: u64 = 0xFFFFFFFFFFFFFFFFu64
     /// Models have just come, and `rest` was measured without them.
     rest_unknown: bool = false
     /// Which parts a phone shows plainly now.
@@ -355,7 +360,9 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     let leaves = if s.camera.gaze.is_some() && s.has_new_ages() { FLOWN_SOONER } else { 1.0 }
     let distant = s.across > distant_span(view.width / view.height) * leaves
     let planned = s.things_due
-    if seen != s.seen || distant != s.distant || s.things_due {
+    let blooms = s.lands_with_flowers(view)
+    if seen != s.seen || distant != s.distant || blooms != s.blooms || s.things_due {
+        s.blooms = blooms
         if distant != s.distant && s.may_rest_small() { s.shadow_fresh = false }
         s.seen = seen
         s.distant = distant
@@ -383,7 +390,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         } else {
             if !may_show(view, t.place, 2.5 * t.wide + 0.5) || (distant && (walks(t.form) || s.rests_small() && is_tiny(t.form))) { continue }
             if (is_person(t.form) || walks(t.form)) && s.growth.under_way(t.place.x, t.place.z) { continue }
-            if (is_person(t.form) || walks(t.form)) && s.on_street() && s.may_rest_small() {
+            if s.on_street() && s.may_rest_small() && (is_person(t.form) || walks(t.form) || is_tiny(t.form) || is_small_life(t.form)) {
                 let size = std.f32.clamp((GONE_IN_HAZE - t.place.distance(view.eye)) / FADES_OVER, 0.0, 1.0)
                 if size <= 0.0 { continue }
                 t.wide *= size
@@ -443,6 +450,8 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         s.draw_baked_shade(mut out)
         if cast != 0 { s.draw_casters(mut out) }
         s.shadow_fresh = true
+        s.shadow_cost = s.drawn.triangles
+        s.shadow_now = true
     }
     if hand_due && !hand_waits && !crowded {
         let empty = !s.hand_shadow && s.may_rest_small()
@@ -504,6 +513,9 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     s.other_calls = s.drawn.calls - shadows - s.batches()
     s.calls_most = std.f32.max(s.calls_most - FORGETS_CALLS, s.drawn.calls.to_f32())
     s.rest = s.drawn.triangles - s.houses
+    // The island's shadows are not drawn in every picture, but the next one may have them again.
+    if !s.shadow_now { s.rest += s.shadow_cost }
+    s.shadow_now = false
 }
 
 /// The program for everything on the island.
@@ -513,6 +525,8 @@ fn Scene.solid(s: Scene) -> u32 { if s.on_street() { PROGRAM_STREET } else { PRO
 /// left out, once the island has the many lands of the new ages. They get smaller over the last units, so that nobody
 /// comes or goes at once.
 const GONE_IN_HAZE: f32 = 58.0
+/// The same for the flowers and stones of a land that begins farther away than this.
+const NO_FLOWERS_FROM: f32 = 40.0
 const FADES_OVER: f32 = 12.0
 /// From the street a moving thing this far outside of the shadow map may still throw a shadow into it, in units.
 const CAST_ROOM: f32 = 6.0
@@ -677,6 +691,11 @@ const TINY: [u16; 18] = [
     content.ITEM_TIMBER.to_u16(), content.ITEM_FOLK.to_u16()
 ]
 /// They stay in sight then, and only their shadows rest: a dot or two, on the water, or beside that of the Keystone.
+/// What moves and is no larger than a horse or a car, beside what is tiny: too small to see from the street far away.
+fn is_small_life(form: u16) -> bool {
+    form == content.ITEM_BIRD.to_u16() || form == content.ITEM_HORSE.to_u16() || form == forms.FORM_GULL || form == forms.FORM_TRAFFIC_CAR
+}
+
 fn has_tiny_shadow(form: u16) -> bool {
     form == forms.FORM_MOON_ROVER || form == forms.FORM_MONORAIL_CAR || form == forms.FORM_SUBMARINE || form == forms.FORM_SEA_DOME
         || (form >= forms.FORM_STONE_DRESS && form < forms.FORM_SEA_BED)
@@ -1147,6 +1166,17 @@ fn Scene.in_view(s: Scene, view: stage.View) -> u64 {
     seen
 }
 
+/// All of them, but on foot on a phone or tablet with the new ages only those near the player.
+fn Scene.lands_with_flowers(s: Scene, view: stage.View) -> u64 {
+    if !s.on_street() || !s.may_rest_small() { return ~0u64 }
+    let near: u64 = 0
+    for i in 0..s.kept.lands.len() {
+        let l = s.kept.lands[i].middle
+        if std.f32.hypot(l.x - view.eye.x, l.z - view.eye.z) < s.kept.lands[i].reach + NO_FLOWERS_FROM { near = near | (1u64 << i.to_u32()) }
+    }
+    near
+}
+
 fn Scene.has_layer(s: Scene, layer: u32) -> bool { s.layer_calls(layer) > 0 }
 
 /// How many draw calls a layer takes: one for each form in it.
@@ -1180,12 +1210,17 @@ fn Scene.detail_of(s: Scene, layer: u32, form: u16) -> forms.Detail {
     if (has_limbs(form) || form == forms.FORM_PAPER_LANTERN || s.rests_small() && !is_of_sky(form)) && layer != LAYER_HAND && layer != LAYER_HAND_CLEAR { .Far } else { s.detail(layer) }
 }
 
+/// The shadows of a few flowers or fences are not worth a draw call of a phone that looks at many lands from above.
+fn Scene.leaves_shade(s: Scene, triangles: u32) -> bool { triangles < SHADE_LEAST && s.may_rest_small() && !s.on_street() }
+
 fn Scene.draw_layer(mut s: Scene, mut out: wire.Out, layer: u32, program: u32) {
     for f in 0..FORMS {
         let at = slot(layer, f.to_u16())
         let n = s.counts[at]
-        if layer == LAYER_STILL_SHADOW && is_flower(f.to_u16()) && s.rests_small() { continue }
-        if n > 0 { s.one(mut out, program, at.to_u32(), s.shapes[s.mesh_in(layer, f.to_u16()).to_u64()].triangles * n) }
+        if n == 0 { continue }
+        let triangles = s.shapes[s.mesh_in(layer, f.to_u16()).to_u64()].triangles * n
+        if layer == LAYER_STILL_SHADOW && is_flower(f.to_u16()) && (s.rests_small() || s.leaves_shade(triangles)) { continue }
+        s.one(mut out, program, at.to_u32(), triangles)
     }
 }
 
@@ -1210,6 +1245,9 @@ fn Scene.draw_casters(mut s: Scene, mut out: wire.Out) {
         if casts { s.one(mut out, PROGRAM_SHADOW, slot(LAYER_WORLD, form).to_u32(), s.shapes[s.mesh_in(LAYER_WORLD, form).to_u64()].triangles * n) }
     }
 }
+
+/// Small shadows of so few triangles are left out then.
+const SHADE_LEAST: u32 = 800
 
 /// The plates of the golden ring. It lies low in the sea all round, and from afar its shadow is a line of dots.
 const RING_PLATE: u8 = 50
@@ -1237,7 +1275,12 @@ fn Scene.draw_ground_shade(mut s: Scene, mut out: wire.Out) {
         // On foot most of a region is far away, and there are draw calls to spare.
         if !several || (s.on_street() && s.may_rest_small()) { continue }
         rest = rest & ~mine
-        s.one(mut out, PROGRAM_SHADOW, BATCH_JOINED + part.to_u32(), s.stills.joined[part])
+        // Its plain shape throws the same shadow, and a phone needs the room.
+        if s.may_rest_small() && part >= FIRST_FAR_PART && s.stills.joined_far[part] > 0 {
+            s.one(mut out, PROGRAM_SHADOW, BATCH_JOINED_FAR + (part - FIRST_FAR_PART).to_u32(), s.stills.joined_far[part])
+        } else {
+            s.one(mut out, PROGRAM_SHADOW, BATCH_JOINED + part.to_u32(), s.stills.joined[part])
+        }
     }
     s.draw_lands(mut out, PROGRAM_SHADOW, rest)
 }
@@ -1245,7 +1288,7 @@ fn Scene.draw_ground_shade(mut s: Scene, mut out: wire.Out) {
 fn Scene.draw_lands(mut s: Scene, mut out: wire.Out, program: u32, seen: u64) {
     for i in 0..s.kept.lands.len() {
         if (seen >> i.to_u32()) & 1 == 0 { continue }
-        let triangles = (s.kept.lands[i].corners.len() / 3).to_u32()
+        let triangles = (s.land_corners(i) / 3).to_u32()
         s.one(mut out, program, land_batch(s.kept.lands[i].plate), triangles)
     }
 }
