@@ -215,7 +215,7 @@ Low things go in front and tall things at the back, so nothing hides behind anyt
 
 The other new finds need no land: Submarine and Sea Dome are in the sea, Airship, Space Station and Little Sun in the sky.
 
-A home quarter holds no find and no find raises one, so every Turning is certain to bring land. The landmarks of Tides and Glass come with the Turning. Those of Clouds, Moons and Suns are finds (Cloud Castle, Space Lift, World Tree): the Turning brings the giant sight they belong to, and never a sign that something is missing there.
+A home quarter holds no find and no find raises one, so every Turning is certain to bring land. The landmarks of Tides and Glass come with the Turning. Those of Clouds, Moons and Suns are finds (Cloud Castle, Space Lift, World Tree): the Turning brings the giant sight they belong to and a modest beginning on it (a gate and first walls, the lift's base with its cable, a young tree), which is named nowhere and never a sign that something is missing. The find makes it the giant.
 
 **Room for later updates.** Which plates stand is one 64-bit number, so there may be 64 of them (32 until 2026-12-24). An item id is one byte and 255 means none, so with 255 items the collection is full: later updates bring land, homes and life, not finds.
 
