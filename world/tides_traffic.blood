@@ -1,0 +1,480 @@
+/// Moving water traffic of Age 6 (Tides):
+/// - Colourful canal boats & little ferries (`FORM_TIDES_CANAL_BOAT`, 630) gliding through the
+///   Sea Gate, under the high arched wooden bridges, and pausing at lagoon landing bays.
+/// - Gently bobbing moored lagoon skiffs (`FORM_TIDES_BOAT`, 629) tucked behind the stilt-house
+///   landing stages, plus calm inner-bay paddling skiffs.
+/// - Tides fishermen's boats (`FORM_FISHING_BOAT`, 468, zero extra draw calls) sailing out through
+///   the Sea Gate to offshore fishing grounds, circling while working their nets, and coming home.
+///
+/// Zero heap allocations per frame. All code and waypoint tables move automatically into the second
+/// file behind the shared doors in `world/new_ages.blood`.
+namespace world
+
+const TIDES_MAX_MOORED: u64 = 10
+const TIDES_PHONE_MOORED: u64 = 6
+const TIDES_FERRY_COUNT: u64 = 3
+const TIDES_FISHER_COUNT: u64 = 2
+const TIDES_SKIFF_COUNT: u64 = 2
+
+const TIDES_TAP_REACH: f32 = 2.6
+const TIDES_TAP_DURATION: f32 = 1.6
+const TIDES_DOCK_PAUSE: f32 = 2.4
+const TIDES_FISHER_PAUSE: f32 = 3.2
+
+/// Vibrant lagoon hull/canopy coat tints (turquoise, coral-brick, golden sun, sea-copper).
+const TIDES_BOAT_COATS: [u32; 4] = [
+    0x3098ECu32
+    0xDC6044u32
+    0xFFD63Au32
+    0x68B294u32
+]
+
+/// A waypoint along a Tides water route: `(x, z, pause_seconds)` where `pause > 0` docks briefly.
+@derive(Copy, Eq)
+struct WaterStop {
+    x: f32
+    z: f32
+    pause: f32
+}
+
+/// Ferry 0 (turquoise): Sea Gate & Sea-Dome Bay shuttle — docks at north quay inside the lagoon,
+/// glides out through the Sea Gate, sweeps around the north and east side of the Sea Dome
+/// (DOME_X, DOME_Z) into the open turquoise bay beside the Fisher Shore bridge, and returns.
+const FERRY_GATE_ROUTE: [WaterStop; 10] = [
+    WaterStop { x: -47.0, z: 49.4, pause: TIDES_DOCK_PAUSE }
+    WaterStop { x: -47.0, z: 44.3, pause: 0.0 }
+    WaterStop { x: -47.0, z: 38.0, pause: 0.0 }
+    WaterStop { x: -37.2, z: 37.6, pause: 0.0 }
+    WaterStop { x: -28.4, z: 39.2, pause: 0.0 }
+    WaterStop { x: -25.4, z: 44.8, pause: 2.0 }
+    WaterStop { x: -28.4, z: 39.2, pause: 0.0 }
+    WaterStop { x: -37.2, z: 37.6, pause: 0.0 }
+    WaterStop { x: -47.0, z: 38.4, pause: 0.0 }
+    WaterStop { x: -47.0, z: 44.3, pause: 0.0 }
+]
+
+/// Ferry 1 (coral): Arched-Bridge & Southern Canals shuttle — docks inside SSW Bay E, glides right
+/// underneath Arched Bridge 2-3, sweeps around the south reef clear of Submarine, glides under
+/// Arched Bridge 0-1 into SE Bay C beside the stilt houses, and shuttles back.
+const FERRY_BRIDGE_ROUTE: [WaterStop; 14] = [
+    WaterStop { x: -52.0, z: 68.8, pause: TIDES_DOCK_PAUSE }
+    WaterStop { x: -55.4, z: 73.6, pause: 0.0 }
+    WaterStop { x: -59.2, z: 81.8, pause: 0.0 }
+    WaterStop { x: -47.0, z: 82.8, pause: 0.0 }
+    WaterStop { x: -31.8, z: 78.6, pause: 0.0 }
+    WaterStop { x: -29.0, z: 68.4, pause: 0.0 }
+    WaterStop { x: -32.4, z: 62.2, pause: 0.0 }
+    WaterStop { x: -35.4, z: 61.2, pause: TIDES_DOCK_PAUSE }
+    WaterStop { x: -32.4, z: 62.2, pause: 0.0 }
+    WaterStop { x: -29.0, z: 68.4, pause: 0.0 }
+    WaterStop { x: -31.8, z: 78.6, pause: 0.0 }
+    WaterStop { x: -47.0, z: 82.8, pause: 0.0 }
+    WaterStop { x: -59.2, z: 81.8, pause: 0.0 }
+    WaterStop { x: -55.4, z: 73.6, pause: 0.0 }
+]
+
+/// Ferry 2 (golden sun, laptop): West Lagoon & Atoll shuttle — docks in NW Bay G, passes under
+/// Arched Bridge 4-5, visits the mouth of the Atoll clear of Submarine, and arcs back past the Sea Gate.
+const FERRY_WEST_ROUTE: [WaterStop; 13] = [
+    WaterStop { x: -57.4, z: 51.4, pause: TIDES_DOCK_PAUSE }
+    WaterStop { x: -60.6, z: 50.8, pause: 0.0 }
+    WaterStop { x: -67.2, z: 50.4, pause: TIDES_DOCK_PAUSE }
+    WaterStop { x: -68.2, z: 45.4, pause: 0.0 }
+    WaterStop { x: -65.2, z: 41.2, pause: 0.0 }
+    WaterStop { x: -62.4, z: 38.8, pause: 0.0 }
+    WaterStop { x: -56.4, z: 36.8, pause: 0.0 }
+    WaterStop { x: -47.0, z: 38.0, pause: 0.0 }
+    WaterStop { x: -47.0, z: 44.3, pause: 0.0 }
+    WaterStop { x: -47.0, z: 48.6, pause: 1.8 }
+    WaterStop { x: -47.0, z: 38.0, pause: 0.0 }
+    WaterStop { x: -56.4, z: 36.8, pause: 0.0 }
+    WaterStop { x: -62.8, z: 42.4, pause: 0.0 }
+]
+
+/// Fisher 0: Sails out through the Sea Gate to NW offshore fishing grounds, circles slowly while
+/// casting nets, then returns through the Sea Gate to unload at Tides harbour.
+const FISHER_NORTH_ROUTE: [WaterStop; 10] = [
+    WaterStop { x: -47.0, z: 48.2, pause: TIDES_FISHER_PAUSE }
+    WaterStop { x: -47.0, z: 44.3, pause: 0.0 }
+    WaterStop { x: -47.0, z: 36.2, pause: 0.0 }
+    WaterStop { x: -56.8, z: 32.6, pause: 0.0 }
+    WaterStop { x: -69.5, z: 34.4, pause: 2.2 }
+    WaterStop { x: -73.0, z: 37.8, pause: 0.0 }
+    WaterStop { x: -68.2, z: 39.2, pause: 2.0 }
+    WaterStop { x: -57.8, z: 34.8, pause: 0.0 }
+    WaterStop { x: -47.0, z: 36.6, pause: 0.0 }
+    WaterStop { x: -47.0, z: 44.3, pause: 0.0 }
+]
+
+/// Fisher 1 (laptop): Sails out through the Sea Gate to outer SW fishing grounds (clear of Atoll
+/// and Sea Dome), works its nets offshore, and sails home through the Sea Gate.
+const FISHER_WEST_ROUTE: [WaterStop; 10] = [
+    WaterStop { x: -47.0, z: 47.4, pause: TIDES_FISHER_PAUSE }
+    WaterStop { x: -47.0, z: 44.3, pause: 0.0 }
+    WaterStop { x: -47.0, z: 36.4, pause: 0.0 }
+    WaterStop { x: -60.0, z: 36.2, pause: 0.0 }
+    WaterStop { x: -77.5, z: 42.0, pause: 0.0 }
+    WaterStop { x: -79.2, z: 58.0, pause: 2.2 }
+    WaterStop { x: -74.5, z: 68.5, pause: 2.2 }
+    WaterStop { x: -76.5, z: 54.0, pause: 0.0 }
+    WaterStop { x: -62.5, z: 37.8, pause: 0.0 }
+    WaterStop { x: -47.0, z: 38.2, pause: 0.0 }
+]
+
+/// Inner-bay paddling skiff loops (NE Bay B and SSW Bay E — calm motion right beside the square!).
+const SKIFF_NE_CENTER: (f32, f32) = (-38.2, 50.6)
+const SKIFF_SW_CENTER: (f32, f32) = (-52.2, 66.8)
+
+@derive(Copy, Eq)
+struct MooredSkiff {
+    active: bool = false
+    x: f32 = 0.0
+    z: f32 = 0.0
+    yaw: f32 = 0.0
+    phase: f32 = 0.0
+    tint: u32 = 0x3098ECu32
+    tap_timer: f32 = 0.0
+}
+
+@derive(Copy, Eq)
+struct RouteCraft {
+    active: bool = false
+    route: u8 = 0
+    seg: u8 = 0
+    seg_t: f32 = 0.0
+    pause_left: f32 = 0.0
+    speed: f32 = 1.8
+    x: f32 = 0.0
+    z: f32 = 0.0
+    facing: f32 = 0.0
+    phase: f32 = 0.0
+    tint: u32 = 0x3098ECu32
+    tap_timer: f32 = 0.0
+}
+
+@derive(Copy, Eq)
+struct InnerSkiff {
+    active: bool = false
+    cx: f32 = 0.0
+    cz: f32 = 0.0
+    rx: f32 = 1.6
+    rz: f32 = 1.1
+    x: f32 = 0.0
+    z: f32 = 0.0
+    facing: f32 = 0.0
+    phase: f32 = 0.0
+    tint: u32 = 0x68B294u32
+    tap_timer: f32 = 0.0
+}
+
+/// Live moving boats & bobbing moored skiffs of Age 6 (Tides). Fixed-size, zero allocs per frame.
+pub struct TidesTraffic {
+    pub active: bool = false
+    phone: bool = false
+    up: u64 = 0
+    clock: f32 = 0.0
+    dark: f32 = 0.0
+    moored_count: u64 = 0
+    moored: [MooredSkiff; 10] = [MooredSkiff {}; 10]
+    ferries: [RouteCraft; 3] = [RouteCraft {}; 3]
+    fishers: [RouteCraft; 2] = [RouteCraft {}; 2]
+    skiffs: [InnerSkiff; 2] = [InnerSkiff {}; 2]
+}
+
+priv fn route_len(route: u8) -> u64 {
+    match route {
+        0 => FERRY_GATE_ROUTE.len()
+        1 => FERRY_BRIDGE_ROUTE.len()
+        2 => FERRY_WEST_ROUTE.len()
+        3 => FISHER_NORTH_ROUTE.len()
+        _ => FISHER_WEST_ROUTE.len()
+    }
+}
+
+priv fn route_stop(route: u8, idx: u64) -> WaterStop {
+    let n = route_len(route)
+    let i = idx % n
+    match route {
+        0 => FERRY_GATE_ROUTE[i]
+        1 => FERRY_BRIDGE_ROUTE[i]
+        2 => FERRY_WEST_ROUTE[i]
+        3 => FISHER_NORTH_ROUTE[i]
+        _ => FISHER_WEST_ROUTE[i]
+    }
+}
+
+priv fn init_route_craft(route: u8, start_seg: u8, speed: f32, phase: f32, tint: u32) -> RouteCraft {
+    let a = route_stop(route, start_seg.to_u64())
+    let b = route_stop(route, start_seg.to_u64() + 1)
+    let facing = std.f32.atan2(b.x - a.x, b.z - a.z)
+    RouteCraft { active: true, route, seg: start_seg, seg_t: 0.0, pause_left: 0.0, speed, x: a.x, z: a.z, facing, phase, tint, tap_timer: 0.0 }
+}
+
+/// Configures Tides canal ferries, bobbing moored boats, inner skiffs, and fishermen whenever the
+/// Tides lagoon plates stand (and disables everything cleanly when they do not).
+pub fn TidesTraffic.apply(mut tt: TidesTraffic, _plan: game.Plan, t: Terrain, on_phone: bool, seed: u32) {
+    let up = t.new_up
+    let has_lagoon = stands(up, PLATE_LAGOON)
+    let has_gate = stands(up, PLATE_GATE)
+    let has_nets = stands(up, PLATE_NETS)
+    tt.phone = on_phone
+    tt.active = has_lagoon
+    if !has_lagoon {
+        tt.up = 0
+        tt.moored_count = 0
+        for i in 0..TIDES_FERRY_COUNT { tt.ferries[i].active = false }
+        for i in 0..TIDES_FISHER_COUNT { tt.fishers[i].active = false }
+        for i in 0..TIDES_SKIFF_COUNT { tt.skiffs[i].active = false }
+        return
+    }
+    let same = tt.up == up
+    tt.up = up
+
+    // 1. Rebuild moored boats tucked behind outer stilt-house landing stages (matching tides_town.blood).
+    let max_m = if on_phone { TIDES_PHONE_MOORED } else { TIDES_MAX_MOORED }
+    let mc: u64 = 0
+    for n in TIDES_HOMES..TIDES_LOTS {
+        if mc >= max_m { break }
+        let l = tides_lot(n)
+        if !stands(up, l.plate) { continue }
+        let form = TIDES_TRADES[n - TIDES_HOMES]
+        if form == forms.FORM_TIDES_BOAT_SHED { continue }
+        let h = hash_u32(seed, 2000u32 + n.to_u32())
+        let lies = l.yaw + std.f32.PI * 0.5 + (hash_f32(h, 6u32) - 0.5) * 0.3
+        let bx = l.x - std.f32.sin(l.yaw) * 2.12
+        let bz = l.z - std.f32.cos(l.yaw) * 2.12
+        if std.f32.hypot(bx - DOME_X, bz - DOME_Z) < 3.5 { continue }
+        let phase = hash_f32(h, 9u32) * std.f32.TAU
+        let tint = TIDES_BOAT_COATS[(mc + (h % 4u32).to_u64()) % 4]
+        let keep_tap = if same && mc < tt.moored_count { tt.moored[mc].tap_timer } else { 0.0 }
+        tt.moored[mc] = MooredSkiff { active: true, x: bx, z: bz, yaw: lies, phase, tint, tap_timer: keep_tap }
+        mc += 1
+    }
+    for i in mc..TIDES_MAX_MOORED { tt.moored[i].active = false }
+    tt.moored_count = mc
+
+    // 2. Canal ferries: Ferry 0 (Sea Gate), Ferry 1 (Arched Bridges), Ferry 2 (West / Atoll, laptop).
+    if has_gate {
+        if !tt.ferries[0].active { tt.ferries[0] = init_route_craft(0u8, 1u8, 1.85, 0.4, TIDES_BOAT_COATS[0]) }
+    } else {
+        tt.ferries[0].active = false
+    }
+    if has_nets && has_gate {
+        if !tt.ferries[1].active { tt.ferries[1] = init_route_craft(1u8, 5u8, 1.75, 2.1, TIDES_BOAT_COATS[1]) }
+    } else {
+        tt.ferries[1].active = false
+    }
+    if !on_phone && has_nets && has_gate {
+        if !tt.ferries[2].active { tt.ferries[2] = init_route_craft(2u8, 2u8, 1.80, 4.3, TIDES_BOAT_COATS[2]) }
+    } else {
+        tt.ferries[2].active = false
+    }
+
+    // 3. Fishermen going out through the Sea Gate & returning home (1 phone, 2 laptop).
+    if has_gate {
+        if !tt.fishers[0].active { tt.fishers[0] = init_route_craft(3u8, 2u8, 2.10, 1.1, 0xFFFFFFu32) }
+    } else {
+        tt.fishers[0].active = false
+    }
+    if !on_phone && has_gate && has_nets {
+        if !tt.fishers[1].active { tt.fishers[1] = init_route_craft(4u8, 6u8, 2.05, 3.7, 0xFFFFFFu32) }
+    } else {
+        tt.fishers[1].active = false
+    }
+
+    // 4. Gentle inner-bay paddling skiffs right beside the central square.
+    if has_gate {
+        if !tt.skiffs[0].active {
+            tt.skiffs[0] = InnerSkiff { active: true, cx: SKIFF_NE_CENTER.0, cz: SKIFF_NE_CENTER.1, rx: 1.5, rz: 1.0, x: SKIFF_NE_CENTER.0, z: SKIFF_NE_CENTER.1, facing: 0.0, phase: 0.6, tint: TIDES_BOAT_COATS[3], tap_timer: 0.0 }
+        }
+    } else {
+        tt.skiffs[0].active = false
+    }
+    if !on_phone && has_nets {
+        if !tt.skiffs[1].active {
+            tt.skiffs[1] = InnerSkiff { active: true, cx: SKIFF_SW_CENTER.0, cz: SKIFF_SW_CENTER.1, rx: 1.3, rz: 0.9, x: SKIFF_SW_CENTER.0, z: SKIFF_SW_CENTER.1, facing: 0.0, phase: 3.1, tint: TIDES_BOAT_COATS[0], tap_timer: 0.0 }
+        }
+    } else {
+        tt.skiffs[1].active = false
+    }
+}
+
+priv fn step_route_craft(mut c: RouteCraft, dt: f32, speed_mult: f32) {
+    if !c.active { return }
+    if c.tap_timer > 0.0 { c.tap_timer = std.f32.max(0.0, c.tap_timer - dt) }
+    if c.pause_left > 0.0 {
+        c.pause_left = std.f32.max(0.0, c.pause_left - dt)
+        return
+    }
+    let n = route_len(c.route)
+    let a = route_stop(c.route, c.seg.to_u64())
+    let b = route_stop(c.route, (c.seg.to_u64() + 1) % n)
+    let dx = b.x - a.x
+    let dz = b.z - a.z
+    let dist = std.f32.max(0.25, std.f32.hypot(dx, dz))
+    let step_t = (c.speed * speed_mult * dt) / dist
+    c.seg_t += step_t
+    if c.seg_t >= 1.0 {
+        c.seg = ((c.seg.to_u64() + 1) % n).to_u8()
+        c.seg_t = 0.0
+        c.x = b.x
+        c.z = b.z
+        if b.pause > 0.0 { c.pause_left = b.pause }
+        let next = route_stop(c.route, (c.seg.to_u64() + 1) % n)
+        let target_yaw = std.f32.atan2(next.x - b.x, next.z - b.z)
+        c.facing = step_angle_towards(c.facing, target_yaw, dt * 3.0)
+        return
+    }
+    c.x = a.x + dx * c.seg_t
+    c.z = a.z + dz * c.seg_t
+    let target_yaw = std.f32.atan2(dx, dz)
+    c.facing = step_angle_towards(c.facing, target_yaw, dt * 3.6)
+}
+
+/// Shortest-arc angle glide without allocations.
+priv fn step_angle_towards(cur: f32, target: f32, max_step: f32) -> f32 {
+    let diff = std.f32.rem_euclid(target - cur + std.f32.PI, std.f32.TAU) - std.f32.PI
+    if std.f32.abs(diff) <= max_step { target } else if diff > 0.0 { cur + max_step } else { cur - max_step }
+}
+
+/// Advances all Tides canal ferries, bobbing moored boats, inner skiffs, and fishermen.
+pub fn TidesTraffic.step(mut tt: TidesTraffic, sky: stage.Sky, seconds: f32) {
+    if !tt.active || !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
+    let dt = std.f32.min(seconds, 0.1)
+    tt.clock += dt
+    if tt.clock > 10800.0 { tt.clock -= 10800.0 }
+    // Dusk/night darkness (0 noon .. 1 deep night) for soft lantern glow on moving boats.
+    let night_h: f32 = if sky.hour < 0.24 || sky.hour > 0.78 { 1.0 } else if sky.hour > 0.68 { (sky.hour - 0.68) * 10.0 } else { 0.0 }
+    tt.dark = std.f32.max(night_h, 1.0 - sky.sun)
+
+    // Slightly livelier fisherman pace in morning/afternoon, calmer glide at night.
+    let fisher_pace: f32 = if tt.dark > 0.6 { 0.72 } else { 1.0 }
+    for i in 0..TIDES_FERRY_COUNT { step_route_craft(mut tt.ferries[i], dt, 1.0) }
+    for i in 0..TIDES_FISHER_COUNT { step_route_craft(mut tt.fishers[i], dt, fisher_pace) }
+
+    for i in 0..tt.moored_count {
+        if tt.moored[i].tap_timer > 0.0 {
+            tt.moored[i].tap_timer = std.f32.max(0.0, tt.moored[i].tap_timer - dt)
+        }
+    }
+    for i in 0..TIDES_SKIFF_COUNT {
+        if !tt.skiffs[i].active { continue }
+        if tt.skiffs[i].tap_timer > 0.0 {
+            tt.skiffs[i].tap_timer = std.f32.max(0.0, tt.skiffs[i].tap_timer - dt)
+        }
+        let ang = tt.clock * 0.34 + tt.skiffs[i].phase
+        let nx = tt.skiffs[i].cx + std.f32.cos(ang) * tt.skiffs[i].rx
+        let nz = tt.skiffs[i].cz + std.f32.sin(ang) * tt.skiffs[i].rz
+        let vx = -std.f32.sin(ang) * tt.skiffs[i].rx
+        let vz = std.f32.cos(ang) * tt.skiffs[i].rz
+        tt.skiffs[i].x = nx
+        tt.skiffs[i].z = nz
+        tt.skiffs[i].facing = std.f32.atan2(vx, vz)
+    }
+}
+
+/// Interactive finger tap: rocks the tapped ferry, fishing boat, or moored skiff playfully.
+pub fn TidesTraffic.tap(mut tt: TidesTraffic, place: math.Vec3) -> bool {
+    if !tt.active { return false }
+    for i in 0..TIDES_FERRY_COUNT {
+        if !tt.ferries[i].active { continue }
+        if std.f32.hypot(place.x - tt.ferries[i].x, place.z - tt.ferries[i].z) <= TIDES_TAP_REACH {
+            tt.ferries[i].tap_timer = TIDES_TAP_DURATION
+            return true
+        }
+    }
+    for i in 0..TIDES_FISHER_COUNT {
+        if !tt.fishers[i].active { continue }
+        if std.f32.hypot(place.x - tt.fishers[i].x, place.z - tt.fishers[i].z) <= TIDES_TAP_REACH {
+            tt.fishers[i].tap_timer = TIDES_TAP_DURATION
+            return true
+        }
+    }
+    for i in 0..tt.moored_count {
+        if !tt.moored[i].active { continue }
+        if std.f32.hypot(place.x - tt.moored[i].x, place.z - tt.moored[i].z) <= TIDES_TAP_REACH * 0.75 {
+            tt.moored[i].tap_timer = TIDES_TAP_DURATION
+            return true
+        }
+    }
+    for i in 0..TIDES_SKIFF_COUNT {
+        if !tt.skiffs[i].active { continue }
+        if std.f32.hypot(place.x - tt.skiffs[i].x, place.z - tt.skiffs[i].z) <= TIDES_TAP_REACH * 0.75 {
+            tt.skiffs[i].tap_timer = TIDES_TAP_DURATION
+            return true
+        }
+    }
+    false
+}
+
+/// Pushes all moving Tides canal ferries, bobbing moored skiffs, inner skiffs, and fishing boats.
+/// Uses at most 2 new draw calls (`FORM_TIDES_CANAL_BOAT` + `FORM_TIDES_BOAT`; fishing boats reuse
+/// the existing `FORM_FISHING_BOAT` batch) and skips extra batches during a phone Turning.
+pub fn TidesTraffic.push_things(tt: TidesTraffic, in_turning: bool, mut things: Vec<stage.Thing>) {
+    if !tt.active || (tt.phone && in_turning) { return }
+    let t = tt.clock
+    let lamp_glow: u8 = if tt.dark > 0.3 { 24u8 } else { 0u8 }
+
+    // 1. Canal boats & little ferries (`FORM_TIDES_CANAL_BOAT`, 630).
+    for i in 0..TIDES_FERRY_COUNT {
+        let c = tt.ferries[i]
+        if !c.active { continue }
+        let bounce = if c.tap_timer > 0.0 { std.f32.sin(c.tap_timer * 10.0) * (c.tap_timer / TIDES_TAP_DURATION) } else { 0.0 }
+        let heave = 0.028 * std.f32.sin(t * 2.1 + c.phase) + std.f32.abs(bounce) * 0.14
+        let pitch = 0.03 * std.f32.cos(t * 1.8 + c.phase) + bounce * 0.16
+        let roll = 0.045 * std.f32.sin(t * 1.5 + c.phase * 1.2) + bounce * 0.22
+        let q = creature_turn(c.facing, pitch, roll, true)
+        stage.put_turned(mut things, forms.FORM_TIDES_CANAL_BOAT, c.x, heave, c.z, q, 0.92, 0.92, c.tint, lamp_glow, false)
+    }
+
+    // 2. Bobbing moored skiffs + calm inner-bay skiffs (`FORM_TIDES_BOAT`, 629).
+    for i in 0..tt.moored_count {
+        let m = tt.moored[i]
+        if !m.active { continue }
+        let bounce = if m.tap_timer > 0.0 { std.f32.sin(m.tap_timer * 11.0) * (m.tap_timer / TIDES_TAP_DURATION) } else { 0.0 }
+        let heave = 0.032 * std.f32.sin(t * 1.9 + m.phase) + std.f32.abs(bounce) * 0.12
+        let roll = 0.055 * std.f32.sin(t * 1.6 + m.phase * 1.3) + bounce * 0.28
+        let pitch = 0.028 * std.f32.cos(t * 2.1 + m.phase * 0.7)
+        let yaw = m.yaw + 0.04 * std.f32.sin(t * 0.8 + m.phase)
+        let q = creature_turn(yaw, pitch, roll, true)
+        stage.put_turned(mut things, forms.FORM_TIDES_BOAT, m.x, heave, m.z, q, 0.90, 0.90, m.tint, 0u8, false)
+    }
+    for i in 0..TIDES_SKIFF_COUNT {
+        let s = tt.skiffs[i]
+        if !s.active { continue }
+        let bounce = if s.tap_timer > 0.0 { std.f32.sin(s.tap_timer * 11.0) * (s.tap_timer / TIDES_TAP_DURATION) } else { 0.0 }
+        let heave = 0.028 * std.f32.sin(t * 2.3 + s.phase) + std.f32.abs(bounce) * 0.12
+        let roll = 0.05 * std.f32.sin(t * 1.9 + s.phase) + bounce * 0.24
+        let q = creature_turn(s.facing, 0.025 * std.f32.cos(t * 2.0 + s.phase), roll, true)
+        stage.put_turned(mut things, forms.FORM_TIDES_BOAT, s.x, heave, s.z, q, 0.86, 0.86, s.tint, 0u8, false)
+    }
+
+    // 3. Fishermen going out through the Sea Gate & returning home (`FORM_FISHING_BOAT`, 468).
+    for i in 0..TIDES_FISHER_COUNT {
+        let f = tt.fishers[i]
+        if !f.active { continue }
+        let bounce = if f.tap_timer > 0.0 { std.f32.sin(f.tap_timer * 9.0) * (f.tap_timer / TIDES_TAP_DURATION) } else { 0.0 }
+        let heave = 0.035 * std.f32.sin(t * 1.9 + f.phase) + std.f32.abs(bounce) * 0.14
+        let pitch = 0.035 * std.f32.cos(t * 1.7 + f.phase) + bounce * 0.15
+        let roll = 0.055 * std.f32.sin(t * 1.4 + f.phase) + bounce * 0.22
+        let q = creature_turn(f.facing, pitch, roll, true)
+        stage.put_turned(mut things, forms.FORM_FISHING_BOAT, f.x, heave, f.z, q, 0.88, 0.88, f.tint, lamp_glow, false)
+    }
+}
+
+/// Reports soft boat & water movement to `sound` through the shared new-ages door.
+pub fn TidesTraffic.push_heard(tt: TidesTraffic, mut heard: Vec<stage.Heard>) {
+    if !tt.active { return }
+    for i in 0..TIDES_FERRY_COUNT {
+        let c = tt.ferries[i]
+        if c.active && c.pause_left <= 0.0 {
+            stage.hears(mut heard, .Boats, math.Vec3 { x: c.x, y: 0.1, z: c.z }, false)
+        }
+    }
+    for i in 0..TIDES_FISHER_COUNT {
+        let f = tt.fishers[i]
+        if f.active && f.pause_left <= 0.0 {
+            stage.hears(mut heard, .Boats, math.Vec3 { x: f.x, y: 0.1, z: f.z }, false)
+        }
+    }
+}
