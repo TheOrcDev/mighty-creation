@@ -1,0 +1,73 @@
+/// What the island's shadow map shows: a ball round all of the ground that is on the screen, never more than
+/// the island. So shadows stay crisp however large the world grows, and what is far out of the picture is
+/// not drawn for them.
+namespace draw
+
+@derive(Copy, Eq)
+struct Shade {
+    middle: math.Vec3 = math.Vec3.ZERO
+    /// 0 is none yet.
+    reach: f32 = 0.0
+}
+
+/// A new ball is this much larger than what is on the screen, so it serves while the picture moves a little.
+const SHADE_ROOM: f32 = 1.2
+/// A ball this many times larger than needed is given up for a smaller one: the shadows get crisper.
+const SHADE_WASTE: f32 = 1.9
+/// Beyond this nobody on the street sees a shadow, in units.
+const STREET_SHADOWS: f32 = 70.0
+
+/// Whether everything in `n` is inside, without being far too large for it. The ball round the whole island has
+/// everything inside.
+fn Shade.serves(s: Shade, n: Shade, island: Shade) -> bool {
+    (s == island || s.middle.distance(n.middle) + n.reach <= s.reach) && s.reach <= n.reach * SHADE_WASTE
+}
+
+/// The same ball with some room around it, or the whole island when that is no larger.
+fn Shade.with_room(s: Shade, island: Shade) -> Shade {
+    let wide = Shade { middle: s.middle, reach: s.reach * SHADE_ROOM }
+    if wide.reach >= island.reach { island } else { wide }
+}
+
+fn Scene.island_ball(s: Scene) -> Shade { Shade { middle: s.middle, reach: s.reach } }
+
+/// The ball round the ground in the picture, from the sea up to the highest peak.
+fn Scene.shade_for(s: Scene, view: stage.View) -> Shade {
+    let island = s.island_ball()
+    let street = s.on_street()
+    let far: f32 = if street { STREET_SHADOWS } else { 400.0 }
+    let half = math.Vec3 { x: s.camera.island.x * 0.5, y: 0.0, z: s.camera.island.y * 0.5 }
+    let low = math.Vec3.splat(1.0e6)
+    let high = math.Vec3.splat(-1.0e6)
+    let levels: [f32; 2] = [0.0, if street { 0.0 } else { s.air.peak.y }]
+    let sides: [f32; 2] = [-1.0, 1.0]
+    for level in levels {
+        for side in sides {
+            for end in sides {
+                let way = view.middle.add(view.right.scale(side * view.plane_width * 0.5)).add(view.up.scale(end * view.plane_height * 0.5)).sub(view.eye)
+                let flat = std.f32.max(0.001, std.f32.hypot(way.x, way.z))
+                // Where it meets that level, or as far as shadows are seen.
+                let t = if way.y < -0.001 { std.f32.min((view.eye.y - level) / -way.y, far / flat) } else { far / flat }
+                let p = math.Vec3 { x: view.eye.x + way.x * std.f32.max(0.0, t), y: level, z: view.eye.z + way.z * std.f32.max(0.0, t) }
+                let kept = math.Vec3 { x: std.f32.clamp(p.x, s.middle.x - half.x, s.middle.x + half.x), y: level, z: std.f32.clamp(p.z, s.middle.z - half.z, s.middle.z + half.z) }
+                low = low.min(kept)
+                high = high.max(kept)
+            }
+        }
+    }
+    let ball = Shade { middle: low.add(high).scale(0.5), reach: std.f32.max(8.0, high.distance(low) * 0.5 + 1.0) }
+    if ball.reach >= island.reach { island } else { ball }
+}
+
+/// Those of some lands, one bit each, whose shadows may fall into the shadow map.
+fn Scene.shaded_lands(s: Scene, some: u64) -> u64 {
+    let found: u64 = 0
+    for i in 0..s.kept.lands.len() {
+        // How far off the line from the middle of the ball to the sun it lies.
+        let away = s.kept.lands[i].middle.sub(s.shade.middle)
+        let along = away.dot(s.shadow_sun)
+        let off = std.f32.sqrt(std.f32.max(0.0, away.dot(away) - along * along))
+        if off < s.shade.reach + s.kept.lands[i].reach + 6.0 { found = found | (1u64 << i.to_u32()) }
+    }
+    found & some
+}
