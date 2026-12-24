@@ -106,6 +106,8 @@ priv fn read_i16_le(data: [u8], at: u64) -> i16 {
 /// Decoded table of `[Part]` models loaded from `extra-<hash>.wasm`.
 pub struct ModelPack {
     pub loaded: bool = false
+    /// The last that came was the third file, to those of the second.
+    added: bool = false
     parts: Vec<Part>
     starts: Vec<u32>
     lens: Vec<u16>
@@ -115,13 +117,23 @@ pub fn ModelPack.empty() -> ModelPack {
     ModelPack { loaded: false, parts: [], starts: [], lens: [] }
 }
 
-/// Decodes Section 1 (models) from `extra-<hash>.wasm`. Returns `true` on valid bytes.
+/// Whether a model comes with the third file: what belongs to Clouds, Moons and Suns alone.
+pub fn comes_third(form: u16) -> bool {
+    // The nine finds, the cabin of the lift and the moon flower; homes and vehicles; the giants;
+    (form >= FORM_AIRSHIP && form < FORM_MONORAIL_CAR) || form == FORM_LIFT_CABIN || form == FORM_MOON_FLOWER || (form >= FORM_CLOUD_ROUND && form < FORM_CAPITAL_D)
+        // the dress of the Keystone; clothes; what the older towns put on; and what grows on the new land.
+        || (form > FORM_STONE_DRESS + 1 && form < FORM_SEA_BED) || (form >= FORM_CLOTHES + 2 * PERSON_OUTFITS && form < FORM_TOWN_FLAG) || (form >= FORM_TOWN_AIRSHIP && form <= FORM_TOWN_LIGHTS) || (form >= 751 && form < FORM_LATER_NEEDS)
+}
+
+/// Decodes Section 1 (models) from `extra-<hash>.wasm`. Returns `true` on valid bytes. The third file adds its
+/// models to those of the second.
 pub fn ModelPack.load(mut p: ModelPack, wasm: [u8]) -> bool {
     let .Some(span) = content.pack_payload_span(wasm) else { return false }
     let p0 = span.0
     let p1 = span.1
     let model_count = content.pack_u16_le(wasm, p0 + 6).to_u64()
     let at = p0 + 12
+    let adds = content.pack_u16_le(wasm, p0 + 4) == content.HOLDS_THIRD
 
     // Pass 1: validate bounds, count total parts and find highest form id.
     let total_parts: u64 = 0
@@ -137,10 +149,17 @@ pub fn ModelPack.load(mut p: ModelPack, wasm: [u8]) -> bool {
         if form > max_form { max_form = form }
     }
 
-    let parts: Vec<Part> = Vec.with_capacity<Part>(total_parts)
-    let slots = if model_count > 0 { max_form + 1 } else { 0 }
+    let before = if adds { p.parts.len() } else { 0 }
+    let known = if adds { p.lens.len() } else { 0 }
+    let parts: Vec<Part> = Vec.with_capacity<Part>(before + total_parts)
+    for i in 0..before { parts.push(p.parts[i]) }
+    let slots = std.num.max(known, if model_count > 0 { max_form + 1 } else { 0 })
     let starts: Vec<u32> = Vec.filled(slots, 0u32)
     let lens: Vec<u16> = Vec.filled(slots, 0u16)
+    for i in 0..known {
+        starts[i] = p.starts[i]
+        lens[i] = p.lens[i]
+    }
 
     for _ in 0..model_count {
         let form = content.pack_u16_le(wasm, at).to_u64()
@@ -173,6 +192,7 @@ pub fn ModelPack.load(mut p: ModelPack, wasm: [u8]) -> bool {
     p.starts = move starts
     p.lens = move lens
     p.loaded = true
+    p.added = adds
     true
 }
 
@@ -182,8 +202,9 @@ pub fn ModelPack.has(p: ModelPack, form: u16) -> bool {
     idx < p.lens.len() && p.lens[idx] > 0u16
 }
 
-/// True when `form` looks different before the second file is here: it lies in the pack, or its code does.
+/// True when `form` looks different since the last file came: it lies in the pack, or its code does.
 pub fn ModelPack.changes(p: ModelPack, form: u16) -> bool {
+    if p.added { return comes_third(form) }
     // The mountain to the skyscraper, the homesteads, the houses in the streets, and those at the harbour and the rails;
     // and the petal, whose code lies in that file.
     p.has(form) || form == FORM_GLASS_PETAL || (form >= 27 && form <= 123) || (form >= FORM_HOMESTEAD && form < FORM_HOMESTEAD + 6) || (form >= FORM_BUILDINGS && form < FORM_SHOPS) || (form >= FORM_HARBOUR && form < FORM_HARBOUR + 4)
