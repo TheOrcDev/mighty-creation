@@ -52,6 +52,9 @@ const DOME_DIVES: f32 = 2.15
 const DOME_EVERY: f32 = 64.0
 const DOME_UNDER: f32 = 9.0
 
+/// Seconds that a finger on one of them counts as a call.
+const TOUCH_HEARD: f32 = 0.6
+
 const FISH_COLOURS: [u32; 3] = [0xFFB04A, 0xFF7A9A, 0x7ADCF0]
 
 /// What the last finds do now.
@@ -74,6 +77,10 @@ pub struct LastFinds {
     sky: SkyFinds = SkyFinds {}
     rail: Monorail = Monorail {}
     green: GlassFinds = GlassFinds {}
+    high: HighFinds = HighFinds {}
+    /// The one a finger was on last, as its item, and seconds since then.
+    touched: u8 = 0
+    since: f32 = 9.0
 }
 
 /// Takes over what is found. Whoever has just been made begins with the best it can do.
@@ -86,6 +93,7 @@ pub fn LastFinds.apply(mut f: LastFinds, plan: game.Plan, t: Terrain, fresh: boo
     f.sky.apply(plan, fresh)
     f.rail.apply(plan, t, fresh)
     f.green.apply(plan, t, fresh)
+    f.high.apply(plan, t, fresh)
     if !fresh { return }
     if f.submarine && !before.submarine { f.surface_at(0) }
     if f.atoll && !before.atoll { f.fish = 0.0 }
@@ -104,6 +112,8 @@ pub fn LastFinds.step(mut f: LastFinds, sky: stage.Sky, seconds: f32) {
     f.sky.step(sky, s)
     f.rail.step(f.sky.dark, s)
     f.green.step(f.sky.dark, s)
+    f.high.step(f.sky.dark, s)
+    f.since = std.f32.min(9.0, f.since + s)
     f.dark = sky.hour < 0.25 || sky.hour > 0.75
     f.leap = std.f32.min(SUB_LEAPS, f.leap + s)
     f.dive += s
@@ -119,8 +129,26 @@ pub fn LastFinds.step(mut f: LastFinds, sky: stage.Sky, seconds: f32) {
 
 /// A tap on one of them. Returns whether it was one.
 pub fn LastFinds.tap(mut f: LastFinds, place: math.Vec3) -> bool {
-    if f.rail.tap(place) || f.green.tap(place) { return true }
-    if place.y > HIGH_UP { return f.sky.tap(place) }
+    let item = f.meant(place)
+    if item == 0 { return false }
+    f.touched = item
+    f.since = 0.0
+    true
+}
+
+/// Which of them a finger meant, as its item, or 0. It has already answered then.
+fn LastFinds.meant(mut f: LastFinds, place: math.Vec3) -> u8 {
+    // What flies is asked first: it may hang right over the others.
+    if place.y > HIGH_UP {
+        let flies = f.sky.tap(place)
+        if flies != 0 { return flies }
+    }
+    if f.rail.tap(place) { return 243 }
+    let green = f.green.tap(place)
+    if green != 0 { return green }
+    let high = f.high.tap(place)
+    if high != 0 { return high }
+    if place.y > HIGH_UP { return 0 }
     if f.submarine {
         for i in 0..SURFACES.len() {
             let at = if i == f.where_up.to_u64() { f.submarine_at().place } else { math.Vec3 { x: SURFACES[i].0, y: 0.0, z: SURFACES[i].1 } }
@@ -128,24 +156,25 @@ pub fn LastFinds.tap(mut f: LastFinds, place: math.Vec3) -> bool {
             // Wherever it is now, it hears the knock and comes.
             if i != f.where_up.to_u64() || f.dive < FLOATS || f.dive > GOES_DOWN { f.surface_at(i.to_u8()) }
             if f.leap >= SUB_LEAPS { f.leap = 0.0 }
-            return true
+            return 240
         }
     }
     if f.dome && std.f32.hypot(place.x - DOME_X, place.z - DOME_Z) < 2.2 {
         if f.sinks >= DOME_UNDER { f.sinks = 0.0 }
-        return true
+        return 242
     }
     if f.atoll && std.f32.hypot(place.x - ATOLL_X, place.z - ATOLL_Z) < ATOLL_REACH + 1.6 {
         if f.fish >= FISH_ROUND + FISH_HOP { f.fish = 0.0 }
-        return true
+        return 241
     }
-    false
+    0
 }
 
 /// What stands still of them.
 pub fn LastFinds.push_stills(f: LastFinds, t: Terrain, mut still: Vec<stage.Still>, mut signs: Vec<stage.Sign>) {
     f.rail.push_stills(t, mut still)
     f.green.push_stills(t, mut still)
+    f.high.push_stills(t, mut still)
     if !f.atoll { return }
     let plate = t.nearest_plate(ATOLL_X - ATOLL_REACH, ATOLL_Z)
     for i in 0..ATOLL_PALMS.len() {
@@ -161,6 +190,26 @@ pub fn LastFinds.push_stills(f: LastFinds, t: Terrain, mut still: Vec<stage.Stil
 fn on_atoll(degrees: f32, out: f32) -> (f32, f32) {
     let a = degrees / 180.0 * std.f32.PI
     (ATOLL_X + std.f32.sin(a) * (ATOLL_REACH + out), ATOLL_Z + std.f32.cos(a) * (ATOLL_REACH + out))
+}
+
+/// What of them can be heard now, and where it is at this moment.
+pub fn LastFinds.push_heard(f: LastFinds, mut heard: Vec<stage.Heard>) {
+    if f.submarine && (f.dive > COMES_UP && f.dive < IS_GONE || f.leap < SUB_LEAPS) { f.hears(mut heard, 240, f.submarine_at().place) }
+    if f.atoll { f.hears(mut heard, 241, math.Vec3 { x: ATOLL_X, y: 0.3, z: ATOLL_Z }) }
+    if f.dome { f.hears(mut heard, 242, math.Vec3 { x: DOME_X, y: 0.5, z: DOME_Z }) }
+    if f.rail.on { f.hears(mut heard, 243, f.rail.car(1)) }
+    if f.green.biodome { f.hears(mut heard, 244, math.Vec3 { x: BIODOME_X, y: f.green.dome_y + 2.0, z: BIODOME_Z }) }
+    if f.green.garden { f.hears(mut heard, 245, math.Vec3 { x: SKY_GARDEN_X, y: f.green.garden_y + 4.0, z: SKY_GARDEN_Z }) }
+    if f.sky.airship { f.hears(mut heard, 246, f.sky.ship_at(f.sky.ship)) }
+    if f.high.meadow { f.hears(mut heard, 247, math.Vec3 { x: SKY_ISLAND_X, y: f.high.meadow_y, z: SKY_ISLAND_Z }) }
+    if f.sky.station { f.hears(mut heard, 250, station_at(f.sky.time)) }
+    if f.high.moon { f.hears(mut heard, 251, math.Vec3 { x: MOON_GARDEN_X, y: f.high.moon_y + 1.0, z: MOON_GARDEN_Z }) }
+    if f.sky.little_sun { f.hears(mut heard, 253, f.sky.sun_at()) }
+    if f.high.mighty { f.hears(mut heard, 254, math.Vec3 { x: MIGHTY_X, y: f.high.mighty_y + 3.0, z: MIGHTY_Z }) }
+}
+
+fn LastFinds.hears(f: LastFinds, mut heard: Vec<stage.Heard>, item: u8, place: math.Vec3) {
+    stage.hears(mut heard, .Find { item }, place, f.touched == item && f.since < TOUCH_HEARD)
 }
 
 /// 0 on the water, 1 as deep as it goes.
@@ -194,10 +243,11 @@ fn LastFinds.submarine_at(f: LastFinds) -> stage.Thing {
 fn LastFinds.dome_under(f: LastFinds) -> f32 { std.f32.smoothstep(0.0, 2.6, f.sinks) - std.f32.smoothstep(DOME_UNDER - 3.0, DOME_UNDER, f.sinks) }
 
 /// What of them moves.
-pub fn LastFinds.push_things(f: LastFinds, mut things: Vec<stage.Thing>) {
+pub fn LastFinds.push_things(f: LastFinds, t: Terrain, mut things: Vec<stage.Thing>) {
     f.sky.push_things(mut things)
     f.rail.push_things(mut things)
     f.green.push_things(mut things)
+    f.high.push_things(t, mut things)
     if f.submarine {
         let sub = f.submarine_at()
         if f.dive < IS_GONE && f.dive >= COMES_UP || f.leap < SUB_LEAPS { stage.show(mut things, sub) }
