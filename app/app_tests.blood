@@ -99,7 +99,7 @@ test "water and earth make mud, which is heard, named and kept" {
     assert g.island.found.has(mud)
     assert made == 1
     assert plays >= 4
-    assert g.recent[0] == mud
+    assert recent(g) == [WATER, EARTH, AIR, content.ITEM_FIRE, mud]
 
     // Close the page and come back.
     let again = started("$saved\n\n")
@@ -159,19 +159,41 @@ test "playing takes no memory" {
     assert std.perf.heap_allocs() == before
 }
 
-test "Recent keeps ten, newest first, each once" {
+/// What Recent shows on this island.
+fn recent(g: Game) -> Vec<u8> { game.found_in_order(g.island.found, g.island.order) }
+
+test "playing with everything found and its order kept takes no memory" {
+    let state = game.SaveData.new(5)
+    state.found = game.Found.all_core()
+    state.era = content.LAST_ERA
+    for back in 1..=content.DISCOVERY_COUNT { state.order.push((content.ITEM_COUNT - back).to_u8()) }
+    let g = started("${game.encode_save_text(state)}\n\n")
+    let _ = play(mut g, 400)?
+    assert g.hand.ring.item_at(4) == .Some((content.ITEM_COUNT - 1).to_u8())
+    let before = std.perf.heap_allocs()
+    for _ in 0..200 { g.frame([], g.now_ms + 16.6667) }
+    assert std.perf.heap_allocs() == before
+}
+
+test "Recent shows every find: the elements, then the rest from the oldest to the newest" {
     let g = started("")
-    assert g.recent.len() == 4
-    for i in 20..40u8 { g.remember(i) }
-    assert g.recent.len() == 10
-    assert g.recent[0] == 39
-    assert g.recent[9] == 30
-    g.remember(35)
-    assert g.recent[0] == 35
-    assert g.recent[1] == 39
-    assert g.recent[9] == 30
-    g.remember(35)
-    assert g.recent[1] == 39
+    assert recent(g) == [0u8, 1, 2, 3]
+    // Lake before Mud would be wrong by the table, and right by this player.
+    let made: Vec<u8> = [0, 1, 2, 3]
+    for back in 1..=content.RECIPES.len() {
+        let r = content.RECIPES[content.RECIPES.len() - back]
+        if !content.is_open_recipe(r) || g.island.found.has(r.result) || !g.island.found.has(r.first) || !g.island.found.has(r.second) { continue }
+        g.clashed(r.first, r.second)
+        made.push(r.result)
+        if g.island.found.has(content.ITEM_FOLK) || made.len() > 12 { break }
+    }
+    assert made.len() > 6
+    assert recent(g) == made
+    // The same after closing the page and coming back.
+    let again = started("${game.encode_save_text(g.island)}\n\n")
+    assert recent(again) == made
+    assert again.hand.ring.family == RECENT
+    for i in 0..made.len() { assert again.hand.ring.item_at(i) == .Some(made[i]) }
 }
 
 test "the test pages never write a save" {
@@ -670,18 +692,19 @@ fn returning(found: game.Found) -> Game {
     started("${game.encode_save_text(island)}\n\n")
 }
 
-test "the game opens with All: a new one, a half-found one and a finished one" {
+test "the game opens with Recent: a new one, a half-found one and a finished one" {
     let half = game.Found.initial()
     for i in 0..72u8 { half.insert(i) }
     for found in [game.Found.initial(), half, game.Found.all_core()] {
         let g = returning(found)
         let _ = play(mut g, 5)?
-        assert g.hand.ring.family == ALL
+        assert g.hand.ring.family == RECENT
         assert g.hand.ring.tokens.len().to_u32() == found.count()
+        for e in 0..4u64 { assert g.hand.ring.item_at(e) == .Some(e.to_u8()) }
     }
 }
 
-test "a discovery stays in All, in the middle of the screen, and a family makes way for Recent" {
+test "a discovery joins the end of Recent, in the middle of the screen, and a family makes way for it" {
     let found = game.Found.all_slice().without(content.ITEM_TREE)
     let g = returning(found)
     let _ = play(mut g, 5)?
@@ -691,10 +714,18 @@ test "a discovery stays in All, in the middle of the screen, and a family makes 
     g.hand.take(r.second)
     let _ = play(mut g, 300)?
     assert g.island.found.has(content.ITEM_TREE)
-    assert g.hand.ring.family == ALL
+    assert g.hand.ring.family == RECENT
+    assert g.hand.ring.item_at(g.hand.ring.tokens.len() - 1) == .Some(content.ITEM_TREE)
     let ring = g.hand.ring.layout(g.view)
     let .Some(spot) = g.view.on_screen(g.view.hand_to_world(g.hand.ring.place_of(content.ITEM_TREE, g.view))) else { assert false; return }
     assert std.f32.abs(spot.0 - g.width * 0.5) < ring.place
+
+    // All keeps its own order, and Reset goes back to Recent.
+    g.show_family(ALL)
+    g.show_new(content.ITEM_TREE)
+    assert g.hand.ring.family == ALL
+    g.carry_out(.PutBack)
+    assert g.hand.ring.family == RECENT
 
     g.show_family(4)
     g.show_new(content.ITEM_TREE)
@@ -804,7 +835,8 @@ test "people who come on a raft of their own stand on the Ring and the island" {
     let _ = play(mut g, 300)?
     assert !g.raft
     assert g.asks.asking().people == 3
-    assert g.recent[0] == content.ITEM_FOLK
+    let finds = recent(g)
+    assert finds[finds.len() - 1] == content.ITEM_FOLK
 }
 
 test "while the stone breaks the Charm keeps the old era, and it cannot be smashed twice" {
