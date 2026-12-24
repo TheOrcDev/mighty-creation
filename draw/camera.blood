@@ -80,6 +80,8 @@ pub struct Camera {
     pub people: u32 = 0
     pub stone: math.Vec3 = math.Vec3.ZERO
     pub newest: Option<math.Vec3> = .None
+    /// The middle of the newest town of the ages after Stars.
+    pub town: Option<math.Vec3> = .None
     /// The top of its highest mountain.
     pub peak: math.Vec3 = math.Vec3.ZERO
     /// Its coast, seen from the middle: the farthest dry spot in each direction. Empty: an oval.
@@ -294,6 +296,14 @@ const HEART_MOST: f32 = 9.0
 const SPAN_YOUNG: f32 = 31.0
 const YOUNG_PEOPLE: f32 = 30.0
 const GROWN_PEOPLE: f32 = 120.0
+/// So much across a phone goes out to have the newest town in the picture as well, and so far around its middle.
+const SPAN_TOWN: f32 = 78.0
+const TOWN_REACH: f32 = 7.0
+const TOWN_FRONT: f32 = 15.0
+/// How high in the picture its farthest spot may lie, and how far across a tablet held upright may go for it, for
+/// each unit of its width over its height.
+const TOWN_TOP: f32 = 0.86
+const SPAN_TOWN_TABLET: f32 = 170.0
 /// The Keystone and the newest find stay this far inside the picture, as a share of half of it.
 const KEEPS_INSIDE: f32 = 0.84
 
@@ -322,8 +332,81 @@ pub fn Camera.come_home(mut c: Camera, aspect: f32) {
             x = if right - half > left + half { to.x + (if to.x > c.stone.x { -half } else { half }) } else { std.f32.clamp(x, right - half, left + half) }
         }
         c.focus_goal = math.Vec3 { x, y: 0.0, z: c.fits(c.span_home, aspect, x).0 }
+        if phone { c.take_in_town(aspect) }
     }
     c.span_goal = c.span_home
+}
+
+/// Goes far enough out and aside that the newest town stands in the picture above the Ring, beside the Keystone and
+/// the newest find. Where that is too far for a phone all stays as it is.
+fn Camera.take_in_town(mut c: Camera, aspect: f32) {
+    let .Some(t) = c.town else { return }
+    let to = c.newest ?? c.stone
+    let front = t.add(math.Vec3 { x: 0.0, y: 0.0, z: TOWN_FRONT })
+    let spots = [c.stone, to, t.add(math.Vec3 { x: -TOWN_REACH, y: 0.0, z: 0.0 }), t.add(math.Vec3 { x: TOWN_REACH, y: 0.0, z: 0.0 }), front]
+    // No farther than it takes: always halfway between what is too near and what is far enough.
+    let near = c.span_home
+    let far = std.f32.max(SPAN_TOWN, SPAN_TOWN_TABLET * aspect)
+    let .Some(best) = c.holds(spots, far, aspect) else { return }
+    let at_once = c.holds(spots, near, aspect)
+    if at_once.is_some() {
+        best = at_once ?? best
+        far = near
+    }
+    for _ in 0..7 {
+        if far <= near { break }
+        let half = (near + far) * 0.5
+        let found = c.holds(spots, half, aspect)
+        best = found ?? best
+        if found.is_some() { far = half } else { near = half }
+    }
+    c.span_home = far
+    c.focus_goal = best
+}
+
+/// Where to look with so much across to have all those spots in the picture and above the Ring, if that can be: as
+/// near to where the land itself lies best as they allow.
+fn Camera.holds(c: Camera, spots: [math.Vec3; 5], span: f32, aspect: f32) -> Option<math.Vec3> {
+    let x = c.focus_goal.x
+    let z = c.focus_goal.z
+    for _ in 0..4 {
+        let z_low = c.slides(spots, x, span, aspect, false)
+        let z_high = c.slides(spots, x, span, aspect, true)
+        if z_low > z_high { return .None }
+        z = std.f32.clamp(c.fits(span, aspect, x).0, z_low, z_high)
+        let b = c.bounds(spots, x, z, span, aspect)
+        x += (b[0] + b[1]) * 0.25 * span
+    }
+    let b = c.bounds(spots, x, z, span, aspect)
+    if b[1] - b[0] > KEEPS_INSIDE * 2.0 { return .None }
+    .Some(math.Vec3 { x, y: 0.0, z })
+}
+
+/// How far forward the view may look, in units: until the highest of those spots reaches the top (`top`), or from
+/// where on the lowest one stands on the Ring.
+fn Camera.slides(c: Camera, spots: [math.Vec3; 5], x: f32, span: f32, aspect: f32, top: bool) -> f32 {
+    let back: f32 = -160.0
+    let front: f32 = 160.0
+    for _ in 0..12 {
+        let z = (back + front) * 0.5
+        let b = c.bounds(spots, x, z, span, aspect)
+        if if top { b[3] > TOWN_TOP } else { b[2] > 0.0 } { front = z } else { back = z }
+    }
+    if top { back } else { front }
+}
+
+/// Where those spots lie in the picture, from -1 to 1: the left and right ends, how high the one that is worst off
+/// stands above the Ring and the stone with the people, and the highest.
+fn Camera.bounds(c: Camera, spots: [math.Vec3; 5], x: f32, z: f32, span: f32, aspect: f32) -> [f32; 4] {
+    let b: [f32; 4] = [1.0e6, -1.0e6, 1.0e6, -1.0e6]
+    for p in spots {
+        let at = c.seen(p, x, z, span, aspect)
+        b[0] = std.f32.min(b[0], at.0)
+        b[1] = std.f32.max(b[1], at.0)
+        b[2] = std.f32.min(b[2], at.1 - c.room.floor(at.0))
+        b[3] = std.f32.max(b[3], at.1)
+    }
+    b
 }
 
 /// How much a phone's working view takes in: closer while few people live here.
