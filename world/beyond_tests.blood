@@ -87,3 +87,107 @@ test "The meshes of Tides look up, and lie where one walks" {
     }
     assert(sum < 7000)
 }
+
+test "People get from the old town into every house of Tides and back, and stay on the planks" {
+    let w = with_tides()
+    let v = w.crowd.walks
+    assert(!v.is_empty())
+    // The gate lies on the old land, and nowhere else does a point.
+    for p in v.points { assert(w.height_grid.is_beyond(p.x, p.z) != p.gate) }
+    for n in 0..TIDES_LOTS {
+        let l = tides_lot(n)
+        assert(w.height_grid.is_beyond(l.door_x, l.door_z))
+        for back in [false, true] {
+            let (x, z) = if back { (l.door_x, l.door_z) } else { (SHORE_END.0 + 0.2, SHORE_END.1 - 0.2) }
+            let (gx, gz) = if back { (SHORE_END.0 + 1.6, SHORE_END.1 - 1.2) } else { (l.door_x, l.door_z) }
+            let way = Way {}
+            let arrived = false
+            for _ in 0..4000u32 {
+                let goal = v.lead(w.height_grid, mut way, x, z, gx, gz)
+                let tx = if way.leg == NO_LEG { goal.0 } else { way.x }
+                let tz = if way.leg == NO_LEG { goal.1 } else { way.z }
+                if std.f32.hypot(gx - x, gz - z) < 0.2 { arrived = true; break }
+                let far = std.f32.max(0.001, std.f32.hypot(tx - x, tz - z))
+                let go = std.f32.min(0.04, far) / far
+                x += (tx - x) * go
+                z += (tz - z) * go
+                if !w.height_grid.walkable_ground(x, z) { dbg("lot $n, back $back: stopped at $x, $z") }
+                assert(w.height_grid.walkable_ground(x, z))
+            }
+            assert(arrived)
+        }
+    }
+}
+
+test "People live in Tides, go to the old town, and come from there" {
+    let w = with_tides()
+    let live: u32 = 0
+    for p in w.crowd.walkers { if w.height_grid.is_beyond(p.home_x, p.home_z) { live += 1 } }
+    assert(live >= 12)
+    let over: [bool; 256] = [false; 256]
+    let most: u32 = 0
+    for k in 0..2400u32 {
+        w.step(0.05)
+        if k % 40 != 0 { continue }
+        let now: u32 = 0
+        for i in 0..w.crowd.walkers.len() {
+            let p = w.crowd.walkers[i]
+            assert(p.indoors || p.there || w.height_grid.walkable_ground(p.x, p.z) || w.crowd.errands[i].busy)
+            if w.height_grid.is_beyond(p.x, p.z) { now += 1; over[i] = true }
+        }
+        most = std.num.max(most, now)
+    }
+    let crossed: u32 = 0
+    for i in 0..w.crowd.walkers.len() {
+        let p = w.crowd.walkers[i]
+        if over[i] != w.height_grid.is_beyond(p.home_x, p.home_z) || (over[i] && !w.height_grid.is_beyond(p.x, p.z)) { crossed += 1 }
+    }
+    dbg("$live live there, at most $most at once, $crossed crossed")
+    assert(most >= 20)
+}
+
+test "Nothing that needs room is let onto a way, a house or a find of Tides" {
+    assert(!free_of_ways(TIDES_X + 6.5, TIDES_Z, 0.2))
+    assert(free_of_ways(TIDES_X, TIDES_Z + 3.0, 0.5))
+    assert(!free_of_ways(GATE_X - 7.0, GATE_Z, 0.3))
+    for n in 0..TIDES_LOTS { let l = tides_lot(n); assert(!free_of_ways(l.x, l.z, 0.1)) }
+    let free: u32 = 0
+    for s in SPOKES { for k in 0..12u32 {
+        let e = s.at(SPOKE_LONG, 0.0)
+        let a = k.to_f32() * 0.5236
+        if free_of_ways(e.0 + std.f32.cos(a) * s.round * 0.7, e.1 + std.f32.sin(a) * s.round * 0.7, 0.4) { free += 1 }
+    } }
+    dbg("$free of 84 places on the islets are free")
+    assert(free > 40)
+}
+
+/// How far `f` still is from (x, z), less than 0 inside it. Bridges are for boats to pass under.
+fn tides_in_the_way(w: World, x: f32, z: f32) -> f32 {
+    let least: f32 = 100.0
+    for f in w.height_grid.beyond.floors { if f.arch == 0.0 { least = std.f32.min(least, f.beside(x, z).1) } }
+    for n in 0..TIDES_LOTS { let l = tides_lot(n); least = std.f32.min(least, std.f32.hypot(x - l.x, z - l.z) - 1.2) }
+    least
+}
+
+test "Nothing that sails, swims or drives in the water runs into Tides" {
+    let w = with_tides()
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(2000)
+    let bad: Vec<(u16, u32, f32, f32, f32)> = []
+    for k in 0..6000u32 {
+        w.step(0.05)
+        if k % 10 != 0 { continue }
+        things.clear()
+        w.things(mut things)
+        for t in things {
+            if t.place.y > 0.45 || t.place.x > -15.0 || t.place.z < 30.0 { continue }
+            if w.height_grid.is_beyond(t.place.x, t.place.z) && t.place.y > 0.3 { continue }
+            let near = tides_in_the_way(w, t.place.x, t.place.z)
+            if near > 0.4 { continue }
+            let known = false
+            for b in mut bad { if b.0 == t.form { b.1 += 1; if near < b.2 { b.2 = near; b.3 = t.place.x; b.4 = t.place.z }; known = true } }
+            if !known { bad.push((t.form, 1u32, near, t.place.x, t.place.z)) }
+        }
+    }
+    for b in bad { dbg("form ${b.0}: ${b.1} times, nearest ${b.2} at ${b.3}, ${b.4}") }
+    assert(bad.len() == 0)
+}
