@@ -13,16 +13,24 @@ const BIODOME_FOOT: f32 = 0.481
 /// These fly round under the bars all the time, and all of them come out when a finger knocks, for so long.
 const PARROTS: u64 = 14
 const PARROTS_IN: u64 = 4
-const FLOCK_FLIES: f32 = 8.5
+const FLOCK_FLIES: f32 = 10.5
+/// They leave one after another, so many seconds apart, and each is away so long.
+const FLOCK_NEXT: f32 = 0.16
+const FLOCK_AWAY: f32 = FLOCK_FLIES - FLOCK_NEXT * 13.0
 const FLOCK_EVERY: f32 = 52.0
-const FLOCK_OUT: f32 = 6.4
-const FLOCK_HIGH: f32 = 5.6
+const FLOCK_OUT: f32 = 5.0
+/// The dome is glass, but one of the five panes round its top stands open: which way it looks, how far its middle is
+/// from the middle of the dome, and how high. `draw/glass.blood` leaves this pane out.
+const WINDOW_TURN: f32 = 0.748
+const WINDOW_OUT: f32 = 1.34
+const WINDOW_HIGH: f32 = 3.41
 const PARROT_COLOURS: [u32; 5] = [0xFF5A4A, 0x3FC8F0, 0xFFD23F, 0x5AD66A, 0xFF8AD0]
 
 // ---- The Sky Garden ------------------------------------------------------------------------
 pub const SKY_GARDEN_X: f32 = 29.0
 pub const SKY_GARDEN_Z: f32 = -68.0
-const SKY_GARDEN_SIZE: f32 = 4.3
+/// It stands under the great dome of glass of its hill, so it can be no bigger.
+const SKY_GARDEN_SIZE: f32 = 2.7
 const SKY_GARDEN_FOOT: f32 = 0.7275
 const SKY_GARDEN_YAW: f32 = 0.3
 /// Its crowns in hundredths of the model: x, z, the height of the lamps, how wide.
@@ -40,6 +48,7 @@ const LIGHTS_EVERY: f32 = 41.0
 /// What the two do now.
 @derive(Copy, Eq)
 pub struct GlassFinds {
+    known: Known = Known {}
     biodome: bool = false
     garden: bool = false
     dark: bool = false
@@ -53,6 +62,7 @@ pub struct GlassFinds {
 
 fn GlassFinds.apply(mut f: GlassFinds, plan: game.Plan, grid: HeightGrid, fresh: bool) {
     let before = f
+    f.known = Known.of(plan)
     f.biodome = plan.sites.contains(SITE_BIODOME)
     f.garden = plan.sites.contains(SITE_SKY_GARDEN)
     f.dome_y = std.f32.max(0.0, grid.height(BIODOME_X, BIODOME_Z)) - 0.04
@@ -94,28 +104,48 @@ fn GlassFinds.push_stills(f: GlassFinds, t: Terrain, mut still: Vec<stage.Still>
     }
 }
 
-/// Where a parrot is: how far from the middle, how high, and at which angle. Under the bars, or out with the flock.
-fn GlassFinds.parrot(f: GlassFinds, k: u64) -> (f32, f32, f32) {
+/// Where a parrot is, or was so many seconds ago, seen from the foot of the dome: under the glass, or out through the
+/// open window, once round over the dome, and in by the same way.
+fn GlassFinds.parrot(f: GlassFinds, k: u64, ago: f32) -> math.Vec3 {
     let own = k.to_f32() * 2.39996
-    let u = std.f32.clamp((f.flock - (k % 5).to_f32() * 0.12) / (FLOCK_FLIES - 0.6), 0.0, 1.0)
-    let out = std.f32.sin(u * std.f32.PI)
-    let round = f.time * 0.75 + own
-    let far = 1.25 + (k % 3).to_f32() * 0.35 + out * FLOCK_OUT * (0.7 + (k % 4).to_f32() * 0.1)
-    let high = 2.1 + (k % 4).to_f32() * 0.28 + std.f32.sin(f.time * 1.3 + own) * 0.22 + std.f32.smoothstep(0.0, 0.75, out) * FLOCK_HIGH * (0.75 + (k % 3).to_f32() * 0.12)
-    (far, high, round + std.f32.smoothstep(0.0, 1.0, u) * std.f32.TAU)
+    let round = (f.time - ago) * 0.75 + own
+    let near = 1.0 + (k % 3).to_f32() * 0.3
+    let home = math.Vec3 { x: std.f32.sin(round) * near, y: 1.7 + (k % 4).to_f32() * 0.22 + std.f32.sin((f.time - ago) * 1.3 + own) * 0.16, z: std.f32.cos(round) * near }
+    let since = f.away(k) - ago
+    if since <= 0.0 || since >= FLOCK_AWAY { return home }
+    let left = FLOCK_AWAY - since
+    let window = math.Vec3 { x: std.f32.sin(WINDOW_TURN) * WINDOW_OUT, y: WINDOW_HIGH, z: std.f32.cos(WINDOW_TURN) * WINDOW_OUT }
+    // First up over the roof, and only then far out.
+    let wide = std.f32.smoothstep(1.4, 3.4, since) * std.f32.smoothstep(1.4, 3.4, left)
+    let turn = WINDOW_TURN + (since - 1.2) / (FLOCK_AWAY - 2.4) * std.f32.TAU
+    let far = 1.5 + wide * FLOCK_OUT * (0.7 + (k % 4).to_f32() * 0.1)
+    let sky = math.Vec3 { x: std.f32.sin(turn) * far, y: 5.6 + (k % 3).to_f32() * 0.45 + wide * 1.4, z: std.f32.cos(turn) * far }
+    let to_window = home.lerp(window, std.f32.smoothstep(0.0, 1.0, since) * std.f32.smoothstep(0.0, 1.0, left))
+    to_window.lerp(sky, std.f32.smoothstep(1.0, 2.4, since) * std.f32.smoothstep(1.0, 2.4, left))
 }
+
+/// Seconds since this one left with the flock.
+fn GlassFinds.away(f: GlassFinds, k: u64) -> f32 { f.flock - k.to_f32() * FLOCK_NEXT }
 
 fn GlassFinds.push_things(f: GlassFinds, mut things: Vec<stage.Thing>) {
     if f.biodome {
         let flies = f.flock < FLOCK_FLIES
         let n = if flies { PARROTS } else { PARROTS_IN }
         for k in 0..n {
-            let p = f.parrot(k)
+            let p = f.parrot(k, 0.0)
             // The late ones come out of the leaves, and go back into them.
-            let size = 0.46 * (if k < PARROTS_IN { 1.0 } else { std.f32.smoothstep(0.0, 0.7, f.flock) * (1.0 - std.f32.smoothstep(FLOCK_FLIES - 1.0, FLOCK_FLIES, f.flock)) })
+            let away = f.away(k)
+            let size = 0.46 * (if k < PARROTS_IN { 1.0 } else { std.f32.smoothstep(0.0, 0.5, away) * std.f32.smoothstep(0.0, 0.5, FLOCK_AWAY - away) })
             if size < 0.01 { continue }
+            let ahead = p.sub(f.parrot(k, 0.05))
+            let way = std.f32.atan2(ahead.x, ahead.z)
+            if !f.known.bird {
+                petal(mut things, BIODOME_X + p.x, f.dome_y + p.y, BIODOME_Z + p.z, way, size * 0.7, PARROT_COLOURS[k % 5])
+                continue
+            }
             let flaps = std.f32.sin(f.time * 11.0 + k.to_f32() * 1.7)
-            stage.put_turned(mut things, content.ITEM_BIRD.to_u16(), BIODOME_X + std.f32.sin(p.2) * p.0, f.dome_y + p.1 + flaps * 0.05, BIODOME_Z + std.f32.cos(p.2) * p.0, nose_along(p.2 + std.f32.HALF_PI, 0.12 + flaps * 0.1, -0.35), size, size, PARROT_COLOURS[k % 5], 0, flies)
+            let climbs = std.f32.clamp(std.f32.atan2(ahead.y, std.f32.hypot(ahead.x, ahead.z)), -0.9, 0.9)
+            stage.put_turned(mut things, content.ITEM_BIRD.to_u16(), BIODOME_X + p.x, f.dome_y + p.y + flaps * 0.03, BIODOME_Z + p.z, nose_along(way, climbs + 0.06 + flaps * 0.1, -0.35), size, size, PARROT_COLOURS[k % 5], 0, flies)
         }
     }
     if f.garden { f.push_lamps(mut things) }
@@ -133,12 +163,12 @@ fn GlassFinds.push_lamps(f: GlassFinds, mut things: Vec<stage.Thing>) {
             let u = std.f32.clamp(since / LAMP_SHINES, 0.0, 1.0)
             let shines = std.f32.sin(u * std.f32.PI)
             let sleeps = if f.dark { 0.15 + 0.05 * std.f32.sin(f.time * 2.3 + (i * 5 + k * 3).to_f32()) } else { 0.0 }
-            let size = sleeps + 0.46 * shines
+            let size = sleeps + 0.32 * shines
             if size < 0.02 { continue }
             let a = (k.to_f32() / CROWN_LAMPS.to_f32() + i.to_f32() * 0.21) * std.f32.TAU
             let x = (crown.0 + std.f32.sin(a) * crown.3) * step
             let z = (crown.1 + std.f32.cos(a) * crown.3) * step
-            let y = f.garden_y + (crown.2 + 6.0) * step + shines * 0.45
+            let y = f.garden_y + (crown.2 + 6.0) * step + shines * 0.12
             stage.put(mut things, forms.FORM_SCENE_PUFF, SKY_GARDEN_X + x * c + z * s, y, SKY_GARDEN_Z - x * s + z * c, 0.0, size, size, if (k + i) % 3 == 0 { 0xFF9AD8 } else if (k + i) % 3 == 1 { 0xFFE07A } else { 0x9AE8FF }, 240, false)
         }
     }
