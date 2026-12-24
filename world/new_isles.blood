@@ -58,7 +58,20 @@ fn push_isle(mut out: Vec<wire.Vertex>, f: Floor) {
         let a = (k.to_f32() + luck * 0.5) / puffs.to_f32() * std.f32.TAU
         let wide = std.f32.clamp(f.ra * (0.15 + 0.21 * luck), 0.7, 2.9)
         let front = std.f32.cos(a)
-        push_puff(mut out, on_round(f.ax, f.az, a, f.ra * (0.80 + 0.26 * chance(k.to_i32(), 12, 5)), f.ay - f.ra * (0.20 + 0.15 * std.f32.max(front, 0.0) + 0.12 * chance(k.to_i32(), 13, 5)) - wide * 0.4), wide)
+        let far = f.ra * (0.80 + 0.26 * chance(k.to_i32(), 12, 5))
+        // Water falls beside a cloud, not through it.
+        let there = on_round(f.ax, f.az, a, far, 0.0)
+        for w in FALLS {
+            let s = ISLES[w.0.to_u64()]
+            if s.x != f.ax || s.z != f.az { continue }
+            let (x, z) = s.at(w.1, s.round + 0.6)
+            wide = std.f32.min(wide, (std.f32.hypot(there.x - x, there.z - z) - w.2 * 0.7) / 1.05)
+        }
+        if wide < 0.6 { continue }
+        // Under the town it leaves the pool its room.
+        let pool = ISLES[POOL_ISLE]
+        if f.ay > pool.high && std.f32.hypot(f.ax + std.f32.sin(a) * far - pool.x, f.az + front * far - pool.z) < pool.round + wide * 1.1 { continue }
+        push_puff(mut out, on_round(f.ax, f.az, a, far, f.ay - f.ra * (0.20 + 0.15 * std.f32.max(front, 0.0) + 0.12 * chance(k.to_i32(), 13, 5)) - wide * 0.4), wide)
     }
 }
 
@@ -112,31 +125,31 @@ fn push_puff(mut out: Vec<wire.Vertex>, m: math.Vec3, wide: f32) {
 }
 
 /// Water that falls from the edge of an island into the sea, in stripes of white and blue that get wider below.
-fn push_fall(mut out: Vec<wire.Vertex>, f: Floor, turn: f32, wide: f32) {
+fn push_fall(mut out: Vec<wire.Vertex>, f: Floor, turn: f32, wide: f32, low: f32) {
     let a = turn * std.f32.PI / 180.0
     let ahead = math.Vec3 { x: std.f32.sin(a), y: 0.0, z: std.f32.cos(a) }
     let right = math.Vec3 { x: std.f32.cos(a), y: 0.0, z: -std.f32.sin(a) }
     let edge = math.Vec3 { x: f.ax, y: f.ay, z: f.az }.add(ahead.scale(f.ra))
     // A stream on the ground leads to the edge.
-    let back = edge.sub(ahead.scale(f.ra * (if f.plate == PLATE_CLOUD_TOWN { 0.2 } else { 0.45 })))
+    let back = edge.sub(ahead.scale(f.ra * (if f.ax == ISLES[POOL_ISLE].x { 0.62 } else if f.plate == PLATE_CLOUD_TOWN { 0.2 } else { 0.45 })))
     let lift = math.Vec3 { x: 0.0, y: 0.05, z: 0.0 }
     let w = right.scale(wide * 0.5)
     face4(mut out, back.sub(w).add(lift), edge.sub(w).add(lift), edge.add(w).add(lift), back.add(w).add(lift), FALL_BLUE)
     // Foam where it lands: a white round in a blue one.
-    let foot = fall_at(edge, ahead, right, 1.0, 0.0, wide)
+    let foot = fall_at(edge, ahead, right, 1.0, 0.0, wide, low)
     for (share, y, shade) in [(1.35f32, 0.10f32, FALL_BLUE), (0.95, 0.14, FALL_LIGHT)] {
         for k in 0..9u32 {
             let rough = share * wide * (0.86 + 0.28 * chance((k % 9).to_i32(), 2, 31))
             let next = share * wide * (0.86 + 0.28 * chance(((k + 1) % 9).to_i32(), 2, 31))
-            let c = math.Vec3 { x: foot.x, y, z: foot.z }
-            face3(mut out, c, on_round(foot.x, foot.z, k.to_f32() / 9.0 * std.f32.TAU, rough, y), on_round(foot.x, foot.z, (k + 1).to_f32() / 9.0 * std.f32.TAU, next, y), shade)
+            let c = math.Vec3 { x: foot.x, y: low + y, z: foot.z }
+            face3(mut out, c, on_round(foot.x, foot.z, k.to_f32() / 9.0 * std.f32.TAU, rough, low + y), on_round(foot.x, foot.z, (k + 1).to_f32() / 9.0 * std.f32.TAU, next, low + y), shade)
         }
     }
 }
 
 /// The falling part of it, which is water that moves: `draw` runs strands down it. The red byte says where across
-/// it a corner is, the blue byte that it falls.
-fn pour_fall(mut out: Vec<wire.Vertex>, f: Floor, turn: f32, wide: f32) {
+/// it a corner is, the blue byte that it falls. It lands at the height `low`; 0 is the sea.
+fn pour_fall(mut out: Vec<wire.Vertex>, f: Floor, turn: f32, wide: f32, low: f32) {
     let a = turn * std.f32.PI / 180.0
     let ahead = math.Vec3 { x: std.f32.sin(a), y: 0.0, z: std.f32.cos(a) }
     let right = math.Vec3 { x: std.f32.cos(a), y: 0.0, z: -std.f32.sin(a) }
@@ -148,14 +161,14 @@ fn pour_fall(mut out: Vec<wire.Vertex>, f: Floor, turn: f32, wide: f32) {
         let t1 = (s + 1).to_f32() / steps.to_f32()
         let corners: [(f32, f32); 6] = [(t1, 0.0), (t1, 1.0), (t0, 1.0), (t1, 0.0), (t0, 1.0), (t0, 0.0)]
         for c in corners {
-            let p = fall_at(edge, ahead, right, c.0, c.1 - 0.5, wide)
+            let p = fall_at(edge, ahead, right, c.0, c.1 - 0.5, wide, low)
             stage.add(mut out, wire.Vertex { x: p.x, y: p.y, z: p.z, nx: ahead.x, ny: 0.0, nz: ahead.z, r: if c.1 > 0.5 { 255 } else { 0 }, g: 0, b: 255, glow: 0 })
         }
     }
 }
 
-fn fall_at(edge: math.Vec3, ahead: math.Vec3, right: math.Vec3, t: f32, across: f32, wide: f32) -> math.Vec3 {
-    let y = (edge.y + 0.05) * (1.0 - t * t)
+fn fall_at(edge: math.Vec3, ahead: math.Vec3, right: math.Vec3, t: f32, across: f32, wide: f32, low: f32) -> math.Vec3 {
+    let y = low + (edge.y + 0.05 - low) * (1.0 - t * t)
     let out = 0.12 + 0.9 * std.f32.sqrt(t)
     edge.add(ahead.scale(out)).add(right.scale(across * wide * (1.0 + 0.7 * t))).add(math.Vec3 { x: 0.0, y: y - edge.y, z: 0.0 })
 }

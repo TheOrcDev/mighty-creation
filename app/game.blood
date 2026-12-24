@@ -61,6 +61,8 @@ pub struct Game {
     selected: Vec<u8>
     /// The second file is here: its models, words and sounds, and the code of `tools/later.blood`.
     second: bool = false
+    /// So is the third, with what only Clouds and the ages after it need.
+    third: bool = false
     trial: SelfTest
     bench: Bench
     names: NamesTest
@@ -111,19 +113,53 @@ pub fn Game.new(saves: [u8], flags: u32) -> Game {
     g
 }
 
-/// Loads the second file (`extra-*.wasm`) carrying post-start models and texts.
-/// Returns false and leaves built-in fallbacks intact if the bytes are truncated or corrupt.
+/// Loads one of the later files (`extra-*.wasm`): the second with post-start models, texts and sounds, then the
+/// third with the models of the last three ages. Returns false and leaves built-in fallbacks intact if the bytes
+/// are truncated or corrupt, or if the third comes without the second.
 pub fn Game.load_pack(mut g: Game, pack: [u8]) -> bool {
+    let .Some(span) = content.pack_payload_span(pack) else { return false }
+    let holds = content.pack_u16_le(pack, span.0 + 4)
+    if holds == content.HOLDS_THIRD && !g.second { return false }
     if !g.scene.load_pack(pack) { return false }
-    let _ = g.page.load_pack(pack)
-    let _ = g.help.load_pack(pack)
+    if holds != content.HOLDS_THIRD {
+        let _ = g.page.load_pack(pack)
+        let _ = g.help.load_pack(pack)
+        let _ = g.sound.load_finds(pack[span.0..span.1])
+        g.second = true
+        g.stone.second = true
+        g.asks.second = true
+    }
+    if holds != content.HOLDS_SECOND {
+        g.third = true
+        g.asks.third = true
+    }
     let _ = g.land.load_pack(pack)
-    if content.pack_payload_span(pack) is .Some(span) { let _ = g.sound.load_finds(pack[span.0..span.1]) }
-    if g.trial.on { g.trial.pack = pack.to_vec() }
-    g.second = true
-    g.stone.second = true
-    g.asks.second = true
+    if g.trial.on { g.trial.packs.push(pack.to_vec()) }
     true
+}
+
+/// How many of the later files the game wants by now; before the first frame, how many the first picture needs.
+/// Everybody wants the second. The third is for an island that is in Clouds or beyond or well on its way there, and for one
+/// that has a find of those ages or could make it with what it has.
+pub fn Game.wants(g: Game) -> u32 {
+    if g.third || g.started && g.trial.on { return 2 }
+    if content.LAST_ERA < content.ERA_CLOUDS { return 1 }
+    if needs_third(g.island.found, g.island.era, g.started) || g.started && is_well_into(g.island.era, g.asks.asking().people, content.LAST_ERA) { 2 } else { 1 }
+}
+
+/// The last age before Clouds is half full: from here on nobody may wait for a file.
+fn is_well_into(era: u8, people: u32, last_era: u8) -> bool {
+    let before = content.ERAS[(content.ERA_CLOUDS - 2).to_u64()].full_at
+    let full = content.ERAS[(content.ERA_CLOUDS - 1).to_u64()].full_at
+    era == content.ERA_CLOUDS - 1 && last_era > era && people * 2 >= before + full
+}
+
+/// Something of the last three ages is there to be seen, or `soon` may be.
+fn needs_third(found: game.Found, era: u8, soon: bool) -> bool {
+    let first = content.FIRST_AGE_FIND + (content.ERA_CLOUDS - content.ERA_TIDES) * 3
+    if content.clamp_era(era) >= content.ERA_CLOUDS || found.reaches(first) { return true }
+    if soon { for r in content.RECIPES { if r.result >= first && found.has(r.first) && found.has(r.second) && game.resolve(r.first, r.second).is_some() { return true } } }
+    false
 }
 
 /// Reads what happened, moves the world on, and fills the outbox.
@@ -222,7 +258,7 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     g.sound.step(mut g.out, g.told, g.view, step)
     g.draw_pictures()
     g.page.step(mut g.out, g.told, g.labels, step)
-    if g.trial.compares && g.second { g.play_again() } else if g.trial.on { g.trial.step(step, mut g.out) }
+    if g.trial.compares && g.third { g.play_again() } else if g.trial.on { g.trial.step(step, mut g.out) }
     if g.bench.on && g.second { g.report_bench() }
     if g.names.on && g.second && g.names.step(real_ms / 1000.0, now_ms, g.told, mut g.out) { g.empty_hands() }
 }
@@ -245,10 +281,13 @@ fn Game.leaves_room(mut g: Game) {
         ends: ring.top_at(view, 0.0) / h
         corner: (charm.1 - CHARM_REACH) / h
         corner_wide: (charm.0 + CHARM_REACH) / w
+        top: (BUTTONS_REACH + g.edges.top) / h
     }, w / h)
 }
 /// From the middle of the Charm to where the island may begin, in pixels.
 const CHARM_REACH: f32 = 34.0
+/// How far down the buttons at the top reach, in pixels.
+const BUTTONS_REACH: f32 = 64.0
 /// How far down the island may reach for a guest, as a share of the screen's height.
 const GUEST_ROOM: f32 = 0.86
 

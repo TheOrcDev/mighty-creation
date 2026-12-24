@@ -197,3 +197,91 @@ test "the great celebration waits for the second file, and then nothing of it is
     assert shines > 60
     assert g.stone.era == stage.ERA_FINALE && g.stone.lanterns.on_sea().len() > 20
 }
+
+/// The island with everything that can be found and seen before Clouds.
+fn before_clouds() -> str {
+    let state = game.SaveData.new(11u32)
+    for item in 0..content.item_count().to_u8() { if content.age_of(item) < content.ERA_CLOUDS { state.found.insert(item) } }
+    state.era = std.num.min(content.LAST_ERA, content.ERA_CLOUDS - 1)
+    state.celebrated_era = state.era
+    game.encode_save_text(state)
+}
+
+test "nothing an island before Clouds shows or plays lies in the third file" {
+    for flags in [wire.FLAG_TOUCH, 0u32] {
+        let saves = "${before_clouds()}\n\n"
+        let with = Game.new(std.bytes.of_str(saves), flags)
+        let without = Game.new(std.bytes.of_str(saves), flags)
+        assert with.load_pack(extra.build_pack()) && without.load_pack(extra.build_second())
+        // Only the Keystone may tell them apart: it does not glow for Clouds before the third file is here.
+        assert with.asks.asking().ready == (content.LAST_ERA >= content.ERA_CLOUDS) && !without.asks.asking().ready
+        without.asks.third = true
+        for i in 0..60u32 {
+            let events: Vec<wire.Event> = if i == 0 { [wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: (2.0f32).to_bits(), b: (16.0f32).to_bits() }] } else { [] }
+            with.frame(wire.encode_events(events), 1000.0 + i.to_f64() * 50.0)
+            without.frame(wire.encode_events(events), 1000.0 + i.to_f64() * 50.0)
+            assert with.out.words == without.out.words
+        }
+    }
+}
+
+test "the third file is no use without the second, and changes nothing when it comes" {
+    let g = on_phone("${before_clouds()}\n\n")
+    assert !g.load_pack(extra.build_third()) && !g.third
+    assert g.load_pack(extra.build_second()) && g.second && !g.third
+    let _ = play(mut g, 30)?
+    let before = g.land.scenery().version
+    let broken = extra.build_third()
+    broken[broken.len() / 2] = broken[broken.len() / 2] ^ 1
+    assert !g.load_pack(broken) && !g.third
+    assert g.load_pack(extra.build_third()) && g.third
+    let _ = play(mut g, 30)?
+    assert g.land.scenery().version == before && is_light(g)
+}
+
+test "the third file is asked for in time, and by nobody who is far from needing it" {
+    let new = on_phone("\n\n")
+    let old = on_phone("$DONE\n\n")
+    assert new.wants() == 1 && old.wants() == 1
+    // From the middle of Glass on, when there is a Clouds to go to.
+    let glass = content.ERA_CLOUDS - 1
+    assert !is_well_into(glass, 549, content.ERA_CLOUDS) && is_well_into(glass, 550, content.ERA_CLOUDS)
+    assert !is_well_into(glass, 650, glass) && !is_well_into(glass - 1, 650, content.ERA_CLOUDS)
+    // At once for whoever has one of its finds already.
+    let found = game.Found.first_items(240)
+    assert !needs_third(found, content.ERA_STARS, false)
+    assert needs_third(found.with(content.FIRST_AGE_FIND + 6), content.ERA_STARS, false)
+}
+
+test "a build that ends before Clouds never asks for the third file, whatever it opens" {
+    if content.LAST_ERA >= content.ERA_CLOUDS { return }
+    let state = game.SaveData.new(11u32)
+    state.found = game.Found.first_items(content.ITEM_COUNT)
+    state.era = content.ERA_SUNS
+    let g = on_phone("${game.encode_save_text(state)}\n\n")
+    let _ = play(mut g, 20)?
+    assert g.wants() == 1
+}
+
+/// How many lands of the last three ages an island shows, and how many things of theirs.
+fn of_last_ages(g: Game) -> (u32, u32) {
+    let lands: u32 = 0
+    let things: u32 = 0
+    for l in g.land.scenery().lands { if l.plate >= 40 { lands += 1 } }
+    for s in g.land.scenery().things { if forms.comes_third(s.thing.form) { things += 1 } }
+    // Not the Ring, the Keystone's dress or the little picture somebody holds up for the newest find: those are no land.
+    let moving: Vec<stage.Thing> = []
+    g.land.things(mut moving)
+    for t in moving { if forms.comes_third(t.form) && !(content.item_of_shape(t.form).is_some() && t.wide < 0.3) { things += 1 } }
+    (lands, things)
+}
+
+test "the lands of the last three ages rise when the third file comes, and nothing of them is there before" {
+    let g = with_last_ages([extra.build_second(), extra.build_third()])
+    let _ = play(mut g, 20)?
+    assert of_last_ages(g) == (0, 0)
+    assert g.load_pack(extra.build_third())
+    let _ = play(mut g, 20)?
+    let now = of_last_ages(g)
+    assert now.0 == 18 && now.1 > 100
+}

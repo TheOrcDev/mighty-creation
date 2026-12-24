@@ -106,6 +106,8 @@ pub struct Scene {
     /// How much of the island is in view across, in units.
     across: f32 = 0.0
     pub kept: stage.Scenery
+    /// The giants among its things (`draw/tall.blood`).
+    tall: Vec<Tall>
     pub growth: Growth
     stills: Stills
     /// Lands to be sent again, one bit each, and whether the sea, the pools and the things are.
@@ -134,7 +136,8 @@ pub struct Scene {
     light_triangles: u32 = 0
     /// Opaque hand/Ring tokens joined into one hand-space mesh, cached until a token changes.
     hand_tokens_triangles: u32 = 0
-    hand_tokens_key: u32 = 0
+    /// The tokens as they are in the mesh that was sent.
+    ring_tokens: Vec<RingToken> = []
     sea_triangles: u32 = 0
     /// Real dots per CSS pixel.
     pixel_ratio: f32 = 1.0
@@ -161,6 +164,8 @@ pub struct Scene {
     rest_most: f32 = 200000.0
     /// Which parts a phone shows plainly now.
     plain_now: [bool; 12] = [false; 12]
+    /// The parts near the player's eyes that a phone has no room to show in detail.
+    rough_now: [bool; 12] = [false; 12]
     /// 0 to 1: how dark the world goes, for example while the Keystone is held.
     pub dim: f32 = 0.0
     /// The beat a Turning wants for the next growth: when land stands, and how long its homes take.
@@ -211,6 +216,7 @@ pub fn Scene.new(flags: u32) -> Scene {
     Scene {
         flags
         kept: stage.Scenery.empty()
+        tall: Vec.with_capacity<Tall>(TALL_FORMS.len())
         growth: Growth.new()
         stills: Stills.new()
         mesh: forms.Mesh.new()
@@ -269,7 +275,7 @@ pub fn Scene.lost(mut s: Scene) {
     s.still_sent = false
     s.shadow_fresh = false
     s.hand_shadow = false
-    s.hand_tokens_key = 0
+    s.ring_tokens.clear()
     for b in mut s.built { b = false }
 }
 
@@ -297,7 +303,7 @@ pub fn Scene.load_pack(mut s: Scene, pack: [u8]) -> bool {
         s.shadow_fresh = false
         s.hand_shadow = false
     }
-    s.hand_tokens_key = 0
+    s.ring_tokens.clear()
     true
 }
 
@@ -330,6 +336,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     let distant = s.across > distant_span(view.width / view.height) * leaves
     let planned = s.things_due
     if seen != s.seen || distant != s.distant || s.things_due {
+        if distant != s.distant && s.may_rest_small() { s.shadow_fresh = false }
         s.seen = seen
         s.distant = distant
         s.send_still_things(mut out, LAYER_STILL, true)
@@ -347,10 +354,18 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     if !planned { s.bake_next(mut out) }
 
     s.all.clear()
-    for t in things {
+    let floating_land_comes = s.growth.brings_land() && s.growth.way == .Lifts
+    for thing in things {
+        let t = thing
         if !t.in_hand {
-            if !may_show(view, t.place, 2.5 * t.wide + 0.5) || (distant && walks(t.form)) { continue }
+            if !may_show(view, t.place, 2.5 * t.wide + 0.5) || (distant && (walks(t.form) || s.rests_small() && is_tiny(t.form))) { continue }
             if (is_person(t.form) || walks(t.form)) && s.growth.under_way(t.place.x, t.place.z) { continue }
+            if floating_land_comes && t.place.y > IN_THE_AIR {
+                let size = s.growth.waits_in_the_air(t, s.kept.things)
+                if size <= 0.0 { continue }
+                t.wide *= size
+                t.tall *= size
+            }
         }
         stage.add(mut s.all, t)
         if !t.in_hand && is_person(t.form) && uses_gear(t) { stage.add(mut s.all, stage.Thing { form: forms.FORM_GEAR, glow: (t.form - forms.FORM_PERSON).to_u8() % 2, shadow: false, ..t }) }
@@ -602,6 +617,21 @@ const WALKERS: [u8; 11] = [
     content.ITEM_DOG, content.ITEM_CAT, content.ITEM_CART, content.ITEM_TRAIN, content.ITEM_ROBOT
 ]
 
+/// Smaller ones, about a dot of a phone when the whole island is in view. Each kind costs a draw call all the same.
+fn is_tiny(form: u16) -> bool {
+    for f in TINY { if f == form { return true } }
+    false
+}
+const TINY: [u16; 13] = [
+    content.ITEM_FLOWER.to_u16(), content.ITEM_FISH.to_u16(), content.ITEM_BEE.to_u16(), forms.FORM_DUCK, forms.FORM_BUTTERFLY
+    forms.FORM_SUNFLOWER_ONE, forms.FORM_ROLLER, forms.FORM_BIKE, forms.FORM_BUOY_ONE, forms.FORM_BUOY_GREEN, forms.FORM_DIVER
+    forms.FORM_CANOE_ALONE, forms.FORM_DOLPHIN_ONE
+]
+
+/// On a phone with lands of the new ages, tiny things and the shadows of flowers rest while the view is distant.
+fn Scene.may_rest_small(s: Scene) -> bool { s.flags & wire.FLAG_TOUCH != 0 && s.has_new_ages() }
+fn Scene.rests_small(s: Scene) -> bool { s.distant && s.may_rest_small() }
+
 /// Clouds shade the land at about this height, in units.
 const CLOUD_SHADE_HEIGHT: f32 = 1.3
 /// However low the sun is, a shadow stays near enough to its cloud to belong to it.
@@ -777,8 +807,9 @@ priv fn layer_of(t: stage.Thing) -> u32 {
     (if t.in_hand { LAYER_HAND } else { LAYER_WORLD }) + (if t.alpha < 255 { LAYER_WORLD_CLEAR } else { 0 })
 }
 
+/// What may be joined into the mesh of the Ring. Not the cubes of the counter: they move whenever somebody comes.
 priv fn is_hand_token_form(form: u16) -> bool {
-    !has_limbs(form) && form != forms.FORM_RING && form != forms.FORM_FAMILY_STONE && (form < forms.FORM_CAPITAL || form > forms.FORM_CAPITAL_FIR)
+    !has_limbs(form) && form != forms.FORM_RING && form != forms.FORM_FAMILY_STONE && form != forms.FORM_BLOCK && (form < forms.FORM_CAPITAL || form > forms.FORM_CAPITAL_FIR)
 }
 
 priv fn is_ring_token(t: stage.Thing, view: stage.View) -> bool {
@@ -829,12 +860,13 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
     }
 }
 
-/// On phones, joins many opaque Ring tokens into one hand-space mesh so they draw and cast shadows
-/// in a single call. Anchored to the first token's y so a smoothly sinking Ring needs no rebuild.
+/// On phones, and on a laptop while the camera flies by itself, joins many opaque Ring tokens into one hand-space mesh so they draw and cast shadows
+/// in a single call. Anchored to the first token's y so a smoothly sinking Ring needs no rebuild. At rest a laptop
+/// keeps them apart: a token there rises under the mouse, and all would be sent again in each frame of that.
 fn Scene.send_hand_tokens(mut s: Scene, mut out: wire.Out, view: stage.View) {
-    if s.flags & wire.FLAG_TOUCH == 0 {
+    if s.flags & wire.FLAG_TOUCH == 0 && s.camera.gaze.is_none() {
         s.hand_tokens_triangles = 0
-        s.hand_tokens_key = 0
+        s.ring_tokens.clear()
         return
     }
     let kinds: u32 = 0
@@ -855,13 +887,12 @@ fn Scene.send_hand_tokens(mut s: Scene, mut out: wire.Out, view: stage.View) {
     }
     if kinds <= HAND_OWN_KINDS {
         s.hand_tokens_triangles = 0
-        s.hand_tokens_key = 0
+        s.ring_tokens.clear()
         return
     }
     let ht = view.hand_turn()
     let inv = ht.conjugate()
-    let key = hand_tokens_hash(s.all, view, inv, base_y)
-    if key != s.hand_tokens_key {
+    if s.ring_changed(view, inv, base_y) {
         let tris: u32 = 0
         out.begin_mesh(MESH_HAND_TOKENS)
         for f in 0..FORMS {
@@ -878,7 +909,6 @@ fn Scene.send_hand_tokens(mut s: Scene, mut out: wire.Out, view: stage.View) {
         }
         out.end()
         s.hand_tokens_triangles = tris
-        s.hand_tokens_key = key
     }
     for t in s.all {
         if is_ring_token(t, view) { s.counts[slot(LAYER_HAND, known(t.form))] -= 1 }
@@ -893,18 +923,43 @@ fn Scene.send_hand_tokens(mut s: Scene, mut out: wire.Out, view: stage.View) {
     out.end()
 }
 
-/// Hash of all opaque Ring tokens in hand space relative to `base_y`, so a quiet or sinking Ring never rebuilds.
-fn hand_tokens_hash(things: Vec<stage.Thing>, view: stage.View, inv: math.Quat, base_y: f32) -> u32 {
-    let h: u32 = 1
-    for t in things {
+/// A token of the Ring in hand space, relative to the height of the first one.
+@derive(Copy)
+struct RingToken { form: u16, look: u32, glow: u8, place: math.Vec3, turn: math.Quat, wide: f32, tall: f32 }
+
+/// A token is sent again once it moved or grew by so much, in units, or turned so far (the cosine of half of it).
+/// A camera that flies makes every number tremble a little, and all of them together are 800 KB.
+const TOKEN_MOVES: f32 = 0.01
+const TOKEN_TURNS: f32 = 0.99995
+
+/// Whether the opaque tokens of the Ring are others than in the mesh that was sent, and keeps how they are now if so.
+/// A quiet or a sinking Ring stays the same.
+fn Scene.ring_changed(mut s: Scene, view: stage.View, inv: math.Quat, base_y: f32) -> bool {
+    let same = true
+    let n: u64 = 0
+    for t in s.all {
         if !is_ring_token(t, view) { continue }
-        let p = view.world_to_hand(t.place)
-        let q = inv.mul(t.turn).canon()
-        for n in [p.x * 64.0, (p.y - base_y) * 64.0, p.z * 64.0, q.x * 64.0, q.y * 64.0, q.z * 64.0, q.w * 64.0, t.wide * 64.0, t.tall * 64.0] { h = stirred(h, std.f32.round(n).to_i32().to_u32()) }
-        h = stirred(h, t.form.to_u32() | (t.r.to_u32() << 10) | (t.g.to_u32() << 18) | (t.b.to_u32() << 24))
-        h = stirred(h, t.glow.to_u32())
+        if n >= s.ring_tokens.len() || !same_token(s.ring_tokens[n], ring_token(t, view, inv, base_y)) { same = false; break }
+        n += 1
     }
-    if h == 0 { 1 } else { h }
+    if same && n == s.ring_tokens.len() { return false }
+    s.ring_tokens.clear()
+    for t in s.all { if is_ring_token(t, view) { s.ring_tokens.push(ring_token(t, view, inv, base_y)) } }
+    true
+}
+
+fn ring_token(t: stage.Thing, view: stage.View, inv: math.Quat, base_y: f32) -> RingToken {
+    let p = view.world_to_hand(t.place)
+    RingToken {
+        form: t.form, look: stage.rgb(t.r, t.g, t.b), glow: t.glow, place: math.Vec3 { x: p.x, y: p.y - base_y, z: p.z }
+        turn: inv.mul(t.turn).normalize_or_identity(), wide: t.wide, tall: t.tall
+    }
+}
+
+fn same_token(a: RingToken, b: RingToken) -> bool {
+    a.form == b.form && a.look == b.look && a.glow == b.glow && a.place.distance(b.place) < TOKEN_MOVES
+        && std.f32.abs(a.wide - b.wide) < TOKEN_MOVES && std.f32.abs(a.tall - b.tall) < TOKEN_MOVES
+        && std.f32.abs(a.turn.dot(b.turn)) > TOKEN_TURNS
 }
 
 /// Bakes one Ring token into hand space relative to `base_y` so `BATCH_HAND_TOKENS` carries it with one instance.
@@ -1011,7 +1066,7 @@ fn Scene.in_view(s: Scene, view: stage.View) -> u64 {
     let seen: u64 = 0
     for i in 0..s.kept.lands.len() {
         // Room for tall things standing near the edge of a land.
-        if may_show(view, s.kept.lands[i].middle, s.kept.lands[i].reach + 4.0) {
+        if may_show(view, s.kept.lands[i].middle, s.kept.lands[i].reach + 4.0) || s.giant_shows(view, s.kept.lands[i].plate) {
             seen = seen | (1u64 << i.to_u32())
         }
     }
@@ -1048,6 +1103,7 @@ fn Scene.draw_layer(mut s: Scene, mut out: wire.Out, layer: u32, program: u32) {
     for f in 0..FORMS {
         let at = slot(layer, f.to_u16())
         let n = s.counts[at]
+        if layer == LAYER_STILL_SHADOW && is_flower(f.to_u16()) && s.rests_small() { continue }
         if n > 0 { s.one(mut out, program, at.to_u32(), s.shapes[s.mesh_in(layer, f.to_u16()).to_u64()].triangles * n) }
     }
 }
