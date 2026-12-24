@@ -112,6 +112,8 @@ pub struct World {
     walls_of: u32 = 0
     walls_have_finds: bool = false
     has_models: bool = false
+    /// And the third is, with the lands and models of Clouds and the ages after it.
+    has_third: bool = false
     /// Builds everything once more, although nothing was found: the second file has just come.
     anew: bool = false
     wall_mesh: forms.Mesh
@@ -658,15 +660,31 @@ pub fn World.counts(mut w: World, finds: u32) { w.laws.discovery_count = finds }
 
 /// Loads post-start text data (Oddity one-liners) into the world.
 pub fn World.load_pack(mut w: World, pack: [u8]) -> bool {
-    let waited = !w.has_models
-    if w.wall_mesh.pack.load(pack) { w.has_models = true }
+    let .Some(span) = content.pack_payload_span(pack) else { return false }
+    let holds = content.pack_u16_le(pack, span.0 + 4)
+    let waited = !w.has_models || holds == content.HOLDS_THIRD && !w.has_third && (w.plan.plates & later_land() != 0 || era_of_land(w.plan.plates) >= content.ERA_CLOUDS)
+    if w.wall_mesh.pack.load(pack) {
+        w.has_models = true
+        w.has_third = w.has_third || holds != content.HOLDS_SECOND
+    }
     // What the new ages add lies in that file: an island that is shown already gets it now.
     if waited && w.has_models && w.kind == .Living && w.scenery_data.version > 0 && (is_of_new_ages(w.plan) || w.new_up != 0 || era_of_land(w.plan.plates) > content.ERA_STARS) {
         w.anew = true
         w.reconcile(w.plan.clone(), .None)
         w.anew = false
     }
-    w.oddities.load_pack(pack)
+    holds == content.HOLDS_THIRD || w.oddities.load_pack(pack)
+}
+
+/// The land that comes with the third file: that of Clouds and the ages after it.
+fn later_land() -> u64 {
+    let land: u64 = 0
+    for p in 0..content.PLATES.len() {
+        let plate = content.PLATES[p]
+        let since = if plate.quarter_era > plate.country_era || plate.country_era == content.ONLY_BY_A_FIND { plate.quarter_era } else { plate.country_era }
+        if since >= content.ERA_CLOUDS { land = land | (1u64 << p.to_u32()) }
+    }
+    land
 }
 
 /// Synchronises the drifting Oddity islet with `ids` (from save load, `#link`, or NewIsland).
@@ -891,7 +909,7 @@ pub fn World.worst_case_draw_calls(w: World) -> u64 {
 /// `scenery.version` once. Idempotent when `plan` matches the already-applied plan.
 priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown>) {
     let next_mask = home_need_mask(plan, w.asking_state)
-    let new_up = if w.has_models { plan.new_plates() } else { 0 }
+    let new_up = if w.has_third { plan.new_plates() } else if w.has_models { plan.new_plates() & (later_land() ^ 0xFFFF_FFFF_FFFF_FFFFu64) } else { 0 }
     let same_land = w.terrain.new_up == new_up
     if !w.anew && same_land && w.scenery_data.version > 0 && w.plan == plan && next_mask == w.home_dress_mask && grown.is_none() {
         w.last_rebuilt_plates = 0
@@ -956,6 +974,7 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     // 3. Build static things (including home need dress props), signs, obstacles, and home anchors.
     let layout = build_living_layout(terrain, w.height_grid, plan, roads, next_mask, mut w.item_feet)
     let era = era_of_land(plan.plates)
+    if !w.has_third { era = std.num.min(era, content.ERA_CLOUDS - 1) }
     if w.has_models && era > content.ERA_STARS {
         dress_for_new_eras(roads, era, mut layout.still)
         living_sort_still(mut layout.still)
