@@ -1,4 +1,4 @@
-/// Builds the deterministic second-download binary (`dist/extra-<hash>.wasm`) from the Blood
+/// Builds the deterministic later downloads (`dist/extra-<hash>.wasm`) from the Blood
 /// data tables in `extra/`: post-opening item models (`27..139`), Oddity sculptures (`140..179`),
 /// post-opening item wishes & descriptions, Oddity one-liners, and future finds from docs/MORE.md.
 namespace extra
@@ -556,6 +556,8 @@ priv fn write_town_models(mut payload: Vec<u8>, mut count: u16) {
     push_model(mut payload, mut count, forms.FORM_GLASS_DOME, GLASS_DOME_PARTS)
     push_model(mut payload, mut count, forms.FORM_GARDEN_TOWER, GARDEN_TOWER_PARTS)
     push_model(mut payload, mut count, forms.FORM_GARDEN_CROWN, GARDEN_CROWN_PARTS)
+    push_model(mut payload, mut count, forms.FORM_SMALL_DOME, SMALL_DOME_PARTS)
+    push_model(mut payload, mut count, forms.FORM_CRATER_DOME, CRATER_DOME_PARTS)
 }
 
 /// Homes, buildings, fillers and vehicles of Ages 6 to 10 (forms 620 to 678).
@@ -623,18 +625,34 @@ priv fn write_age_models(mut payload: Vec<u8>, mut count: u16) {
     push_model(mut payload, mut count, forms.FORM_SUN_GLIDER, SUN_GLIDER_PARTS)
 }
 
-/// Builds the complete, deterministic `extra-<hash>.wasm` file bytes: a valid WebAssembly module
-/// containing only a single Custom Section `"mc"` carrying our versioned, CRC-32-protected pack.
-pub fn build_pack() -> Vec<u8> {
-    let payload: Vec<u8> = Vec.with_capacity<u8>(65536)
-    // Header: magic + version + section counts (model count patched after Section 1)
-    for b in content.PACK_MAGIC { payload.push(b) }
-    push_u16_le(mut payload, content.PACK_VERSION)
-    push_u16_le(mut payload, 0u16)
-    push_u16_le(mut payload, (ITEM_TEXTS.len() + 1).to_u16())
-    push_u16_le(mut payload, EXTRA_ODDITIES.len().to_u16())
+/// What players download after the start: all but the models of the last three ages.
+pub fn build_second() -> Vec<u8> { build(content.HOLDS_SECOND) }
 
-    // Section 1: items, scenery/props/Keystone, Oddity sculptures (140..179), and future finds
+/// The models of the last three ages (`forms.comes_third`), and nothing else.
+pub fn build_third() -> Vec<u8> { build(content.HOLDS_THIRD) }
+
+/// Both in one, for tests that are not about when a file comes.
+pub fn build_pack() -> Vec<u8> { build(content.HOLDS_SECOND + content.HOLDS_THIRD) }
+
+/// Copies the models that belong to `holds` out of `all`, and says how many.
+priv fn copy_models(all: [u8], holds: u16, mut payload: Vec<u8>) -> u16 {
+    let count: u16 = 0
+    let at: u64 = 0
+    while at < all.len() {
+        let end = at + 4 + content.pack_u16_le(all, at + 2).to_u64() * content.PACK_PART_BYTES
+        let file = if forms.comes_third(content.pack_u16_le(all, at)) { content.HOLDS_THIRD } else { content.HOLDS_SECOND }
+        if holds & file != 0 {
+            count += 1
+            for i in at..end { payload.push(all[i]) }
+        }
+        at = end
+    }
+    count
+}
+
+/// Every model there is: items, scenery/props/Keystone, Oddity sculptures (140..179), and the finds.
+priv fn all_models() -> Vec<u8> {
+    let payload: Vec<u8> = Vec.with_capacity<u8>(65536)
     let count: u16 = 0
     write_item_models(mut payload, mut count)
     write_scenery_models(mut payload, mut count)
@@ -649,9 +667,44 @@ pub fn build_pack() -> Vec<u8> {
         let parts = oddity_parts(o.id)
         push_model(mut payload, mut count, forms.oddity_form(o.id), parts.view_of())
     }
+    payload
+}
+
+/// Builds the complete, deterministic `extra-<hash>.wasm` file bytes: a valid WebAssembly module
+/// containing only a single Custom Section `"mc"` carrying our CRC-32-protected pack.
+priv fn build(holds: u16) -> Vec<u8> {
+    let has_words = holds & content.HOLDS_SECOND != 0
+    let payload: Vec<u8> = Vec.with_capacity<u8>(65536)
+    // Header: magic + what it holds + section counts (model count patched after Section 1)
+    for b in content.PACK_MAGIC { payload.push(b) }
+    push_u16_le(mut payload, holds)
+    push_u16_le(mut payload, 0u16)
+    push_u16_le(mut payload, if has_words { (ITEM_TEXTS.len() + 1).to_u16() } else { 0 })
+    push_u16_le(mut payload, if has_words { EXTRA_ODDITIES.len().to_u16() } else { 0 })
+
+    // Section 1: models
+    let count = copy_models(all_models(), holds, mut payload)
     payload[6] = (count & 0xFFu16).to_u8()
     payload[7] = ((count >> 8u16) & 0xFFu16).to_u8()
+    if has_words { write_words(mut payload) }
 
+    // Trailing IEEE CRC-32 over the payload bytes
+    let crc = content.pack_crc32(payload.view_of(), payload.len())
+    push_u32_le(mut payload, crc)
+
+    // Wrap inside a spec-valid Wasm module with one Custom Section named "mc"
+    let wasm: Vec<u8> = Vec.with_capacity<u8>(payload.len() + 24)
+    for b in [0x00u8, 0x61u8, 0x73u8, 0x6Du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8] { wasm.push(b) }
+    push_leb_u32(mut wasm, (3 + payload.len()).to_u32())
+    wasm.push(2u8)
+    wasm.push(109u8) // 'm'
+    wasm.push(99u8)  // 'c'
+    for b in payload { wasm.push(b) }
+    wasm
+}
+
+/// Sections 2 to 4.
+priv fn write_words(mut payload: Vec<u8>) {
     // Section 2: post-slice item wishes & descriptions
     for t in ITEM_TEXTS {
         push_u16_le(mut payload, t.item)
@@ -671,18 +724,4 @@ pub fn build_pack() -> Vec<u8> {
 
     // Section 4: the sounds of the new finds. It is read from the end, so it stays the last.
     sound.write_finds(mut payload)
-
-    // Trailing IEEE CRC-32 over the payload bytes
-    let crc = content.pack_crc32(payload.view_of(), payload.len())
-    push_u32_le(mut payload, crc)
-
-    // Wrap inside a spec-valid Wasm module with one Custom Section named "mc"
-    let wasm: Vec<u8> = Vec.with_capacity<u8>(payload.len() + 24)
-    for b in [0x00u8, 0x61u8, 0x73u8, 0x6Du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8] { wasm.push(b) }
-    push_leb_u32(mut wasm, (3 + payload.len()).to_u32())
-    wasm.push(2u8)
-    wasm.push(109u8) // 'm'
-    wasm.push(99u8)  // 'c'
-    for b in payload { wasm.push(b) }
-    wasm
 }

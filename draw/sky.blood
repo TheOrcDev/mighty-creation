@@ -13,6 +13,22 @@ const SUN_AT: (f32, f32) = (-0.56, 0.70)
 /// On a wide screen it hangs farther out, clear of the mountains.
 const SUN_WIDE: (f32, f32) = (-0.69, 0.76)
 const MOON_AT: (f32, f32) = (0.60, 0.74)
+/// Sun and moon go aside while one of the new lands is behind them, to the first of these places that is free, and
+/// never this near to each other. They glide by so much of the way each second.
+const SUN_ASIDE: [f32; 5] = [0.4, 0.0, 0.62, -0.28, 0.8]
+const MOON_ASIDE: [f32; 5] = [-0.26, 0.78, 0.3, 0.0, -0.6]
+/// The sun hangs this high then: over the floating meadows, and still under the buttons.
+const SUN_ASIDE_HIGH: f32 = 0.79
+/// So free must a place be for the sun and for the moon, as `over_new_sea` counts: the sun is larger.
+const SUN_NEEDS: f32 = 0.85
+const MOON_NEEDS: f32 = 0.5
+const SUN_TO_MOON: f32 = 0.27
+const MOON_GLIDES: f32 = 1.6
+/// What stands on the main land of an age counts as so high, and on all others: it hides more of the sea than land does.
+const TOWERS_HIGH: f32 = 16.0
+const HOUSES_HIGH: f32 = 7.0
+/// It is looked at in so many steps, because one sees between two of them that are far apart.
+const TOWER_STEPS: u32 = 5
 const STORM_AT: (f32, f32) = (0.18, 0.84)
 const SUN_SIZE: f32 = 0.075
 const MOON_SIZE: f32 = 0.045
@@ -23,6 +39,11 @@ const CLOUDS: u32 = 3
 const CLOUDS_RAINING: u32 = 6
 const CLOUD_HEIGHT: f32 = 9.5
 const CLOUD_SPEED: f32 = 1.3
+/// A land of the later ages with its middle higher than this hangs among the clouds, and they leave it this much room.
+const HIGH_LAND: f32 = 4.0
+const CLOUDS_KEEP_OFF: f32 = 4.0
+/// How far around such a land the camera counts as looking at it.
+const LOOKS_AT_LAND: f32 = 8.0
 /// Effects of the island leave this much of the pool to what the player does.
 const AMBIENT_MOST: u64 = 380
 /// While rockets fly there may be more of them.
@@ -50,13 +71,17 @@ pub struct Air {
     sun_up: f32 = 0.0
     moon_up: f32 = 0.0
     planet_up: f32 = 0.0
+    /// Where the moon hangs across the picture.
+    moon_across: f32 = 0.60
+    /// And how far the sun has gone aside.
+    sun_aside: f32 = 0.0
     /// How far the clouds have come. They begin beside the sun, not in front of it.
     drift: f32 = 5.0
     /// The last frame's values of what is told by a rise.
     bolt: f32 = 0.0
     life: f32 = 0.0
     energy: f32 = 0.0
-    /// The highest spot of the island.
+    /// The highest spot of the old island: its mountain.
     peak: math.Vec3 = math.Vec3.ZERO
     /// How many of the growth's news were shown.
     shown: u64 = 0
@@ -214,12 +239,80 @@ fn Scene.faces(s: Scene, view: stage.View, place: math.Vec3, above: f32) -> f32 
 fn Scene.sun_spot(s: Scene, view: stage.View) -> (math.Vec3, f32) {
     let away = view.eye.sub(s.camera.aim()).length() * 1.6 / std.f32.max(0.1, view.eye.sub(view.middle).length())
     let at = if view.width > view.height { SUN_WIDE } else { SUN_AT }
-    s.from_street(view, far_spot(view, std.f32.clamp(at.0 + s.camera.now().turn * SKY_TURNS, -0.85, 0.85), at.1, away), s.mood.sun)
+    // On a phone the buttons take the whole width.
+    let aside = if view.width > view.height { SUN_ASIDE_HIGH } else { std.f32.min(SUN_ASIDE_HIGH, 0.94 - 2.0 * s.camera.room.top) }
+    let high = std.f32.lerp(at.1, aside, std.f32.min(1.0, std.f32.abs(s.air.sun_aside) * 3.0))
+    s.from_street(view, far_spot(view, std.f32.clamp(at.0 + s.air.sun_aside + s.camera.now().turn * SKY_TURNS, -0.85, 0.85), high, away), s.mood.sun)
+}
+
+/// Keeps the sun off the lands of the later ages: it glides to the first place where the sea is behind it, or to the
+/// one that comes nearest to that.
+fn Scene.steer_sun(mut s: Scene, view: stage.View, seconds: f32) {
+    let now = s.air.sun_aside
+    let home = if view.width > view.height { SUN_WIDE.0 } else { SUN_AT.0 }
+    let goal: f32 = 0.0
+    s.air.sun_aside = 0.0
+    let most = s.over_new_sea(view, s.sun_spot(view).0)
+    for x in SUN_ASIDE {
+        if most >= SUN_NEEDS { break }
+        s.air.sun_aside = x - home
+        let free = s.over_new_sea(view, s.sun_spot(view).0)
+        if free > most {
+            most = free
+            goal = x - home
+        }
+    }
+    s.air.sun_aside = std.f32.lerp(now, goal, 1.0 - std.f32.exp(-seconds * MOON_GLIDES))
+}
+
+/// The same for the moon, which leaves the sun its place.
+fn Scene.steer_moon(mut s: Scene, view: stage.View, seconds: f32) {
+    let now = s.air.moon_across
+    let sun = (if view.width > view.height { SUN_WIDE.0 } else { SUN_AT.0 }) + s.air.sun_aside
+    let goal = MOON_AT.0
+    s.air.moon_across = goal
+    let most = if s.is_by_sun(goal, sun) { -1.0 } else { s.over_new_sea(view, s.moon_spot(view).0) }
+    for x in MOON_ASIDE {
+        if most >= MOON_NEEDS { break }
+        if s.is_by_sun(x, sun) { continue }
+        s.air.moon_across = x
+        let free = s.over_new_sea(view, s.moon_spot(view).0)
+        if free > most {
+            most = free
+            goal = x
+        }
+    }
+    s.air.moon_across = std.f32.lerp(now, goal, 1.0 - std.f32.exp(-seconds * MOON_GLIDES))
+}
+
+fn Scene.is_by_sun(s: Scene, x: f32, sun: f32) -> bool { s.air.sun_up > 0.0 && std.f32.abs(x - sun) < SUN_TO_MOON }
+
+/// 0 where one of the new lands is behind a spot of the sky, 1 well beside all of them.
+fn Scene.over_new_sea(s: Scene, view: stage.View, place: math.Vec3) -> f32 {
+    let way = place.sub(view.eye)
+    if way.y > -0.001 { return 1.0 }
+    let free: f32 = 1.0
+    for step in 0..TOWER_STEPS {
+        let part = step.to_f32() / (TOWER_STEPS - 1).to_f32()
+        for l in s.kept.lands {
+            if l.plate.to_u64() < FIRST_NEW_PLATE { continue }
+            // Floating land begins higher up.
+            let high = part * (if is_main_land(l.plate) { TOWERS_HIGH } else { HOUSES_HIGH }) + (if l.middle.y > HIGH_LAND { l.middle.y } else { 0.0 })
+            let behind = view.eye.add(way.scale((view.eye.y - high) / -way.y))
+            free = std.f32.min(free, std.f32.clamp((std.f32.hypot(behind.x - l.middle.x, behind.z - l.middle.z) - l.reach) / 5.0, 0.0, 1.0))
+        }
+    }
+    let ahead = way.normalize_or_zero()
+    for t in s.tall {
+        let to = t.middle.sub(view.eye)
+        free = std.f32.min(free, std.f32.clamp((to.sub(ahead.scale(to.dot(ahead))).length() - t.reach) / 5.0, 0.0, 1.0))
+    }
+    free
 }
 
 fn Scene.moon_spot(s: Scene, view: stage.View) -> (math.Vec3, f32) {
     let away = view.eye.sub(s.camera.aim()).length() * 1.6 / std.f32.max(0.1, view.eye.sub(view.middle).length())
-    s.from_street(view, far_spot(view, std.f32.clamp(MOON_AT.0 + s.camera.now().turn * SKY_TURNS, -0.8, 0.8), MOON_AT.1, away), NIGHT.sun)
+    s.from_street(view, far_spot(view, std.f32.clamp(s.air.moon_across + s.camera.now().turn * SKY_TURNS, -0.8, 0.8), MOON_AT.1, away), NIGHT.sun)
 }
 
 /// The way toward the sun or the moon as the water sees it, and the colour it throws there. Sun
@@ -258,6 +351,7 @@ fn Scene.hang_up(mut s: Scene, view: stage.View, seconds: f32) {
     let away = view.eye.sub(s.camera.aim()).length() * 1.6 / std.f32.max(0.1, view.eye.sub(view.middle).length())
     let shift = s.camera.now().turn * SKY_TURNS
     if s.air.sun_up > 0.0 {
+        s.steer_sun(view, seconds)
         let far = s.sun_spot(view)
         s.hang(content.ITEM_SUN, far.0, far.1 * SUN_SIZE * s.over_sea(view, far.0), s.air.sun_up, s.faces(view, far.0, s.air.clock * 0.12), 255, 90)
         // A low sun is redder.
@@ -269,6 +363,7 @@ fn Scene.hang_up(mut s: Scene, view: stage.View, seconds: f32) {
         }
     }
     if s.air.moon_up > 0.0 {
+        s.steer_moon(view, seconds)
         let far = s.moon_spot(view)
         s.hang(content.ITEM_MOON, far.0, far.1 * MOON_SIZE * s.over_sea(view, far.0), s.air.moon_up, s.faces(view, far.0, s.camera.now().turn), 255, 70)
     }
@@ -280,7 +375,7 @@ fn Scene.hang_up(mut s: Scene, view: stage.View, seconds: f32) {
     }
     if s.air.sky.storm > 0.02 {
         let far = s.from_street(view, far_spot(view, STORM_AT.0 + shift, STORM_AT.1, away * 1.3), STORM_FROM_STREET)
-        s.hang(content.ITEM_STORM, far.0, far.1 * 0.06 * s.air.sky.storm * s.over_sea(view, far.0), 1.0, s.camera.now().turn, 255, 0)
+        s.hang(content.ITEM_STORM, far.0, far.1 * 0.06 * s.air.sky.storm * s.over_sea(view, far.0) * s.over_new_sea(view, far.0), 1.0, s.camera.now().turn, 255, 0)
     }
     if s.air.sky.rainbow > 0.02 {
         let place = math.Vec3 { x: s.middle.x, y: s.reach * 0.24, z: s.middle.z - s.reach * 0.55 }
@@ -331,8 +426,35 @@ fn Scene.clouds(mut s: Scene, view: stage.View, seconds: f32) {
         let hung = place.lerp(kept_low(view, place, 0.60 + 0.24 * chance(i.to_i32(), 7, 79)), wide)
         // One that hangs before the island is smaller, so it looks as big as those behind it.
         let near = size * std.f32.clamp(hung.sub(view.eye).length() / view.eye.sub(s.camera.aim()).length() * 1.1 - 0.1, 0.45, 1.0)
+            * (if s.mesh.pack.loaded { s.room_for_cloud(view, hung, big) } else { 1.0f32 })
+        if near < 0.03 { continue }
         stage.add(mut s.all, stage.Thing { form: forms.FORM_CLOUD, place: hung, wide: big * near, tall: big * near, r: grey.to_u8(), g: grey.to_u8(), b: std.f32.min(255.0, grey + 12.0).to_u8() })
     }
+}
+
+/// How much of a cloud may be there, from 0 to 1: none inside or close beside a high land of the later ages, and none
+/// before one that the camera looks at. Lies in the second file (`tools/later.blood`).
+@inline(never)
+fn Scene.room_for_cloud(s: Scene, view: stage.View, place: math.Vec3, big: f32) -> f32 {
+    let room: f32 = 1.0
+    for t in s.tall { room = std.f32.min(room, s.cloud_beside(view, place, big, t.middle, t.reach)) }
+    for i in 0..s.kept.lands.len() {
+        let middle = s.kept.lands[i].middle
+        let reach = s.kept.lands[i].reach
+        if s.kept.lands[i].plate.to_u64() < FIRST_NEW_PLATE || middle.y < HIGH_LAND { continue }
+        room = std.f32.min(room, s.cloud_beside(view, place, big, middle, reach))
+    }
+    room
+}
+
+/// The same for one ball round a high land or a giant.
+fn Scene.cloud_beside(s: Scene, view: stage.View, place: math.Vec3, big: f32, middle: math.Vec3, reach: f32) -> f32 {
+    let aim = s.camera.aim()
+    let beside = std.f32.clamp((place.distance(middle) - reach - big * 2.0) / CLOUDS_KEEP_OFF, 0.0, 1.0)
+    // How little the camera looks at it, and how far behind its middle the cloud hangs.
+    let elsewhere = std.f32.clamp((std.f32.hypot(aim.x - middle.x, aim.z - middle.z) - reach) / LOOKS_AT_LAND, 0.0, 1.0)
+    let behind = std.f32.clamp((view.eye.distance(place) - view.eye.distance(middle)) / std.f32.max(1.0, reach), 0.0, 1.0)
+    std.f32.min(beside, std.f32.max(elsewhere, behind))
 }
 
 // ---- What falls and flies ---------------------------------------------------------------------------

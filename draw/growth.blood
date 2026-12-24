@@ -64,6 +64,13 @@ pub enum Coming {
     Drops { begin: f32 }
 }
 
+/// A surface as it was. `sum` stands for all its corners, and is 0 while it was still on its way.
+@derive(Copy, Eq)
+struct Stood { plate: u8, sum: u32 }
+
+/// The plate number that means the pools.
+const POOLS: u8 = 255
+
 @derive(Copy, Eq)
 struct Leaving { thing: stage.Thing, begin: f32 }
 
@@ -86,6 +93,8 @@ pub struct Growth {
     triangles: Vec<Known>
     /// Where there was dry land: one entry for each square unit.
     dry: Vec<bool>
+    /// The surfaces that were there, each by its plate.
+    stood: Vec<Stood>
     changes: Vec<Change>
     /// For each surface, its first change, or none: it stays as it is. The last one is the pools.
     first: Vec<Option<u64>>
@@ -106,7 +115,7 @@ pub struct Growth {
 pub struct Rising { plate: u8, place: math.Vec3, reach: f32, begin: f32, ends: f32, told: u8 = 0, high: f32 = 0.0 }
 
 pub fn Growth.new() -> Growth {
-    Growth { corners: [], triangles: [], dry: [], changes: [], first: [], spans: [], coming: [], leaving: [], risen: [], news: Vec.with_capacity<stage.Happening>(64) }
+    Growth { corners: [], triangles: [], dry: [], stood: [], changes: [], first: [], spans: [], coming: [], leaving: [], risen: [], news: Vec.with_capacity<stage.Happening>(64) }
 }
 
 pub fn Growth.busy(g: Growth) -> bool { g.age < g.ends }
@@ -183,6 +192,47 @@ pub fn Growth.remember(mut g: Growth, shown: stage.Scenery) {
     if g.dry.len() == 0 { g.dry = Vec.filled(DRY_ACROSS * DRY_ACROSS, false) } else { for d in mut g.dry { d = false } }
     for i in 0..shown.lands.len() { g.remember_surface(shown.lands[i].corners, i, false) }
     g.remember_surface(shown.pools, shown.lands.len(), true)
+    g.stood.clear()
+    for i in 0..shown.lands.len() {
+        let land = shown.lands[i]
+        // What is still under water rises once more, from where it is.
+        if g.is_on_its_way(land) { continue }
+        stage.add(mut g.stood, Stood { plate: land.plate, sum: if g.is_done(i) { sum_of(land.corners) } else { 0 } })
+    }
+    stage.add(mut g.stood, Stood { plate: POOLS, sum: if g.is_done(shown.lands.len()) { sum_of(shown.pools) } else { 0 } })
+}
+
+priv fn Growth.is_on_its_way(g: Growth, land: stage.Land) -> bool {
+    if !g.busy() || g.dry[dry_square(land.middle.x, land.middle.z)] { return false }
+    for r in g.risen { if r.plate == land.plate && r.ends > g.age { return true } }
+    false
+}
+
+/// One number for all corners of a surface, where they are and in which colour. Never 0.
+@overflow(wrap)
+priv fn sum_of(corners: Vec<wire.Vertex>) -> u32 {
+    let h: u32 = 1
+    for c in corners {
+        h = (h ^ c.x.to_bits()) * 0x01000193
+        h = (h ^ c.y.to_bits()) * 0x01000193
+        h = (h ^ c.z.to_bits()) * 0x01000193
+        h = (h ^ (c.r.to_u32() | (c.g.to_u32() << 8) | (c.b.to_u32() << 16) | (c.glow.to_u32() << 24))) * 0x01000193
+        h = h ^ (h >> 15)
+    }
+    if h == 0 { 1 } else { h }
+}
+
+/// Whether a piece of land was not there before. Its middle says nothing: that of an old one may be a lake.
+fn Growth.is_new_land(g: Growth, land: stage.Land) -> bool {
+    for s in g.stood { if s.plate == land.plate { return false } }
+    true
+}
+
+/// Whether a surface is exactly as it was. Its corners cannot tell one by one: on a cliff two of them
+/// stand above each other, and only one is remembered.
+priv fn Growth.is_as_it_was(g: Growth, corners: Vec<wire.Vertex>, plate: u8) -> bool {
+    for s in g.stood { if s.plate == plate { return s.sum != 0 && s.sum == sum_of(corners) } }
+    false
 }
 
 priv fn Growth.remember_surface(mut g: Growth, corners: Vec<wire.Vertex>, surface: u64, pool: bool) {
@@ -231,13 +281,18 @@ pub fn Growth.begin(mut g: Growth, next: stage.Scenery, old: Vec<stage.Still>, g
     g.speed = if calm { 1000.0 } else if on_beat { farthest / (grown.homes_after * 0.25) } else { std.f32.max(WAVE_SPEED, farthest / WAVE_LONGEST) }
     if g.way != .Heaves { g.line_up(next) }
     for i in 0..next.lands.len() { g.compare(next.lands[i].corners, next.lands[i].plate, false) }
-    g.compare(next.pools, 255, true)
+    g.compare(next.pools, POOLS, true)
     if g.way == .Heaves { g.find_new_plates(next) }
     g.place_things(next, old, calm, plain)
 }
 
 /// Works out one surface. If nothing about it changes, it stays out of the way.
 priv fn Growth.compare(mut g: Growth, corners: Vec<wire.Vertex>, plate: u8, pool: bool) {
+    if g.is_as_it_was(corners, plate) {
+        stage.add(mut g.spans, (1.0e6, 0.0))
+        stage.add(mut g.first, .None)
+        return
+    }
     let start = g.changes.len()
     let changes = false
     let from_when: f32 = 1.0e6
@@ -299,7 +354,7 @@ priv fn wet(c: wire.Vertex) -> [u8; 4] {
 priv fn Growth.find_new_plates(mut g: Growth, next: stage.Scenery) {
     for i in 0..next.lands.len() {
         let land = next.lands[i]
-        if g.first[i].is_none() || g.dry[dry_square(land.middle.x, land.middle.z)] { continue }
+        if g.first[i].is_none() || !g.is_new_land(land) { continue }
         let begin = std.f32.max(0.0, g.reaches(land.middle.x, land.middle.z) - land.reach / g.speed)
         let ends = g.reaches(land.middle.x, land.middle.z) + g.rise
         stage.add(mut g.risen, Rising { plate: land.plate, place: math.Vec3 { x: land.middle.x, y: 0.0, z: land.middle.z }, reach: land.reach, begin, ends })
