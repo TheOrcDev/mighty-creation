@@ -58,6 +58,7 @@ pub fn supply(found: Found, era: u8, need_id: u8) -> u32 {
     if !content.is_valid_need(need_id) {
         return 0
     }
+    let clamped_era = content.clamp_era(era)
     let need = content.NEEDS[need_id.to_u64()]
     let sum = need.alone
     let start = need.serves_start.to_u64()
@@ -69,15 +70,15 @@ pub fn supply(found: Found, era: u8, need_id: u8) -> u32 {
         }
     }
     if need_id != content.NEED_HOMES {
-        if era > need.from_era {
-            let extra_eras = (era - need.from_era).to_u32()
+        if clamped_era > need.from_era {
+            let extra_eras = (clamped_era - need.from_era).to_u32()
             return sum + content.ERA_PROVISION_GIFT * extra_eras
         }
         return sum
     }
     // Homes: once House is found, every risen discovery-plate (not Home, not an era quarter, not open country)
     // gets a 4-room homestead, and every risen era quarter adds its quarter rooms.
-    let up = land(found, era)
+    let up = land(found, clamped_era)
     let has_house = found.has(content.ITEM_HOUSE)
     for p in 1..content.PLATE_COUNT {
         let risen = ((up >> p.to_u32()) & 1u32) == 1u32
@@ -85,7 +86,7 @@ pub fn supply(found: Found, era: u8, need_id: u8) -> u32 {
         if risen && q_era == 0u8 && has_house && !content.PLATES[p].is_country() {
             sum += content.HOMESTEAD_ROOMS
         }
-        if q_era > 0u8 && era >= q_era {
+        if q_era > 0u8 && clamped_era >= q_era {
             sum += content.PLATES[p].quarter_total_rooms()
         }
     }
@@ -95,12 +96,13 @@ pub fn supply(found: Found, era: u8, need_id: u8) -> u32 {
 /// Active needs for `era`, sorted scarcest first (ties preserve table order).
 pub fn supplies(found: Found, era: u8) -> Vec<Supply> {
     let result: Vec<Supply> = []
-    if era == 0u8 || !content.is_valid_era(era) {
+    if era == 0u8 {
         return result
     }
+    let clamped_era = content.clamp_era(era)
     for n in 0..content.NEED_COUNT {
-        if content.NEEDS[n].from_era <= era {
-            let cap = supply(found, era, n.to_u8())
+        if content.NEEDS[n].from_era <= clamped_era {
+            let cap = supply(found, clamped_era, n.to_u8())
             content.add(mut result, Supply { need: n.to_u8(), capacity: cap })
         }
     }
@@ -126,13 +128,14 @@ pub fn supplies(found: Found, era: u8) -> Vec<Supply> {
 
 /// Current population: the smallest active supply, capped by the era's limit.
 pub fn people(found: Found, era: u8) -> u32 {
-    if era == 0u8 || !content.is_valid_era(era) || !found.has(content.ITEM_FOLK) {
+    if era == 0u8 || !found.has(content.ITEM_FOLK) {
         return 0
     }
-    let best = content.ERAS[era.to_u64()].full_at
+    let clamped_era = content.clamp_era(era)
+    let best = content.ERAS[clamped_era.to_u64()].full_at
     for n in 0..content.NEED_COUNT {
-        if content.NEEDS[n].from_era <= era {
-            best = std.num.min(best, supply(found, era, n.to_u8()))
+        if content.NEEDS[n].from_era <= clamped_era {
+            best = std.num.min(best, supply(found, clamped_era, n.to_u8()))
         }
     }
     best
@@ -140,16 +143,17 @@ pub fn people(found: Found, era: u8) -> u32 {
 
 /// True when every active supply has caught up to the current era's limit.
 pub fn is_full(found: Found, era: u8) -> bool {
-    if era == 0u8 || !content.is_valid_era(era) || !found.has(content.ITEM_FOLK) {
+    if era == 0u8 || !found.has(content.ITEM_FOLK) {
         return false
     }
-    people(found, era) >= content.ERAS[era.to_u64()].full_at
+    let clamped_era = content.clamp_era(era)
+    people(found, clamped_era) >= content.ERAS[clamped_era.to_u64()].full_at
 }
 
 /// True when the Keystone has warmed up after a Turning (at least 5 discoveries in this era,
 /// or fewer than 10 core discoveries left in the whole game).
 pub fn stone_warm(found: Found, era_started_at: u32) -> bool {
-    let discovered = found.discovery_count()
+    let discovered = found.all_discovery_count()
     let remaining = found.remaining_core()
     if remaining < content.LATE_GAME_REMAINING {
         return true
@@ -157,17 +161,31 @@ pub fn stone_warm(found: Found, era_started_at: u32) -> bool {
     discovered >= era_started_at + content.ERA_PAUSE_DISCOVERIES
 }
 
-/// True when the Keystone may be smashed to turn from `era` (1..4) into `era + 1`.
-pub fn can_turn(found: Found, era: u8, era_started_at: u32) -> bool {
-    if era < content.ERA_EMBERS || era >= content.ERA_STARS {
+/// True when the Keystone may be smashed to turn from `era` into `era + 1`, given `last_era`.
+/// An era that was already celebrated when it was the final age turns at once when a newer age ships.
+pub fn can_turn_before(found: Found, era: u8, era_started_at: u32, celebrated_era: u8, last_era: u8) -> bool {
+    if era < content.ERA_EMBERS || era >= last_era {
         return false
     }
-    is_full(found, era) && stone_warm(found, era_started_at)
+    if !is_full(found, era) {
+        return false
+    }
+    celebrated_era >= era || stone_warm(found, era_started_at)
 }
 
-/// True when the fifth and final era is full and ready for the lantern-night celebration smash.
-pub fn can_celebrate_final_era(found: Found, era: u8, already_celebrated: bool) -> bool {
-    era == content.ERA_STARS && !already_celebrated && is_full(found, era)
+/// True when the Keystone may be smashed to turn from `era` into `era + 1`.
+pub fn can_turn(found: Found, era: u8, era_started_at: u32) -> bool {
+    can_turn_before(found, era, era_started_at, 0u8, content.last_era())
+}
+
+/// True when the newest last era (`last_era`) is full and has not been celebrated yet.
+pub fn can_celebrate_at(found: Found, era: u8, celebrated_era: u8, last_era: u8) -> bool {
+    era == last_era && celebrated_era < era && is_full(found, era)
+}
+
+/// True when the current last reachable era is full and ready for its celebration smash.
+pub fn can_celebrate_final_era(found: Found, era: u8, celebrated_era: u8) -> bool {
+    can_celebrate_at(found, era, celebrated_era, content.last_era())
 }
 
 /// True when 15 discoveries have passed without Folk, so the raft arrives with three people.
@@ -177,14 +195,15 @@ pub fn needs_raft(found: Found) -> bool {
 
 /// Number of lit gems on the Keystone (0..3): a third, two thirds, full.
 pub fn keystone_gems(found: Found, era: u8) -> u8 {
-    if era == 0u8 || !content.is_valid_era(era) || !found.has(content.ITEM_FOLK) {
+    if era == 0u8 || !found.has(content.ITEM_FOLK) {
         return 0
     }
-    let cap = content.ERAS[era.to_u64()].full_at
+    let clamped_era = content.clamp_era(era)
+    let cap = content.ERAS[clamped_era.to_u64()].full_at
     if cap == 0u32 {
         return 0
     }
-    let pop = people(found, era)
+    let pop = people(found, clamped_era)
     if pop >= cap {
         return 3
     }
@@ -199,11 +218,12 @@ pub fn keystone_gems(found: Found, era: u8) -> u8 {
 
 /// People waiting offshore in boats because a shortage caps growth below the era's limit.
 pub fn waiting_people(found: Found, era: u8) -> u32 {
-    if era == 0u8 || !content.is_valid_era(era) || !found.has(content.ITEM_FOLK) {
+    if era == 0u8 || !found.has(content.ITEM_FOLK) {
         return 0
     }
-    let cap = content.ERAS[era.to_u64()].full_at
-    let pop = people(found, era)
+    let clamped_era = content.clamp_era(era)
+    let cap = content.ERAS[clamped_era.to_u64()].full_at
+    let pop = people(found, clamped_era)
     if pop >= cap {
         0
     } else {
@@ -213,13 +233,14 @@ pub fn waiting_people(found: Found, era: u8) -> u32 {
 
 /// The scarcest active need when the island is not yet full, or .None.
 pub fn shortage_need(found: Found, era: u8) -> Option<u8> {
-    if era == 0u8 || !content.is_valid_era(era) || !found.has(content.ITEM_FOLK) {
+    if era == 0u8 || !found.has(content.ITEM_FOLK) {
         return .None
     }
-    if is_full(found, era) {
+    let clamped_era = content.clamp_era(era)
+    if is_full(found, clamped_era) {
         return .None
     }
-    let ranked = supplies(found, era)
+    let ranked = supplies(found, clamped_era)
     if ranked.is_empty() {
         return .None
     }
@@ -278,10 +299,11 @@ pub fn shortage_answers(found: Found, era: u8, need_id: u8) -> Vec<u8> {
 /// The same answers for hints and wishes: those that bring the need nearest to what the era asks come
 /// first, so that of two equally near the one that is enough is told.
 pub fn best_answers(found: Found, era: u8, need_id: u8, slice_only: bool) -> Vec<u8> {
-    let out = shortage_answers_with_mode(found, era, need_id, slice_only)
-    let enough = if content.is_valid_era(era) { content.ERAS[era.to_u64()].full_at } else { 0 }
+    let clamped_era = content.clamp_era(era)
+    let out = shortage_answers_with_mode(found, clamped_era, need_id, slice_only)
+    let enough = content.ERAS[clamped_era.to_u64()].full_at
     let brings: [u32; 256] = [0; 256]
-    for item in out { brings[item.to_u64()] = std.num.min(enough, supply(found.with(item), era, need_id)) }
+    for item in out { brings[item.to_u64()] = std.num.min(enough, supply(found.with(item), clamped_era, need_id)) }
     for i in 1..out.len() {
         let item = out[i]
         let j = i
