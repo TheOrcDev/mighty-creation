@@ -58,6 +58,8 @@ pub enum Coming {
     Pops { begin: f32 }
     /// A house, shop, office or home rising storey by storey inside a scaffold.
     Builds { begin: f32, storeys: u8 }
+    /// It comes up out of the water at its full size, as a cork does.
+    Emerges { begin: f32 }
     /// A rock: it drops from the sky.
     Drops { begin: f32 }
 }
@@ -76,6 +78,8 @@ pub struct Growth {
     rise: f32 = RISE
     homes_after: f32 = 0.0
     homes_over: f32 = 0.0
+    /// How new land comes in this growth.
+    pub way: stage.Arrival = .Heaves
     corners: Vec<Known>
     triangles: Vec<Known>
     /// Where there was dry land: one entry for each square unit.
@@ -158,7 +162,7 @@ priv fn look_up(table: Vec<Known>, key: u32) -> Option<Known> {
 }
 
 const DRY_ACROSS: u64 = 256
-priv fn dry_square(x: f32, z: f32) -> u64 {
+fn dry_square(x: f32, z: f32) -> u64 {
     let i = std.f32.clamp(x + 128.0, 0.0, 255.0).to_u64()
     let k = std.f32.clamp(z + 128.0, 0.0, 255.0).to_u64()
     k * DRY_ACROSS + i
@@ -192,7 +196,10 @@ priv fn Growth.remember_surface(mut g: Growth, corners: Vec<wire.Vertex>, surfac
 // ---- Working out what changes ------------------------------------------------------------------
 
 /// When the change reaches a spot, in seconds.
-pub fn Growth.reaches(g: Growth, x: f32, z: f32) -> f32 { std.f32.hypot(x - g.place.x, z - g.place.z) / g.speed }
+pub fn Growth.reaches(g: Growth, x: f32, z: f32) -> f32 {
+    if g.way != .Heaves && g.turn_of(x, z) is .Some(begin) { return begin }
+    std.f32.hypot(x - g.place.x, z - g.place.z) / g.speed
+}
 
 /// Whether the ground at a spot has arrived where it belongs, so that smoke may rise from it.
 pub fn Growth.stands(g: Growth, x: f32, z: f32) -> bool {
@@ -215,12 +222,14 @@ pub fn Growth.begin(mut g: Growth, next: stage.Scenery, old: Vec<stage.Still>, g
     g.rise = if on_beat { grown.homes_after * 0.74 } else { RISE }
     g.homes_after = grown.homes_after
     g.homes_over = grown.homes_over
+    g.way = if on_beat { grown.way } else { .Heaves }
     let farthest: f32 = 1.0
     for land in next.lands { farthest = std.f32.max(farthest, std.f32.hypot(land.middle.x - place.x, land.middle.z - place.z) + land.reach) }
     g.speed = if calm { 1000.0 } else if on_beat { farthest / (grown.homes_after * 0.25) } else { std.f32.max(WAVE_SPEED, farthest / WAVE_LONGEST) }
+    if g.way != .Heaves { g.line_up(next) }
     for i in 0..next.lands.len() { g.compare(next.lands[i].corners, false) }
     g.compare(next.pools, true)
-    g.find_new_plates(next)
+    if g.way == .Heaves { g.find_new_plates(next) }
     g.place_things(next, old, calm, plain)
 }
 
@@ -351,6 +360,7 @@ priv fn Growth.place_things(mut g: Growth, scenery: stage.Scenery, old: Vec<stag
     g.keep_apart(next, is_built, std.f32.min(HOME_GAP, HOMES_WITHIN / std.f32.max(1.0, homes.to_f32())))
     g.keep_apart(next, is_planted, std.f32.min(TREE_GAP, TREES_WITHIN / std.f32.max(1.0, trees.to_f32())))
     if g.homes_over > 0.0 { g.space_out(next, homes) }
+    if g.way != .Heaves { g.arrive(next) }
     for c in g.coming { if begins(c) >= 0.0 { g.ends = std.f32.max(g.ends, begins(c) + lasts_for(c)) } }
 }
 
@@ -417,19 +427,20 @@ priv fn Growth.space_out(mut g: Growth, next: Vec<stage.Still>, homes: u32) {
     }
 }
 
-priv fn at_time(c: Coming, begin: f32) -> Coming {
+fn at_time(c: Coming, begin: f32) -> Coming {
     match c {
         .Pops { .. } => .Pops { begin }
         .Builds { storeys, .. } => .Builds { begin, storeys }
         .Drops { .. } => .Drops { begin }
+        .Emerges { .. } => .Emerges { begin }
         other => other
     }
 }
 
 /// When a new thing begins, or -1 for one that stood there.
-priv fn begins(c: Coming) -> f32 {
+fn begins(c: Coming) -> f32 {
     match c {
-        .Pops { begin } | .Builds { begin, .. } | .Drops { begin } => begin
+        .Pops { begin } | .Builds { begin, .. } | .Drops { begin } | .Emerges { begin } => begin
         _ => -1.0
     }
 }
@@ -438,6 +449,7 @@ priv fn begins(c: Coming) -> f32 {
 priv fn lasts_for(c: Coming) -> f32 {
     match c {
         .Builds { .. } => BUILD_SECONDS
+        .Emerges { .. } => EMERGES
         _ => POP
     }
 }
@@ -564,6 +576,10 @@ pub fn Growth.thing(g: Growth, thing: stage.Thing, i: u64) -> Option<stage.Thing
         .Builds { begin, storeys } => {
             if g.age <= begin { return .None }
             return .Some(building_pose(thing, g.age - begin, storeys))
+        }
+        .Emerges { begin } => {
+            if g.age <= begin { return .None }
+            comes_up(mut now, g.age - begin)
         }
         .Drops { begin } => {
             if g.age <= begin { return .None }
