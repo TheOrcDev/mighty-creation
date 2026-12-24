@@ -51,7 +51,7 @@ const MOST_SENT: u64 = 300000
 
 pub struct Sound {
     /// Which samples have been made and sent, and how many.
-    have: [bool; 98] = [false; 98]
+    have: [bool; 128] = [false; 128]
     made: u64 = 0
     work: Work
     /// How long the last two frames really took, in seconds.
@@ -76,10 +76,12 @@ pub struct Sound {
     day: Daylight = Daylight {}
     town: Town = Town {}
     finds: Finds
+    ages: Ages
     moments: Moments = Moments {}
     /// What the island is, as `know` was last told.
     found: game.Found
     people: u32 = 0
+    era: u8 = 0
     is_told: bool = false
     /// The Keystone is ready and hums; it is in the player's hand.
     hums: bool = false
@@ -102,11 +104,11 @@ priv struct Frozen {
 
 /// `seed` only decides small differences between strikes.
 pub fn Sound.new(seed: u32) -> Sound {
-    Sound { dice: Dice.new(seed), found: game.Found.initial(), work: Work.new(), finds: Finds { cues: [] } }
+    Sound { dice: Dice.new(seed), found: game.Found.initial(), work: Work.new(), finds: Finds { cues: [] }, ages: Ages { rows: [] } }
 }
 
 /// Every sample has been made and sent.
-pub fn Sound.is_complete(s: Sound) -> bool { s.made == ORDER.len() }
+pub fn Sound.is_complete(s: Sound) -> bool { s.made == ORDER.len() + s.ages.samples().to_u64() }
 
 /// How long the last frame really took, in milliseconds. A slow picture leaves more time between two
 /// frames, so more samples are made in each. One slow frame alone changes nothing.
@@ -132,6 +134,7 @@ pub fn Sound.know(mut s: Sound, state: game.SaveData) {
     s.is_told = true
     s.found = state.found
     s.people = game.people(state.found, state.era)
+    s.era = state.era
     s.hums = game.can_turn(state.found, state.era, state.era_started_at)
     s.materials = 0
     for item in 0..content.ITEM_COUNT { if state.found.has(item.to_u8()) { s.materials = s.materials | 1u32 << material_of(item.to_u8()).index() } }
@@ -196,7 +199,7 @@ priv fn Sound.make_some(mut s: Sound, seconds: f32, mut out: wire.Out) {
     while left > 0 && sent < MOST_SENT && !s.is_complete() {
         if s.work.sample == NO_SAMPLE {
             let next = s.next_sample()
-            let cost = s.work.begin(next)
+            let cost = s.begin(next)
             left -= std.num.min(left, cost)
         }
         let cost = s.work.go_on(std.num.max(left, 1))
@@ -209,9 +212,20 @@ priv fn Sound.make_some(mut s: Sound, seconds: f32, mut out: wire.Out) {
 fn Sound.next_sample(s: Sound) -> u32 {
     for i in 0..ALWAYS_FIRST { if !s.have[ORDER[i].to_u64()] { return ORDER[i] } }
     for id in ORDER { if !s.have[id.to_u64()] && s.is_here(id) { return id } }
+    if s.ages_need() && s.next_brought() is .Some(id) { return id }
     for id in ORDER { if !s.have[id.to_u64()] { return id } }
+    if s.next_brought() is .Some(id) { return id }
     NO_SAMPLE
 }
+
+/// The next of those that came in the second file.
+fn Sound.next_brought(s: Sound) -> Option<u32> {
+    for id in SAMPLES..SAMPLES + s.ages.samples() { if !s.have[id.to_u64()] { return .Some(id) } }
+    .None
+}
+
+/// Puts a sample on the bench. Returns what that cost.
+fn Sound.begin(mut s: Sound, id: u32) -> u64 { s.work.begin(id, s.ages) }
 
 /// Whether this island, as it is, makes this sound.
 fn Sound.is_here(s: Sound, id: u32) -> bool {
@@ -229,7 +243,7 @@ priv fn Sound.send(mut s: Sound, mut out: wire.Out) -> u64 {
     let gain = s.work.gain()
     out.begin(wire.OUT_SAMPLE)
     out.word(id)
-    out.word(rate_of(id))
+    out.word(s.work.rate)
     for i in 0..length { out.float(s.work.to[i] * gain) }
     out.end()
     s.have[id.to_u64()] = true
@@ -240,8 +254,8 @@ priv fn Sound.send(mut s: Sound, mut out: wire.Out) -> u64 {
 
 /// Something is about to be heard: if its sample is not there yet, it is made now, all of it.
 fn Sound.need(mut s: Sound, id: u32, mut out: wire.Out) {
-    if id >= SAMPLES || s.have[id.to_u64()] { return }
-    if s.work.sample != id { let _ = s.work.begin(id) }
+    if id >= SAMPLES + s.ages.samples() || s.have[id.to_u64()] { return }
+    if s.work.sample != id { let _ = s.begin(id) }
     while !s.work.is_done() { let _ = s.work.go_on(1000000000) }
     let _ = s.send(mut out)
 }
@@ -365,7 +379,8 @@ fn Sound.is_heard(s: Sound) -> bool { s.allowed && !s.muted }
 fn Sound.play(mut s: Sound, sample: u32, pitch: f32, loudness: f32, side: f32, delay: f32, mut out: wire.Out) {
     if !s.is_heard() { return }
     s.need(sample, mut out)
-    out.play(sample, pitch, loudness, side, delay)
+    // One that has not come yet is left out.
+    if s.have[sample.to_u64()] { out.play(sample, pitch, loudness, side, delay) }
 }
 
 /// Something in the background. While its sample is not there yet, it is left out.
