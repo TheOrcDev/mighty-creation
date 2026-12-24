@@ -37,7 +37,7 @@ struct SkyStop {
 /// Airship 0: docks beside Cloud Town's front mast (-43, 12, -53.3), then sails round Cloud Town,
 /// Orchard Cloud (-63, -54), and Mill Cloud (-21.5, -64) at clear sky altitude.
 const AIRSHIP_TOWN_ROUTE: [SkyStop; 8] = [
-    SkyStop { x: -43.0, y: 15.0, z: -48.6, pause: 2.6 }
+    SkyStop { x: -43.0, y: 14.4, z: -50.2, pause: 2.6 }
     SkyStop { x: -56.0, y: 15.6, z: -46.4, pause: 0.0 }
     SkyStop { x: -71.5, y: 15.2, z: -54.0, pause: 0.0 }
     SkyStop { x: -59.5, y: 16.4, z: -64.5, pause: 0.0 }
@@ -63,8 +63,8 @@ const SKIFF_ORCHARD_ROUTE: [SkyStop; 6] = [
     SkyStop { x: -47.2, y: 14.4, z: -51.4, pause: 1.4 }
     SkyStop { x: -34.0, y: 14.2, z: -54.6, pause: 0.0 }
     SkyStop { x: -29.2, y: 13.6, z: -62.4, pause: 1.4 }
-    SkyStop { x: -34.8, y: 14.0, z: -53.2, pause: 0.0 }
-    SkyStop { x: -49.2, y: 13.8, z: -50.2, pause: 0.0 }
+    SkyStop { x: -34.8, y: 14.8, z: -53.2, pause: 0.0 }
+    SkyStop { x: -49.2, y: 14.6, z: -50.2, pause: 0.0 }
 ]
 
 /// Sky-skiff 1 (laptop): sweeps alongside the ascending Sky Steps connecting Old Forest to Cloud Town.
@@ -144,6 +144,21 @@ struct RingCraft {
     phase: f32 = 0.0
     tint: u32 = 0xFFD644u32
     tap_timer: f32 = 0.0
+    /// A glider's lean to the side, and its nose above the level, in radians.
+    leans: f32 = -0.18
+    noses: f32 = 0.0
+}
+
+/// Radians a second round the ring.
+const GLIDER_SPEED: f32 = -0.052
+
+/// Where a glider flies in direction `a`: how far out, and how high.
+fn glider_air(g: RingCraft, a: f32) -> (f32, f32) {
+    // Round the place of the great tree at 0, -107 on its inner side, and round the castle on its cloud at
+    // -42, -84 on its outer side.
+    let from_tree = (a - std.f32.PI) / 0.16
+    let from_castle = (a - 3.605) / 0.19
+    (g.radius + 2.8 * std.f32.sin(a * 3.0 + g.phase) - 17.0 * std.f32.exp(-from_tree * from_tree) + 11.0 * std.f32.exp(-from_castle * from_castle), g.high + 1.8 * std.f32.sin(a * 2.0 + g.phase))
 }
 
 /// Live moving traffic of Ages 8 (Clouds), 9 (Moons) and 10 (Suns). Fixed-size, zero allocs/frame.
@@ -267,7 +282,7 @@ pub fn AgesTraffic.apply(mut at: AgesTraffic, t: Terrain, on_phone: bool) {
             if i < count {
                 if !at.gliders[i].active {
                     let a = 0.4 + i.to_f32() * 2.094
-                    at.gliders[i] = init_ring_craft(a, -0.052, 104.0, 17.5, i.to_f32() * 1.9, SUN_CRAFT_COATS[i])
+                    at.gliders[i] = init_ring_craft(a, GLIDER_SPEED, 104.0, 17.5, i.to_f32() * 1.9, SUN_CRAFT_COATS[i])
                 }
             } else {
                 at.gliders[i].active = false
@@ -293,38 +308,39 @@ priv fn step_sky_craft(mut c: SkyCraft, dt: f32, climb_pitch: bool) {
         return
     }
     let n = sky_route_len(c.route)
-    let a = sky_route_stop(c.route, c.seg.to_u64())
-    let b = sky_route_stop(c.route, (c.seg.to_u64() + 1) % n)
-    let dx = b.x - a.x
-    let dy = b.y - a.y
-    let dz = b.z - a.z
-    let horiz = std.f32.hypot(dx, dz)
-    let dist = std.f32.max(0.25, std.f32.hypot(horiz, dy))
-    c.seg_t += (c.speed * boost * dt) / dist
+    let seg = c.seg.to_u64()
+    let way = [in_sky_at(sky_route_stop(c.route, seg + n - 1)), in_sky_at(sky_route_stop(c.route, seg)), in_sky_at(sky_route_stop(c.route, seg + 1)), in_sky_at(sky_route_stop(c.route, seg + 2))]
+    c.seg_t += (c.speed * boost * dt) / std.f32.max(0.25, way[1].distance(way[2]))
+    let stops = (sky_route_stop(c.route, seg).pause > 0.0, sky_route_stop(c.route, seg + 1).pause > 0.0)
+    let (place, ahead) = bends(way, stops, std.f32.min(1.0, c.seg_t), if climb_pitch { SKY_BENDS } else { ROVER_BENDS })
+    c.x = place.x
+    c.y = place.y
+    c.z = place.z
     if c.seg_t >= 1.0 {
-        c.seg = ((c.seg.to_u64() + 1) % n).to_u8()
+        c.seg = ((seg + 1) % n).to_u8()
         c.seg_t = 0.0
-        c.x = b.x
-        c.y = b.y
-        c.z = b.z
-        if b.pause > 0.0 { c.pause_left = b.pause }
-        return
+        if stops.1 { c.pause_left = sky_route_stop(c.route, seg + 1).pause }
     }
-    c.x = a.x + dx * c.seg_t
-    c.y = a.y + dy * c.seg_t
-    c.z = a.z + dz * c.seg_t
-    let target_yaw = std.f32.atan2(dx, dz)
+    let dy = ahead.y
+    let horiz = std.f32.hypot(ahead.x, ahead.z)
+    let target_yaw = std.f32.atan2(ahead.x, ahead.z)
     let diff = std.f32.rem_euclid(target_yaw - c.facing + std.f32.PI, std.f32.TAU) - std.f32.PI
     c.facing = step_angle_towards(c.facing, target_yaw, dt * 2.8)
     let want_bank = std.f32.clamp(-diff * 0.45, -0.28, 0.28)
     c.bank += (want_bank - c.bank) * std.f32.min(1.0, dt * 3.5)
     if climb_pitch {
-        let want_pitch = std.f32.clamp(-std.f32.atan2(dy, std.f32.max(0.5, horiz)) * 0.85, -0.55, 0.55)
+        let want_pitch = std.f32.clamp(-std.f32.atan2(dy, std.f32.max(0.05, horiz)) * 0.85, -0.55, 0.55)
         c.pitch += (want_pitch - c.pitch) * std.f32.min(1.0, dt * 3.5)
     } else {
         c.pitch = 0.0
     }
 }
+
+/// How wide what flies goes round a bend, and a rover, in units.
+const SKY_BENDS: f32 = 5.0
+const ROVER_BENDS: f32 = 0.4
+
+fn in_sky_at(p: SkyStop) -> math.Vec3 { math.Vec3 { x: p.x, y: p.y, z: p.z } }
 
 /// Advances all Clouds, Moons, and Suns moving traffic by `seconds`. Zero heap allocs.
 pub fn AgesTraffic.step(mut at: AgesTraffic, sky: stage.Sky, seconds: f32) {
@@ -363,14 +379,11 @@ pub fn AgesTraffic.step(mut at: AgesTraffic, sky: stage.Sky, seconds: f32) {
             }
             at.gliders[i].angle = std.f32.rem_euclid(at.gliders[i].angle + at.gliders[i].speed * boost * dt, std.f32.TAU)
             let a = at.gliders[i].angle
-            // Round the place of the great tree at 0, -107 on its inner side, and round the castle on its cloud at
-            // -42, -84 on its outer side.
-            let from_tree = (a - std.f32.PI) / 0.16
-            let from_castle = (a - 3.605) / 0.19
-            let r = at.gliders[i].radius + 2.8 * std.f32.sin(a * 3.0 + at.gliders[i].phase) - 17.0 * std.f32.exp(-from_tree * from_tree) + 11.0 * std.f32.exp(-from_castle * from_castle)
+            let (r, y) = glider_air(at.gliders[i], a)
             at.gliders[i].x = std.f32.sin(a) * r
             at.gliders[i].z = std.f32.cos(a) * r
-            at.gliders[i].y = at.gliders[i].high + 1.8 * std.f32.sin(a * 2.0 + at.gliders[i].phase)
+            at.gliders[i].y = y
+            at.gliders[i].noses = 0.0
             at.gliders[i].facing = std.f32.atan2(-std.f32.cos(a), std.f32.sin(a))
         }
     }
@@ -475,8 +488,10 @@ pub fn AgesTraffic.push_things(at: AgesTraffic, grid: HeightGrid, in_turning: bo
         for i in 0..SUN_GLIDER_COUNT {
             let g = at.gliders[i]
             if !g.active { continue }
-            let bank = -0.18 + 0.08 * std.f32.sin(t * 1.5 + g.phase) + (if g.tap_timer > 0.0 { std.f32.sin(g.tap_timer * 9.0) * 0.5 } else { 0.0 })
-            let q = creature_turn(g.facing, 0.05 * std.f32.cos(t * 1.3 + g.phase), bank, true)
+            // Nothing sways on the ground.
+            let sways = std.f32.min(1.0, std.f32.abs(g.leans) * 5.6)
+            let bank = g.leans + 0.08 * sways * std.f32.sin(t * 1.5 + g.phase) + (if g.tap_timer > 0.0 { std.f32.sin(g.tap_timer * 9.0) * 0.5 } else { 0.0 })
+            let q = creature_turn(g.facing, g.noses + 0.05 * sways * std.f32.cos(t * 1.3 + g.phase), bank, true)
             stage.put_turned(mut things, forms.FORM_SUN_GLIDER, g.x, g.y, g.z, q, 1.05, 1.05, g.tint, night_glow, false)
         }
     }

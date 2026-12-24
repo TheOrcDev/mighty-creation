@@ -1,0 +1,138 @@
+/// Every ride of the new ages: it comes when somebody waits, takes them along without a jump, stops again, and puts
+/// them down on free ground.
+namespace world
+
+/// A free spot as near as can be to a place, on ground at least so high.
+fn stands_by(w: World, x: f32, z: f32, high: f32) -> Option<(f32, f32)> {
+    for ring in 0..40u32 {
+        let far = ring.to_f32() * 0.2
+        for k in 0..20u32 {
+            let a = k.to_f32() * std.f32.TAU / 20.0
+            let at_x = x + std.f32.sin(a) * far
+            let at_z = z + std.f32.cos(a) * far
+            if w.height_grid.height(at_x, at_z) >= high && w.walk_free(at_x, at_z) && !w.walk_trapped(at_x, at_z) { return .Some((at_x, at_z)) }
+        }
+    }
+    .None
+}
+
+/// Rides from beside this place to the next stop, and on to so many more. Returns where they got off.
+fn takes(mut w: World, which: u8, x: f32, z: f32, high: f32, more: u32) -> (f32, f32) needs { std.test.Asserts } {
+    let sky = stage.Sky { hour: 0.45, sun: 1.0 }
+    let .Some(v) = stands_by(w, x, z, high) else {
+        dbg("ride $which: nowhere to stand near $x, $z")
+        assert false
+        return (0.0, 0.0)
+    }
+    w.visitor = .Some(v)
+    let waited: f32 = 0.0
+    while w.ride_here(v.0, v.1) != .Some(.New) && waited < 150.0 {
+        w.step_new_ages(sky, 0.05)
+        waited += 0.05
+    }
+    assert w.far.near == which
+    w.ride_board(.New)
+    let last = w.far.seat.place
+    let from = last
+    let jump: f32 = 0.0
+    let rode: f32 = 0.0
+    let highest: f32 = 0.0
+    for _ in 0..=more {
+        let rolled = false
+        for _ in 0..3000u32 {
+            w.step_new_ages(sky, 0.05)
+            rode += 0.05
+            jump = std.f32.max(jump, w.far.seat.place.distance(last))
+            last = w.far.seat.place
+            highest = std.f32.max(highest, last.y)
+            if !w.far.seat.stands && w.far.since > FAR_SETTLES { rolled = true }
+            if rolled && w.far.seat.stands { break }
+        }
+        assert rolled && w.far.seat.stands
+    }
+    let off = w.ride_exit(.New)
+    w.ride_leave(.New)
+    dbg("ride $which: stood at ${v.0}, ${v.1}, waited $waited s, rode $rode s from ${from.x}, ${from.z} up to $highest, got off at ${off.0}, ${off.1}, farthest step $jump")
+    // Nothing goes faster than 12 units a second with somebody on it.
+    assert jump < 0.62
+    assert w.walk_free(off.0, off.1) && !w.walk_trapped(off.0, off.1)
+    w.step_new_ages(sky, 0.05)
+    assert w.far.rider == 0
+    off
+}
+
+fn world_to_ride() -> World {
+    let w = World.living(7, 240)
+    let _ = w.load_pack(extra.build_pack())
+    let plan = plan_with(ALL_TIDES | ALL_GLASS | ALL_CLOUDS | ALL_MOONS | ALL_SUNS)
+    let sites: Vec<u8> = []
+    for site in plan.sites { if site < SITE_ATOLL { sites.push(site) } }
+    for site in SITE_ATOLL..=SITE_MIGHTY { sites.push(site) }
+    plan.sites = move sites
+    w.apply(plan)
+    w.walk_ready()
+    w
+}
+
+test "the Monorail takes a guest over the hills of glass and back" {
+    let w = world_to_ride()
+    let end = w.last_finds.rail.spot(STOP_AT)
+    let off = takes(mut w, FAR_RAIL, end.x, end.z, 0.3, 0)
+    assert std.f32.hypot(off.0 - 24.7, off.1 + 60.0) < 7.0
+    let _ = takes(mut w, FAR_RAIL, off.0, off.1, 0.3, 0)
+}
+
+test "each boat of the lagoon takes a guest from quay to quay" {
+    let w = world_to_ride()
+    for i in 0..TIDES_FERRY_COUNT {
+        let route = w.tides_traffic.ferries[i].route
+        let stops: u32 = 0
+        for k in 0..route_len(route) {
+            let p = route_stop(route, k)
+            if p.pause <= 0.0 { continue }
+            stops += 1
+            let near = stands_by(w, p.x, p.z, 0.3)
+            if near is .Some(v) { dbg("boat $i stops at ${p.x}, ${p.z}: ground ${std.f32.hypot(v.0 - p.x, v.1 - p.z)} away") } else { dbg("boat $i stops at ${p.x}, ${p.z}: no ground") }
+            assert near is .Some(v) && std.f32.hypot(v.0 - p.x, v.1 - p.z) < BOAT_DOOR
+        }
+        assert stops >= 2
+    }
+    let _ = takes(mut w, FAR_BOAT, FERRY_GATE_ROUTE[0].x, FERRY_GATE_ROUTE[0].z, 0.3, 1)
+}
+
+test "the airship takes a guest from the cloud town to the gate of the castle and home" {
+    let w = world_to_ride()
+    let off = takes(mut w, FAR_SHIP, SHIP_TOUR[0].x, SHIP_TOUR[0].z, 11.0, 0)
+    assert w.height_grid.height(off.0, off.1) > 17.0
+    let home = takes(mut w, FAR_SHIP, off.0, off.1, 17.0, 0)
+    assert std.f32.hypot(home.0 - SHIP_TOUR[0].x, home.1 - SHIP_TOUR[0].z) < 6.0
+}
+
+test "the Space Lift takes a guest up to the moon and down again" {
+    let w = world_to_ride()
+    let foot = w.last_finds.giants.cabin_at(1, 0.0)
+    let off = takes(mut w, FAR_LIFT, foot.x, foot.z, 0.3, 0)
+    assert w.height_grid.height(off.0, off.1) > 25.0
+    let down = takes(mut w, FAR_LIFT, off.0, off.1, 25.0, 0)
+    assert w.height_grid.height(down.0, down.1) < 4.0
+}
+
+test "a golden glider comes down beside every town of the ring and flies on to the next" {
+    let w = world_to_ride()
+    let p = glider_spot(0).0
+    let _ = takes(mut w, FAR_GLIDER, p.x, p.z, 0.3, 5)
+}
+
+test "without the lands and the finds nothing takes anybody along" {
+    let w = World.living(7, 120)
+    let _ = w.load_pack(extra.build_pack())
+    let plan = plan_with(0)
+    w.apply(plan)
+    w.walk_ready()
+    let sky = stage.Sky { hour: 0.45, sun: 1.0 }
+    for p in [(37.9f32, -21.9f32), (-19.75, 44.8), (0.0, 0.0), (45.8, -31.4)] {
+        w.visitor = .Some(p)
+        for _ in 0..40u32 { w.step_new_ages(sky, 0.05) }
+        assert w.far.near == 0
+    }
+}
