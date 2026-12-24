@@ -1,0 +1,133 @@
+/// The meshes of floating islands: green ground, rock that ends in a point, cloud round it, and falling water.
+/// Everything here lies in the second file.
+namespace world
+
+const ISLE_ROCK: [(u8, u8, u8, u8); 3] = [(150, 132, 140, 0), (136, 118, 130, 0), (166, 148, 150, 0)]
+const ISLE_EARTH: (u8, u8, u8, u8) = (196, 158, 122, 0)
+const CLOUD_LIGHT: (u8, u8, u8, u8) = (255, 255, 255, 0)
+const CLOUD_SHADE: (u8, u8, u8, u8) = (226, 236, 250, 0)
+const FALL_LIGHT: (u8, u8, u8, u8) = (236, 250, 255, 0)
+const FALL_BLUE: (u8, u8, u8, u8) = (132, 210, 240, 0)
+/// Each ring under the edge: how wide it is, as a share of the island, and how deep, as a share of its width.
+const UNDER: [(f32, f32); 5] = [(1.0, 0.0), (1.0, 0.09), (0.80, 0.26), (0.44, 0.52), (0.0, 0.86)]
+
+/// Where the rings of the ground end, as a share of its width: in the town a square, a lawn, a street and gardens.
+const GROUND_RINGS: [f32; 4] = [0.33, 0.57, 0.72, 1.0]
+
+fn isle_corner(f: Floor, ring: u64, k: u32, parts: u32) -> math.Vec3 {
+    let a = (k % parts).to_f32() / parts.to_f32() * std.f32.TAU
+    let (wide, deep) = UNDER[ring]
+    // Rock is never round: it steps in and out below the edge.
+    let rough = if ring < 2 { 1.0 } else { 0.82 + 0.36 * chance((k % parts).to_i32(), ring.to_i32(), f.plate.to_u32() + (f.ra * 3.0).to_u32()) }
+    on_round(f.ax, f.az, a, f.ra * wide * rough, f.ay - f.ra * deep * (0.9 + 0.1 * rough))
+}
+
+fn push_isle(mut out: Vec<wire.Vertex>, f: Floor) {
+    let parts = std.f32.clamp(std.f32.round(f.ra * 3.0), 12.0, 28.0).to_u32()
+    for k in 0..parts {
+        let luck = chance(k.to_i32(), 3, f.plate.to_u32())
+        // The ground in rings, so that a street and a square can have edges.
+        let a0 = k.to_f32() / parts.to_f32() * std.f32.TAU
+        let a1 = (k + 1).to_f32() / parts.to_f32() * std.f32.TAU
+        let near: f32 = 0.0
+        for share in GROUND_RINGS {
+            let far = f.ra * share
+            let i0 = on_round(f.ax, f.az, a0, near, f.ay)
+            let i1 = on_round(f.ax, f.az, a1, near, f.ay)
+            let o0 = on_round(f.ax, f.az, a0, far, f.ay)
+            let o1 = on_round(f.ax, f.az, a1, far, f.ay)
+            let out_from = -(near + far) * 0.5
+            face3(mut out, i0, o0, o1, new_paint(f.plate, i0.add(o0).add(o1).scale(1.0 / 3.0), 1.0, luck, out_from))
+            if near > 0.0 { face3(mut out, i0, o1, i1, new_paint(f.plate, i0.add(o1).add(i1).scale(1.0 / 3.0), 1.0, 1.0 - luck, out_from)) }
+            near = far
+        }
+        for r in 0..UNDER.len() - 1 {
+            let u0 = isle_corner(f, r, k, parts)
+            let u1 = isle_corner(f, r, k + 1, parts)
+            let d0 = isle_corner(f, r + 1, k, parts)
+            let d1 = isle_corner(f, r + 1, k + 1, parts)
+            let shade = if r == 0 { ISLE_EARTH } else { ISLE_ROCK[((k + r.to_u32()) % 3).to_u64()] }
+            face3(mut out, d0, u1, u0, shade)
+            if r + 2 < UNDER.len() { face3(mut out, d0, d1, u1, shade) }
+        }
+    }
+    // Cloud round the rock, more of it at the sides and behind than in front, where the rock shows.
+    let puffs = std.f32.round(f.ra * 1.5 + 3.0).to_u32()
+    for k in 0..puffs {
+        let luck = chance(k.to_i32(), 11, f.plate.to_u32() + (f.ax * 2.0).to_i32().abs().to_u32())
+        let a = (k.to_f32() + luck * 0.5) / puffs.to_f32() * std.f32.TAU
+        let wide = std.f32.clamp(f.ra * (0.15 + 0.21 * luck), 0.7, 2.9)
+        let front = std.f32.cos(a)
+        push_puff(mut out, on_round(f.ax, f.az, a, f.ra * (0.80 + 0.26 * chance(k.to_i32(), 12, 5)), f.ay - f.ra * (0.20 + 0.15 * std.f32.max(front, 0.0) + 0.12 * chance(k.to_i32(), 13, 5)) - wide * 0.4), wide)
+    }
+}
+
+/// A lump of cloud: a ball of six sides, flat below.
+fn push_puff(mut out: Vec<wire.Vertex>, m: math.Vec3, wide: f32) {
+    // Wider than high, or it looks like a ball.
+    let rings: [(f32, f32); 4] = [(0.80, -0.26), (1.08, 0.04), (0.74, 0.40), (0.0, 0.56)]
+    for k in 0..7u32 {
+        for r in 0..3u64 {
+            let turn0 = 0.5 * (r % 2).to_f32()
+            let turn1 = 0.5 * ((r + 1) % 2).to_f32()
+            let a = (k.to_f32() + turn0) / 7.0 * std.f32.TAU
+            let b = (k.to_f32() + 1.0 + turn0) / 7.0 * std.f32.TAU
+            let c = (k.to_f32() + turn1 + (if turn0 > 0.0 { 1.0 } else { 0.0 })) / 7.0 * std.f32.TAU
+            let p0 = on_round(m.x, m.z, a, wide * rings[r].0, m.y + wide * rings[r].1)
+            let p1 = on_round(m.x, m.z, b, wide * rings[r].0, m.y + wide * rings[r].1)
+            let q = on_round(m.x, m.z, c, wide * rings[r + 1].0, m.y + wide * rings[r + 1].1)
+            let q1 = on_round(m.x, m.z, c + std.f32.TAU / 7.0, wide * rings[r + 1].0, m.y + wide * rings[r + 1].1)
+            face3(mut out, p0, p1, q, if r == 0 { CLOUD_SHADE } else { CLOUD_LIGHT })
+            if r < 2 { face3(mut out, p1, q1, q, if r == 0 { CLOUD_SHADE } else { CLOUD_LIGHT }) }
+        }
+    }
+}
+
+/// Water that falls from the edge of an island into the sea, in stripes of white and blue that get wider below.
+fn push_fall(mut out: Vec<wire.Vertex>, f: Floor, turn: f32, wide: f32) {
+    let a = turn * std.f32.PI / 180.0
+    let ahead = math.Vec3 { x: std.f32.sin(a), y: 0.0, z: std.f32.cos(a) }
+    let right = math.Vec3 { x: std.f32.cos(a), y: 0.0, z: -std.f32.sin(a) }
+    let edge = math.Vec3 { x: f.ax, y: f.ay, z: f.az }.add(ahead.scale(f.ra))
+    // A stream on the ground leads to the edge.
+    let back = edge.sub(ahead.scale(f.ra * 0.45))
+    let lift = math.Vec3 { x: 0.0, y: 0.05, z: 0.0 }
+    let w = right.scale(wide * 0.5)
+    face4(mut out, back.sub(w).add(lift), edge.sub(w).add(lift), edge.add(w).add(lift), back.add(w).add(lift), FALL_BLUE)
+    // Foam where it lands: a white round in a blue one.
+    let foot = fall_at(edge, ahead, right, 1.0, 0.0, wide)
+    for (share, y, shade) in [(1.35f32, 0.10f32, FALL_BLUE), (0.95, 0.14, FALL_LIGHT)] {
+        for k in 0..9u32 {
+            let rough = share * wide * (0.86 + 0.28 * chance((k % 9).to_i32(), 2, 31))
+            let next = share * wide * (0.86 + 0.28 * chance(((k + 1) % 9).to_i32(), 2, 31))
+            let c = math.Vec3 { x: foot.x, y, z: foot.z }
+            face3(mut out, c, on_round(foot.x, foot.z, k.to_f32() / 9.0 * std.f32.TAU, rough, y), on_round(foot.x, foot.z, (k + 1).to_f32() / 9.0 * std.f32.TAU, next, y), shade)
+        }
+    }
+}
+
+/// The falling part of it, which is water that moves: `draw` runs strands down it. The red byte says where across
+/// it a corner is, the blue byte that it falls.
+fn pour_fall(mut out: Vec<wire.Vertex>, f: Floor, turn: f32, wide: f32) {
+    let a = turn * std.f32.PI / 180.0
+    let ahead = math.Vec3 { x: std.f32.sin(a), y: 0.0, z: std.f32.cos(a) }
+    let right = math.Vec3 { x: std.f32.cos(a), y: 0.0, z: -std.f32.sin(a) }
+    let edge = math.Vec3 { x: f.ax, y: f.ay, z: f.az }.add(ahead.scale(f.ra))
+    // It bends over the edge and then drops, each piece a little farther out and wider.
+    let steps: u32 = 9
+    for s in 0..steps {
+        let t0 = s.to_f32() / steps.to_f32()
+        let t1 = (s + 1).to_f32() / steps.to_f32()
+        let corners: [(f32, f32); 6] = [(t1, 0.0), (t1, 1.0), (t0, 1.0), (t1, 0.0), (t0, 1.0), (t0, 0.0)]
+        for c in corners {
+            let p = fall_at(edge, ahead, right, c.0, c.1 - 0.5, wide)
+            stage.add(mut out, wire.Vertex { x: p.x, y: p.y, z: p.z, nx: ahead.x, ny: 0.0, nz: ahead.z, r: if c.1 > 0.5 { 255 } else { 0 }, g: 0, b: 255, glow: 0 })
+        }
+    }
+}
+
+fn fall_at(edge: math.Vec3, ahead: math.Vec3, right: math.Vec3, t: f32, across: f32, wide: f32) -> math.Vec3 {
+    let y = (edge.y + 0.05) * (1.0 - t * t)
+    let out = 0.12 + 0.9 * std.f32.sqrt(t)
+    edge.add(ahead.scale(out)).add(right.scale(across * wide * (1.0 + 0.7 * t))).add(math.Vec3 { x: 0.0, y: y - edge.y, z: 0.0 })
+}
