@@ -1,0 +1,146 @@
+/// How people get about beyond the old island: along boardwalks and over bridges, from point to point. Each
+/// town there hangs on the old land with one point of its own, its gate; up to that one leads the net of
+/// streets, as ever.
+namespace world
+
+const NO_LEG: u16 = 65535
+/// They have passed the last point and go straight to where they want to be.
+const LAST_LEG: u16 = 65534
+/// So near a point of the walks counts as there, in units, and so far right of its middle people go.
+const LEG_REACHED: f32 = 0.30
+const KEEPS_RIGHT: f32 = 0.27
+/// How far from its gate somebody may set out, in units.
+const GATE_REACHED: f32 = 0.45
+
+@derive(Copy, Eq)
+pub struct WalkPoint {
+    pub x: f32
+    pub z: f32
+    /// It lies on the old land.
+    pub gate: bool = false
+}
+
+pub struct Walks {
+    pub points: Vec<WalkPoint>
+    /// For each pair of points the next one from the first to the second, and how long the way is.
+    next: Vec<u16>
+    long: Vec<f32>
+}
+
+pub fn Walks.empty() -> Walks { Walks { points: [], next: [], long: [] } }
+pub fn Walks.is_empty(v: Walks) -> bool { v.points.len() == 0 }
+
+/// Moves `way` on for somebody at (x, z) who wants to get to (gx, gz), and answers where the streets should
+/// lead them when it is not for the walks: to the goal, or first to a gate. `way.leg` is NO_LEG then.
+///
+/// Lies in the second file (`tools/later.blood`): there are no walks without it.
+@inline(never)
+fn Walks.lead(v: Walks, grid: HeightGrid, mut way: Way, x: f32, z: f32, gx: f32, gz: f32) -> (f32, f32) {
+    if way.leg == NO_LEG || way.goal_x != gx || way.goal_z != gz {
+        let here = grid.is_beyond(x, z)
+        let there = grid.is_beyond(gx, gz)
+        way.leg = NO_LEG
+        if !here && !there { return (gx, gz) }
+        let end = if there { v.nearest(gx, gz) } else { v.gate_between(v.nearest(x, z), gx, gz) }
+        if end == NO_LEG { return (gx, gz) }
+        let first = if here { v.first(x, z, end) } else { v.gate_between(end, x, z) }
+        if first == NO_LEG { return (gx, gz) }
+        let p = v.points[first.to_u64()]
+        if !here && std.f32.hypot(p.x - x, p.z - z) > GATE_REACHED { return (p.x, p.z) }
+        way = Way { goal_x: gx, goal_z: gz, x: p.x, z: p.z, leg: first, end, along: true, to: 0 }
+    }
+    if way.leg == LAST_LEG || std.f32.hypot(way.x - x, way.z - z) > LEG_REACHED { return (gx, gz) }
+    if way.leg == way.end {
+        if !grid.is_beyond(gx, gz) {
+            // Ashore: from here on by the streets.
+            way = Way {}
+            return (gx, gz)
+        }
+        way.leg = LAST_LEG
+        way.to = NO_CORNER
+        way.x = gx
+        way.z = gz
+        return (gx, gz)
+    }
+    let a = v.points[way.leg.to_u64()]
+    way.leg = v.next[way.leg.to_u64() * v.points.len() + way.end.to_u64()]
+    let b = v.points[way.leg.to_u64()]
+    // On the right-hand side, so that those who meet pass each other.
+    let far = std.f32.max(0.001, std.f32.hypot(b.x - a.x, b.z - a.z))
+    way.x = b.x - (b.z - a.z) / far * KEEPS_RIGHT
+    way.z = b.z + (b.x - a.x) / far * KEEPS_RIGHT
+    (gx, gz)
+}
+
+/// Whether (x, z) can be stood on, but not on the old land.
+fn HeightGrid.is_beyond(g: HeightGrid, x: f32, z: f32) -> bool { g.beyond.has(x, z) && !g.old_walkable(x, z) && g.beyond.at(x, z).free }
+
+fn Walks.nearest(v: Walks, x: f32, z: f32) -> u16 {
+    let best = NO_LEG
+    let least: f32 = 1.0e9
+    for i in 0..v.points.len() {
+        let d = std.f32.hypot(v.points[i].x - x, v.points[i].z - z)
+        if d < least { least = d; best = i.to_u16() }
+    }
+    best
+}
+
+/// The gate that makes the shortest way from a point of the walks to (x, z) on the old land, or back.
+fn Walks.gate_between(v: Walks, point: u16, x: f32, z: f32) -> u16 {
+    let best = NO_LEG
+    let least: f32 = 1.0e8
+    for i in 0..v.points.len() {
+        if !v.points[i].gate || point == NO_LEG { continue }
+        let d = v.long[point.to_u64() * v.points.len() + i] + std.f32.hypot(v.points[i].x - x, v.points[i].z - z)
+        if d < least { least = d; best = i.to_u16() }
+    }
+    best
+}
+
+/// Where somebody at (x, z) gets on the walks to reach `end`: not back to a point they are past already.
+fn Walks.first(v: Walks, x: f32, z: f32, end: u16) -> u16 {
+    let near = v.nearest(x, z)
+    if near == NO_LEG || near == end { return near }
+    let n = v.points.len()
+    if v.long[near.to_u64() * n + end.to_u64()] > 1.0e8 { return NO_LEG }
+    let p = v.points[near.to_u64()]
+    let next = v.next[near.to_u64() * n + end.to_u64()]
+    let q = v.points[next.to_u64()]
+    let far = std.f32.max(0.001, std.f32.hypot(q.x - p.x, q.z - p.z))
+    let along = ((x - p.x) * (q.x - p.x) + (z - p.z) * (q.z - p.z)) / far
+    let beside = std.f32.abs((x - p.x) * (q.z - p.z) - (z - p.z) * (q.x - p.x)) / far
+    if along > 0.0 && beside < 0.8 { next } else { near }
+}
+
+/// The walks through all these points; `links` are pairs of their numbers.
+fn Walks.of(move points: Vec<WalkPoint>, links: Vec<(u16, u16)>) -> Walks {
+    let n = points.len()
+    let v = Walks { points: move points, next: Vec.filled(n * n, NO_LEG), long: Vec.filled(n * n, 1.0e9f32) }
+    for i in 0..n {
+        v.long[i * n + i] = 0.0
+        v.next[i * n + i] = i.to_u16()
+    }
+    for l in links {
+        let a = l.0.to_u64()
+        let b = l.1.to_u64()
+        let far = std.f32.hypot(v.points[a].x - v.points[b].x, v.points[a].z - v.points[b].z)
+        v.long[a * n + b] = far
+        v.long[b * n + a] = far
+        v.next[a * n + b] = l.1
+        v.next[b * n + a] = l.0
+    }
+    for k in 0..n {
+        for i in 0..n {
+            let first = v.long[i * n + k]
+            if first > 1.0e8 { continue }
+            for j in 0..n {
+                let sum = first + v.long[k * n + j]
+                if sum < v.long[i * n + j] {
+                    v.long[i * n + j] = sum
+                    v.next[i * n + j] = v.next[i * n + k]
+                }
+            }
+        }
+    }
+    v
+}
