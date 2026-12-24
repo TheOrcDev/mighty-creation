@@ -32,6 +32,7 @@ priv struct SimOutcome {
     pub finished: bool
     pub final_era: u8
     pub final_people: u32
+    pub celebrated_era: u8
     pub first_shortage_ok: bool
     pub people_never_fell: bool
     pub never_asked_unreachable: bool
@@ -62,6 +63,7 @@ priv fn run_one_game(style: PlayStyle, seed: u32) -> SimOutcome {
     let found = Found.initial()
     let era: u8 = content.ERA_BEFORE_PEOPLE
     let era_started_at: u32 = 0u32
+    let celebrated_era: u8 = 0u8
     let last_people: u32 = 0u32
     let first_shortage_seen = false
     let first_shortage_ok = true
@@ -72,7 +74,7 @@ priv fn run_one_game(style: PlayStyle, seed: u32) -> SimOutcome {
     let forced_after: u32 = 0u32
     let turn_guard: u64 = 0
 
-    while turn_guard < 300 {
+    while turn_guard < 320 {
         turn_guard += 1
         if needs_raft(found) {
             found.insert(content.ITEM_FOLK)
@@ -82,16 +84,24 @@ priv fn run_one_game(style: PlayStyle, seed: u32) -> SimOutcome {
             era_started_at = found.discovery_count()
         }
 
-        // Check Turning readiness (using slice remaining for SliceOnly, core remaining otherwise)
-        let rem = target_count - found.count()
-        let warm = found.discovery_count() >= era_started_at + content.ERA_PAUSE_DISCOVERIES
-            || rem < content.LATE_GAME_REMAINING
-        let max_era = if slice_only { content.ERA_CLAY } else { content.LAST_ERA }
-        if era >= content.ERA_EMBERS && era < max_era && is_full(found, era) && warm {
+        // Check celebration and Turning readiness using the real rules (`can_celebrate_at` / `can_turn_before`).
+        if !slice_only && can_celebrate_at(found, era, celebrated_era, content.LAST_ERA) {
+            celebrated_era = era
+            continue
+        }
+        let can_advance = if slice_only {
+            let rem = target_count - found.count()
+            let warm = found.discovery_count() >= era_started_at + content.ERA_PAUSE_DISCOVERIES
+                || rem < content.LATE_GAME_REMAINING
+            era >= content.ERA_EMBERS && era < content.ERA_CLAY && is_full(found, era) && warm
+        } else {
+            can_turn_before(found, era, era_started_at, celebrated_era, content.LAST_ERA)
+        }
+        if can_advance {
             let pop_before = people(found, era)
             let land_before = land(found, era)
             era += 1u8
-            era_started_at = found.discovery_count()
+            era_started_at = found.all_discovery_count()
             let pop_after = people(found, era)
             let land_after = land(found, era)
             if pop_after < pop_before + 10u32 || land_after == land_before {
@@ -211,6 +221,7 @@ priv fn run_one_game(style: PlayStyle, seed: u32) -> SimOutcome {
         finished: found.count() == target_count
         final_era: era
         final_people: final_pop
+        celebrated_era
         first_shortage_ok: first_shortage_seen && first_shortage_ok
         people_never_fell
         never_asked_unreachable
@@ -229,6 +240,7 @@ test "1,000 random games never get stuck, never drop people, and finish the last
         assert res.finished
         assert res.final_era == last
         assert res.final_people == cap
+        assert res.celebrated_era == last
         assert res.first_shortage_ok
         assert res.people_never_fell
         assert res.never_asked_unreachable
@@ -245,21 +257,21 @@ test "1,000 guided games (25%, 50%, 100%) never get stuck and finish the last er
     let games_run: u64 = 0
     for s in 1..=400u32 {
         let res = run_one_game(.Guided(25u32), mix_seed(s, 1013904223u32))
-        assert res.finished && res.final_era == last && res.final_people == cap
+        assert res.finished && res.final_era == last && res.final_people == cap && res.celebrated_era == last
         assert res.first_shortage_ok && res.people_never_fell && res.never_asked_unreachable
         assert res.every_turning_grew_land_and_people && res.wishes_always_craftable
         games_run += 1
     }
     for s in 1..=400u32 {
         let res = run_one_game(.Guided(50u32), mix_seed(s, 1664525u32))
-        assert res.finished && res.final_era == last && res.final_people == cap
+        assert res.finished && res.final_era == last && res.final_people == cap && res.celebrated_era == last
         assert res.first_shortage_ok && res.people_never_fell && res.never_asked_unreachable
         assert res.every_turning_grew_land_and_people && res.wishes_always_craftable
         games_run += 1
     }
     for s in 1..=200u32 {
         let res = run_one_game(.Guided(100u32), mix_seed(s, 2246822519u32))
-        assert res.finished && res.final_era == last && res.final_people == cap
+        assert res.finished && res.final_era == last && res.final_people == cap && res.celebrated_era == last
         assert res.first_shortage_ok && res.people_never_fell && res.never_asked_unreachable
         assert res.every_turning_grew_land_and_people && res.wishes_always_craftable
         games_run += 1
@@ -267,7 +279,9 @@ test "1,000 guided games (25%, 50%, 100%) never get stuck and finish the last er
     assert games_run == 1000
 }
 
-test "200 games ignoring every need still find 62 discoveries freely and finish the last era" {
+/// Every age makes more finds an answer to something, so fewer are left that answer nothing: 62 with Stars as
+/// the last age, 33 with Tides.
+test "200 games ignoring every need still find dozens of discoveries freely and finish the last era" {
     let last = content.LAST_ERA
     let cap = content.ERAS[last.to_u64()].full_at
     let games_run: u64 = 0
@@ -276,7 +290,8 @@ test "200 games ignoring every need still find 62 discoveries freely and finish 
         assert res.finished
         assert res.final_era == last
         assert res.final_people == cap
-        assert res.forced_after >= 62u32
+        assert res.celebrated_era == last
+        assert res.forced_after >= (if last <= content.ERA_STARS { 62u32 } else { 33u32 })
         assert res.first_shortage_ok
         assert res.people_never_fell
         assert res.never_asked_unreachable
@@ -304,7 +319,7 @@ test "600 vertical slice random games all reach the Clay Turning with 35 people"
 
 test "500 random discovery orders produce identical final Plan and every discovery changes Plan" {
     let seed: u32 = 20261223u32
-    let want_final = plan(Found.all_core(), content.ERA_STARS, seed)
+    let want_final = plan(Found.all_core(), content.LAST_ERA, seed)
     let want_chk = plan_checksum(want_final)
     let orders_run: u64 = 0
 
@@ -334,7 +349,7 @@ test "500 random discovery orders produce identical final Plan and every discove
         }
 
         assert discoveries_made == content.DISCOVERY_COUNT
-        let got_final = plan(found, content.ERA_STARS, seed)
+        let got_final = plan(found, content.LAST_ERA, seed)
         assert got_final == want_final
         assert plan_checksum(got_final) == want_chk
         orders_run += 1

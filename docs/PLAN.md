@@ -195,21 +195,25 @@ Low things go in front and tall things at the back, so nothing hides behind anyt
 
 **A rising, as a moment (about 4 s).** The new thing falls into the sea off the shore. The water there darkens and bulges, and there is a low rumble. The camera eases back until the whole island and the new spot are in view. Land heaves up with water pouring off it and the beach stretches across to meet it. People run to the new shore. Then the new thing pops up in its place and grass runs over the fresh ground. You can keep crafting throughout, and touching the view takes the camera back. When several plates rise together they come up in one movement.
 
-**Land of the five ages after Stars** (OrcDev, 2026-12-24: "make island even more magnificent and bigger when we go to new eras"). Each is clearly bigger than the last and has one landmark that can be seen from anywhere. Where exactly it lies is in `content/plates.blood`; an age may have more islets than named here.
+**Land of the five ages after Stars** (OrcDev, 2026-12-24: "make island even more magnificent and bigger when we go to new eras"). Each is clearly bigger than the last and has one landmark that can be seen from anywhere. Where exactly it lies is in `content/plates.blood`.
 
 | Plate | Name | Holds | Raised by |
 | --- | --- | --- | --- |
-| 32 | Lagoon town | 14 stilt houses, canals, bridges, the sea gate | **The Tides era** |
-| 33 | Outer reef | Atoll, Sea Dome | The Tides era, or its first find |
-| 34 | Glass hills | 16 glass houses on terraces, the garden tower | **The Glass era** |
-| 35 | Garden hill | Monorail, Biodome, Sky Garden | The Glass era, or its first find |
-| 36 | Cloud village | 16 round white houses on floating islands | **The Clouds era** |
-| 37 | High cloud | Sky Island, Cloud Castle | The Clouds era, or its first find |
-| 38 | Spaceport | 18 domes and rocket towers on the coast | **The Moons era** |
-| 39 | Lift foot | Space Lift | The Moons era, or its first find |
-| 40 | Little moon | Moon Garden, low in the sky beside the island | The Moons era, or its first find |
-| 41 | Sun ring | 24 golden terraces, far out, round everything | **The Suns era** |
-| 42 | Root isle | World Tree, Mighty Creation | The Suns era, or its first find |
+| 32 to 34 | Lagoon town, net islets, gate islets | 14 stilt houses on boardwalks round a lagoon, the sea gate | **The Tides era** |
+| 35 | Atoll | Atoll | Its find |
+| 36, 38 | Glass hill, orchid terraces | 16 glass houses on terraces, the garden tower | **The Glass era** |
+| 37 | Fern hill | Monorail, Sky Garden | The Glass era, or its first find |
+| 39 | Biodome isle | Biodome | Its find |
+| 40 to 43 | Cloud town, orchard cloud, mill cloud, sky steps | 16 round white houses on floating islands | **The Clouds era** |
+| 44 | Sky island | Sky Island | Its find |
+| 45 | Castle cloud | Cloud Castle | The Clouds era, or its find |
+| 46, 49 | Launch coast, tranquil shore | 18 domes and rocket towers on the coast | **The Moons era** |
+| 47 | Crater shore | Space Lift | The Moons era, or its find |
+| 48 | The Moon | Moon Garden, low in the sky beside the island | The Moons era, or its find |
+| 51 to 53, 55 to 57 | Golden ring | 24 golden terraces, far out, round everything | **The Suns era** |
+| 50, 54 | Golden ring, behind and in front | World Tree, Mighty Creation | The Suns era, or its find |
+
+The other new finds need no land: Submarine and Sea Dome are in the sea, Airship, Space Station and Little Sun in the sky.
 
 A home quarter holds no find and no find raises one, so every Turning is certain to bring land. The landmarks of Tides and Glass come with the Turning. Those of Clouds, Moons and Suns are finds (Cloud Castle, Space Lift, World Tree): the Turning brings the giant sight they belong to, and never a sign that something is missing there.
 
@@ -912,7 +916,7 @@ Post-opening data lives in one deterministic static pack `dist/extra-<hash>.wasm
 - **What lives in it:** Post-opening core item `[Part]` models (`27..139`, excluding the 7 procedural landmarks), all 40 Oddity sculptures (`140..179`), post-opening item wishes and plain-list descriptions, all 40 Oddity one-liners, and future finds (`docs/MORE.md`, forms `480..579`). First-minute meshes (`0..26`), core UI, terrain, buildings, sounds, and precomputed foot heights stay in `game.wasm`.
 - **Code lives in it too (24 December 2026):** the functions named in `tools/later.blood`, with what only they call: the plain list, `?bench`, `?names`, the games the self-test compares, the people who act out what they lack, the crowd round the Keystone, the parade, the rockets, and the detailed houses and later models, 77 KB that a new player does not need in the first seconds. Behind the custom section the file has ordinary WebAssembly sections. `tools/split.blood` moves the functions out of the finished game at the end of the build; each one the game calls leaves an empty place in the game's table, and linking the second file to the running game (`new WebAssembly.Instance(late, { g: game })`) fills it. Both work in the same memory, so the source stays one program.
 - **Tables and texts go along by themselves:** the linker notes which function reads which table (`--emit-relocs`). A table that only moved functions read, or that only such a table points at, is written by the second file to its old place in memory, and zeros lie there in the first file. A table that anything else reads stays, so a long table for later belongs in a constant that only later code reads.
-- **What keeps that safe:** the game asks `Game.second` (in `page`: `texts.loaded`) before every such call, in one single place. The splitter refuses the build when a listed function is called from a second place, lies in the table, has lost its name, or when it meets an instruction, a section or a note of the linker it does not know. It compares every address in the code with those notes. `./mc check` opens the self-test page three times: as players get it, with the game in one piece, and without the second file. The first two must write the same number for each of eleven games (`app/again.blood`; together they run every moved function), the third must go on. `./mc engines` plays the split files in Firefox and WebKit.
+- **What keeps that safe:** the game asks `Game.second` (in `page`: `texts.loaded`) before every such call, in one single place. The splitter refuses the build when a listed function is called from a second place, lies in the table, has lost its name, or when it meets an instruction, a section or a note of the linker it does not know. It compares every address in the code with those notes. `./mc check` opens the self-test page three times: as players get it, with the game in one piece, and without the second file. The first two must write the same number for each of thirteen games (`app/again.blood`; together they run every moved function of the ages that are open; the game of the later Turnings goes on by itself to each new age, and the one of the newest age wants a tap on each of its finds), the third must go on. `./mc engines` plays the split files in Firefox and WebKit.
 - **The switch:** `MOVES_CODE = false` in `tools/later.blood` puts all code back into the first file. That is about 36 KB more, over the limit of 512,000 bytes, so `FIRST_DOWNLOAD_LIMIT` has to go up with it. If only one of the moved functions gives trouble, take its name out of `LATER`: it stays in the first file then, and the rest goes on as before.
 - **How it arrives:** For a new player, `web/loader.js` fetches `game-<hash>.wasm` alone (preloaded), starts frame 0 immediately, and fetches `extra-<hash>.wasm` afterward. For returning saves and `#link` visits it fetches both in parallel before frame 0, so nothing ever pops in late. On a crash recovery the same file is linked to the fresh instance and handed over again.
 - **When it does not come:** the game starts without it, and the loader asks again after 1, 2, 4 seconds and so on, at most every 30. Until then `forms.Mesh` draws material-coloured faceted gems with exact precomputed foot heights and `content.TextPack` falls back to short built-in text. Houses are plain ones of the same size, place and colours, without windows and tiles; whoever lacks something stands waiting under the sign; a Turning passes without its crowd, a feast without parade and rockets. When the file comes, `Scene.load_pack` builds anew whatever looks different (`ModelPack.changes`). `app/later_tests.blood` plays all of it with real saves. The plain list says in words that it is on its way, on the screen and to a screen reader, and opens by itself. A damaged file (CRC-32 mismatch) is ignored. Nothing is lost from a save.
