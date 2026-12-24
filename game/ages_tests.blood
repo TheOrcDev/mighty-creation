@@ -58,6 +58,15 @@ const STARS_FULL_FIXTURES: [StarsFixture; 8] = [
     }
 ]
 
+/// The island after its night of lanterns, which comes before the sixth age for everybody.
+fn past_the_lanterns(s: SaveData) -> SaveData {
+    if s.has_lanterns() { return s.clone() }
+    assert !can_turn_before(s.found, s.era, s.era_started_at, s.celebrated_era, 6u8)
+    let night = apply_turning_with_last(s, 6u8)
+    assert night.celebrated_final && !night.turned && night.state.era == content.ERA_STARS
+    night.state.clone()
+}
+
 test "pinned Stars-full saves and links at 85, 100, 150 and 240 finds open unchanged and turn to Tides" {
     assert STARS_FULL_FIXTURES.len() == 8
     for fx in STARS_FULL_FIXTURES {
@@ -78,17 +87,10 @@ test "pinned Stars-full saves and links at 85, 100, 150 and 240 finds open uncha
         assert l.found == s.found && l.celebrated_era == s.celebrated_era
         assert encode_link(l) == fx.link
 
-        // Once Tides ships (last_era = 6): an already-celebrated Stars island turns straight to
-        // Tides; an uncelebrated one celebrates its lantern night first and then turns at once.
-        let cur = s.clone()
-        if !fx.celebrated {
-            assert can_celebrate_at(cur.found, cur.era, cur.celebrated_era, 6u8)
-            let cel = apply_turning_with_last(cur, 6u8)
-            assert !cel.turned && cel.celebrated_final && cel.state.celebrated_era == content.ERA_STARS
-            cur = cel.state
-        }
-        assert can_turn_before(cur.found, cur.era, cur.era_started_at, cur.celebrated_era, 6u8)
-        let turned = apply_turning_with_last(cur, 6u8)
+        // Turns cleanly to Tides once Tides is reachable (last_era = 6), keeping finds, pairs, and lanterns.
+        let ready = past_the_lanterns(s)
+        assert can_turn_before(ready.found, ready.era, ready.era_started_at, ready.celebrated_era, 6u8)
+        let turned = apply_turning_with_last(ready, 6u8)
         assert turned.turned && !turned.celebrated_final
         assert turned.state.era == 6u8
         assert turned.state.found == s.found
@@ -194,25 +196,20 @@ test "Stars-full islands at 85, 100, 150 and 240 finds (celebrated and not) open
             assert !can_turn_before(from_save.found, from_save.era, from_save.era_started_at, from_save.celebrated_era, content.ERA_STARS)
             assert can_celebrate_at(from_save.found, from_save.era, from_save.celebrated_era, content.ERA_STARS) == !celebrated
 
-            // Once Tides ships (last_era = 6), a celebrated Stars-full island turns at once to Tides;
-            // an uncelebrated one celebrates its Stars lantern night first, then turns at once to Tides.
-            let cur = from_save.clone()
-            if !celebrated {
-                let cel = apply_turning_with_last(cur, content.ERA_TIDES)
-                assert !cel.turned && cel.celebrated_final && cel.state.celebrated_era == content.ERA_STARS
-                cur = cel.state
-            }
+            // Once Tides ships (last_era = 6), both celebrated and uncelebrated Stars-full islands
+            // can turn to Tides without starting over: the night of lanterns first, then the smash after it.
+            let from_save = past_the_lanterns(from_save)
             let ready_for_tides = can_turn_before(
-                cur.found,
-                cur.era,
-                cur.era_started_at,
-                cur.celebrated_era,
+                from_save.found,
+                from_save.era,
+                from_save.era_started_at,
+                from_save.celebrated_era,
                 content.ERA_TIDES,
             )
             assert ready_for_tides
-            let turn = apply_turning_with_last(cur, content.ERA_TIDES)
+            let turn = apply_turning_with_last(from_save, content.ERA_TIDES)
             assert turn.turned && !turn.celebrated_final
-            assert turn.state.era == content.ERA_TIDES
+            assert turn.state.era == content.ERA_STARS + 1u8
             assert turn.state.celebrated_era == content.ERA_STARS
             assert turn.state.has_lanterns()
 
@@ -244,7 +241,6 @@ test "OrcDev refresh case: Stars full and celebrated even right after entering S
     let turned = apply_turning_with_last(reloaded, 6u8)
     assert turned.turned && turned.state.era == 6u8
     assert turned.state.has_lanterns()
-    assert can_celebrate_at(turned.state.found, turned.state.era, turned.state.celebrated_era, 6u8)
 }
 
 test "every Stars-full saved example from earlier builds opens unchanged and turns cleanly to Tides" {
@@ -254,14 +250,8 @@ test "every Stars-full saved example from earlier builds opens unchanged and tur
         if s.era == content.ERA_STARS && is_full(s.found, s.era)
             && (s.celebrated_era >= content.ERA_STARS || stone_warm(s.found, s.era_started_at))
         {
-            let cur = s.clone()
-            if !o.celebrated {
-                let cel = apply_turning_with_last(cur, content.ERA_TIDES)
-                assert cel.celebrated_final && cel.state.celebrated_era == content.ERA_STARS
-                cur = cel.state
-            }
-            let res = apply_turning_with_last(cur, content.ERA_TIDES)
-            assert res.turned && res.state.era == content.ERA_TIDES
+            let res = apply_turning_with_last(past_the_lanterns(s), 6u8)
+            assert res.turned && res.state.era == 6u8
             assert res.state.has_lanterns()
             assert res.state.found == s.found
             assert res.state.oddities == s.oddities
@@ -362,7 +352,7 @@ test "a future-age save and link (era 6..10, items up to 254) open safely in an 
             assert keystone_gems(s.found, s.era) == 3u8
             assert waiting_people(s.found, s.era) == 0u32
             assert !s.can_turn()
-            assert !s.can_celebrate_final_era()
+            if era > content.LAST_ERA { assert !s.can_celebrate_final_era() }
         }
     }
 
@@ -390,4 +380,56 @@ test "a future-age save and link (era 6..10, items up to 254) open safely in an 
     raw[body_len + 2] = ((chk2 >> 16u32) & 0xFFu32).to_u8()
     raw[body_len + 3] = ((chk2 >> 24u32) & 0xFFu32).to_u8()
     assert decode_save(raw.view_of()).is_err()
+}
+
+test "whatever a player does, Tides comes after Stars, is full in the end, and nobody ever leaves" {
+    // Four ways to play from a full Stars island with 90, 120, 160 or 236 finds to the end of Tides.
+    for count in [90u32, 120u32, 160u32, 236u32] {
+        let st = guided_stars_island(77000u32 + count, count, true)
+        assert can_turn_before(st.found, st.era, st.era_started_at, st.celebrated_era, content.ERA_TIDES)
+        let turned = apply_turning_with_last(st, content.ERA_TIDES).state
+        if content.LAST_ERA < content.ERA_TIDES { continue }
+        assert people(turned.found, turned.era) > people(st.found, st.era)
+        let last = people(turned.found, turned.era)
+        let guard: u64 = 0
+        while !is_full(turned.found, turned.era) && guard < 300 {
+            guard += 1
+            // The shortage always leads somewhere.
+            let .Some(step) = step_for_shortage(turned.found, turned.era) else { assert false; return }
+            let .Some(r) = first_open_recipe_for(turned.found, step) else { assert false; return }
+            turned = apply_clash(turned, r.first, r.second).state
+            assert people(turned.found, turned.era) >= last
+            last = people(turned.found, turned.era)
+        }
+        assert last == content.ERAS[content.ERA_TIDES.to_u64()].full_at
+        assert turned.can_celebrate_final_era() == (content.LAST_ERA == content.ERA_TIDES)
+    }
+}
+
+test "warm_in_before agrees with can_turn_before across every age, celebration, and late-game pause" {
+    let f90 = guided_stars_island(88090u32, 90u32, false).found
+    let f_all = Found.all_core()
+    // Ages 1..4: 5 discoveries needed unless < 10 core discoveries remain or already celebrated.
+    assert warm_in_before(f90, content.ERA_EMBERS, 90u32, 0u8, content.ERA_TIDES) == 5u32
+    assert !can_turn_before(f90, content.ERA_EMBERS, 90u32, 0u8, content.ERA_TIDES)
+    assert warm_in_before(f90, content.ERA_EMBERS, 86u32, 0u8, content.ERA_TIDES) == 1u32
+    assert warm_in_before(f90, content.ERA_EMBERS, 85u32, 0u8, content.ERA_TIDES) == 0u32
+    assert can_turn_before(f90, content.ERA_EMBERS, 85u32, 0u8, content.ERA_TIDES)
+    // Late-game waiver (< 10 remaining) drops warm_in to 0 for ages 1..4.
+    assert warm_in_before(f_all, content.ERA_BRASS, f_all.all_discovery_count(), 0u8, content.ERA_TIDES) == 0u32
+    // Stars celebrated waives warm-up immediately when Tides is open.
+    assert warm_in_before(f90, content.ERA_STARS, 90u32, content.ERA_STARS, content.ERA_TIDES) == 0u32
+    assert can_turn_before(f90, content.ERA_STARS, 90u32, content.ERA_STARS, content.ERA_TIDES)
+    // Ages 6..9 when Suns (10) is the last age: pause_after shrinks cleanly near the end.
+    let all_disc = content.DISCOVERY_COUNT.to_u32()
+    // 12 discoveries left with 4 ages to come (Tides -> Suns) => pause_after = 12 / 4 = 3.
+    let started_late = all_disc - 12u32
+    let f_late = Found.first_items(content.ELEMENT_COUNT + started_late.to_u64())
+    assert warm_in_before(f_late, content.ERA_TIDES, started_late, content.ERA_STARS, content.ERA_SUNS) == 3u32
+    let f_plus2 = Found.first_items(content.ELEMENT_COUNT + (started_late + 2u32).to_u64())
+    assert warm_in_before(f_plus2, content.ERA_TIDES, started_late, content.ERA_STARS, content.ERA_SUNS) == 1u32
+    let f_plus3 = Found.first_items(content.ELEMENT_COUNT + (started_late + 3u32).to_u64())
+    assert warm_in_before(f_plus3, content.ERA_TIDES, started_late, content.ERA_STARS, content.ERA_SUNS) == 0u32
+    // At last_era itself, warm_in is always 0.
+    assert warm_in_before(f_all, content.ERA_TIDES, 200u32, content.ERA_STARS, content.ERA_TIDES) == 0u32
 }

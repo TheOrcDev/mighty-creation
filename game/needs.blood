@@ -9,19 +9,19 @@ pub struct Supply {
 }
 
 /// Raises `plate` and every ancestor plate up to Home so the island is always one piece.
-priv fn raise_plate_chain(up: u32, plate: u8) -> u32 {
-    loop (p: u8 = plate, acc: u32 = up) {
+priv fn raise_plate_chain(up: u64, plate: u8) -> u64 {
+    loop (p: u8 = plate, acc: u64 = up) {
         if p == content.NO_PLATE || !content.is_valid_plate(p) {
             break acc
         }
-        let next_acc = acc | (1u32 << p.to_u32())
+        let next_acc = acc | (1u64 << p.to_u32())
         continue(content.PLATES[p.to_u64()].parent, next_acc)
     }
 }
 
 /// Bitmask of plates above water (one bit each). Home (bit 0) is always above water.
-pub fn land(found: Found, era: u8) -> u32 {
-    let up: u32 = 1u32
+pub fn land(found: Found, era: u8) -> u64 {
+    let up: u64 = 1u64
     for i in content.ELEMENT_COUNT..content.ITEM_COUNT {
         if found.has(i.to_u8()) {
             let p = content.ITEMS[i].plate
@@ -40,17 +40,17 @@ pub fn land(found: Found, era: u8) -> u32 {
     for c in 0..content.PLATE_COUNT {
         let from = content.PLATES[c].country_era
         if from > 0u8 && era >= from && plate_is_risen(up, content.PLATES[c].parent) {
-            up = up | (1u32 << c.to_u32())
+            up = up | (1u64 << c.to_u32())
         }
     }
     up
 }
 
-pub fn plate_is_risen(plates_mask: u32, plate: u8) -> bool {
+pub fn plate_is_risen(plates_mask: u64, plate: u8) -> bool {
     if !content.is_valid_plate(plate) {
         return false
     }
-    ((plates_mask >> plate.to_u32()) & 1u32) == 1u32
+    ((plates_mask >> plate.to_u32()) & 1u64) == 1u64
 }
 
 /// How many people one need can serve for the given found set and era.
@@ -60,15 +60,17 @@ pub fn supply(found: Found, era: u8, need_id: u8) -> u32 {
     }
     let clamped_era = content.clamp_era(era)
     let need = content.NEEDS[need_id.to_u64()]
-    let sum = need.alone
+    let served: u32 = 0
     let start = need.serves_start.to_u64()
     let end = start + need.serves_len.to_u64()
     for s in start..end {
         let serve = content.SERVES[s]
-        if found.has(serve.item) {
-            sum += serve.people
+        if serve.from_era <= clamped_era && found.has(serve.item) {
+            served += serve.people
         }
     }
+    // In the ages after Stars everything serves more people. Rounded once, for all of it together.
+    let sum = need.alone + served * content.reach(need_id, clamped_era) / 100
     if need_id != content.NEED_HOMES {
         if clamped_era > need.from_era {
             let extra_eras = (clamped_era - need.from_era).to_u32()
@@ -81,7 +83,7 @@ pub fn supply(found: Found, era: u8, need_id: u8) -> u32 {
     let up = land(found, clamped_era)
     let has_house = found.has(content.ITEM_HOUSE)
     for p in 1..content.PLATE_COUNT {
-        let risen = ((up >> p.to_u32()) & 1u32) == 1u32
+        let risen = ((up >> p.to_u32()) & 1u64) == 1u64
         let q_era = content.PLATES[p].quarter_era
         if risen && q_era == 0u8 && has_house && !content.PLATES[p].is_country() {
             sum += content.HOMESTEAD_ROOMS
@@ -168,13 +170,49 @@ pub fn can_turn_before(found: Found, era: u8, era_started_at: u32, celebrated_er
     if era < content.ERA_EMBERS || era >= last_era {
         return false
     }
-    if era == content.ERA_STARS && celebrated_era < content.ERA_STARS {
-        return false
-    }
+    // The night of lanterns comes first, at the end of Stars.
+    if era == content.ERA_STARS && celebrated_era < era { return false }
     if !is_full(found, era) {
         return false
     }
-    celebrated_era >= era || stone_warm(found, era_started_at)
+    if celebrated_era >= era { return true }
+    if era < content.ERA_TIDES { return stone_warm(found, era_started_at) }
+    found.all_discovery_count() >= era_started_at + pause_after(era_started_at, last_era - era)
+}
+
+/// How many finds an age after Stars lasts at least: five, or fewer when what is left has to do for all the
+/// ages still to come. So no age passes in a moment, and nobody runs out of finds before the last.
+priv fn pause_after(started_at: u32, ages_to_come: u8) -> u32 {
+    let all = content.DISCOVERY_COUNT.to_u32()
+    if started_at >= all { return 0 }
+    std.num.min(content.ERA_PAUSE_DISCOVERIES, (all - started_at) / std.num.max(1u32, ages_to_come.to_u32()))
+}
+
+/// How many more discoveries warm the Keystone to turn out of `era` given `last_era`.
+/// Returns 0 when already warm, at or past `last_era`, or when `era` was already celebrated.
+pub fn warm_in_before(found: Found, era: u8, era_started_at: u32, celebrated_era: u8, last_era: u8) -> u32 {
+    if era < content.ERA_EMBERS || era >= last_era || celebrated_era >= era {
+        return 0u32
+    }
+    if era == content.ERA_STARS && celebrated_era < content.ERA_STARS {
+        return 0u32
+    }
+    let need = if era < content.ERA_TIDES {
+        if found.remaining_core() < content.LATE_GAME_REMAINING {
+            return 0u32
+        }
+        content.ERA_PAUSE_DISCOVERIES
+    } else {
+        pause_after(era_started_at, last_era - era)
+    }
+    let have = found.all_discovery_count()
+    let until = era_started_at + need
+    if until > have { until - have } else { 0u32 }
+}
+
+/// How many more discoveries warm the Keystone to turn out of `era`.
+pub fn warm_in(found: Found, era: u8, era_started_at: u32, celebrated_era: u8) -> u32 {
+    warm_in_before(found, era, era_started_at, celebrated_era, content.LAST_ERA)
 }
 
 /// True when the Keystone may be smashed to turn from `era` into `era + 1`.
@@ -185,13 +223,7 @@ pub fn can_turn(found: Found, era: u8, era_started_at: u32) -> bool {
 /// True when the island is ready for a celebration smash: either the Stars lantern night
 /// (which always happens once when Stars is full) or the finale at the newest last age (`last_era`).
 pub fn can_celebrate_at(found: Found, era: u8, celebrated_era: u8, last_era: u8) -> bool {
-    if !is_full(found, era) {
-        return false
-    }
-    if era == content.ERA_STARS && celebrated_era < content.ERA_STARS {
-        return true
-    }
-    era == last_era && celebrated_era < era
+    (era == last_era || era == content.ERA_STARS) && celebrated_era < era && is_full(found, era)
 }
 
 /// True when the current last reachable era is full and ready for its celebration smash.
@@ -273,6 +305,8 @@ pub fn shortage_answers_with_mode(found: Found, era: u8, need_id: u8, slice_only
     let end = start + need.serves_len.to_u64()
     for s in start..end {
         let item = content.SERVES[s].item
+        // What helps only from a later age on is no answer yet.
+        if content.SERVES[s].from_era > era { continue }
         if slice_only && !content.ITEMS[item.to_u64()].in_slice {
             continue
         }
@@ -326,6 +360,17 @@ pub fn best_answers(found: Found, era: u8, need_id: u8, slice_only: bool) -> Vec
         out[j] = item
     }
     out
+}
+
+/// Which of these answers a shortage leads to. From Tides on the finds of the ages that have come go first, as
+/// long as one of them is within reach: a new age is to be about new things. Else all of them.
+pub fn nearest_in_time(found: Found, era: u8, move answers: Vec<u8>, slice_only: bool) -> Vec<u8> {
+    if era < content.ERA_TIDES { return move answers }
+    let own: Vec<u8> = []
+    for item in answers { if content.age_of(item) >= content.ERA_TIDES && content.age_of(item) <= era { content.add(mut own, item) } }
+    if own.is_empty() || own.len() == answers.len() { return move answers }
+    if shortest_route(found, own.view_of(), content.SHORTAGE_MAX_STEPS, slice_only).is_empty() { return move answers }
+    move own
 }
 
 /// Internal recursive solver finding the smallest ordered list of discoveries (size <= budget)
@@ -420,7 +465,7 @@ pub fn shortest_route(found: Found, targets: [u8], max_steps: u8, slice_only: bo
 /// Shortest route (<= 3 steps) to answer the current shortage, or empty if full or > 3 steps away.
 pub fn shortage_steps(found: Found, era: u8, slice_only: bool) -> Vec<u8> {
     let .Some(need_id) = shortage_need(found, era) else { return [] }
-    let answers = shortage_answers_with_mode(found, era, need_id, slice_only)
+    let answers = nearest_in_time(found, era, shortage_answers_with_mode(found, era, need_id, slice_only), slice_only)
     shortest_route(found, answers.view_of(), content.SHORTAGE_MAX_STEPS, slice_only)
 }
 
