@@ -31,10 +31,16 @@ fn Scene.send_fine(mut s: Scene, mut out: wire.Out, due: u8) {
 const DRIFTING: str = """
     float airy(float y) { return 1.0 - smoothstep(14.0, 18.0, y); }
     float cloud_over(vec2 p) {
+      if (lagoon[1].w < 0.01) return 0.0;
       vec2 q = vec2(p.x * 0.10 - eye.w * 0.09, p.y * 0.13);
-      return smoothstep(0.10, 0.75, sin(q.x + 1.4 * sin(q.y + eye.w * 0.01)) * sin(q.y + 1.2 * sin(q.x * 0.7 - eye.w * 0.02) + 0.8)) * lagoon[1].w;
+      return smoothstep(0.05, 0.95, sin(q.x + 1.4 * sin(q.y + eye.w * 0.01)) * sin(q.y + 1.2 * sin(q.x * 0.7 - eye.w * 0.02) + 0.8)) * lagoon[1].w;
     }
-    float misty(vec2 p) { return floor(weather.w) / 100.0 * (0.55 + 0.45 * sin(p.x * 0.17 - eye.w * 0.07 + 1.3 * sin(p.y * 0.11)) * sin(p.y * 0.19 + 1.1 * sin(p.x * 0.09 + eye.w * 0.03))); }
+    float misty(vec2 p) {
+      if (weather.w < 1.0) return 0.0;
+      float a = sin(p.x * 0.23 - eye.w * 0.07 + 1.9 * sin(p.y * 0.17 + 0.6 * sin(p.x * 0.31))) + sin(p.y * 0.29 + 1.7 * sin(p.x * 0.13 + eye.w * 0.03)) + 0.6 * sin(p.x * 0.47 + p.y * 0.41 - eye.w * 0.05);
+      return floor(weather.w) / 100.0 * smoothstep(-0.7, 1.5, a);
+    }
+    vec3 mist_color() { vec3 c = sky.rgb + 0.55 * sun_color.rgb; return mix(c, vec3(0.97, 1.0, 1.07) * dot(c, vec3(0.36)), 0.6); }
     """
 
 /// The land and all that stands on it. What hangs in the sky shines by itself and is left as it is.
@@ -45,58 +51,74 @@ fn fine_land() -> str {
     if (is_person() || i_extra.y < 0.05) {
             float weathered = airy(p.y);
             v_wet.z *= weathered;
-            v_sun *= 1.0 - 0.62 * cloud_over(p.xz) * weathered;
-            v_shade *= 1.0 - 0.10 * cloud_over(p.xz) * weathered;
+            v_sun *= 1.0 - vec3(0.50, 0.46, 0.36) * cloud_over(p.xz) * weathered;
             float lying = fract(weather.w) * weathered;
             if (lying > 0.01 && !is_person()) {
               float floor_ = step(0.9, i_extra.x) * step(0.5, i_extra.w);
               float own_ = fract(sin(dot(floor(p.xz * 0.5), vec2(12.99, 78.23))) * 437.58);
               float grey_ = 1.0 - smoothstep(0.08, 0.2, max(a_color.r, max(a_color.g, a_color.b)) - min(a_color.r, min(a_color.g, a_color.b)));
-              float most = mix(0.96, mix(0.72, 0.26, grey_), floor_);
+              float most = mix(0.96, mix(0.74, 0.24, grey_) * lying * lying, floor_);
               float white = most * smoothstep(0.30, 0.72, n.y) * smoothstep(own_ * 0.5, own_ * 0.5 + 0.4, lying) * smoothstep(0.15, 0.6, p.y);
               vec3 snow = vec3(0.86, 0.92, 1.0);
               v_shade = mix(v_shade, snow * mix(ground.rgb, sky.rgb, up) * 1.05, white);
               v_sun = mix(v_sun, snow * sun_color.rgb * max(dot(n, sun.xyz), 0.0) * 0.92, white);
               v_wet.z *= 1.0 - white;
             }
-            float low_ = misty(p.xz) * weathered * exp(-max(p.y - 1.1, 0.0) * 0.85) * smoothstep(6.0, 26.0, gl_Position.w);
-            v_haze = mix(v_haze, mix(haze.rgb, sky.rgb + 0.5 * sun_color.rgb, 0.55), low_ / max(low_ + v_shadow.w, 0.001));
+            float low_ = misty(p.xz);
+            if (low_ > 0.0) {
+            low_ *= weathered * exp(-max(p.y - 1.1, 0.0) * 0.85) * smoothstep(6.0, 26.0, gl_Position.w);
+            low_ *= 0.74;
+            v_haze = mix(v_haze, mist_color(), low_ / max(low_ + v_shadow.w, 0.001));
             v_shadow.w = 1.0 - (1.0 - v_shadow.w) * (1.0 - low_);
+            }
           }
     """
 }
 
 /// More steps on the way down: a shelf of turquoise round every shore before the blue begins, and its edge bends.
 const FINE_DEPTH: str = """
-    float bed = v_shore + 0.55 * sin(p.x * 0.35 + 1.1 * sin(p.y * 0.27)) + 0.4 * sin(p.y * 0.6 - p.x * 0.22);
-          float crisp = fwidth(v_shore) + 0.04;
-          vec3 shelf = mix(deep, low, 0.70) * vec3(0.80, 1.06, 1.0);
-          deep = mix(shelf, deep, 0.42 * smoothstep(4.4 - crisp, 4.4 + crisp, bed) + 0.58 * smoothstep(7.6 - crisp, 7.6 + crisp, bed));
+    float crisp = fwidth(v_shore) + 0.04;
+          if (v_shore < 9.5) {
+            float bed = v_shore + 0.55 * sin(p.x * 0.35 + 1.1 * sin(p.y * 0.27)) + 0.4 * sin(p.y * 0.6 - p.x * 0.22);
+            vec3 shelf = mix(deep, low, 0.70) * vec3(0.80, 1.06, 1.0);
+            deep = mix(shelf, deep, 0.42 * smoothstep(4.4 - crisp, 4.4 + crisp, bed) + 0.58 * smoothstep(7.6 - crisp, 7.6 + crisp, bed));
+          }
     """
 
 /// What lies on the water: a net of light over the shallows, lace in the foam, slivers of sun all over the sea toward
-/// the sun, a wide road under the moon, the sky where one looks along it, rings of rain, shadows of clouds, and mist.
+/// the sun, a wide road under the moon and a glowing one under a low sun, the sky where one looks along it, rings of
+/// rain, shadows of clouds, and mist.
+// What shows at the shore only is worked out at the shore only: most of a phone's picture is open sea.
 const FINE_WATER: str = """
-    vec2 w_ = p * 1.35 + vec2(sin(p.y * 1.1 + t * 0.4), sin(p.x * 1.3 - t * 0.5));
-          float fine = fwidth(p.x) + fwidth(p.y);
-          float net_ = 1.0 - abs(sin(w_.x + sin(w_.y * 0.9)) + sin(w_.y * 1.2 - sin(w_.x * 0.7))) * 0.8;
-          net_ = lively * smoothstep(0.5, 1.0, net_) * (1.0 - smoothstep(0.1, 0.5, fine)) * (1.0 - smoothstep(1.6, 4.2, v_shore)) * smoothstep(-0.2, 0.5, v_shore);
-          l += (low * 0.35 + sun_color.rgb * 0.07) * net_;
-          float lace = sin(p.x * 3.1 + 1.4 * sin(p.y * 2.3 + t * 0.3)) * sin(p.y * 3.4 - 1.2 * sin(p.x * 1.7 - t * 0.2));
-          float second = 1.0 - smoothstep(0.03, 0.03 + edge * 1.5, abs(v_shore + lap - 1.05 - 0.25 * sin(t * 0.7 + p.x * 0.4)) - 0.10 * lace);
-          l = mix(l, foam.rgb, second * lively * 0.5 * step(0.0, lace + 0.35));
+    float fine = fwidth(p.x) + fwidth(p.y);
+          float lace = 0.0;
+          if (v_shore < 11.0) lace = sin(p.x * 3.1 + 1.4 * sin(p.y * 2.3 + t * 0.3)) * sin(p.y * 3.4 - 1.2 * sin(p.x * 1.7 - t * 0.2));
+          if (v_shore < 4.2 && fine < 0.5) {
+            vec2 w_ = p * 1.35 + vec2(sin(p.y * 1.1 + t * 0.4), sin(p.x * 1.3 - t * 0.5));
+            float net_ = 1.0 - abs(sin(w_.x + sin(w_.y * 0.9)) + sin(w_.y * 1.2 - sin(w_.x * 0.7))) * 0.8;
+            net_ = lively * smoothstep(0.5, 1.0, net_) * (1.0 - smoothstep(0.1, 0.5, fine)) * (1.0 - smoothstep(1.6, 4.2, v_shore)) * smoothstep(-0.2, 0.5, v_shore);
+            l += (low * 0.35 + sun_color.rgb * 0.07) * net_;
+            float second = 1.0 - smoothstep(0.03, 0.03 + edge * 1.5, abs(v_shore + lap - 1.05 - 0.25 * sin(t * 0.7 + p.x * 0.4)) - 0.10 * lace);
+            l = mix(l, foam.rgb, second * lively * 0.5 * step(0.0, lace + 0.35));
+          }
           float toward = max(dot(normalize(way.xz), normalize(disc.xz + 0.0001)), 0.0);
-          l += glint.rgb * (0.5 * sliver * pow(toward, 9.0) + 0.05 * pow(toward, 26.0) * smoothstep(0.9, 0.3, -way.y)) * (1.0 - 0.8 * rough) * lively;
-          l = mix(l, haze.rgb, 0.30 * pow(1.0 + way.y, 3.0));
-          if (weather.y > 0.01) {
+          if (toward > 0.7) {
+            float warm = clamp(glint.r - glint.b, 0.0, 1.0) * lively;
+            float lane = pow(toward, 34.0) * smoothstep(0.95, 0.30, -way.y);
+            l = mix(l, glint.rgb * vec3(0.80, 0.42, 0.36), warm * (0.62 * road + 0.30 * lane) * (1.0 - rough));
+            l += glint.rgb * (0.30 * sliver * pow(toward, 14.0) * smoothstep(1.0, 0.4, -way.y) + max(glint.b - glint.r, 0.0) * 0.16 * pow(toward, 26.0) * smoothstep(0.9, 0.3, -way.y)) * (1.0 - 0.8 * rough) * lively;
+          }
+          float along = 1.0 + way.y;
+          l = mix(l, haze.rgb, 0.14 * along * along * along);
+          if (weather.y > 0.01 && fine < 0.4) {
             vec2 q_ = p / 0.9, c_ = floor(q_);
             float o_ = fract(sin(dot(mod(c_, 97.0), vec2(12.99, 78.23))) * 437.58);
             float b_ = fract(t * 1.25 + o_);
             float r_ = 1.0 - smoothstep(0.03, 0.09, abs(length(q_ - c_ - 0.3 - 0.4 * vec2(o_, fract(o_ * 7.3))) - b_ * 0.3));
             l += (0.22 * haze.rgb + 0.05) * r_ * (1.0 - b_) * weather.y * (1.0 - smoothstep(0.08, 0.4, fine));
           }
-          l *= 1.0 - 0.30 * cloud_over(p);
-          l = mix(l, mix(haze.rgb, sky.rgb + 0.5 * sun_color.rgb, 0.55), 0.8 * misty(p));
+          l *= 1.0 - vec3(0.34, 0.24, 0.13) * cloud_over(p);
+          if (v_shore < 11.0) l = mix(l, mist_color(), 0.6 * misty(p) * (1.0 - smoothstep(3.0, 11.0, v_shore + 2.0 * lace)));
     """
 
 // ---- The course of the day --------------------------------------------------------------------------
@@ -134,13 +156,13 @@ const GOLD_HOUR: Mood = Mood {
     sun_color: math.Vec3 { x: 1.16, y: 0.82, z: 0.47 }
     sky: math.Vec3 { x: 0.31, y: 0.35, z: 0.52 }
     ground: math.Vec3 { x: 0.25, y: 0.20, z: 0.18 }
-    haze: math.Vec3 { x: 0.72, y: 0.62, z: 0.50 }
-    haze_most: 0.9
-    haze_from: 0.94
-    haze_over: 0.65
+    haze: math.Vec3 { x: 0.90, y: 0.55, z: 0.44 }
+    haze_most: 0.95
+    haze_from: 1.06
+    haze_over: 0.60
     haze_glow: 1.0
-    sea: math.Vec3 { x: 0.012, y: 0.24, z: 0.45 }
-    shallow: math.Vec3 { x: 0.13, y: 0.46, z: 0.54 }
+    sea: math.Vec3 { x: 0.015, y: 0.20, z: 0.48 }
+    shallow: math.Vec3 { x: 0.12, y: 0.46, z: 0.58 }
     foam: math.Vec3 { x: 0.80, y: 0.76, z: 0.68 }
     foam_wide: 0.3
 }
@@ -202,7 +224,7 @@ fn Scene.snows(mut s: Scene, seconds: f32) {
     let n = ((if s.calm() { FLAKES * 0.3 } else { FLAKES }) * s.air.sky.snowfall * seconds + s.sprites.chance()).to_u32()
     for _ in 0..n {
         let place = s.over_view(FLAKES_FROM)
-        let size = 0.09 + 0.07 * s.sprites.chance()
+        let size = (0.09 + 0.07 * s.sprites.chance()) * s.seen_larger()
         let way = math.Vec3 { x: s.wind * 1.2 + (s.sprites.chance() - 0.5) * 1.4, y: -2.4, z: (s.sprites.chance() - 0.5) * 1.0 }
         s.sprites.add(Sprite { look: .Dust, place, speed: way, fall: 4.6, life: 3.0, size, grown: size, color: FLAKE, in_hand: false })
     }
@@ -214,6 +236,7 @@ fn Scene.snows(mut s: Scene, seconds: f32) {
 /// the player, this far apart and this wide, in units.
 const SPOTS: u32 = 4
 const SPOTS_APART: f32 = 0.72
+const LAMPLIGHT: [u8; 3] = [255, 206, 118]
 const LAMP_SPOT: f32 = 0.46
 const WINDOW_SPOT: f32 = 0.62
 /// Water mirrors a light where one looks down at it as steeply as it shines: so many units in front of it for each
@@ -222,7 +245,16 @@ const MIRRORS_AT: f32 = 1.2
 /// Farther from the edge of a land than this no light reaches the water, in units.
 const NEAR_EDGE: f32 = 5.0
 
-/// Lamps and windows at the shore shimmer in the water before them. The spots lie at the height of the sea, so land
+/// The lamps of the later ages: where they shine, above their foot and before it, in hundredths of a unit.
+struct LateLamp { form: u16, high: u8, ahead: u8 }
+const LATE_LAMPS: [LateLamp; 4] = [
+    LateLamp { form: forms.FORM_TIDES_LAMP, high: 128, ahead: 36 }
+    LateLamp { form: forms.FORM_GLASS_LAMP, high: 146, ahead: 30 }
+    LateLamp { form: forms.FORM_CLOUD_LAMP, high: 152, ahead: 0 }
+    LateLamp { form: forms.FORM_SUN_LANTERN_POST, high: 134, ahead: 0 }
+]
+
+/// The lamps of the later ages light up after dark, and lamps and windows at the shore shimmer in the water before them. The spots lie at the height of the sea, so land
 /// hides them wherever there is any. Answers how many there are.
 fn Scene.shine_on_water(s: Scene, mut out: wire.Out, view: stage.View, evening: f32) -> u32 {
     let n: u32 = 0
@@ -230,11 +262,23 @@ fn Scene.shine_on_water(s: Scene, mut out: wire.Out, view: stage.View, evening: 
     for i in 0..s.kept.things.len() {
         let t = s.kept.things[i].thing
         let lamp = t.form == forms.FORM_LAMP
-        let high = t.tall * (if lamp { 1.13 } else { window_height(t.form) })
-        if high == 0.0 || t.place.y > 2.4 || s.growth.unsettled(i) || (s.seen >> s.stills.home_of[i].to_u32()) & 1 == 0 || !s.near_edge(t.place) { continue }
+        let high = if lamp { 1.13f32 } else { window_height(t.form) }
+        let ahead: f32 = 0.0
+        let late = false
+        for l in LATE_LAMPS { if l.form == t.form { high = l.high.to_f32() * 0.01; ahead = l.ahead.to_f32() * 0.01; late = true } }
+        if high == 0.0 || s.growth.unsettled(i) || (s.seen >> s.stills.home_of[i].to_u32()) & 1 == 0 { continue }
+        high *= t.tall
         let own = chance((t.place.x * 4.0).to_i32(), (t.place.z * 4.0).to_i32(), 91)
         let lit = std.f32.clamp(evening * 2.0 - own, 0.0, 1.0)
         if lit <= 0.05 { continue }
+        if late {
+            lamp = true
+            let front = t.turn.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: ahead * t.wide })
+            still_sprite(mut out, .Glow, t.place.add(front).add(math.Vec3 { x: 0.0, y: high, z: 0.0 }), 1.3 * t.wide, LAMPLIGHT, (185.0 * lit).to_u8())
+            n += 1 + pool(mut out, t.place.add(front), 1.8 * t.wide, 85.0 * lit)
+        }
+        // The houses of the lagoon stand in the water themselves.
+        if t.place.y > 2.4 || s.kept.things[i].plate != content.PLATE_LAGOON_TOWN && !s.near_edge(t.place) { continue }
         let way = math.Vec3 { x: view.eye.x - t.place.x, y: 0.0, z: view.eye.z - t.place.z }.normalize_or_zero()
         for k in 0..SPOTS {
             let at = k.to_f32()
@@ -242,7 +286,7 @@ fn Scene.shine_on_water(s: Scene, mut out: wire.Out, view: stage.View, evening: 
             let far = (high + t.place.y) * MIRRORS_AT + at * SPOTS_APART
             let place = math.Vec3 { x: t.place.x + way.x * far + 0.13 * ripple, y: 0.05 + 0.1 * s.air.sky.tide, z: t.place.z + way.z * far }
             let strong = (if lamp { 150.0 } else { 105.0 }) * lit * (1.0 - 0.2 * at) * (0.78 + 0.22 * ripple)
-            still_sprite(mut out, .Blob, place, (if lamp { LAMP_SPOT } else { WINDOW_SPOT }) * (1.0 - 0.13 * at), if lamp { [255, 206, 118] } else { WINDOW }, strong.to_u8())
+            still_sprite(mut out, .Blob, place, (if lamp { LAMP_SPOT } else { WINDOW_SPOT }) * (1.0 - 0.13 * at), if lamp { LAMPLIGHT } else { WINDOW }, strong.to_u8())
         }
         n += SPOTS
     }
