@@ -93,6 +93,11 @@ pub struct World {
     pub tales: Tales
     /// Length of `scenery_data.things` before appended Oddity islet stills (for fast tail refresh).
     base_still_len: u64 = 0
+    /// Which of the plates from 32 on stand.
+    new_up: u64 = 0
+    /// The meshes of those lands while the old ones are looked through, and for which plates they were built.
+    new_lands: Vec<stage.Land> = []
+    new_built: u64 = 0
     /// Legacy milestone 1 dark-island bitmask & measured first-ten feet.
     placed_mask: u32 = 0
     first_ten_feet: [f32; 10]
@@ -646,7 +651,7 @@ pub fn World.load_pack(mut w: World, pack: [u8]) -> bool {
     let waited = !w.has_models
     if w.wall_mesh.pack.load(pack) { w.has_models = true }
     // What the new ages add lies in that file: an island that is shown already gets it now.
-    if waited && w.has_models && w.kind == .Living && w.scenery_data.version > 0 && (is_of_new_ages(w.plan) || era_of_land(w.plan.plates) > content.ERA_STARS) {
+    if waited && w.has_models && w.kind == .Living && w.scenery_data.version > 0 && (is_of_new_ages(w.plan) || w.new_up != 0 || era_of_land(w.plan.plates) > content.ERA_STARS) {
         w.anew = true
         w.reconcile(w.plan.clone(), .None)
         w.anew = false
@@ -801,7 +806,8 @@ pub fn World.ground(w: World) -> stage.Ground {
 /// Ground height at (x, z) in world units.
 pub fn World.height(w: World, x: f32, z: f32) -> f32 {
     if w.dark { return dark_height(x, z) }
-    w.terrain.height(x, z)
+    let y = w.terrain.height(x, z)
+    if w.height_grid.beyond.has(x, z) { std.f32.max(y, w.height_grid.beyond.at(x, z).y) } else { y }
 }
 
 /// Fixed 60-second camera flight for `?bench`, covering both working view and whole-island view
@@ -875,18 +881,27 @@ pub fn World.worst_case_draw_calls(w: World) -> u64 {
 /// `scenery.version` once. Idempotent when `plan` matches the already-applied plan.
 priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown>) {
     let next_mask = home_need_mask(plan, w.asking_state)
-    if !w.anew && w.scenery_data.version > 0 && w.plan == plan && next_mask == w.home_dress_mask && grown.is_none() {
+    let new_up = if w.has_models { w.new_up } else { 0 }
+    let same_land = w.terrain.new_up == new_up
+    if !w.anew && same_land && w.scenery_data.version > 0 && w.plan == plan && next_mask == w.home_dress_mask && grown.is_none() {
         w.last_rebuilt_plates = 0
         return
     }
     w.seed = plan.seed
     let terrain = Terrain.from_plan(plan)
+    terrain.new_up = new_up
     let roads = RoadNet.from_plan(terrain, plan)
     roads.rich = w.people_cap > PHONE_PEOPLE_CAP
 
     // 1. Rebuild only the plate meshes whose terrain, neighbour, or road hash changed.
     // Unchanged plates are moved straight out of `w.scenery_data.lands` (ascending plate order)
     // with zero vertex-buffer cloning, and `w.height_grid` is updated incrementally per changed plate.
+    // The lands of the new ages come last. They are kept as they are until another one rises.
+    w.new_lands.clear()
+    while w.scenery_data.lands.len() > 0 && w.scenery_data.lands[w.scenery_data.lands.len() - 1].plate.to_u64() >= PLATE_COUNT {
+        let land = w.scenery_data.lands.pop() ?? stage.Land { plate: 0, middle: math.Vec3.ZERO, reach: 0.0, corners: [] }
+        w.new_lands.push(move land)
+    }
     let rebuilt: u64 = 0
     let rev_lands: Vec<stage.Land> = Vec.with_capacity<stage.Land>(PLATE_COUNT)
     for rev in 0..PLATE_COUNT {
@@ -934,6 +949,10 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
         dress_for_new_eras(roads, era, mut layout.still)
         living_sort_still(mut layout.still)
     }
+    if new_up == 0 {
+        w.height_grid.beyond = Beyond.empty()
+        w.new_built = 0
+    } else { w.build_new_lands(terrain, terrain.new_up, next_mask, mut lands, mut layout) }
     let home_count = layout.home_count
     let site_count = layout.site_count
     let tree_count = layout.tree_count
@@ -944,7 +963,7 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     // `reveal()` sync smoothly without teleporting and send nearby folk to visit the new spot.
     let capped_people = std.num.min(plan.people, w.people_cap)
     // Only the homes are dressed another way: everybody goes on with what they do.
-    let same_people = w.plan == plan && w.crowd.walkers.len() == capped_people.to_u64()
+    let same_people = same_land && w.plan == plan && w.crowd.walkers.len() == capped_people.to_u64()
     let fresh = false
     if same_people {
     } else if capped_people > 0 {
@@ -1018,7 +1037,8 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
     w.free_time.apply(plan, terrain, w.height_grid, layout.obstacles, roads, layout.home_anchors, mut w.item_feet)
     w.crowd.friendly = has_bit(plan.laws, LAW_FRIENDS)
 
-    let LivingLayout { still, signs, obstacles, home_anchors, town, .. } = move layout
+    let LivingLayout { still, signs, obstacles, home_anchors, town, walks, lagoons, .. } = move layout
+    w.crowd.walks = move walks
     push_pastime_stills(terrain, w.height_grid, plan, mut still)
     push_pastime_signs(terrain, plan, mut signs)
     w.street_life.push_stills(w.height_grid, obstacles, mut still, mut signs)
@@ -1052,6 +1072,7 @@ priv fn World.reconcile(mut w: World, plan: game.Plan, grown: Option<stage.Grown
         lands: move lands
         sea: []
         pools: move pools
+        lagoons: move lagoons
         things: move still
         signs: move signs
         laws: plan.laws
