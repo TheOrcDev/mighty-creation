@@ -867,6 +867,179 @@ test "when Moons is open, its finds resolve, Travel activates, and nobody can be
     }
 }
 
+test "while Suns is closed, nothing of Suns can be found, seen or asked for" {
+    if content.LAST_ERA >= content.ERA_SUNS { return }
+    for item in [content.ITEM_WORLD_TREE, content.ITEM_LITTLE_SUN, content.ITEM_MIGHTY_CREATION] {
+        assert !content.is_valid_item(item)
+        assert content.name(item) == ""
+        assert content.item_of_shape(content.shape(item)).is_none()
+    }
+    assert content.item_by_name("World Tree").is_none()
+    assert content.item_by_name("Little Sun").is_none()
+    assert content.item_by_name("Mighty Creation").is_none()
+
+    let all = Found.all_core()
+    for pair in [
+        (content.ITEM_SPACE_STATION, content.ITEM_SUN),
+        (content.ITEM_SPACE_STATION, content.ITEM_ENERGY),
+        (content.ITEM_LITTLE_SUN, content.ITEM_TREE),
+        (content.ITEM_LITTLE_SUN, content.ITEM_FOREST),
+        (content.ITEM_WORLD_TREE, content.ITEM_NEW_WORLD),
+        (content.ITEM_WORLD_TREE, content.ITEM_PLANET),
+    ] {
+        assert resolve(pair.0, pair.1).is_none()
+        assert clash(all, pair.0, pair.1) == .Nothing
+    }
+    assert open_discoveries(all).is_empty()
+    let cap_era = content.LAST_ERA
+    for n in 0..content.NEED_COUNT {
+        let answers = shortage_answers(Found.initial(), cap_era, n.to_u8())
+        for item in [content.ITEM_WORLD_TREE, content.ITEM_LITTLE_SUN, content.ITEM_MIGHTY_CREATION] {
+            assert !answers.contains(item)
+        }
+    }
+    let p = plan(all, cap_era, 100u32)
+    for plate in content.PLATE_GOLDEN_GROVE..=content.PLATE_LANTERN_HILL {
+        assert !plate_is_risen(p.plates, plate)
+    }
+    for site in [116u8, 117u8] { assert !p.sites.contains(site) }
+    assert !p.has_life(45u8)
+
+    // Even a future Suns save opened while Suns is closed exposes no Suns land, sites or Little Sun.
+    let future = SaveData.new(100u32)
+    future.found = Found.first_items(255)
+    future.era = content.ERA_SUNS
+    let fp = future.plan()
+    assert fp.people == content.ERAS[cap_era.to_u64()].full_at
+    for plate in content.PLATE_GOLDEN_GROVE..=content.PLATE_LANTERN_HILL {
+        assert !plate_is_risen(fp.plates, plate)
+    }
+    for site in [116u8, 117u8] { assert !fp.sites.contains(site) }
+    assert !fp.has_life(45u8)
+    assert !future.can_turn()
+}
+
+test "when Suns is open, Mighty Creation finishes the game and nobody can be locked out even with only the last find left" {
+    if content.LAST_ERA < content.ERA_SUNS { return }
+    assert content.ITEM_COUNT == 255 && content.DISCOVERY_COUNT == 251
+    assert content.open_recipe_count() == 452
+
+    assert resolve(content.ITEM_SPACE_STATION, content.ITEM_SUN) == .Some(content.ITEM_LITTLE_SUN)
+    assert resolve(content.ITEM_SPACE_STATION, content.ITEM_ENERGY) == .Some(content.ITEM_LITTLE_SUN)
+    assert resolve(content.ITEM_LITTLE_SUN, content.ITEM_TREE) == .Some(content.ITEM_WORLD_TREE)
+    assert resolve(content.ITEM_LITTLE_SUN, content.ITEM_FOREST) == .Some(content.ITEM_WORLD_TREE)
+    assert resolve(content.ITEM_WORLD_TREE, content.ITEM_NEW_WORLD) == .Some(content.ITEM_MIGHTY_CREATION)
+    assert resolve(content.ITEM_WORLD_TREE, content.ITEM_PLANET) == .Some(content.ITEM_MIGHTY_CREATION)
+
+    let base = Found.initial()
+    let wt_land = land(base.with(content.ITEM_WORLD_TREE), content.ERA_MOONS)
+    assert plate_is_risen(wt_land, content.PLATE_GOLDEN_GROVE)
+    assert !plate_is_risen(wt_land, content.PLATE_MORNING_HILL)
+    assert !plate_is_risen(wt_land, content.PLATE_SUN_SQUARE)
+
+    let mc_land = land(base.with(content.ITEM_MIGHTY_CREATION), content.ERA_MOONS)
+    assert plate_is_risen(mc_land, content.PLATE_SUN_SQUARE)
+    assert !plate_is_risen(mc_land, content.PLATE_MORNING_HILL)
+    assert !plate_is_risen(mc_land, content.PLATE_GOLDEN_GROVE)
+
+    let ls_plan = plan(base.with(content.ITEM_LITTLE_SUN), content.ERA_MOONS, 100u32)
+    assert ls_plan.has_life(45u8)
+    assert !plate_is_risen(ls_plan.plates, content.PLATE_MORNING_HILL)
+
+    let s_land = land(base, content.ERA_SUNS)
+    for plate in content.PLATE_GOLDEN_GROVE..=content.PLATE_LANTERN_HILL {
+        assert plate_is_risen(s_land, plate)
+    }
+
+    // Mighty Creation answers no need (it is for joy): Suns is already full (1,600) with it still unfound,
+    // and Mighty Creation stays craftable and offered as a wish.
+    let all = Found.all_core()
+    let without_mc = all.without(content.ITEM_MIGHTY_CREATION)
+    let p_no_mc = plan(without_mc, content.ERA_SUNS, 100u32)
+    assert p_no_mc.people == 1600 && p_no_mc.full
+    assert open_discoveries(without_mc) == [content.ITEM_MIGHTY_CREATION]
+    let mc_wishes = wishes(without_mc, content.ERA_SUNS, 100u32, false)
+    assert mc_wishes.len() == 1 && mc_wishes[0].item == content.ITEM_MIGHTY_CREATION
+
+    // No lockout: starting from ANY earlier age (1..9) with everything found, OR missing the very last find
+    // (ITEM_MIGHTY_CREATION), OR missing ITEM_WORLD_TREE / ITEM_LITTLE_SUN, reaches Suns full (1,600) and celebrates.
+    for missing in [255u8, content.ITEM_MIGHTY_CREATION, content.ITEM_WORLD_TREE, content.ITEM_LITTLE_SUN] {
+        for start_era in content.ERA_EMBERS..content.ERA_SUNS {
+            let st = SaveData.new(10100u32 + start_era.to_u32())
+            st.found = if missing == 255u8 { all } else { all.without(missing) }
+            st.era = start_era
+            st.era_started_at = st.found.discovery_count()
+            st.celebrated_era = if start_era > content.ERA_STARS { content.ERA_STARS } else { 0u8 }
+            let guard: u64 = 0
+            while st.era < content.ERA_SUNS && guard < 30 {
+                guard += 1
+                if can_celebrate_at(st.found, st.era, st.celebrated_era, content.ERA_SUNS) {
+                    st = apply_turning_with_last(st, content.ERA_SUNS).state
+                    continue
+                }
+                if can_turn_before(st.found, st.era, st.era_started_at, st.celebrated_era, content.ERA_SUNS) {
+                    st = apply_turning_with_last(st, content.ERA_SUNS).state
+                    continue
+                }
+                let open = open_discoveries(st.found)
+                assert !open.is_empty()
+                let .Some(r) = first_open_recipe_for(st.found, open[0]) else { assert false; return }
+                st = apply_clash(st, r.first, r.second).state
+            }
+            assert st.era == content.ERA_SUNS
+            if !is_full(st.found, st.era) {
+                let open = open_discoveries(st.found)
+                assert !open.is_empty()
+                let .Some(r) = first_open_recipe_for(st.found, open[0]) else { assert false; return }
+                st = apply_clash(st, r.first, r.second).state
+            }
+            assert people(st.found, st.era) == 1600 && is_full(st.found, st.era)
+            assert can_celebrate_at(st.found, st.era, st.celebrated_era, content.ERA_SUNS)
+        }
+    }
+
+    // Play from Stars full (90, 120, 160, 236) all the way to Suns full (1,600) and Mighty Creation.
+    for count in [90u32, 120u32, 160u32, 236u32] {
+        let st = guided_stars_island(119000u32 + count, count, true)
+        let turned = apply_turning_with_last(st, content.ERA_SUNS).state
+        let last = people(turned.found, turned.era)
+        let guard: u64 = 0
+        while turned.era < content.ERA_SUNS && guard < 600 {
+            guard += 1
+            if can_turn_before(turned.found, turned.era, turned.era_started_at, turned.celebrated_era, content.ERA_SUNS) {
+                turned = apply_turning_with_last(turned, content.ERA_SUNS).state
+                assert people(turned.found, turned.era) > last
+                last = people(turned.found, turned.era)
+                continue
+            }
+            let .Some(step) = step_for_shortage(turned.found, turned.era) else {
+                let open = open_discoveries(turned.found)
+                assert !open.is_empty()
+                let .Some(r) = first_open_recipe_for(turned.found, open[0]) else { assert false; return }
+                turned = apply_clash(turned, r.first, r.second).state
+                assert people(turned.found, turned.era) >= last
+                last = people(turned.found, turned.era)
+                continue
+            }
+            let .Some(r) = first_open_recipe_for(turned.found, step) else { assert false; return }
+            turned = apply_clash(turned, r.first, r.second).state
+            assert people(turned.found, turned.era) >= last
+            last = people(turned.found, turned.era)
+        }
+        assert turned.era == content.ERA_SUNS
+        while !is_full(turned.found, turned.era) && guard < 1000 {
+            guard += 1
+            let .Some(step) = step_for_shortage(turned.found, turned.era) else { assert false; return }
+            let .Some(r) = first_open_recipe_for(turned.found, step) else { assert false; return }
+            turned = apply_clash(turned, r.first, r.second).state
+            assert people(turned.found, turned.era) >= last
+            last = people(turned.found, turned.era)
+        }
+        assert last == content.ERAS[content.ERA_SUNS.to_u64()].full_at
+        assert turned.can_celebrate_final_era()
+    }
+}
+
 test "warm_in_before agrees with can_turn_before across every age, celebration, and late-game pause" {
     let f90 = guided_stars_island(88090u32, 90u32, false).found
     let f_all = Found.all_core()
@@ -893,4 +1066,132 @@ test "warm_in_before agrees with can_turn_before across every age, celebration, 
     assert warm_in_before(f_plus3, content.ERA_TIDES, started_late, content.ERA_STARS, content.ERA_SUNS) == 0u32
     // At last_era itself, warm_in is always 0.
     assert warm_in_before(f_all, content.ERA_TIDES, 200u32, content.ERA_STARS, content.ERA_TIDES) == 0u32
+}
+
+test "with the New World found the first wish leads on to the very last find, and is always something that can be made now" {
+    if !content.is_valid_item(content.ITEM_MIGHTY_CREATION) { return }
+    let found = Found.empty()
+    for item in 0..240u8 { found.insert(item) }
+    // An earlier age keeps its hands off: nothing leads there on purpose.
+    for era in content.ERA_EMBERS..content.ERA_SUNS {
+        for w in wishes(found, era, 7, false) { assert w.role != .TowardsNewWorld }
+    }
+    let steps: u32 = 0
+    while !found.has(content.ITEM_MIGHTY_CREATION) {
+        let first = wishes(found, content.LAST_ERA, 7, false)[0]
+        assert resolve(first.first_ingredient, first.second_ingredient) == .Some(first.item)
+        assert found.has(first.first_ingredient) && found.has(first.second_ingredient) && !found.has(first.item)
+        found.insert(first.item)
+        steps += 1
+        assert steps <= 15
+    }
+    assert steps > 1
+}
+
+/// Crafts `target` and any missing prerequisites from `st` along shortest forward steps.
+priv fn craft_toward_item(mut st: SaveData, target: u8) {
+    let targets: [u8; 1] = [target]
+    let guard: u64 = 0
+    while !st.found.has(target) && guard < 120 {
+        guard += 1
+        let .Some(step) = first_step_toward(st.found, targets, false) else { assert false; return }
+        let .Some(r) = first_open_recipe_for(st.found, step) else { assert false; return }
+        st = apply_clash(st, r.first, r.second).state
+    }
+    assert st.found.has(target)
+}
+
+test "finding Mighty Creation before Suns is full never locks out and the age still fills and celebrates" {
+    if content.LAST_ERA < content.ERA_SUNS { return }
+    // Test both paths: (0) finding Mighty Creation after entering unfilled Suns, and
+    // (1) finding Mighty Creation even earlier in Moons before turning into unfilled Suns.
+    for early_in_moons in [false, true] {
+        let st = guided_stars_island(121000u32 + (if early_in_moons { 1u32 } else { 0u32 }), 90u32, true)
+        let stop_era = if early_in_moons { content.ERA_MOONS } else { content.ERA_SUNS }
+        let guard: u64 = 0
+        while st.era < stop_era && guard < 600 {
+            guard += 1
+            if st.can_turn() {
+                st = apply_turning(st).state
+                continue
+            }
+            let .Some(step) = step_for_shortage(st.found, st.era) else {
+                let open = open_discoveries(st.found)
+                assert !open.is_empty()
+                let .Some(r) = first_open_recipe_for(st.found, open[0]) else { assert false; return }
+                st = apply_clash(st, r.first, r.second).state
+                continue
+            }
+            let .Some(r) = first_open_recipe_for(st.found, step) else { assert false; return }
+            st = apply_clash(st, r.first, r.second).state
+        }
+        assert st.era == stop_era
+
+        // Craft Mighty Creation before Suns is full (using World Tree + Planet on the early path, or New World on the Suns path).
+        craft_toward_item(mut st, content.ITEM_WORLD_TREE)
+        let partner = if early_in_moons { content.ITEM_PLANET } else { content.ITEM_NEW_WORLD }
+        craft_toward_item(mut st, partner)
+        let made = apply_clash(st, content.ITEM_WORLD_TREE, partner)
+        assert made.outcome == .New(content.ITEM_MIGHTY_CREATION)
+        st = made.state
+        assert st.found.has(content.ITEM_MIGHTY_CREATION)
+
+        // If found in Moons, finish Moons and turn into Suns.
+        while st.era < content.ERA_SUNS && guard < 900 {
+            guard += 1
+            if st.can_turn() {
+                st = apply_turning(st).state
+                continue
+            }
+            let .Some(step) = step_for_shortage(st.found, st.era) else {
+                let open = open_discoveries(st.found)
+                assert !open.is_empty()
+                let .Some(r) = first_open_recipe_for(st.found, open[0]) else { assert false; return }
+                st = apply_clash(st, r.first, r.second).state
+                continue
+            }
+            let .Some(r) = first_open_recipe_for(st.found, step) else { assert false; return }
+            st = apply_clash(st, r.first, r.second).state
+        }
+
+        // Now in Suns with Mighty Creation already found, Suns is still NOT full: Sun square stands,
+        // shortages still guide the player, and a save/link refresh keeps everything intact.
+        assert st.era == content.ERA_SUNS
+        let p_mid = st.plan()
+        assert plate_is_risen(p_mid.plates, content.PLATE_SUN_SQUARE) && p_mid.sites.contains(117u8)
+        assert p_mid.people < 1600u32 && !is_full(st.found, st.era)
+        assert !st.can_celebrate_final_era() && !st.can_turn()
+        assert shortage_need(st.found, st.era).is_some()
+        let mid_wishes = wishes(st.found, st.era, st.seed, false)
+        assert !mid_wishes.is_empty() && mid_wishes[0].role == .TowardsShortage
+
+        let .Ok(reloaded) = decode_save_text(encode_save_text(st)) else { assert false; return }
+        assert reloaded == st
+        let .Ok(link_mid) = decode_link(encode_link(st)) else { assert false; return }
+        assert link_mid.found == st.found && link_mid.era == content.ERA_SUNS
+        st = reloaded
+
+        // Following shortages fills Suns all the way to 1,600 without dropping people or locking out.
+        let last_pop = people(st.found, st.era)
+        while !is_full(st.found, st.era) && guard < 1400 {
+            guard += 1
+            let .Some(step) = step_for_shortage(st.found, st.era) else { assert false; return }
+            let .Some(r) = first_open_recipe_for(st.found, step) else { assert false; return }
+            st = apply_clash(st, r.first, r.second).state
+            let now_pop = people(st.found, st.era)
+            assert now_pop >= last_pop
+            last_pop = now_pop
+        }
+        assert last_pop == 1600u32 && is_full(st.found, st.era)
+        assert st.can_celebrate_final_era() && !st.can_turn()
+
+        // Celebrate the end of Suns, then refresh: Keystone stays calm and people stay 1,600.
+        let fin = apply_turning(st)
+        assert fin.celebrated_final && !fin.turned
+        assert fin.state.celebrated_era == content.ERA_SUNS && fin.state.final_era_celebrated()
+        let .Ok(after) = decode_save_text(encode_save_text(fin.state)) else { assert false; return }
+        assert after == fin.state
+        assert !after.can_turn() && !after.can_celebrate_final_era()
+        assert people(after.found, after.era) == 1600u32
+    }
 }
