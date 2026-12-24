@@ -100,7 +100,8 @@ pub struct Growth {
 }
 
 @derive(Copy, Eq)
-pub struct Rising { plate: u8, place: math.Vec3, reach: f32, begin: f32, ends: f32, told: u8 = 0 }
+/// `high` is its highest corner, for land that floats.
+pub struct Rising { plate: u8, place: math.Vec3, reach: f32, begin: f32, ends: f32, told: u8 = 0, high: f32 = 0.0 }
 
 pub fn Growth.new() -> Growth {
     Growth { corners: [], triangles: [], dry: [], changes: [], first: [], spans: [], coming: [], leaving: [], risen: [], news: Vec.with_capacity<stage.Happening>(64) }
@@ -227,15 +228,16 @@ pub fn Growth.begin(mut g: Growth, next: stage.Scenery, old: Vec<stage.Still>, g
     for land in next.lands { farthest = std.f32.max(farthest, std.f32.hypot(land.middle.x - place.x, land.middle.z - place.z) + land.reach) }
     g.speed = if calm { 1000.0 } else if on_beat { farthest / (grown.homes_after * 0.25) } else { std.f32.max(WAVE_SPEED, farthest / WAVE_LONGEST) }
     if g.way != .Heaves { g.line_up(next) }
-    for i in 0..next.lands.len() { g.compare(next.lands[i].corners, false) }
-    g.compare(next.pools, true)
+    for i in 0..next.lands.len() { g.compare(next.lands[i].corners, next.lands[i].plate, false) }
+    g.compare(next.pools, 255, true)
     if g.way == .Heaves { g.find_new_plates(next) }
     g.place_things(next, old, calm, plain)
 }
 
 /// Works out one surface. If nothing about it changes, it stays out of the way.
-priv fn Growth.compare(mut g: Growth, corners: Vec<wire.Vertex>, pool: bool) {
+priv fn Growth.compare(mut g: Growth, corners: Vec<wire.Vertex>, plate: u8, pool: bool) {
     let start = g.changes.len()
+    let mine: Option<Rising> = if g.way != .Heaves { g.piece_of(plate) } else { .None }
     let changes = false
     let from_when: f32 = 1.0e6
     let until: f32 = 0.0
@@ -251,16 +253,24 @@ priv fn Growth.compare(mut g: Growth, corners: Vec<wire.Vertex>, pool: bool) {
             let p = points[i]
             let was = look_up(g.corners, corner_key(p, pool))
             let from = if was is .Some(k) { k.y } else if pool { p.y - 1.3 } else if g.dry[dry_square(p.x, p.z)] { p.y - 0.25 } else { SEA_BED }
-            let deep = !pool && from_the_sea(from, p.y)
+            let begin: f32 = -1.0
+            if mine is .Some(r) {
+                let out = sets_out(g.way, r, corner_place(p))
+                from = out.0
+                begin = out.1
+            }
+            let deep = begin >= 0.0 || !pool && from_the_sea(from, p.y)
+            if begin < 0.0 { begin = g.reaches(p.x, p.z) }
             change.from[i] = from
-            change.begin[i] = g.reaches(p.x, p.z)
+            change.begin[i] = begin
             if deep { change.deep = change.deep | (1u8 << i.to_u8()) }
             if std.f32.abs(from - p.y) > 0.001 {
                 changes = true
                 from_when = std.f32.min(from_when, change.begin[i])
                 until = std.f32.max(until, change.begin[i] + g.lasts(deep))
             }
-            if deep { dries = std.f32.max(dries, change.begin[i] + g.rise * 0.8 + WET) }
+            // What tears loose dries on its way up, and what comes from the sky was never wet.
+            if deep && from < p.y { dries = std.f32.max(dries, change.begin[i] + g.rise * (if g.way == .Lifts { 0.3 } else { 0.8 }) + WET) }
         }
         // A little out of step with its neighbours, so the edge of the wave sparkles.
         change.late = std.f32.max(dries, change.begin[0] + 0.1) + 0.18 * chance((a.x * 8.0).to_i32(), (a.z * 8.0).to_i32(), 5)
@@ -361,7 +371,7 @@ priv fn Growth.place_things(mut g: Growth, scenery: stage.Scenery, old: Vec<stag
     if g.way == .Heaves { g.keep_apart(next, is_built, std.f32.min(HOME_GAP, HOMES_WITHIN / std.f32.max(1.0, homes.to_f32()))) }
     g.keep_apart(next, is_planted, std.f32.min(TREE_GAP, TREES_WITHIN / std.f32.max(1.0, trees.to_f32())))
     if g.way != .Heaves { g.arrive(next) } else if g.homes_over > 0.0 { g.space_out(next, homes) }
-    for c in g.coming { if begins(c) >= 0.0 { g.ends = std.f32.max(g.ends, begins(c) + lasts_for(c)) } }
+    for c in g.coming { if begins(c) >= 0.0 { g.ends = std.f32.max(g.ends, begins(c) + (if g.way == .Runs && c is .Emerges { .. } { GROWS } else { lasts_for(c) })) } }
 }
 
 /// Homes and landmarks, as opposed to what grows.
@@ -472,6 +482,7 @@ priv fn part_of(age: f32, begin: f32, long: f32) -> f32 { std.f32.clamp((age - b
 priv fn Growth.height(g: Growth, from: f32, to: f32, begin: f32, deep: bool) -> f32 {
     let t = part_of(g.age, begin, g.lasts(deep))
     if t >= 1.0 { return to }
+    if deep && (g.way == .Lifts || g.way == .Descends) { return travels(from, to, t, g.age) }
     from + (to - from) * (if deep { heave(t) } else { swell(t) })
 }
 
@@ -579,7 +590,7 @@ pub fn Growth.thing(g: Growth, thing: stage.Thing, i: u64) -> Option<stage.Thing
         }
         .Emerges { begin } => {
             if g.age <= begin { return .None }
-            comes_up(mut now, g.age - begin)
+            comes_up(mut now, g.age - begin, g.way)
         }
         .Drops { begin } => {
             if g.age <= begin { return .None }
