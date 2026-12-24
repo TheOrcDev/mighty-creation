@@ -387,10 +387,10 @@ Each number is how many more people that discovery serves. "Alone" is how many m
 
 ### Seeing how the island is doing
 
-**The Charm: one small object that always shows the scarcest thing.** It sits on the left shoulder of the Ring, about 56 px across, in every view. It is a real 3D thing, and it changes: an empty bowl when food is short, a dry bucket when water is, a cold ember for warmth. The number of people is carved under it.
+**The Charm: one small object that always shows the scarcest thing.** It sits on the left shoulder of the Ring, about 56 px across, in every view. It is a real 3D thing, and it changes: an empty bowl when food is short, a dry bucket when water is, a cold ember for warmth. The number of people is carved under it, and a bar under the number shows how many of those the era has room for that is.
 
 - It **fills up** with room to grow. Just after a good harvest the bowl is heaped. As boats arrive it empties, and at the limit it is bare and rocks gently. So one glance answers "how are we doing, and what is running out?"
-- **Tap it** and the camera glides to the people who are short, with one plain sentence: "33 people. Food for 33. A boat is waiting."
+- **Tap it** and the camera glides to the people who are short, with a headline, a bar and one plain sentence: "**Food for 33 of 60.** Your Farm helps, but 27 still wait offshore. What else feeds us?"
 - When the island is full and ready for a new era, it turns into a small glowing copy of the Keystone.
 - Only ever one object. There is no row of meters. Plain list mode shows every supply as text: "Food 33 of 33, Water 46, Warmth 35".
 
@@ -398,14 +398,14 @@ Each number is how many more people that discovery serves. "Alone" is how many m
 
 1. **Boats wait offshore**, one to three of them, flying the missing thing as a flag. They are the people who would live here if they could.
 2. **People act it out.** Two or three small groups play the scene in the table, one of them always in view. They have arms and legs, so a scene shows what is missing with the whole body: holding out an empty bowl, shivering with arms round themselves, carrying a load on the head; and they hop, tilt, lie down, tremble, spin and crowd together.
-3. **One big floating object** hangs over the nearest group, at least 40 px high, because a person is only about 11 px tall in a phone's working view. It is the same object as the Charm.
+3. **One big floating object** hangs over the nearest group, at least 40 px high, because a person is only about 11 px tall in a phone's working view. It is the same object as the Charm. Close up "46/60" stands under it in stone digits: how many have enough, of how many. When a find helps, the sign comes back for a moment and the number runs up to what there is now, green once everybody has enough.
 4. **Every home shows it.** Each need gives every home one small thing: a basket, a chimney, a water jar, a washing line. When that need is short, the basket stands empty.
 
 **One at a time.** Only the scarcest thing is ever acted out. After each arrival the island takes a breath: nobody asks for anything until you have made two more discoveries or a minute has passed. If a shortage is ignored for eight discoveries, the acting stops and only the Charm and the boats remain.
 
 **It points without telling.** Hungry people hop around an empty bowl beside rows scratched in bare ground. Tap them for a line of text ("Berries again. If only something grew where we wanted it"). Tap again and one ingredient hops on the Ring. When the answer is more than one step away, the help is always for a step you can make right now.
 
-**Answering one is a small celebration (about 3 s, crafting never stops).** The new thing is carried from door to door on somebody's head, and each home brightens as it passes. The boats race in and people jump off. The Charm fills as far as the answer goes, and a sentence says how far that is ("100 of 120"). Newcomers bring news, so the next wish starts with its first ingredient already showing. Once in a while two things are equally short; then the boat stays and simply changes its flag.
+**Answering one is a small celebration (about 3 s, crafting never stops).** The new thing is carried from door to door on somebody's head, and each home brightens as it passes. The boats race in and people jump off. The Charm fills as far as the answer goes, and a sentence says how far that is ("Water for 100 of 120. The River brings water for 23 more."), or that it is done ("Water for all 120!"). A find that helps something less short is told in the same words, without the celebration, so that nothing seems to go unnoticed. Newcomers bring news, so the next wish starts with its first ingredient already showing. Once in a while two things are equally short; then the boat stays and simply changes its flag.
 
 ### People come first, and early
 
@@ -506,7 +506,7 @@ A person combining purely at random therefore meets people after 16 discoveries,
 
 **OrcDev took the wishes off the island on 2026-12-23: "don't show these helper things what needs to be built".** Until then up to three faint, see-through shapes stood where something was missing. Nothing that is not found yet is shown on the island any more, at no moment and in no form, and the plain list names no wishes either. A test looks for it.
 
-- **A shortage says what is wrong.** Tap the Charm or the people: "Not enough water. The walk is long. Something that brings it closer would help." Once something was found for it, the words own up to that: "Well and Pottery are not enough now: water for 77. What else brings water?" An answer first says that it helped: "The River brings water for 23 more." Nothing that is still to find is ever named.
+- **A shortage says what is wrong.** Tap the Charm or the people: "**Water for 25 of 60.** The walk is long. Something that brings it closer would help." Once something was found for it, the words say that it counts: "**Water for 77 of 120.** Your Well and Pottery help, but 43 still wait offshore. What else brings water?" An answer says how far it goes and that it helped: "**Water for 100 of 120.** The River brings water for 23 more." Nothing that is still to find is ever named.
 - **The Hint button** sits beside sound and settings while anything is left to find. The first press gives a clue: what the island needs most, or else what opens up the most. A second press gives one ingredient, but only after the player has tried a pair or thought for 20 seconds; until then it repeats the clue. Then it rests for a minute, or until the next discovery, so that pressing it again and again leads nowhere. While something is short, the clue is always about that and says so: "For more to drink: ...", or "First, for more to drink: ..." for a step on the way. Of two answers equally near, it is about the one that is enough.
 - **A clue** begins with "Wanted:" and says plainly what is missing, so nobody takes it for a riddle. The ingredient hops on the Ring. **That is the most help there is, anywhere in the game:** the Hint button, the Charm, the people and the plain list give a clue and at most one ingredient, never the second. Finding the partner is the game. No clue names what it is about, or both things that make it, and a test checks every line.
 - **A gentle nudge.** After five duds in a row, or 90 seconds without a discovery, the people who are short of something call out by themselves. When nobody is, the Hint button jumps a few times. Once you hold something, tokens in a family that still has a partner for it glimmer.
