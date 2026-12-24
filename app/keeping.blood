@@ -11,34 +11,103 @@ struct Opened {
     own: Vec<game.SaveData> = []
 }
 
-/// The island in the link as a visit, or else the newest good save, or else a new one.
-fn open_island(saves: [u8]) -> Opened {
-    let first_at = line_of(saves, 0)
-    let first = saves[first_at.0..first_at.1]
-    let second_at = line_of(saves, 1)
-    let second = saves[second_at.0..second_at.1]
-    let link_at = line_of(saves, 2)
-    let link = saves[link_at.0..link_at.1]
-    let broken_link = false
-    if link.len() > 0 {
-        if game.decode_link(link) is .Ok(shared) {
-            if game.load_best_slot_text(first, second) is .Ok(best) {
-                // A link to the island one is on is no visit.
-                if !same_island(shared, best.state) {
-                    return Opened { island: shared.clone(), slot: best.slot_index, fresh: false, warning: .None, is_visit: true, own: [best.state.clone()] }
+/// The lines of `saves`: the two slots, the link's code, and what was put aside from each slot.
+const LINK_LINE: u64 = 2
+const ASIDE_LINE: u64 = 3
+
+/// The player's own islands as they were found.
+struct Kept {
+    /// The newest good save, or one that was put aside because an older version could not read it, if this
+    /// one can and it has more finds. None or one.
+    best: Vec<game.SaveData>
+    slot: u8 = 1
+    /// The finds in the two slots, and what is to be done with the place aside of each.
+    finds: u32 = 0
+    aside: [Aside; 2] = [.Nothing; 2]
+}
+
+@derive(Copy, Eq)
+enum Aside { Nothing, Keep, Clear }
+
+/// The one place where a save is read.
+@inline(never)
+fn island_on(saves: [u8], row: u64) -> Result<game.SaveData, game.SaveError> {
+    let at = line_of(saves, row)
+    game.decode_save_text(saves[at.0..at.1])
+}
+
+fn is_there(saves: [u8], row: u64) -> bool {
+    let at = line_of(saves, row)
+    at.1 > at.0
+}
+
+/// A save this version cannot read, damaged or from a newer one, is to be put aside before anything is written
+/// over it. What lies there already stays, until this version can read it and the island is home again in its
+/// own slots.
+fn kept_islands(saves: [u8]) -> Kept {
+    let kept = Kept { best: [] }
+    for row in [0u64, 1, ASIDE_LINE, ASIDE_LINE + 1] {
+        let is_slot = row < 2
+        if island_on(saves, row) is .Ok(island) {
+            let finds = island.found.discovery_count()
+            let after = if kept.best.is_empty() { 0 } else { kept.best[0].generation }
+            if !is_slot && finds <= kept.finds {
+                kept.aside[row - ASIDE_LINE] = .Clear
+            } else if kept.best.is_empty() || (if is_slot { island.generation > after } else { finds > kept.best[0].found.discovery_count() }) {
+                let mine = island.clone()
+                if is_slot {
+                    kept.slot = row.to_u8()
+                    kept.finds = finds
+                } else {
+                    mine.adopt_generation(after)
                 }
-            } else {
-                return Opened { island: shared.clone(), slot: 1, fresh: false, warning: .None, is_visit: true }
+                kept.best.clear()
+                kept.best.push(move mine)
             }
-        } else {
-            broken_link = true
+        } else if is_slot && is_there(saves, row) && !is_there(saves, ASIDE_LINE + row) {
+            kept.aside[row] = .Keep
         }
     }
-    if game.load_best_slot_text(first, second) is .Ok(best) {
-        return Opened { island: best.state.clone(), slot: best.slot_index, fresh: false, warning: if best.used_backup { .Some(.OlderSave) } else if broken_link { .Some(.BrokenLink) } else { .None } }
+    kept
+}
+
+/// The island in the link as a visit, or else the player's own, or else a new one.
+fn open_island(saves: [u8]) -> Opened {
+    let kept = kept_islands(saves)
+    let warning: Option<page.Warning> = .None
+    if is_there(saves, LINK_LINE) {
+        let at = line_of(saves, LINK_LINE)
+        let shared = game.decode_link(saves[at.0..at.1])
+        // The page that comes after three crashes copies the save itself behind the `#`.
+        if shared.is_err() { shared = island_on(saves, LINK_LINE) }
+        if shared is .Ok(island) {
+            // A link to the island one is on is no visit.
+            if kept.best.is_empty() || !same_island(island, kept.best[0]) {
+                return Opened { island: island.clone(), slot: kept.slot, fresh: false, warning, is_visit: true, own: move kept.best }
+            }
+        } else {
+            warning = .Some(.BrokenLink)
+        }
     }
-    let warning: Option<page.Warning> = if first.len() + second.len() > 0 { .Some(.NoSave) } else if broken_link { .Some(.BrokenLink) } else { .None }
-    Opened { island: game.SaveData.new(1), slot: 1, fresh: true, warning }
+    let is_damaged = is_there(saves, 0) && island_on(saves, 0).is_err() || is_there(saves, 1) && island_on(saves, 1).is_err()
+    if is_damaged { warning = .Some(if kept.best.is_empty() { .NoSave } else { .OlderSave }) }
+    if kept.best.is_empty() { return Opened { island: game.SaveData.new(1), slot: 1, fresh: true, warning } }
+    Opened { island: kept.best[0].clone(), slot: kept.slot, fresh: false, warning }
+}
+
+/// Before the first frame can save anything. Slot 2 is the place aside of slot 0, slot 3 of slot 1.
+fn put_aside(saves: [u8], mut out: wire.Out) {
+    let kept = kept_islands(saves)
+    for i in 0..2u64 {
+        if kept.aside[i] == .Nothing { continue }
+        let at = line_of(saves, i)
+        let text = saves[at.0..if kept.aside[i] == .Keep { at.1 } else { at.0 }]
+        out.begin(wire.OUT_SAVE)
+        out.word(2 + i.to_u32())
+        out.word(text.len().to_u32())
+        out.bytes(text)
+        out.end()
+    }
 }
 
 /// Where one line of the saves starts and stops, counted from 0, without its end; empty when there is none.
