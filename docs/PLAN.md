@@ -6,7 +6,7 @@ Contents: [1 The game](#1-the-game) · [2 Playing it](#2-playing-it) · [3 The i
 
 ## 1. The game
 
-You hold two chunky things above a small dark island and smash them together. If they make something new, it bursts out, drops onto the island, and the island changes for good. You begin with Water, Earth, Air and Fire on a bare rock before sunrise. You end with forests, a city, a dragon asleep on a volcano, three hundred people, and a rocket leaving to start another island.
+You hold two chunky things above a small dark island and smash them together. If they make something new, it bursts out, drops onto the island, and the island changes for good. You begin with Water, Earth, Air and Fire on a bare rock before sunrise. You end with forests, a city, a dragon asleep on a volcano and three hundred people, and then the island goes on growing: a town on the sea, hills under glass, islands in the clouds, a moon with gardens, and a golden ring round it all for sixteen hundred.
 
 **The loop:**
 
@@ -22,7 +22,7 @@ Four rules make this its own game. When a decision is unclear, choose what serve
 3. **Nothing you made is ever erased, and nothing ever gets worse.** Things grow and get neighbours, but one of every discovery stays visible forever. People never leave, starve or fall ill for good.
 4. **The island asks for things.** Hints are small scenes in the world: a dry hollow, a person holding an empty bowl. There is no hint button in a menu and no row of meters.
 
-**Size:** 4 elements, 136 discoveries, 251 working pairs, all made by hand. AI-made extras (Oddities) sit beside this set and never inside it. 9 needs that keep growing across five eras.
+**Size:** 4 elements, 136 discoveries, 251 working pairs, all made by hand. AI-made extras (Oddities) sit beside this set and never inside it. 9 needs that keep growing across five eras. Since 2026-12-24 there are ten eras, 12 needs and 251 discoveries (`docs/MORE.md`, and "The five ages after Stars" in section 4).
 
 **Not in version 1:** accounts, multiplayer, purchases, ads, app-store builds, translation, free building on the main island.
 
@@ -132,6 +132,7 @@ The island is made of plates that rise out of the sea and join up. Three things 
 
 - **A discovery that needs room.** Volcano raises Crag, Farm raises Meadow. If the new land would stand apart from the rest, the land between rises with it, so the island is always one piece.
 - **A new era.** Four plates are home quarters. No discovery needs them; only a new era raises them, so every Turning is certain to bring land.
+- **An age after Stars.** Its home quarters rise as always. Beside them rises the land its three finds stand on, or that land comes earlier, with the first of them: a recipe works in any era.
 - **Open country, with an era.** Nine plates have no homes and no finds: beaches, a lake, woods and fields, where people spend their time. Each rises with its era as soon as the plate it joins stands, and never raises another. They bring no beds, so eras, people and supplies are what they were without them (`country_era` in `content/plates.blood`; the 1,000 worked-out islands prove it).
 
 This is how big it gets for a player who follows the shortages about half the time (middle of 300 simulated games):
@@ -194,7 +195,25 @@ Low things go in front and tall things at the back, so nothing hides behind anyt
 
 **A rising, as a moment (about 4 s).** The new thing falls into the sea off the shore. The water there darkens and bulges, and there is a low rumble. The camera eases back until the whole island and the new spot are in view. Land heaves up with water pouring off it and the beach stretches across to meet it. People run to the new shore. Then the new thing pops up in its place and grass runs over the fresh ground. You can keep crafting throughout, and touching the view takes the camera back. When several plates rise together they come up in one movement.
 
-**Room for later updates.** The last four plates of the table wait under water for the finds of `docs/MORE.md`. That makes 32, and which plates stand is one 32-bit number, so there are no more: later finds go onto open country and free lots, and bigger updates become a second island, reached by the rocket.
+**Land of the five ages after Stars** (OrcDev, 2026-12-24: "make island even more magnificent and bigger when we go to new eras"). Each is clearly bigger than the last and has one landmark that can be seen from anywhere. Where exactly it lies is in `content/plates.blood`; an age may have more islets than named here.
+
+| Plate | Name | Holds | Raised by |
+| --- | --- | --- | --- |
+| 32 | Lagoon town | 14 stilt houses, canals, bridges, the sea gate | **The Tides era** |
+| 33 | Outer reef | Atoll, Sea Dome | The Tides era, or its first find |
+| 34 | Glass hills | 16 glass houses on terraces, the garden tower | **The Glass era** |
+| 35 | Garden hill | Monorail, Biodome, Sky Garden | The Glass era, or its first find |
+| 36 | Cloud village | 16 round white houses on floating islands | **The Clouds era** |
+| 37 | High cloud | Sky Island, Cloud Castle | The Clouds era, or its first find |
+| 38 | Spaceport | 18 domes and rocket towers on the coast | **The Moons era** |
+| 39 | Lift foot | Space Lift | The Moons era, or its first find |
+| 40 | Little moon | Moon Garden, low in the sky beside the island | The Moons era, or its first find |
+| 41 | Sun ring | 24 golden terraces, far out, round everything | **The Suns era** |
+| 42 | Root isle | World Tree, Mighty Creation | The Suns era, or its first find |
+
+A home quarter holds no find and no find raises one, so every Turning is certain to bring land. The landmarks of Tides and Glass come with the Turning. Those of Clouds, Moons and Suns are finds (Cloud Castle, Space Lift, World Tree): the Turning brings the giant sight they belong to, and never a sign that something is missing there.
+
+**Room for later updates.** Which plates stand is one 64-bit number, so there may be 64 of them (32 until 2026-12-24). An item id is one byte and 255 means none, so with 255 items the collection is full: later updates bring land, homes and life, not finds.
 
 **What a bigger island must not break:**
 
@@ -335,7 +354,7 @@ Aimless guessing is this genre's main failure. In 600 simulated playthroughs, a 
 
 **A supply is a size, not a store.** A farm feeds 20 more people, for good. Nothing is eaten up and no clock runs. When the island outgrows its food, the next boats wait offshore until you find something better. Nobody goes hungry, falls ill or leaves.
 
-There are nine needs. Each starts in one era and keeps coming back as the island grows.
+There are nine needs up to Stars, and three more after it. Each starts in one era and keeps coming back as the island grows.
 
 | Need | From | Alone | What answers it | The scene | Floating sign | Every home gets |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -348,12 +367,15 @@ There are nine needs. Each starts in one era and keeps coming back as the island
 | **Carrying** | Bells | 74 | Wheel 19, Horse 22, Bridge 23, Cart 29, Road 52, Ship 46, Train 78 | One wobbles under a crate three times its size and tips over | Giant crate | Little barrow |
 | **Learning** | Brass | 131 | Paper 19, Book 28, Library 46, School 44, Observatory 37, Radio 44 | Stack blocks into a tower that falls down, again and again | Toppling blocks | Books in the window |
 | **Wonder** | Stars | 210 | Aurora 21, Dragon 23, Rocket 37, Moonbase 33, Peace 38, Civilization 44 | Everyone stands dead still, tilted back, looking up | Unlit star | Small telescope |
+| **Animals** | Tides | 330 | Old finds that fly, swim or purr (Cat, Dog, Owl, Seal, Whale ...) 20 each, Atoll 60 | Somebody walks an empty lead round an empty kennel, two kneel and stroke the air, the others call | A paw print | Kennel with a dog that looks out |
+| **Greenery** | Glass | 480 | Old finds that grow (Flower, Tree, Forest, Palm ...) 22 each, Biodome 50, Sky Garden 50 | They water a bare pot, kneel, wait and shake their heads | A cracked, bare pot | Window box |
+| **Travel** | Moons | 940 | Plane, Balloon, Airport, Station, Tent ... 24 each, Space Lift 80 | They sit on their suitcases, wave at the sky and sit down again | A shut suitcase | Suitcase at the door |
 
 Each number is how many more people that discovery serves. "Alone" is how many manage before you find anything. Every new era also brings 10 more to each need already running, because newcomers bring provisions. Homes are the exception: a new era brings those as a whole quarter.
 
 **An example, from one simulated game.** Food ran short at 3, 55, 140, 155, 171, 229 and 281 people. In between, other things were scarcer: homes at 6, warmth at 35, water at 25, culture at 70 and learning at 131.
 
-**Why nine.** Each sends the player to a different part of the recipe tree, and each has a scene that cannot be mistaken for another. An earlier draft had eighteen. "Plenty" was food again, "Health" and "Fresh air" looked like cleanliness, and "Power" like warmth, so they were merged. Left out: crime, war and fire (they punish), money and taxes (a spreadsheet), and religion (section 5 keeps it out of the game).
+**Why nine, and why only three more.** Each sends the player to a different part of the recipe tree, and each has a scene that cannot be mistaken for another. An earlier draft had eighteen. "Plenty" was food again, "Health" and "Fresh air" looked like cleanliness, and "Power" like warmth, so they were merged. Left out: crime, war and fire (they punish), money and taxes (a spreadsheet), and religion (section 5 keeps it out of the game).
 
 ### Seeing how the island is doing
 
@@ -384,7 +406,7 @@ Each number is how many more people that discovery serves. "Alone" is how many m
 
 ### Eras
 
-There are five, after a wordless opening with no people at all. **An era ends when the island is full**, which means every supply has caught up with it.
+There are ten, after a wordless opening with no people at all. The first five are the game as it was planned; the five after Stars follow below. **An era ends when the island is full**, which means every supply has caught up with it.
 
 | Era | Full at | Looks like | Homes | New needs | Land and homes the next Turning brings |
 | --- | --- | --- | --- | --- | --- |
@@ -392,7 +414,38 @@ There are five, after a wordless opening with no people at all. **An era ends wh
 | **Clay** | 60 | Thatch, pots, gardens, dirt paths | Clay huts | Water, Cleanliness | Bell quarter: 9 tall timber houses |
 | **Bells** | 120 | Blue tile roofs, squares, banners, lanterns | Timber houses | Culture, Carrying | Brass terraces: 11 brick homes |
 | **Brass** | 200 | Brick, chimneys, lamps, engines, warm haze | Brick terraces | Learning | Star gardens: 9 white towers at the back |
-| **Stars** | 300 | Roof gardens, glass, clean light | Towers with trees on top | Wonder | The lantern night, below |
+| **Stars** | 300 | Roof gardens, glass, clean light | Towers with trees on top | Wonder | The lantern night, below, then the lagoon |
+
+#### The five ages after Stars
+
+OrcDev played to the end on 2026-12-24 and said: "ages are finishing too early, I finished everything in like 90/240 something like that. make new ages / eras". So five follow.
+
+| Era | Full at | Its land | Homes and beds | New need | Its three finds |
+| --- | --- | --- | --- | --- | --- |
+| **Tides** | 450 | A town on the sea, in a turquoise lagoon | 14 stilt houses, 8 each | Animals | Submarine, Atoll, Sea Dome |
+| **Glass** | 650 | Terraced green hills under glass domes | 16 glass houses, 10 each | Greenery | Monorail, Biodome, Sky Garden |
+| **Clouds** | 900 | Islands floating above the sea, with waterfalls | 16 round white houses, 13 each | - | Airship, Sky Island, Cloud Castle |
+| **Moons** | 1,200 | A spaceport, and a small moon beside the island | 18 domes and towers, 14 each | Travel | Space Lift, Space Station, Moon Garden |
+| **Suns** | 1,600 | A golden ring of land and gardens round everything | 24 terraces, 14 each | - | Little Sun, World Tree, Mighty Creation |
+
+- **One age is published at a time, and only when it is complete.** `content.LAST_ERA` is the newest one anybody can reach.
+- **Every find helps.** About 80 finds that answered nothing until Stars answer a need from a certain age on (`Serve.from_era`), and from Tides on every answer serves more in every age (`content.reach`). Numbers up to Stars are what they always were.
+- **A shortage leads to the finds of the age first,** when one of them is within three steps. Without that, somebody who follows the shortages would find the Submarine long after Tides.
+- **The new finds build on each other**, each age's on those of the age before, and each has two or three pairs. No era opens or closes any of them.
+- **Ages never pass in a row.** The stone needs five finds to warm up again, or fewer when little is left: what was left at the Turning, shared out over the ages still to come. So nobody can be locked out either.
+- **The lantern night stays the end of Stars.** After it the stone turns to Tides without warming up again. The end of the newest age has a bigger celebration of its own, and a later age can always follow it.
+
+Discoveries at the moment each age begins, middle of 150 simulated games (`content` numbers of 2026-12-24):
+
+| Player | Tides | Glass | Clouds | Moons | Suns | Suns full, of 251 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Follows every shortage | 104 | 129 | 154 | 177 | 198 | 217 |
+| Follows about half | 134 | 163 | 184 | 202 | 213 | 223 |
+| Follows one in four | 160 | 186 | 202 | 218 | 227 | 234 |
+| Combines at random | 215 | 224 | 234 | 239 | 244 | 249 |
+| Avoids every answer | 209 | 223 | 233 | 240 | 245 | 249 |
+
+In all of them everybody finds everything, 1,600 people come, their number never falls, and every Turning brings at least ten. An island that has Stars full and 100 finds turns at once and then needs about 25, 25, 23, 21 and 19 finds; one with 200 stays five finds in each age; one with everything found stays three, which are the three of the age.
 
 **The Keystone** is a standing stone by the lake that rises with the first people. Three gems are set in it. They light one after another as the island fills: a third, two thirds, full.
 
@@ -416,7 +469,7 @@ A Turning always brings at least ten people and always raises land. A tap after 
 
 Rejected: recipes, elements or items that only work once an era has begun. It would make correct ideas bounce, which teaches players to stop trying, and it would let someone get stuck behind a need they dislike.
 
-**Players who race ahead are rewarded.** Find Engine while people still live in huts, and it works, thumps, and draws an amazed crowd. Its water pump and everything else you found early counts the moment its era comes, so newcomers pour in. **Each era still lasts at least 5 discoveries**: after a Turning the stone is cold and needs that long to warm up, so eras never flash past in a row. The wait is dropped once fewer than ten discoveries are left, so a late player can always reach the last era.
+**Players who race ahead are rewarded.** Find Engine while people still live in huts, and it works, thumps, and draws an amazed crowd. Its water pump and everything else you found early counts the moment its era comes, so newcomers pour in. **Each era still lasts at least 5 discoveries**: after a Turning the stone is cold and needs that long to warm up, so eras never flash past in a row. When few discoveries are left, the wait is what was left at the Turning, shared out over the eras still to come, so a late player can always reach the last one.
 
 ### The rules that keep it fair
 
@@ -494,7 +547,7 @@ Rejected: voxels (they read as another famous game, and small outlines blur toge
 - What stands on the island at real size may be richer: up to 900 triangles and 25 parts for a house, a shop or a tree, up to 1,500 for a landmark. Each also has a simple version of at most 700, usually a third of the full one. On a phone only the part of the island the player looks at is drawn in full.
 - A building looks built: stones at its foot, a wall in two or three shades, darker under the roof, tiles or thatch in rows that reach over the wall, windows with frames and panes, a door as tall as people need, with a step.
 - Same colour, same meaning everywhere: orange is hot, cream is lived in, brass is a machine, violet is strange.
-- **Five home styles**, one per era, plus the first house and the city towers. Each need adds one shared prop to every home, in a full and an empty version, so nine small props make hundreds of looks.
+- **Ten home styles**, one per era, plus the first house and the city towers. Each need adds one shared prop to every home, in a full and an empty version, so twelve small props make hundreds of looks.
 - Four lighting states: first twilight (violet, lit only by embers), day, dusk, night with lit windows.
 - Almost no interface: a sound button, a settings gear, a Reset button on the right edge that appears only while items are out, names under the Ring's tokens and the name of what you just made, in the rounded font the device already has. No font is downloaded.
 
@@ -633,7 +686,7 @@ pub fn plan(found: Found, era: u8, seed: u32) -> Plan { ... }
 pub enum Outcome { New(u8), Known(u8), Oddity { id: u16, first: bool }, Nothing, Pending }
 ```
 
-- `Found` is one bit per item in five 32-bit words. **All rules use whole numbers**, so every build gives the same answer.
+- `Found` is one bit per item in eight 32-bit words, which plates stand is one 64-bit number. **All rules use whole numbers**, so every build gives the same answer.
 - **A golden file** holds 1,000 cases (found, era, people, and a checksum of the plan). It is written once from this plan's checked numbers. Tests compare it on three engines: Blood's own virtual machine, a native build and the WebAssembly build. Because its answers were worked out without Blood, it is also our alarm for compiler faults. A trial of `resolve`, `land` and `people` already passes all 1,000 on all three; it is 3 KB compressed and takes about 5 millionths of a second a call.
 - **The plan is pure; timing is not its job.** `plan` says what is scarcest. The `director` decides when to show it: the breath after an arrival, the eight discoveries before people stop acting, the nudge. It keeps that in memory only, and forgetting it does no harm.
 - **People** are not in the rules. The plan gives a number, and `world` turns it into walkers: each picks a home and a place, decides where to go five times a second at most, and moves in between. They are not saved.
@@ -857,12 +910,12 @@ When milestone 3 is over budget, the order of cuts is: people drawn, trees per p
 Post-opening data lives in one deterministic static pack `dist/extra-<hash>.wasm` (a valid WebAssembly module whose first section is a Custom Section `"mc"` with an `"MCPK"` payload and trailing CRC-32, built in Blood by `extra/pack.blood` during `./mc pack` and published to `site` with immutable caching and `application/wasm` compression):
 
 - **What lives in it:** Post-opening core item `[Part]` models (`27..139`, excluding the 7 procedural landmarks), all 40 Oddity sculptures (`140..179`), post-opening item wishes and plain-list descriptions, all 40 Oddity one-liners, and future finds (`docs/MORE.md`, forms `480..579`). First-minute meshes (`0..26`), core UI, terrain, buildings, sounds, and precomputed foot heights stay in `game.wasm`.
-- **Code lives in it too (24 December 2026):** the functions named in `tools/later.blood`, with what only they call: the plain list, `?bench`, `?names` and the games the self-test compares, 31 KB that a new player does not need. Behind the custom section the file has ordinary WebAssembly sections. `tools/split.blood` moves the functions out of the finished game at the end of the build; each one the game calls leaves an empty place in the game's table, and linking the second file to the running game (`new WebAssembly.Instance(late, { g: game })`) fills it. Both work in the same memory, so the source stays one program.
+- **Code lives in it too (24 December 2026):** the functions named in `tools/later.blood`, with what only they call: the plain list, `?bench`, `?names`, the games the self-test compares, the people who act out what they lack, the crowd round the Keystone, the parade, the rockets, and the detailed houses and later models, 77 KB that a new player does not need in the first seconds. Behind the custom section the file has ordinary WebAssembly sections. `tools/split.blood` moves the functions out of the finished game at the end of the build; each one the game calls leaves an empty place in the game's table, and linking the second file to the running game (`new WebAssembly.Instance(late, { g: game })`) fills it. Both work in the same memory, so the source stays one program.
 - **Tables and texts go along by themselves:** the linker notes which function reads which table (`--emit-relocs`). A table that only moved functions read, or that only such a table points at, is written by the second file to its old place in memory, and zeros lie there in the first file. A table that anything else reads stays, so a long table for later belongs in a constant that only later code reads.
-- **What keeps that safe:** the game asks `Game.second` (in `page`: `texts.loaded`) before every such call, in one single place. The splitter refuses the build when a listed function is called from a second place, lies in the table, has lost its name, or when it meets an instruction, a section or a note of the linker it does not know. It compares every address in the code with those notes. `./mc check` opens the self-test page three times: as players get it, with the game in one piece, and without the second file. The first two must write the same number for each of eight games (`app/again.blood`), the third must go on. `./mc engines` plays the split files in Firefox and WebKit.
-- **The switch:** `MOVES_CODE = false` in `tools/later.blood` puts all code back into the first file; nothing else needs to change. The first download is then about 13 KB larger.
+- **What keeps that safe:** the game asks `Game.second` (in `page`: `texts.loaded`) before every such call, in one single place. The splitter refuses the build when a listed function is called from a second place, lies in the table, has lost its name, or when it meets an instruction, a section or a note of the linker it does not know. It compares every address in the code with those notes. `./mc check` opens the self-test page three times: as players get it, with the game in one piece, and without the second file. The first two must write the same number for each of eleven games (`app/again.blood`; together they run every moved function), the third must go on. `./mc engines` plays the split files in Firefox and WebKit.
+- **The switch:** `MOVES_CODE = false` in `tools/later.blood` puts all code back into the first file. That is about 36 KB more, over the limit of 512,000 bytes, so `FIRST_DOWNLOAD_LIMIT` has to go up with it. If only one of the moved functions gives trouble, take its name out of `LATER`: it stays in the first file then, and the rest goes on as before.
 - **How it arrives:** For a new player, `web/loader.js` fetches `game-<hash>.wasm` alone (preloaded), starts frame 0 immediately, and fetches `extra-<hash>.wasm` afterward. For returning saves and `#link` visits it fetches both in parallel before frame 0, so nothing ever pops in late. On a crash recovery the same file is linked to the fresh instance and handed over again.
-- **When it does not come:** the game starts without it, and the loader asks again after 1, 2, 4 seconds and so on, at most every 30. Until then `forms.Mesh` draws material-coloured faceted gems with exact precomputed foot heights and `content.TextPack` falls back to short built-in text. The plain list says in words that it is on its way, on the screen and to a screen reader, and opens by itself. A damaged file (CRC-32 mismatch) is ignored. Nothing is lost from a save.
+- **When it does not come:** the game starts without it, and the loader asks again after 1, 2, 4 seconds and so on, at most every 30. Until then `forms.Mesh` draws material-coloured faceted gems with exact precomputed foot heights and `content.TextPack` falls back to short built-in text. Houses are plain ones of the same size, place and colours, without windows and tiles; whoever lacks something stands waiting under the sign; a Turning passes without its crowd, a feast without parade and rockets. When the file comes, `Scene.load_pack` builds anew whatever looks different (`ModelPack.changes`). `app/later_tests.blood` plays all of it with real saves. The plain list says in words that it is on its way, on the screen and to a screen reader, and opens by itself. A damaged file (CRC-32 mismatch) is ignored. Nothing is lost from a save.
 
 ## 11. Saves
 

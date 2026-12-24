@@ -1,0 +1,208 @@
+/// The meshes of the lands beyond the old island: round islets, strips of earth, and everything made of
+/// planks. All of a plate goes into the corners of its `stage.Land`, so none of it costs a draw call of
+/// its own. Everything here lies in the second file.
+namespace world
+
+
+/// One flat triangle, seen from the side from which its corners go round against the clock.
+fn face3(mut out: Vec<wire.Vertex>, a: math.Vec3, b: math.Vec3, c: math.Vec3, p: (u8, u8, u8, u8)) {
+    let n = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+    for v in [a, b, c] {
+        stage.add(mut out, wire.Vertex { x: v.x, y: v.y, z: v.z, nx: n.x, ny: n.y, nz: n.z, r: p.0, g: p.1, b: p.2, glow: p.3 })
+    }
+}
+
+fn face4(mut out: Vec<wire.Vertex>, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, p: (u8, u8, u8, u8)) {
+    face3(mut out, a, b, c, p)
+    face3(mut out, a, c, d, p)
+}
+
+/// How far outside its shore each ring of corners of an islet lies; the last is its middle.
+const SHORE_RINGS: [f32; 6] = [1.05, 0.0, -0.35, -1.15, -2.3, -100.0]
+
+/// A corner of earth: `out` beyond the shore of a floor, in the direction (dx, dz) from (x, z).
+fn earth_corner(x: f32, z: f32, dx: f32, dz: f32, wide: f32, out: f32, crown: f32) -> math.Vec3 {
+    let far = std.f32.max(wide + out, 0.0)
+    // The coast wanders, so the corner is moved to where it really is that far out.
+    for _ in 0..2u32 { far = std.f32.max(wide + out - wander(x + dx * far, z + dz * far), 0.0) }
+    math.Vec3 { x: x + dx * far, y: earth_height(out, crown), z: z + dz * far }
+}
+
+/// `shore` is how far the whole ring of triangles lies outside the coast, so that sand ends in a line.
+fn paint_earth(f: Floor, shore: f32, a: math.Vec3, b: math.Vec3, c: math.Vec3, luck: f32) -> (u8, u8, u8, u8) {
+    let middle = a.add(b).add(c).scale(1.0 / 3.0)
+    let n = b.sub(a).cross(c.sub(a)).normalize_or_zero()
+    new_paint(f.plate, middle, n.y, luck, shore)
+}
+
+/// A round islet.
+fn push_round(mut out: Vec<wire.Vertex>, f: Floor, parts: u32) {
+    let turn = chance((f.ax * 10.0).to_i32(), (f.az * 10.0).to_i32(), 4) * std.f32.TAU
+    for r in 0..SHORE_RINGS.len() - 1 {
+        // Further rings only where there is room for them.
+        if -SHORE_RINGS[r] >= f.ra { break }
+        let shore = (SHORE_RINGS[r] + std.f32.max(SHORE_RINGS[r + 1], -f.ra)) * 0.5
+        for i in 0..parts {
+            let a0 = turn + (i.to_f32() + 0.5 * (r % 2).to_f32()) / parts.to_f32() * std.f32.TAU
+            let step = std.f32.TAU / parts.to_f32()
+            let half = if r % 2 == 0 { 0.5 } else { -0.5 }
+            let last = r + 2 == SHORE_RINGS.len() || -SHORE_RINGS[r + 1] >= f.ra
+            let o0 = round_corner(f, a0, SHORE_RINGS[r])
+            let o1 = round_corner(f, a0 + step, SHORE_RINGS[r])
+            let i0 = if last { math.Vec3 { x: f.ax, y: f.ay, z: f.az } } else { round_corner(f, a0 + step * half, SHORE_RINGS[r + 1]) }
+            let i1 = if last { i0 } else { round_corner(f, a0 + step * (half + 1.0), SHORE_RINGS[r + 1]) }
+            let luck = chance(i.to_i32(), r.to_i32(), f.plate.to_u32() + (f.ax * 3.0).to_i32().abs().to_u32())
+            // Seen from above, angles from +x to +z go with the clock.
+            if half > 0.0 {
+                face3(mut out, o0, i0, o1, paint_earth(f, shore, o0, i0, o1, luck))
+                if !last { face3(mut out, o1, i0, i1, paint_earth(f, shore, o1, i0, i1, 1.0 - luck)) }
+            } else {
+                face3(mut out, o0, i1, o1, paint_earth(f, shore, o0, i1, o1, luck))
+                if !last { face3(mut out, o0, i0, i1, paint_earth(f, shore, o0, i0, i1, 1.0 - luck)) }
+            }
+        }
+    }
+}
+
+fn round_corner(f: Floor, a: f32, out: f32) -> math.Vec3 { earth_corner(f.ax, f.az, std.f32.cos(a), std.f32.sin(a), f.ra, out, f.ay) }
+
+/// A strip of earth from floor to floor, all of one plate and each beginning where the last one ends.
+fn push_strip(mut out: Vec<wire.Vertex>, floors: [Floor]) {
+    let across: [f32; 7] = [1.05, 0.0, -0.45, -100.0, -0.45, 0.0, 1.05]
+    for k in 0..floors.len() {
+        let f = floors[k]
+        // At a joint both strips use the same direction, so that no gap opens.
+        let d0 = strip_way(if k > 0 { floors[k - 1] } else { f }, f)
+        let d1 = strip_way(f, if k + 1 < floors.len() { floors[k + 1] } else { f })
+        for i in 0..6u64 {
+            let s0: f32 = if i < 3 { 1.0 } else { -1.0 }
+            let s1: f32 = if i + 1 < 3 { 1.0 } else { -1.0 }
+            let a = earth_corner(f.ax, f.az, -d0.1 * s0, d0.0 * s0, f.ra, across[i], f.ay)
+            let b = earth_corner(f.ax, f.az, -d0.1 * s1, d0.0 * s1, f.ra, across[i + 1], f.ay)
+            let c = earth_corner(f.bx, f.bz, -d1.1 * s1, d1.0 * s1, f.rb, across[i + 1], f.by)
+            let d = earth_corner(f.bx, f.bz, -d1.1 * s0, d1.0 * s0, f.rb, across[i], f.by)
+            let luck = chance(i.to_i32(), k.to_i32(), f.plate.to_u32())
+            let shore = (std.f32.max(across[i], -f.ra) + std.f32.max(across[i + 1], -f.ra)) * 0.5
+            face3(mut out, a, c, b, paint_earth(f, shore, a, c, b, luck))
+            face3(mut out, a, d, c, paint_earth(f, shore, a, d, c, 1.0 - luck))
+        }
+    }
+}
+
+fn strip_way(f: Floor, g: Floor) -> (f32, f32) {
+    let dx = f.bx - f.ax + g.bx - g.ax
+    let dz = f.bz - f.az + g.bz - g.az
+    let long = std.f32.max(0.001, std.f32.hypot(dx, dz))
+    (dx / long, dz / long)
+}
+
+/// Planks in four shades, and the dark wood of posts and beams.
+const PLANKS: [(u8, u8, u8, u8); 4] = [(206, 160, 112, 0), (190, 143, 98, 0), (216, 174, 126, 0), (178, 132, 92, 0)]
+const BEAM: (u8, u8, u8, u8) = (124, 86, 62, 0)
+const POST_TOP: (u8, u8, u8, u8) = (238, 226, 204, 0)
+const ROPE: (u8, u8, u8, u8) = (232, 214, 176, 0)
+/// How long a plank is along the way, how far a post stands from the next, and where it ends: at the water, which
+/// hides the rest. A post that went through it would be a coast of its own, with surf round it.
+const PLANK: f32 = 0.40
+const POSTS_EVERY: f32 = 2.1
+const POSTS_DOWN: f32 = 0.0
+const POST_HALF: f32 = 0.075
+/// Over a boardwalk a post ends here, and beside a bridge it carries the rail.
+const POST_UP: f32 = 0.16
+const RAIL_UP: f32 = 0.50
+
+/// A way of planks from one end of a deck to the other, with its beams and posts, and rails on a bridge.
+fn push_planks(mut out: Vec<wire.Vertex>, f: Floor, rails: bool) {
+    let dx = f.bx - f.ax
+    let dz = f.bz - f.az
+    let long = std.f32.max(0.001, std.f32.hypot(dx, dz))
+    let ux = dx / long
+    let uz = dz / long
+    let n = std.f32.ceil(long / PLANK).to_u32()
+    // Right of the way is (-uz, ux).
+    for i in 0..n {
+        let t0 = i.to_f32() / n.to_f32()
+        let t1 = (i + 1).to_f32() / n.to_f32()
+        let luck = chance(i.to_i32(), (f.ax * 7.0).to_i32(), 9)
+        let wide = f.ra + 0.07 * luck
+        let shade = PLANKS[(luck * 3.99).to_u64()]
+        let a = deck_corner(f, ux, uz, t0, -wide, 0.0)
+        let b = deck_corner(f, ux, uz, t0, wide, 0.0)
+        let c = deck_corner(f, ux, uz, t1, wide, 0.0)
+        let d = deck_corner(f, ux, uz, t1, -wide, 0.0)
+        face4(mut out, a, b, c, d, shade)
+        // The beams under both sides.
+        let deep = math.Vec3 { x: 0.0, y: -0.17, z: 0.0 }
+        face4(mut out, b, b.add(deep), c.add(deep), c, BEAM)
+        face4(mut out, d, d.add(deep), a.add(deep), a, BEAM)
+    }
+    let gaps = std.f32.max(1.0, std.f32.round(long / POSTS_EVERY)).to_u32()
+    let up = if rails { RAIL_UP } else { POST_UP }
+    for i in 0..=gaps {
+        for side in [-1.0f32, 1.0] {
+            let t = i.to_f32() / gaps.to_f32()
+            let at = deck_corner(f, ux, uz, t, side * (f.ra + 0.05), 0.0)
+            // A rope bridge hangs: its posts end under the planks.
+            push_post(mut out, at.x, at.z, if f.arch < 0.0 { at.y - 0.18 } else { POSTS_DOWN }, at.y + up)
+            if rails && i < gaps {
+                let next = (i + 1).to_f32() / gaps.to_f32()
+                // Two straight pieces, so that the rail follows the arch.
+                let m = (t + next) * 0.5
+                push_rail(mut out, deck_corner(f, ux, uz, t, side * (f.ra + 0.05), up - 0.08), deck_corner(f, ux, uz, m, side * (f.ra + 0.05), up - 0.10))
+                push_rail(mut out, deck_corner(f, ux, uz, m, side * (f.ra + 0.05), up - 0.10), deck_corner(f, ux, uz, next, side * (f.ra + 0.05), up - 0.08))
+            }
+        }
+    }
+}
+
+fn deck_corner(f: Floor, ux: f32, uz: f32, t: f32, right: f32, up: f32) -> math.Vec3 {
+    math.Vec3 { x: std.f32.lerp(f.ax, f.bx, t) - uz * right, y: f.height(t) + up, z: std.f32.lerp(f.az, f.bz, t) + ux * right }
+}
+
+/// A thick post out of the water, with a light top.
+fn push_post(mut out: Vec<wire.Vertex>, x: f32, z: f32, low: f32, top: f32) {
+    let h = POST_HALF
+    let sides: [(f32, f32); 5] = [(-h, h), (h, h), (h, -h), (-h, -h), (-h, h)]
+    for k in 0..4u64 {
+        let a = math.Vec3 { x: x + sides[k].0, y: low, z: z + sides[k].1 }
+        let b = math.Vec3 { x: x + sides[k + 1].0, y: low, z: z + sides[k + 1].1 }
+        let up = math.Vec3 { x: 0.0, y: top - low, z: 0.0 }
+        face4(mut out, a, b, b.add(up), a.add(up), BEAM)
+    }
+    let y = top + 0.005
+    face4(mut out, math.Vec3 { x: x - h, y, z: z + h }, math.Vec3 { x: x + h, y, z: z + h }, math.Vec3 { x: x + h, y, z: z - h }, math.Vec3 { x: x - h, y, z: z - h }, POST_TOP)
+}
+
+/// A rope from post to post, as a flat strip that is seen from above and from both sides.
+fn push_rail(mut out: Vec<wire.Vertex>, a: math.Vec3, b: math.Vec3) {
+    let along = b.sub(a).normalize_or_zero()
+    let side = math.Vec3 { x: -along.z * 0.035, y: 0.0, z: along.x * 0.035 }
+    let up = math.Vec3 { x: 0.0, y: 0.06, z: 0.0 }
+    // A roof of two slopes.
+    face4(mut out, a.sub(side), a.add(up), b.add(up), b.sub(side), ROPE)
+    face4(mut out, a.add(up), a.add(side), b.add(side), b.add(up), ROPE)
+}
+
+/// A quay of planks round an islet, from `near` to `far` from its middle, and its posts.
+fn push_quay(mut out: Vec<wire.Vertex>, x: f32, z: f32, near: f32, far: f32, y: f32) {
+    let parts = std.f32.round(far * std.f32.TAU / PLANK / 1.6).to_u32()
+    for i in 0..parts {
+        let a0 = i.to_f32() / parts.to_f32() * std.f32.TAU
+        let a1 = (i + 1).to_f32() / parts.to_f32() * std.f32.TAU
+        let luck = chance(i.to_i32(), 5, 9)
+        let end = far + 0.07 * luck
+        let shade = PLANKS[(luck * 3.99).to_u64()]
+        let i0 = math.Vec3 { x: x + std.f32.cos(a0) * near, y, z: z + std.f32.sin(a0) * near }
+        let i1 = math.Vec3 { x: x + std.f32.cos(a1) * near, y, z: z + std.f32.sin(a1) * near }
+        let o0 = math.Vec3 { x: x + std.f32.cos(a0) * end, y, z: z + std.f32.sin(a0) * end }
+        let o1 = math.Vec3 { x: x + std.f32.cos(a1) * end, y, z: z + std.f32.sin(a1) * end }
+        face4(mut out, i0, i1, o1, o0, shade)
+        let deep = math.Vec3 { x: 0.0, y: -0.17, z: 0.0 }
+        face4(mut out, o1, o1.add(deep), o0.add(deep), o0, BEAM)
+    }
+    let posts = std.f32.round(far * std.f32.TAU / POSTS_EVERY).to_u32()
+    for i in 0..posts {
+        let a = (i.to_f32() + 0.5) / posts.to_f32() * std.f32.TAU
+        push_post(mut out, x + std.f32.cos(a) * (far + 0.05), z + std.f32.sin(a) * (far + 0.05), POSTS_DOWN, y + POST_UP)
+    }
+}

@@ -14,6 +14,10 @@ pub const MAX_SAVE_BYTES: u64 = 10240
 pub const MAX_ODDITIES_IN_SAVE: u64 = 1024
 /// The second form of the save. The first is `CURRENT_SAVE_VERSION`.
 pub const WIDE_SAVE_VERSION: u8 = 2u8
+/// The third form of the save: eras beyond Stars (up to `MAX_FUTURE_ERA`) and `celebrated_era`.
+pub const AGES_SAVE_VERSION: u8 = 3u8
+/// Highest era accepted from a newer build so an older build never breaks a future save.
+pub const MAX_FUTURE_ERA: u8 = 15u8
 /// How many words of finds the oldest saves have. Never change it: it is what lies in browsers.
 priv const V0_FOUND_WORDS: u64 = 5
 priv const V1_FOUND_WORDS: u64 = 5
@@ -23,6 +27,8 @@ priv const V1_PAIR_BYTES: u64 = 1234
 pub const LINK_VERSION: u8 = 1u8
 /// The second form of the link: the finds are one byte with their length, then so many bytes.
 pub const WIDE_LINK_VERSION: u8 = 2u8
+/// The third form of the link: eras beyond Stars and explicit `celebrated_era`.
+pub const AGES_LINK_VERSION: u8 = 3u8
 /// The first item the first form of the link has no room for.
 priv const LINK_V1_ITEMS: u8 = 140u8
 priv const LINK_V1_FIND_BYTES: u64 = 17
@@ -101,9 +107,12 @@ priv fn sanitize_loaded(move state: SaveData) -> SaveData {
     if state.era == content.ERA_BEFORE_PEOPLE && state.found.has(content.ITEM_FOLK) {
         state.era = content.ERA_EMBERS
     }
-    let disc = state.found.discovery_count()
+    let disc = state.found.all_discovery_count()
     if state.era_started_at > disc {
         state.era_started_at = disc
+    }
+    if state.celebrated_era > state.era {
+        state.celebrated_era = state.era
     }
     state.version = CURRENT_SAVE_VERSION
     state
@@ -140,11 +149,24 @@ priv fn needs_wide_save(state: SaveData, tried_len: u64) -> bool {
         || (state.tried.bytes[V1_PAIR_BYTES - 1] >> (V1_PAIR_BITS % 8).to_u8()) != 0u8
 }
 
+/// The first two forms cannot represent eras past Stars or a celebration from an earlier era.
+priv fn needs_ages_save(state: SaveData) -> bool {
+    state.era > content.ERA_STARS
+        || (state.celebrated_era != 0u8 && state.celebrated_era != state.era)
+}
+
 /// Encodes a full SaveData into versioned, CRC-32 protected bytes (always under 10 KB).
 pub fn encode_save(state: SaveData) -> Vec<u8> {
     let tried_len = trimmed_tried_len(state.tried)
-    let wide = needs_wide_save(state, tried_len)
-    let version = if wide { WIDE_SAVE_VERSION } else { CURRENT_SAVE_VERSION }
+    let ages = needs_ages_save(state)
+    let wide = ages || needs_wide_save(state, tried_len)
+    let version = if ages {
+        AGES_SAVE_VERSION
+    } else if wide {
+        WIDE_SAVE_VERSION
+    } else {
+        CURRENT_SAVE_VERSION
+    }
     let word_count = if wide { FOUND_WORD_COUNT } else { V1_FOUND_WORDS }
     let oddity_len = if state.oddities.len() < MAX_ODDITIES_IN_SAVE {
         state.oddities.len()
@@ -157,7 +179,13 @@ pub fn encode_save(state: SaveData) -> Vec<u8> {
     content.add(mut out, SAVE_MAGIC_0)
     content.add(mut out, SAVE_MAGIC_1)
     content.add(mut out, version)
-    let flags: u8 = if state.final_era_celebrated { 1u8 } else { 0u8 }
+    let flags: u8 = if ages {
+        state.celebrated_era
+    } else if state.era > 0u8 && state.celebrated_era >= state.era {
+        1u8
+    } else {
+        0u8
+    }
     content.add(mut out, flags)
     push_u32_le(mut out, state.generation)
     push_u32_le(mut out, state.seed)
@@ -193,7 +221,7 @@ priv fn decode_save_v0(raw: [u8]) -> Result<SaveData, SaveError> {
     }
     let seed = read_u32_le(raw, 3)
     let era = raw[7]
-    if !content.is_valid_era(era) {
+    if era > content.ERA_STARS {
         return .Err(.CorruptPayload)
     }
     let era_started_at = raw[8].to_u32()
@@ -207,7 +235,7 @@ priv fn decode_save_v0(raw: [u8]) -> Result<SaveData, SaveError> {
         seed
         era
         era_started_at
-        final_era_celebrated: false
+        celebrated_era: 0u8
         found
         tried: TriedPairs.empty()
         oddities: []
@@ -216,23 +244,28 @@ priv fn decode_save_v0(raw: [u8]) -> Result<SaveData, SaveError> {
     .Ok(sanitize_loaded(move state))
 }
 
-/// Decodes a save of either form (they differ only in how much fits) after magic and CRC-32 have
-/// already been verified.
+/// Decodes a save of v1, v2, or v3 after magic and CRC-32 have already been verified.
 priv fn decode_save_v1(raw: [u8]) -> Result<SaveData, SaveError> {
     // Minimum v1 payload: 18 header + 4 found (1 word) + 2 tried_len + 2 oddity_len + 4 crc = 30
     if raw.len() < 30 {
         return .Err(.TooShort)
     }
     let payload_end = raw.len() - 4
+    let ver = raw[2]
     let flags = raw[3]
-    if (flags & 0xFEu8) != 0u8 {
-        return .Err(.CorruptPayload)
-    }
     let generation = read_u32_le(raw, 4)
     let seed = read_u32_le(raw, 8)
     let era = raw[12]
-    if !content.is_valid_era(era) {
-        return .Err(.CorruptPayload)
+    let celebrated_era: u8 = if ver == AGES_SAVE_VERSION {
+        if era > MAX_FUTURE_ERA || flags > era {
+            return .Err(.CorruptPayload)
+        }
+        flags
+    } else {
+        if (flags & 0xFEu8) != 0u8 || era > content.ERA_STARS {
+            return .Err(.CorruptPayload)
+        }
+        if (flags & 1u8) != 0u8 { era } else { 0u8 }
     }
     let era_started_at = read_u16_le(raw, 13).to_u32()
     let settings = Settings.from_bits(read_u16_le(raw, 15))
@@ -255,7 +288,7 @@ priv fn decode_save_v1(raw: [u8]) -> Result<SaveData, SaveError> {
 
     let tried_len = read_u16_le(raw, pos).to_u64()
     pos += 2
-    let tried_limit = if raw[2] == WIDE_SAVE_VERSION { PAIR_STORAGE_BYTES } else { V1_PAIR_BYTES }
+    let tried_limit = if ver >= WIDE_SAVE_VERSION { PAIR_STORAGE_BYTES } else { V1_PAIR_BYTES }
     if tried_len > tried_limit || pos + tried_len + 2 > payload_end {
         return .Err(.CorruptPayload)
     }
@@ -278,7 +311,7 @@ priv fn decode_save_v1(raw: [u8]) -> Result<SaveData, SaveError> {
         seed
         era
         era_started_at
-        final_era_celebrated: (flags & 1u8) != 0u8
+        celebrated_era
         found
         tried
         oddities
@@ -287,7 +320,7 @@ priv fn decode_save_v1(raw: [u8]) -> Result<SaveData, SaveError> {
     .Ok(sanitize_loaded(move state))
 }
 
-/// Decodes raw bytes from storage into SaveData. Supports v0 (migrated), v1 and v2.
+/// Decodes raw bytes from storage into SaveData. Supports v0 (migrated), v1, v2 and v3.
 pub fn decode_save(raw: [u8]) -> Result<SaveData, SaveError> {
     if raw.len() < 7 {
         return .Err(.TooShort)
@@ -306,7 +339,7 @@ pub fn decode_save(raw: [u8]) -> Result<SaveData, SaveError> {
     let ver = raw[2]
     if ver == 0u8 {
         decode_save_v0(raw)
-    } else if ver == CURRENT_SAVE_VERSION || ver == WIDE_SAVE_VERSION {
+    } else if ver == CURRENT_SAVE_VERSION || ver == WIDE_SAVE_VERSION || ver == AGES_SAVE_VERSION {
         decode_save_v1(raw)
     } else {
         .Err(.UnsupportedVersion(ver))
@@ -518,7 +551,7 @@ priv fn wide_find_bytes(found: Found) -> u64 {
 }
 
 /// Encodes an island into a shareable URL fragment token: 38 base64url chars without Oddities for
-/// the items 0 to 139 (24 bytes and a CRC-32), and a few more when a later item is found.
+/// the items 0 to 139 (24 bytes and a CRC-32), and a few more when a later item or later age is reached.
 pub fn encode_link(state: SaveData) -> str {
     let oddity_len = if state.oddities.len() < MAX_ODDITIES_IN_SAVE {
         state.oddities.len()
@@ -526,18 +559,39 @@ pub fn encode_link(state: SaveData) -> str {
         MAX_ODDITIES_IN_SAVE
     }
     let has_oddities = oddity_len > 0
-    let wide = state.found.reaches(LINK_V1_ITEMS)
-    let find_bytes = if wide { wide_find_bytes(state.found) } else { LINK_V1_FIND_BYTES }
-    let raw: Vec<u8> = Vec.with_capacity(LINK_HEAD_BYTES + 1 + find_bytes + 2 + oddity_len * 2 + 4)
+    let ages = needs_ages_save(state)
+    let wide = ages || state.found.reaches(LINK_V1_ITEMS)
+    let find_bytes = if wide {
+        let w = wide_find_bytes(state.found)
+        if w == 0 { 1 } else { w }
+    } else {
+        LINK_V1_FIND_BYTES
+    }
+    let ver = if ages {
+        AGES_LINK_VERSION
+    } else if wide {
+        WIDE_LINK_VERSION
+    } else {
+        LINK_VERSION
+    }
+    let cel_bit = if ages {
+        state.celebrated_era > 0u8
+    } else {
+        state.era > 0u8 && state.celebrated_era >= state.era
+    }
+    let raw: Vec<u8> = Vec.with_capacity(LINK_HEAD_BYTES + 2 + find_bytes + 2 + oddity_len * 2 + 4)
 
-    let header = (if wide { WIDE_LINK_VERSION } else { LINK_VERSION })
-        | (if state.final_era_celebrated { 0x10u8 } else { 0u8 })
+    let header = ver
+        | (if cel_bit { 0x10u8 } else { 0u8 })
         | (if has_oddities { 0x20u8 } else { 0u8 })
     content.add(mut raw, header)
     push_u32_le(mut raw, state.seed)
     content.add(mut raw, state.era)
     let started = if state.era_started_at > 255u32 { 255u8 } else { state.era_started_at.to_u8() }
     content.add(mut raw, started)
+    if ages && cel_bit {
+        content.add(mut raw, state.celebrated_era)
+    }
 
     // One bit for each item from 4 on.
     if wide { content.add(mut raw, find_bytes.to_u8()) }
@@ -588,24 +642,46 @@ pub fn decode_link(bytes: [u8]) -> Result<SaveData, SaveError> {
 
     let header = raw[0]
     let ver = header & 0x0Fu8
-    if ver != LINK_VERSION && ver != WIDE_LINK_VERSION {
+    if ver != LINK_VERSION && ver != WIDE_LINK_VERSION && ver != AGES_LINK_VERSION {
         return .Err(.UnsupportedVersion(ver))
     }
     if (header & 0xC0u8) != 0u8 {
         return .Err(.CorruptPayload)
     }
-    let final_era_celebrated = (header & 0x10u8) != 0u8
+    let cel_flag = (header & 0x10u8) != 0u8
     let has_oddities = (header & 0x20u8) != 0u8
 
     let seed = read_u32_le(raw.view_of(), 1)
     let era = raw[5]
-    if !content.is_valid_era(era) {
+    let era_limit = if ver == AGES_LINK_VERSION { MAX_FUTURE_ERA } else { content.ERA_STARS }
+    if era > era_limit {
         return .Err(.CorruptPayload)
     }
     let era_started_at = raw[6].to_u32()
 
-    let finds_at = if ver == WIDE_LINK_VERSION { LINK_HEAD_BYTES + 1 } else { LINK_HEAD_BYTES }
-    let find_bytes = if ver == WIDE_LINK_VERSION { raw[LINK_HEAD_BYTES].to_u64() } else { LINK_V1_FIND_BYTES }
+    let celebrated_era: u8 = 0u8
+    let cursor = LINK_HEAD_BYTES
+    if ver == AGES_LINK_VERSION {
+        if cel_flag {
+            if cursor >= payload_end {
+                return .Err(.CorruptPayload)
+            }
+            celebrated_era = raw[cursor]
+            if celebrated_era == 0u8 || celebrated_era > era {
+                return .Err(.CorruptPayload)
+            }
+            cursor += 1
+        }
+    } else if cel_flag {
+        celebrated_era = era
+    }
+
+    let wide = ver == WIDE_LINK_VERSION || ver == AGES_LINK_VERSION
+    if wide && cursor >= payload_end {
+        return .Err(.CorruptPayload)
+    }
+    let find_bytes = if wide { raw[cursor].to_u64() } else { LINK_V1_FIND_BYTES }
+    let finds_at = if wide { cursor + 1 } else { cursor }
     let finds_end = finds_at + find_bytes
     if find_bytes == 0 || find_bytes > LINK_MAX_FIND_BYTES || finds_end > payload_end {
         return .Err(.CorruptPayload)
@@ -647,7 +723,7 @@ pub fn decode_link(bytes: [u8]) -> Result<SaveData, SaveError> {
         seed
         era
         era_started_at
-        final_era_celebrated
+        celebrated_era
         found
         tried: TriedPairs.empty()
         oddities

@@ -147,6 +147,9 @@ pub struct Terrain {
     pub farm: f32 = 0.0
     /// One bit for each plate where a house or a find stands. A quarter without any is still a meadow.
     pub lived: u32 = 0xffffffffu32
+    /// One bit for each plate from 32 on that stands. None of them changes anything about this land; only
+    /// what swims keeps clear of them (`open_sea`).
+    pub new_up: u64 = 0
     /// Seed controlling subtle per-triangle colour variation.
     pub seed: u32 = 1
 }
@@ -363,6 +366,38 @@ pub fn Terrain.shore(t: Terrain, x: f32, z: f32) -> f32 {
     let basin = 1.5 * std.f32.clamp(t.plates[19], 0.0, 1.0) * mound(x, z, -18.8, 29.6, 5.0, 1.0)
     let wave = 0.62 * std.f32.sin(x * 0.34 + z * 0.20 + 0.5) * std.f32.sin(z * 0.32 - x * 0.16 + 0.9)
     d + front_cove + basin + wave
+}
+
+/// Rounds that lie about the towns beyond the old island: the plate it goes with, its middle and its radius.
+const NEW_TOWNS: [(u8, f32, f32, f32); 11] = [
+    (32u8, -47.0, 58.0, 19.6), (35u8, -73.0, 48.0, 7.2)
+    (36u8, 48.0, -62.0, 14.3), (37u8, 29.0, -66.0, 10.8), (38u8, 66.0, -52.0, 9.8), (39u8, 13.0, -70.0, 7.3)
+    // Under the floating islands there is room; only the lowest bridge is in the way.
+    (43u8, -60.0, -33.6, 5.5)
+    (46u8, 77.0, -4.0, 12.3), (46u8, 76.0, 11.0, 8.3), (47u8, 84.0, -21.5, 10.4), (49u8, 80.0, 25.0, 10.0)
+]
+
+/// How far (x, z) is from any land, also from the towns beyond the old island, in units.
+pub fn Terrain.open_sea(t: Terrain, x: f32, z: f32) -> f32 {
+    let far = t.shore(x, z)
+    if t.new_up != 0 {
+        for n in NEW_TOWNS { if stands(t.new_up, n.0) { far = std.f32.min(far, std.f32.hypot(x - n.1, z - n.2) - n.3) } }
+    }
+    far
+}
+
+/// How far from the middle of the world a town beyond the old island reaches in direction `turn` (0 is +z), or 0.
+fn Terrain.new_land_out(t: Terrain, turn: f32) -> f32 {
+    let far: f32 = 0.0
+    if t.new_up == 0 { return far }
+    for n in NEW_TOWNS {
+        if !stands(t.new_up, n.0) { continue }
+        let along = std.f32.sin(turn) * n.1 + std.f32.cos(turn) * n.2
+        let beside = std.f32.sin(turn) * n.2 - std.f32.cos(turn) * n.1
+        let half2 = n.3 * n.3 - beside * beside
+        if along > 0.0 && half2 > 0.0 { far = std.f32.max(far, along + std.f32.sqrt(half2)) }
+    }
+    far
 }
 
 /// Index of the nearest active plate to (x, z), by signed edge distance.
@@ -956,9 +991,11 @@ pub struct HeightGrid {
     walkable: Vec<u8>
     /// The pond's shore, as the square of its radius, or 0 without a pond.
     pond: f32 = 0.0
+    /// What there is to stand on beyond the old island.
+    beyond: Beyond
 }
 
-pub fn HeightGrid.empty() -> HeightGrid { HeightGrid { heights: [], walkable: [] } }
+pub fn HeightGrid.empty() -> HeightGrid { HeightGrid { heights: [], walkable: [], beyond: Beyond.empty() } }
 
 /// The pond's shore, where people stop, as the square of its radius, or 0 without a pond. The cells of
 /// the grid leave it out, for `walkable_ground` to look at: whole cells would make it a square.
@@ -1088,11 +1125,17 @@ pub fn HeightGrid.build(t: Terrain, min_slope: f32, volcano_clear: f32) -> Heigh
             if hx * hx + hz * hz <= max_grad2 { walkable[idx] = 1u8 }
         }
     }
-    HeightGrid { heights: move heights, walkable: move walkable, pond }
+    HeightGrid { heights: move heights, walkable: move walkable, pond, beyond: Beyond.empty() }
 }
 
 /// Fast bilinear height lookup in O(1) with zero heap allocations.
+@inline(never)
 pub fn HeightGrid.height(g: HeightGrid, x: f32, z: f32) -> f32 {
+    if g.beyond.has(x, z) { return std.f32.max(g.old_height(x, z), g.beyond.at(x, z).y) }
+    g.old_height(x, z)
+}
+
+fn HeightGrid.old_height(g: HeightGrid, x: f32, z: f32) -> f32 {
     if g.heights.len() == 0 || !std.f32.is_finite(x) || !std.f32.is_finite(z) { return -3.0 }
     let fx = x - HGRID_X0
     let fz = z - HGRID_Z0
@@ -1111,7 +1154,13 @@ pub fn HeightGrid.height(g: HeightGrid, x: f32, z: f32) -> f32 {
 }
 
 /// Fast O(1) dry-ground walkability check (all 4 enclosing cell corners must be walkable).
+@inline(never)
 pub fn HeightGrid.walkable_ground(g: HeightGrid, x: f32, z: f32) -> bool {
+    if g.beyond.has(x, z) && g.beyond.at(x, z).free { return true }
+    g.old_walkable(x, z)
+}
+
+fn HeightGrid.old_walkable(g: HeightGrid, x: f32, z: f32) -> bool {
     if g.walkable.len() == 0 || !std.f32.is_finite(x) || !std.f32.is_finite(z) { return false }
     let fx = x - HGRID_X0
     let fz = z - HGRID_Z0
