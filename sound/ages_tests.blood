@@ -31,7 +31,7 @@ test "the ages after Stars travel in the second file, before the finds" {
     assert SAMPLES + a.samples() == LAST_BROUGHT + 1
     assert (SAMPLES + a.samples()).to_u64() <= MOST_SAMPLES
     // A file from before them has none, and still has its finds.
-    let old: Vec<u8> = [77, 67, 80, 75, 140, 13, 50, 0, 40, 1, 0, 0, 100, 1, 1, 83, 78]
+    let old: Vec<u8> = [77, 67, 80, 75, 140, 13, 50, 0, 40, 1, 0, 0, 100, 1, 1, 0, 83, 79]
     let (s, _) = playing()
     assert s.load_finds(old)
     assert s.finds.cues.len() == 1 && s.ages.rows.is_empty() && s.is_complete()
@@ -97,15 +97,127 @@ test "the homes of Tides pop up on their own tune, and its bell says its name" {
     assert !has(hear(mut s, mut out, [.EraNamed { era: content.ERA_STARS, place: HERE }]), SAMPLE_BUOY)
 }
 
-test "each of the last finds that is written down announces itself, and has its turn where it stands" {
-    for item in 240..243u8 {
+test "each of the last finds announces itself, has its turn where it is, and answers a tap" {
+    for item in FIRST_LISTED..255u8 {
         let born: u32 = 0
         let turns: u32 = 0
+        let taps: u32 = 0
         for l in CUES {
             if l.item != item { continue }
             if l.when & BORN_NOW != 0 { born += 1 }
             if l.when & LEADS != 0 { turns += 1 }
+            if l.when & CALLED != 0 { taps += 1 }
+            // Nobody waits for it, and nothing is louder than the other finds.
+            assert l.loud <= 50 && (l.when == CALLED || l.start.to_u32() + l.gap.to_u32() * (l.times.to_u32() - 1) <= 240)
         }
-        assert born > 0 && turns == 1
+        assert born > 0 && turns == 1 && taps > 0
+        // No two begin alike.
+        let first = CUES[first_cue(item)]
+        for other in FIRST_FIND..item { assert first_cue(other) == CUES.len() || CUES[first_cue(other)].sample != first.sample || CUES[first_cue(other)].low != first.low }
     }
+}
+
+/// Where the cue stands with which a find announces itself.
+fn first_cue(item: u8) -> u64 {
+    for i in 0..CUES.len() { if CUES[i].item == item && CUES[i].when & BORN_NOW != 0 { return i } }
+    CUES.len()
+}
+
+test "a find that floats, dives or flies is heard where the world says it is, and a tap once" {
+    let (s, out) = in_age(content.ERA_STARS)
+    s.found = game.Found.initial().with(FIRST_LISTED)
+    s.score.voices = 0
+    let splashes: u32 = 0
+    let taps: u32 = 0
+    for f in 0..60u32 {
+        out.clear()
+        // Found but not listed: it is down there somewhere, and nothing is heard.
+        let there = stage.Heard { noise: .Find { item: FIRST_LISTED }, place: math.Vec3 { x: 12.0, y: 0.0, z: 0.0 }, called: f >= 25 && f < 40 }
+        let falls = stage.Heard { noise: .FindEnds { item: FIRST_LISTED }, called: true, ..there }
+        if f < 20 { s.town([], view()) } else if f == 45 { s.town([there, falls], view()) } else { s.town([there], view()) }
+        s.town.rest = 9.0
+        s.step_town(0.05, mut out)
+        let k = find_index(FIRST_LISTED)
+        assert (s.finds.near[k] > 0.0) == (f >= 20)
+        if f >= 20 { assert s.finds.side[k] > 0.0 }
+        if has(played(out), SAMPLE_WAVE) { taps += 1; assert f == 25 }
+        if has(played(out), SAMPLE_SPLASH) { splashes += 1; assert f == 45 }
+    }
+    assert taps == 1 && splashes == 1
+}
+
+test "the last find of all has the room to itself, and then the music is back" {
+    let (s, out) = in_age(content.ERA_SUNS)
+    let born = hear(mut s, mut out, [.Made { item: LAST_OF_ALL, first: true, place: HERE }])
+    let ends: f32 = 0.0
+    for p in born { ends = std.f32.max(ends, p.delay) }
+    assert ends > 4.0 && ends < 5.5
+    for _ in 0..240u32 { out.clear(); s.step(mut out, [], view(), 0.0167) }
+    assert s.score.level < 0.05
+    for _ in 0..700u32 { out.clear(); s.step(mut out, [], view(), 0.0167) }
+    assert s.score.level > 0.9
+}
+
+test "without the second file an island in a new age sounds like Stars, and nothing breaks" {
+    let (s, out) = playing()
+    s.found = game.Found.initial().with(FIRST_LISTED)
+    s.era = content.ERA_SUNS
+    s.score.earn(voices_of(game.Found.initial(), s.era), false)
+    for _ in 0..1800u32 {
+        out.clear()
+        s.town([stage.Heard { noise: .Find { item: FIRST_LISTED }, place: HERE, called: true }], view())
+        s.step(mut out, [], view(), 0.0167)
+        for p in played(out) { assert p.sample < SAMPLES }
+    }
+    assert s.finds.calls == 0
+}
+
+test "the three new needs are asked and answered each in its own way, and like any other without the second file" {
+    let (s, out) = in_age(content.ERA_STARS)
+    let (bare, bare_out) = playing()
+    let usual = [hear(mut bare, mut bare_out, [.NeedAsked { need: ANIMALS, place: HERE }]).len(), hear(mut bare, mut bare_out, [.NeedAnswered { need: ANIMALS, place: HERE }]).len()]
+    for n in [(ANIMALS, SAMPLE_FLUTE, SAMPLE_VOICE + 1), (GREENERY, SAMPLE_POT, SAMPLE_DEW), (TRAVEL, SAMPLE_HORN, SAMPLE_LIFT)] {
+        let asked = hear(mut s, mut out, [.NeedAsked { need: n.0, place: HERE }])
+        let thanks = hear(mut s, mut out, [.NeedAnswered { need: n.0, place: HERE }])
+        assert has(asked, n.1) && has(thanks, n.2)
+        assert asked.len() > usual[0] && thanks.len() > usual[1]
+        // Nobody listens to a question for longer than this.
+        for p in asked { assert p.delay < 2.6 && p.loudness <= 0.2 }
+    }
+    // The old ones have nothing added to them.
+    assert hear(mut s, mut out, [.NeedAnswered { need: content.NEED_FOOD, place: HERE }]).len() == usual[1]
+}
+
+test "the sea draws away and comes back at the Turning to Tides, and breaks as it is there" {
+    let (s, out) = in_age(content.ERA_STARS)
+    let leaves = hear(mut s, mut out, [.SeaMoves { place: HERE, reach: 20.0, seconds: 1.1, returns: false }])
+    assert how_many(leaves, SAMPLE_EBB) == 1 && !has(leaves, SAMPLE_RUSH)
+    let back = hear(mut s, mut out, [.SeaMoves { place: HERE, reach: 20.0, seconds: 0.65, returns: true }])
+    assert how_many(back, SAMPLE_RUSH) == 1 && !has(back, SAMPLE_EBB)
+    for p in back {
+        if p.sample == SAMPLE_RUSH { assert std.f32.abs(p.pitch - 1.0) < 0.01 && p.delay == 0.0 }
+        if p.sample == SAMPLE_SPLASH { assert p.delay >= 0.65 }
+    }
+    // Without the second file the land still rises and the bell still rings; only this is missing.
+    let (bare, bare_out) = playing()
+    assert hear(mut bare, mut bare_out, [.SeaMoves { place: HERE, reach: 20.0, seconds: 1.1, returns: false }]).is_empty()
+}
+
+test "ten ages fly out of the globe on their beat, and everybody joins when the stars burst" {
+    let (s, out) = in_age(content.ERA_SUNS)
+    s.found = game.Found.initial().with(LAST_OF_ALL)
+    out.clear()
+    let _ = s.plays_find(LAST_OF_ALL, CALLED, 1.0, 0.0, mut out)
+    let all = played(out)
+    // What strikes at once is on the beat; what swells begins before it.
+    let voices: [u32; 10] = [SAMPLE_SKIN, SAMPLE_POT, SAMPLE_LOW_BELL, SAMPLE_BRASS, SAMPLE_TINE, SAMPLE_WAVELET, 17, SAMPLE_HORN, SAMPLE_BLIP, SAMPLE_GOLD]
+    for i in 0..10u64 {
+        let first: f32 = 99.0
+        for p in all { if p.sample == voices[i] { first = std.f32.min(first, p.delay) } }
+        assert std.f32.abs(first - i.to_f32() * 0.6) < 0.01
+    }
+    let chord: u32 = 0
+    for p in all { if std.f32.abs(p.delay - 7.41) < 0.02 { chord += 1 } }
+    assert chord >= 5
+    for p in all { assert p.delay < 10.8 }
 }

@@ -97,6 +97,10 @@ pub struct Scene {
     shadow_fresh: bool = false
     /// Where the sun stood when that map was drawn. Until it is drawn again, light follows this.
     shadow_sun: math.Vec3 = math.Vec3.Y
+    /// What the island's shadow map shows.
+    shade: Shade = Shade {}
+    /// How much of the island is in view across, in units.
+    across: f32 = 0.0
     pub kept: stage.Scenery
     pub growth: Growth
     stills: Stills
@@ -155,6 +159,8 @@ pub struct Scene {
     homes_way: stage.Arrival = .Heaves
     /// 0 to 1: the whole picture melts into the haze.
     pub cover: f32 = 0.0
+    /// The great celebration. Its time is below 0 while there is none, and until the second file is here.
+    pub great: stage.GreatNight = stage.GreatNight {}
     ring: Ring = Ring {}
     /// Where the little person in the player's fingers would come down, or nowhere.
     pub landing: Option<math.Vec3> = .None
@@ -164,6 +170,8 @@ pub struct Scene {
     pub player_low: f32 = 0.0
     street_sent: bool = false
     ebbing: Ebb = Ebb {}
+    /// How far each lagoon has spread, from 0 to 1.
+    lagoons: [f32; 2]
     air: Air
     /// This frame's things: those handed in, those shrinking away, and what hangs in the sky.
     all: Vec<stage.Thing>
@@ -198,6 +206,7 @@ pub fn Scene.new(flags: u32) -> Scene {
         counts: Vec.filled((FORMS * LAYERS).to_u64(), 0u32)
         light: Vec.filled(FORMS.to_u64(), false)
         air: Air.new()
+        lagoons: [0.0, 0.0]
         all: Vec.with_capacity<stage.Thing>(512)
     }
 }
@@ -214,7 +223,7 @@ const RUMBLE: f32 = 0.05
 /// Moves the camera on and answers where we look from.
 pub fn Scene.look(mut s: Scene, seconds: f32, width: f32, height: f32, look: stage.Look, shake: f32) -> stage.View {
     s.time = std.f32.rem_euclid(s.time + seconds, CLOCK_ROUND)
-    s.camera.follow(look, width / height)
+    s.camera.follow(look, width / height, s.spot_under(look))
     if !s.looked { s.camera.come_home(width / height) }
     let calm = s.flags & wire.FLAG_REDUCED_MOTION != 0
     if s.looked && !calm { s.camera.step(seconds) } else { s.camera.settle() }
@@ -224,6 +233,17 @@ pub fn Scene.look(mut s: Scene, seconds: f32, width: f32, height: f32, look: sta
     s.seen_from = .Some(view.clone())
     view
 }
+
+/// The spot on the island the fingers zoomed or tapped at, as they saw it. The sky has none.
+fn Scene.spot_under(s: Scene, look: stage.Look) -> Option<math.Vec3> {
+    if !look.aimed { return .None }
+    let .Some(view) = s.seen_from else { return .None }
+    let (from, way) = view.ray(look.x, look.y)
+    if way.y > -0.05 { return .None }
+    .Some(from.add(way.scale((GROUND_SEEN - from.y) / way.y)))
+}
+/// The ground lies about so high, in units.
+const GROUND_SEEN: f32 = 1.0
 
 /// The graphics chip forgot everything.
 pub fn Scene.lost(mut s: Scene) {
@@ -283,9 +303,11 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     s.fit_flowers(mut out)
     let grew = s.growth.busy()
     s.send_island(mut out, seconds)
+    s.spread_lagoons(seconds, false)
     s.camera.showing = s.growth.brings_land()
     let seen = s.in_view(view)
-    let distant = view.plane_width / view.eye.sub(view.middle).length() * view.eye.sub(s.camera.aim()).length() > distant_span(view.width / view.height)
+    s.across = view.plane_width / view.eye.sub(view.middle).length() * view.eye.sub(s.camera.aim()).length()
+    let distant = s.across > distant_span(view.width / view.height)
     let planned = s.things_due
     if seen != s.seen || distant != s.distant || s.things_due {
         s.seen = seen
@@ -338,13 +360,18 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     let crowded = s.flags & wire.FLAG_TOUCH != 0 && s.hand_shadow && s.other_calls + s.batches() + hand_shadow_calls > PHONE_CALLS
     let island_waits = hand_due && s.hand_shadow && !s.shadow_fresh && s.hand_first
     s.hand_first = hand_waits
-    if !s.shadow_fresh && !island_waits { s.shadow_sun = sun }
+    let needs = s.shade_for(view)
+    if !s.shade.serves(needs, s.island_ball()) { s.shadow_fresh = false }
+    if !s.shadow_fresh && !island_waits {
+        s.shadow_sun = sun
+        if !s.shade.serves(needs, s.island_ball()) { s.shade = needs.with_room(s.island_ball()) }
+    }
     s.uniforms(mut out, view)
 
     if !s.shadow_fresh && !island_waits {
         out.pass(wire.PASS_SHADOW, s.shadow_size(), wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
         out.state(wire.DRAW_SOLID)
-        s.draw_lands(mut out, PROGRAM_SHADOW, s.tall_lands)
+        s.draw_lands(mut out, PROGRAM_SHADOW, s.shaded_lands(s.tall_lands))
         s.draw_layer(mut out, LAYER_STILL_SHADOW, PROGRAM_SHADOW)
         s.draw_stirring(mut out, PROGRAM_SHADOW, 1)
         s.draw_baked_shade(mut out)
@@ -633,7 +660,7 @@ fn Scene.need_tree_shade(mut s: Scene, mut out: wire.Out, form: u16) {
     let at = MESH_TREE_SHADE + form.to_u32()
     if s.built[at.to_u64()] { return }
     let _ = s.mesh.build(form, .Far)
-    simplify_tree(mut s.mesh)
+    simplify_tree(mut s.mesh, false)
     s.shapes[at.to_u64()].triangles = s.mesh.triangles().to_u32()
     s.mesh.send(mut out, at)
     s.built[at.to_u64()] = true
@@ -884,7 +911,7 @@ priv fn bake_hand_thing(mut out: wire.Out, m: forms.Mesh, t: stage.Thing, view: 
 /// share a mesh that is made anew each frame, so more kinds of carts and lanterns cost no calls.
 const OWN_KINDS: u32 = 24
 /// The same on a larger screen, which may draw 200 times in a frame.
-const OWN_KINDS_LAPTOP: u32 = 52
+const OWN_KINDS_LAPTOP: u32 = 38
 /// The most triangles that mesh may have: it is sent again each frame.
 const LIGHT_MOST: u32 = 9000
 
@@ -1054,10 +1081,10 @@ fn Scene.uniforms(s: Scene, mut out: wire.Out, view: stage.View) {
     let daylight = m.sun_color.lerp(DAY.sun_color, HAND_DAYLIGHT).scale(1.12)
     out.begin(wire.OUT_UNIFORMS)
     matrix(mut out, view.camera)
-    matrix(mut out, sun_camera(s.shadow_sun, s.middle, s.reach))
+    matrix(mut out, sun_camera(s.shadow_sun, s.shade.middle, s.shade.reach))
     matrix(mut out, sun_camera(hand_sun, view.middle, hand_reach))
     // A surface asks for its shadow two dots of the map away from itself.
-    row(mut out, sun, s.reach * 4.0 / s.shadow_size().to_f32())
+    row(mut out, sun, s.shade.reach * 4.0 / s.shadow_size().to_f32())
     row(mut out, m.sun_color.scale(lit), m.foam_wide)
     row(mut out, m.sky.scale(lit), m.haze_glow)
     row(mut out, m.ground.scale(lit), s.air.sky.tide)
@@ -1078,6 +1105,7 @@ fn Scene.uniforms(s: Scene, mut out: wire.Out, view: stage.View) {
     let window = s.window(view)
     row(mut out, window.0, window.1)
     row(mut out, math.Vec3 { x: s.air.sky.wet, y: if calm { 0.0 } else { s.air.sky.rain }, z: s.air.sky.rough() * (if calm { 0.5 } else { 1.0 }) }, 0.0)
+    for i in 0..LAGOONS { row(mut out, s.lagoon(i), 0.0) }
     out.end()
 }
 

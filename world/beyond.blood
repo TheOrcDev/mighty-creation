@@ -1,0 +1,154 @@
+/// The lands beyond the old island: every plate from number 32 on. The old island is one height function on one
+/// grid (`terrain.blood`) and never changes for them. Here land is a list of floors: rounds and strips of
+/// earth, and decks of wood on posts. `World.build_new_lands` makes the list, and an island before the
+/// sixth age has none.
+namespace world
+
+/// One floor: from a to b, as wide on each side as the radius there. With a on b it is a disc.
+@derive(Copy, Eq)
+pub struct Floor {
+    pub ax: f32
+    pub az: f32
+    pub bx: f32
+    pub bz: f32
+    /// How high it is at both ends, and by how much more in the middle, for a bridge.
+    pub ay: f32
+    pub by: f32
+    pub arch: f32 = 0.0
+    pub ra: f32
+    pub rb: f32
+    /// Earth, with a shore all round and its height as its crown; otherwise a deck.
+    pub earth: bool = false
+    /// Built of white stone: as a disc a terrace with a wall round it, as a strip stairs or a bridge.
+    pub stone: bool = false
+    pub plate: u8
+}
+
+/// The floors, and which of them lie near each cell of a coarse grid.
+pub struct Beyond {
+    pub floors: Vec<Floor>
+    spans: Vec<CellSpan>
+    refs: Vec<u16>
+    /// Around all of them: least x, least z, most x, most z.
+    x0: f32 = 1.0e6
+    z0: f32 = 1.0e6
+    x1: f32 = -1.0e6
+    z1: f32 = -1.0e6
+}
+
+/// What is under somebody's feet beyond the old island.
+@derive(Copy, Eq)
+pub struct Step {
+    pub y: f32 = -3.0
+    pub free: bool = false
+}
+
+pub fn Beyond.empty() -> Beyond { Beyond { floors: [], spans: [], refs: [] } }
+
+/// Whether (x, z) lies where there are such floors at all; never without any.
+@inline
+pub fn Beyond.has(b: Beyond, x: f32, z: f32) -> bool { x >= b.x0 && z >= b.z0 && x <= b.x1 && z <= b.z1 }
+
+/// The floor at (x, z). Only where it `has` any.
+@inline(never)
+pub fn Beyond.at(b: Beyond, x: f32, z: f32) -> Step { b.floor_at(x, z) }
+
+/// Whether plate `plate` stands, by its bit in `up`.
+pub fn stands(up: u64, plate: u8) -> bool { (up >> plate.to_u64()) & 1u64 != 0u64 }
+
+/// Cells of the coarse grid, in units, and how many on each side; it covers 128 units each way.
+const FLOOR_CELL: f32 = 4.0
+const FLOOR_CELLS: u64 = 64
+
+fn floor_cell(v: f32) -> u64 { std.f32.clamp((v + 128.0) / FLOOR_CELL, 0.0, 63.0).to_u64() }
+
+/// Earth reaches so far under the water beyond its shore, in units.
+const EARTH_UNDER: f32 = 1.1
+/// From the edge of a deck people keep away so far.
+const DECK_EDGE: f32 = 0.10
+/// How much the coast of the new lands wanders.
+const WANDERS: f32 = 0.12
+
+fn wander(x: f32, z: f32) -> f32 { WANDERS * (std.f32.sin(x * 1.3 + z * 0.7) + std.f32.sin(z * 1.7 - x * 0.9)) }
+
+/// How far (x, z) is along a floor, 0 to 1, and how far outside its edge; inside is less than 0.
+fn Floor.beside(f: Floor, x: f32, z: f32) -> (f32, f32) {
+    let dx = f.bx - f.ax
+    let dz = f.bz - f.az
+    let long2 = dx * dx + dz * dz
+    let t: f32 = if long2 < 0.0001 { 0.0 } else { std.f32.clamp(((x - f.ax) * dx + (z - f.az) * dz) / long2, 0.0, 1.0) }
+    (t, std.f32.hypot(x - f.ax - dx * t, z - f.az - dz * t) - std.f32.lerp(f.ra, f.rb, t))
+}
+
+/// The height of earth that is `out` beyond its shore and `crown` high well inland.
+fn earth_height(out: f32, crown: f32) -> f32 {
+    if out >= 0.0 { return -1.25 * std.f32.min(out, EARTH_UNDER) }
+    if out > -0.35 { return -out / 0.35 * crown * 0.55 }
+    crown * std.f32.lerp(0.55, 1.0, std.f32.min((-0.35 - out) / 0.8, 1.0))
+}
+
+fn Floor.height(f: Floor, t: f32) -> f32 { std.f32.lerp(f.ay, f.by, t) + f.arch * 4.0 * t * (1.0 - t) }
+
+/// Lies in the second file (`tools/later.blood`): only islands with new land come here.
+@inline(never)
+fn Beyond.floor_at(b: Beyond, x: f32, z: f32) -> Step {
+    let best = Step {}
+    let span = b.spans[floor_cell(z) * FLOOR_CELLS + floor_cell(x)]
+    for k in span.start..span.start + span.len {
+        let f = b.floors[b.refs[k.to_u64()].to_u64()]
+        let (t, out) = f.beside(x, z)
+        if f.earth {
+            let shore = out + wander(x, z)
+            if shore > EARTH_UNDER { continue }
+            let y = earth_height(shore, f.height(t))
+            if y > best.y { best = Step { y, free: y >= DRY_LAND_Y } }
+        } else if out <= 0.0 {
+            let y = f.height(t)
+            // Where a deck lies on the earth, one stands on whatever is higher, and from deck to deck one just goes on.
+            if y > best.y - 0.02 { best = Step { y: std.f32.max(y, best.y), free: best.free || out <= -DECK_EDGE } }
+        }
+    }
+    best
+}
+
+/// A list of floors made ready to be asked.
+fn Beyond.of(move floors: Vec<Floor>) -> Beyond {
+    let b = Beyond.empty()
+    let n = FLOOR_CELLS * FLOOR_CELLS
+    b.spans = Vec.filled(n, CellSpan {})
+    // First how many lie in each cell, then which.
+    for round in 0..2u32 {
+        for i in 0..floors.len() {
+            let f = floors[i]
+            let more = std.f32.max(f.ra, f.rb) + (if f.earth { EARTH_UNDER + 2.0 * WANDERS } else { 0.0 })
+            let x0 = std.f32.min(f.ax, f.bx) - more
+            let x1 = std.f32.max(f.ax, f.bx) + more
+            let z0 = std.f32.min(f.az, f.bz) - more
+            let z1 = std.f32.max(f.az, f.bz) + more
+            if round == 0 {
+                b.x0 = std.f32.min(b.x0, x0)
+                b.x1 = std.f32.max(b.x1, x1)
+                b.z0 = std.f32.min(b.z0, z0)
+                b.z1 = std.f32.max(b.z1, z1)
+            }
+            for r in floor_cell(z0)..=floor_cell(z1) {
+                for c in floor_cell(x0)..=floor_cell(x1) {
+                    let at = r * FLOOR_CELLS + c
+                    if round == 1 { b.refs[(b.spans[at].start + b.spans[at].len).to_u64()] = i.to_u16() }
+                    b.spans[at].len += 1
+                }
+            }
+        }
+        if round == 0 {
+            let sum: u32 = 0
+            for at in 0..n {
+                b.spans[at].start = sum
+                sum += b.spans[at].len
+                b.spans[at].len = 0
+            }
+            b.refs = Vec.filled(sum.to_u64(), 0u16)
+        }
+    }
+    b.floors = move floors
+    b
+}
