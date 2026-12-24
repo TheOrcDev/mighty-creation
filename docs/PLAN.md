@@ -73,6 +73,7 @@ Rejected: a scrolling side list (the 2D game again), and island-only picking (yo
 | Quick clash | Tap one token, tap another: they fly together | Click, click |
 | Hand clash | Drag a token up, let go and it hovers; drag another into it. Two thumbs work too | Same, with the mouse |
 | Put back | Flick down to the Ring, or tap Reset (shown while items are out) | Flick down, click Reset, or Esc |
+| Put one back | Double-tap it in the air: only that one goes, the other stays. The first tap still acts at once: with two waiting it draws the thing back for 0.3 s before they slam, so the second comes in time. On the Ring every tap takes, so two taps there use a thing twice | Double-click it, or Backspace for the last one taken, also in the plain list |
 | Look around | One-finger drag on empty space; pinch to zoom | Drag; wheel |
 | See the whole island | Pinch right out, or double-tap the sea | Wheel out, or Home |
 | Begin a new era | Lift the glowing Keystone, then smash it down. Two taps also work | Same, with the mouse |
