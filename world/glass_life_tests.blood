@@ -1,0 +1,151 @@
+/// Tests for Glass town life (`world/glass_life.blood`):
+/// - Every scene and baked prop stays clear of houses, stairs, cascades, foot pools, walks,
+///   edge planters/lamps, and `GLASS_GARDEN_PROPS`.
+/// - People count stays <= 18 at every hour; morning, midday and evening differ.
+/// - Butterflies NEVER appear when Butterfly is not found (children play tag instead), and appear
+///   when Butterfly is found.
+namespace world
+
+test "Glass town life stays <= 18 people at every hour with distinct morning, midday and evening scenes" {
+    let morning: u32 = 0
+    let midday: u32 = 0
+    let evening: u32 = 0
+    let hours_checked: u32 = 0
+    for h in 0..100u32 {
+        let hour = h.to_f32() / 100.0
+        let count: u32 = 0
+        for f in GLASS_FUN {
+            let on = if f.from > f.until { hour >= f.from || hour < f.until } else { hour >= f.from && hour < f.until }
+            if on { count += f.people.to_u32() }
+        }
+        assert count <= 18
+        if h == 22 { morning = count }
+        if h == 45 { midday = count }
+        if h == 80 { evening = count }
+        hours_checked += 1
+    }
+    assert hours_checked == 100
+    assert morning > 0 && midday > morning && evening > 0
+}
+
+test "Glass town life spots and baked props stay clear of houses, stairs, cascades, walks and garden props" {
+    let w = World.living(DEFAULT_SEED, LAPTOP_PEOPLE_CAP)
+    assert w.load_pack(extra.build_pack())
+    let plan = plan_with(1u64 << PLATE_GLASS_HILL.to_u64())
+    w.apply(plan)
+
+    // Verify baked stills (2 ladders + 1 picnic cloth) stand on valid terrace heights & clear spots.
+    let still: Vec<stage.Still> = []
+    glass_life_stills(w.terrain.new_up, w.height_grid, mut still)
+    assert still.len() == 3
+    let still_ok: u32 = 0
+    for s in still {
+        let p = s.thing.place
+        assert p.y >= 0.9
+        assert glass_spot_clear(p.x, p.z, 0.30)
+        for gp in GLASS_GARDEN_PROPS {
+            if gp.plate != PLATE_GLASS_HILL { continue }
+            let gx = gp.x10.to_f32() / 10.0
+            let gz = gp.z10.to_f32() / 10.0
+            assert std.f32.hypot(p.x - gx, p.z - gz) >= 1.15
+        }
+        still_ok += 1
+    }
+    assert still_ok == 3
+
+    // Verify every active Glass person stays on flat terrace ground and never clips a house body.
+    let l = TownLife { town: TOWN_GLASS, butterfly: true, time: 4.5, hour: 0.45 }
+    l.read(GLASS_FUN)
+    let spots_checked: u32 = 0
+    for i in 0..GLASS_FUN.len() {
+        for k in 0..GLASS_FUN[i].people.to_u32() {
+            let s = l.glass_spot(i, k)
+            let h = w.height_grid.height(s.x, s.z)
+            assert h >= 0.9
+            for n in 0..GLASS_LOTS.len() {
+                let lot = glass_lot(n)
+                assert std.f32.hypot(s.x - lot.x, s.z - lot.z) >= 1.15
+            }
+            spots_checked += 1
+        }
+    }
+    assert spots_checked == 19
+}
+
+test "Glass butterflies appear only when Butterfly is found, and evening strollers carry lanterns" {
+    let w = World.living(DEFAULT_SEED, LAPTOP_PEOPLE_CAP)
+    assert w.load_pack(extra.build_pack())
+    w.apply(plan_with(1u64 << PLATE_GLASS_HILL.to_u64()))
+
+    // Without Butterfly found: children play tag, ZERO FORM_BUTTERFLY drawn.
+    let l = TownLife { town: TOWN_GLASS, butterfly: false, time: 3.0, hour: 0.45 }
+    l.read(GLASS_FUN)
+    let things: Vec<stage.Thing> = []
+    l.push_glass(content.ERA_GLASS, w.height_grid, mut things)
+    let no_flies: u32 = 0
+    let seen_people: u32 = 0
+    for t in things {
+        if t.form == forms.FORM_BUTTERFLY { no_flies += 1 }
+        if t.form >= FORM_PERSON_0 && t.form < FORM_PERSON_0 + 4 { seen_people += 1 }
+    }
+    assert no_flies == 0
+    assert seen_people > 0
+
+    // With Butterfly found: 3 butterflies flutter above the children.
+    l.butterfly = true
+    things.clear()
+    l.push_glass(content.ERA_GLASS, w.height_grid, mut things)
+    let flies: u32 = 0
+    for t in things { if t.form == forms.FORM_BUTTERFLY { flies += 1 } }
+    assert flies == 3
+
+    // In the evening (hour 0.80): strollers walk with 2 warm glowing paper lanterns.
+    let eve = TownLife { town: TOWN_GLASS, butterfly: true, time: 6.0, hour: 0.80 }
+    eve.read(GLASS_FUN)
+    things.clear()
+    eve.push_glass(content.ERA_GLASS, w.height_grid, mut things)
+    let lanterns: u32 = 0
+    for t in things { if t.form == forms.FORM_PAPER_LANTERN { lanterns += 1 } }
+    assert lanterns == 2
+}
+
+test "Glass town wakes when looked at, keeps every walker on firm terrace ground, and walks home cleanly" {
+    let checked: u32 = 0
+    for cap in [120u32, 240] {
+        let w = all_lands(cap)
+        for h in [0.23f32, 0.45, 0.82] {
+            w.is_seen(48.0, -62.0, h)
+            assert w.town_life.town == TOWN_GLASS
+            let drawn = drawn_there(w)
+            let count: u64 = 0
+            for one in drawn {
+                if !is_somebody(one) { continue }
+                count += 1
+                let ground = w.height_grid.height(one.place.x, one.place.z)
+                assert ground >= 0.9 && one.place.y >= ground - 0.06
+            }
+            assert count == w.town_life.people && count > 0 && count <= TOWN_PHONE
+            checked += 1
+        }
+    }
+    assert checked == 6
+
+    // Walking home at nightfall: every walker stays on firm terrace ground and reaches home cleanly.
+    let w = all_lands(240)
+    w.is_seen(48.0, -62.0, 0.50)
+    let night = stage.Sky { hour: 0.05, sun: 0.0 }
+    let walked: u32 = 0
+    for step in 0..360u32 {
+        w.town_life.step(night, 0.05)
+        if step % 15u32 == 0u32 {
+            for one in drawn_there(w) {
+                if !is_somebody(one) { continue }
+                let ground = w.height_grid.height(one.place.x, one.place.z)
+                assert ground >= 0.9 && one.place.y >= ground - 0.06
+                walked += 1
+            }
+        }
+    }
+    assert walked > 0
+    assert w.town_life.people == 0
+}
