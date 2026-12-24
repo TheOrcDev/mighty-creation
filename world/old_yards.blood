@@ -27,24 +27,21 @@ const OLD_YARD_PHONE_TOTAL: u32 = 56
 const OLD_YARD_LAPTOP_PER_QUARTER: u8 = 14
 const OLD_YARD_LAPTOP_TOTAL: u32 = 105
 
+/// Bitmask of the 11 old town quarter plates (0, 4, 6, 9, 10, 11, 13, 14, 15, 16, 18).
+const OLD_QUARTER_MASK: u32 = 0x0005_EE51u32
+
 /// Half-extents `(wide, deep)` of forms `763..768` at size 1.0, in world units.
+const OLD_YARD_HALVES: [(f32, f32); 6] = [
+    (0.90, 0.31), (0.88, 0.32), (0.86, 0.30), (0.89, 0.32), (0.93, 0.33), (0.72, 0.25)
+]
+
 fn old_yard_half(form: u16) -> (f32, f32) {
-    match form {
-        OLD_FORM_COTTAGE_GARDEN => (0.90, 0.31)
-        OLD_FORM_COTTAGE_SWING => (0.88, 0.32)
-        OLD_FORM_COBBLED_COURT => (0.86, 0.30)
-        OLD_FORM_BRICK_YARD => (0.89, 0.32)
-        OLD_FORM_STAR_PARTERRE => (0.93, 0.33)
-        _ => (0.72, 0.25)
-    }
+    let i = if form >= OLD_FORM_COTTAGE_GARDEN && form <= OLD_FORM_CITY_PLANTER { (form - OLD_FORM_COTTAGE_GARDEN).to_u64() } else { 5 }
+    OLD_YARD_HALVES[i]
 }
 
-/// Whether `plate` is one of the old town quarters dressed up close.
 fn is_old_quarter(plate: u8) -> bool {
-    plate == content.PLATE_HOME || plate == content.PLATE_VILLAGE_GREEN || plate == content.PLATE_LOW_COTTAGES
-        || plate == content.PLATE_WORKS_SLOPE || plate == content.PLATE_HARBOUR_POINT || plate == content.PLATE_UPTOWN
-        || plate == content.PLATE_BELL_QUARTER || plate == content.PLATE_BRASS_TERRACES || plate == content.PLATE_STAR_GARDENS
-        || plate == content.PLATE_CITY_SHELF || plate == content.PLATE_FAR_POINT
+    plate < 32u8 && ((OLD_QUARTER_MASK >> plate.to_u32()) & 1u32) != 0u32
 }
 
 /// Picks a quarter-distinct form so neighbours differ and each quarter keeps its own character.
@@ -52,19 +49,17 @@ fn quarter_yard_form(plate: u8, luck: u32, compact: bool) -> u16 {
     if compact && (plate == content.PLATE_CITY_SHELF || plate == content.PLATE_UPTOWN || plate == content.PLATE_BELL_QUARTER) {
         return OLD_FORM_CITY_PLANTER
     }
-    if plate == content.PLATE_HOME || plate == content.PLATE_VILLAGE_GREEN || plate == content.PLATE_LOW_COTTAGES {
-        return if (luck % 3u32) == 0u32 { OLD_FORM_COTTAGE_SWING } else { OLD_FORM_COTTAGE_GARDEN }
+    match plate {
+        0u8 | 4u8 | 6u8 => if (luck % 3u32) == 0u32 { OLD_FORM_COTTAGE_SWING } else { OLD_FORM_COTTAGE_GARDEN }
+        15u8 => if (luck % 3u32) == 0u32 { OLD_FORM_CITY_PLANTER } else { OLD_FORM_STAR_PARTERRE }
+        16u8 => if (luck % 4u32) == 0u32 { OLD_FORM_BRICK_YARD } else { OLD_FORM_CITY_PLANTER }
+        9u8 | 10u8 | 14u8 | 18u8 => if (luck % 4u32) == 0u32 { OLD_FORM_COBBLED_COURT } else { OLD_FORM_BRICK_YARD }
+        _ => if (luck % 3u32) == 0u32 { OLD_FORM_CITY_PLANTER } else { OLD_FORM_COBBLED_COURT }
     }
-    if plate == content.PLATE_STAR_GARDENS {
-        return if (luck % 3u32) == 0u32 { OLD_FORM_CITY_PLANTER } else { OLD_FORM_STAR_PARTERRE }
-    }
-    if plate == content.PLATE_CITY_SHELF {
-        return if (luck % 4u32) == 0u32 { OLD_FORM_BRICK_YARD } else { OLD_FORM_CITY_PLANTER }
-    }
-    if plate == content.PLATE_BRASS_TERRACES || plate == content.PLATE_WORKS_SLOPE || plate == content.PLATE_HARBOUR_POINT || plate == content.PLATE_FAR_POINT {
-        return if (luck % 4u32) == 0u32 { OLD_FORM_COBBLED_COURT } else { OLD_FORM_BRICK_YARD }
-    }
-    if (luck % 3u32) == 0u32 { OLD_FORM_CITY_PLANTER } else { OLD_FORM_COBBLED_COURT }
+}
+
+priv fn oy_add(mut busy: Vec<Obstacle>, x: f32, z: f32, radius: f32) {
+    stage.add(mut busy, Obstacle { x, z, radius, plate: 0 })
 }
 
 priv fn oy_hits_circle(p: Patch, cx: f32, cz: f32, r: f32) -> bool {
@@ -77,6 +72,7 @@ priv fn oy_hits_circle(p: Patch, cx: f32, cz: f32, r: f32) -> bool {
     ex * ex + ez * ez < r * r
 }
 
+@inline(never)
 priv fn oy_hits_box(qx: f32, qz: f32, bx: f32, bz: f32, yaw: f32, hw: f32, hd: f32) -> bool {
     let dx = qx - bx
     let dz = qz - bz
@@ -104,7 +100,6 @@ priv fn oy_street_ends(i: u64) -> (f32, f32, f32, f32) {
     (a.x_centi.to_f32() / 100.0, a.z_centi.to_f32() / 100.0, b.x_centi.to_f32() / 100.0, b.z_centi.to_f32() / 100.0)
 }
 
-/// Reuses `Vec<Obstacle>` (already compiled in `world`) so adding yards costs zero extra Vec types.
 struct OyState {
     busy: Vec<Obstacle>
     per_plate: [u8; 32]
@@ -115,41 +110,43 @@ struct OyState {
 
 fn OyState.new(home_anchors: [HomeAnchor], still: Vec<stage.Still>, rich: bool) -> OyState {
     let busy: Vec<Obstacle> = Vec.with_capacity<Obstacle>(still.len() + 256)
-    let active_home: [bool; 80] = [false; 80]
+    let active_lo: u64 = 0u64
+    let active_hi: u64 = 0u64
     for a in home_anchors {
-        if a.id.to_u64() < active_home.len() { active_home[a.id.to_u64()] = true }
+        if a.id < 64u8 { active_lo = active_lo | (1u64 << a.id.to_u64()) }
+        else if a.id < 128u8 { active_hi = active_hi | (1u64 << (a.id - 64u8).to_u64()) }
         let fit = forms.home_fit(a.form)
         let s = std.f32.sin(a.yaw)
         let c = std.f32.cos(a.yaw)
         let df = fit.door_wall + BEFORE_DOOR
-        stage.add(mut busy, Obstacle { x: a.x + fit.door * c + df * s, z: a.z - fit.door * s + df * c, radius: OLD_YARD_DOOR_CLEAR, plate: 0 })
+        oy_add(mut busy, a.x + fit.door * c + df * s, a.z - fit.door * s + df * c, OLD_YARD_DOOR_CLEAR)
     }
     for i in 0..content.HOME_SLOTS.len() {
-        if i < active_home.len() && active_home[i] { continue }
+        let on = if i < 64 { ((active_lo >> i) & 1u64) != 0u64 } else if i < 128 { ((active_hi >> (i - 64)) & 1u64) != 0u64 } else { false }
+        if on { continue }
         let hs = content.HOME_SLOTS[i]
-        stage.add(mut busy, Obstacle { x: hs.x_centi.to_f32() / 100.0, z: hs.z_centi.to_f32() / 100.0, radius: hs.radius_centi.to_f32() / 100.0 + 0.10, plate: 0 })
+        oy_add(mut busy, hs.x_centi.to_f32() / 100.0, hs.z_centi.to_f32() / 100.0, hs.radius_centi.to_f32() / 100.0 + 0.10)
     }
     for l in content.LOTS {
         if l.kind == .Garden { continue }
         let yaw = front(l.yaw)
         let df = l.deep_centi.to_f32() / 200.0 + BEFORE_DOOR
-        stage.add(mut busy, Obstacle { x: l.x_centi.to_f32() / 100.0 + df * std.f32.sin(yaw), z: l.z_centi.to_f32() / 100.0 + df * std.f32.cos(yaw), radius: OLD_YARD_DOOR_CLEAR, plate: 0 })
+        oy_add(mut busy, l.x_centi.to_f32() / 100.0 + df * std.f32.sin(yaw), l.z_centi.to_f32() / 100.0 + df * std.f32.cos(yaw), OLD_YARD_DOOR_CLEAR)
     }
     for sp in content.SITE_SPOTS {
-        stage.add(mut busy, Obstacle { x: sp.x_centi.to_f32() / 100.0, z: sp.z_centi.to_f32() / 100.0, radius: sp.radius_centi.to_f32() / 100.0 + 0.14, plate: 0 })
+        oy_add(mut busy, sp.x_centi.to_f32() / 100.0, sp.z_centi.to_f32() / 100.0, sp.radius_centi.to_f32() / 100.0 + 0.14)
     }
     for k in 0..HALTS.len() {
         let hp = halt_patch(k)
         for side in [-0.36f32, 0.0, 0.36] {
             let q = hp.at(side, 0.0)
-            stage.add(mut busy, Obstacle { x: q.0, z: q.1, radius: 0.24, plate: 0 })
+            oy_add(mut busy, q.0, q.1, 0.24)
         }
     }
     for st in still {
         let f = st.thing.form
         if f == FORM_TUFT || (f >= FORM_FLOWER_0 && f <= FORM_FLOWER_2) || is_house_form(f) { continue }
-        let r: f32 = if f >= forms.FORM_DRIVEWAY && f <= forms.FORM_KIOSK { 0.56 } else { 0.24 }
-        stage.add(mut busy, Obstacle { x: st.thing.place.x, z: st.thing.place.z, radius: r, plate: 0 })
+        oy_add(mut busy, st.thing.place.x, st.thing.place.z, if f >= forms.FORM_DRIVEWAY && f <= forms.FORM_KIOSK { 0.56 } else { 0.24 })
     }
     OyState {
         busy: move busy
@@ -207,11 +204,11 @@ fn OyState.try_place(mut g: OyState, p: Patch, form: u16, size: f32, t: Terrain,
     }
 
     stage.set(mut still, p.plate, true, form, p.x, high, p.z, p.yaw, size, size, 0xFFFFFF, 0, false)
-    let round = std.f32.min(p.wide, p.deep) + 0.14
+    let rmin = std.f32.min(p.wide, p.deep)
     for k in 0..3u32 {
         let f = k.to_f32() - 1.0
-        let q = p.at(f * (p.wide - std.f32.min(p.wide, p.deep)), f * (p.deep - std.f32.min(p.wide, p.deep)))
-        stage.add(mut g.busy, Obstacle { x: q.0, z: q.1, radius: round, plate: 0 })
+        let q = p.at(f * (p.wide - rmin), f * (p.deep - rmin))
+        oy_add(mut g.busy, q.0, q.1, rmin + 0.14)
     }
     g.per_plate[p.plate.to_u64()] += 1u8
     g.total += 1u32
@@ -230,21 +227,15 @@ fn OyState.place_around(mut g: OyState, plate: u8, ax: f32, az: f32, yaw: f32, h
         let pd = half.1 * scale
         let side: f32 = if ((luck + pass) & 1u32) == 0u32 { 1.0 } else { -1.0 }
         for k in 0..4u32 {
-            // mode 0 = .Garden lot (hug front/lane edge); mode 1 = home (front border first); mode 2 = building; mode 3 = shop (no front).
-            if mode == 3u8 && k == 0u32 { continue }
+            // mode 0 = .Garden lot; mode 1 = home/building; mode 2 = shop (skip front).
+            if mode == 2u8 && k == 0u32 { continue }
             let off: (f32, f32) = if mode == 0u8 {
-                if k == 0u32 { (0.0, 0.42) } else if k == 1u32 { (0.0, 0.16) } else if k == 2u32 { (0.0, -0.18) } else { (side * 0.25, 0.26) }
-            } else if mode == 1u8 {
-                if k == 0u32 { (0.0, hd + 0.50 + pd) } else if k == 1u32 { (side * (hw + 0.28 + pd), 0.0) } else if k == 2u32 { (-side * (hw + 0.28 + pd), 0.0) } else { (0.0, -(hd + 0.28 + pd)) }
+                match k { 0u32 => (0.0, 0.42), 1u32 => (0.0, 0.16), 2u32 => (0.0, -0.18), _ => (side * 0.25, 0.26) }
             } else {
-                if k == 0u32 { (0.0, hd + 0.50 + pd) } else if k == 1u32 { (side * (hw + 0.28 + pd), 0.0) } else if k == 2u32 { (-side * (hw + 0.28 + pd), 0.0) } else { (0.0, -(hd + 0.28 + pd)) }
+                match k { 0u32 => (0.0, hd + 0.50 + pd), 1u32 => (side * (hw + 0.28 + pd), 0.0), 2u32 => (-side * (hw + 0.28 + pd), 0.0), _ => (0.0, -(hd + 0.28 + pd)) }
             }
-            // Side borders turn a quarter turn so their long fence/wall runs right along the house side wall.
-            let turned = mode != 0u8 && (k == 1u32 || k == 2u32)
-            let pyaw = if turned { yaw + (if k == 1u32 { side } else { -side }) * 1.5707963 } else { yaw }
-            let px = ax + off.0 * c + off.1 * s
-            let pz = az - off.0 * s + off.1 * c
-            if g.try_place(Patch { plate, x: px, z: pz, yaw: pyaw, wide: pw, deep: pd }, form, scale, t, hgrid, home_anchors, mut still) {
+            let pyaw = if mode != 0u8 && (k == 1u32 || k == 2u32) { yaw + (if k == 1u32 { side } else { -side }) * 1.5707963 } else { yaw }
+            if g.try_place(Patch { plate, x: ax + off.0 * c + off.1 * s, z: az - off.0 * s + off.1 * c, yaw: pyaw, wide: pw, deep: pd }, form, scale, t, hgrid, home_anchors, mut still) {
                 return
             }
         }
@@ -254,20 +245,11 @@ fn OyState.place_around(mut g: OyState, plate: u8, ax: f32, az: f32, yaw: f32, h
 /// Places quarter-specific long fence lines, hedges, cobbled borders, brick yards, and plaza
 /// planters hugging the lane edges and house boundaries across the old town quarters.
 /// Runs only behind `World.build_new_ages` (second file); adds zero far tris and zero draw calls.
-fn push_old_yards(
-    t: Terrain,
-    hgrid: HeightGrid,
-    plan: game.Plan,
-    roads: RoadNet,
-    home_anchors: [HomeAnchor],
-    town: [TownHouse],
-    mut still: Vec<stage.Still>,
-) {
+fn push_old_yards(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads: RoadNet, home_anchors: [HomeAnchor], town: [TownHouse], mut still: Vec<stage.Still>) {
     if t.bare || plan.people == 0 { return }
     let g = OyState.new(home_anchors, still, roads.rich)
 
-    // Pass 1: Long fence/hedge/wall/parterre lines running directly along the lane edges so every
-    // border joins houses and gardens to the street instead of floating in open ground.
+    // Pass 1: Long fence/hedge/wall/parterre lines running directly along the lane edges.
     for road in roads.roads {
         let plate = content.STREETS[road.street.to_u64()].plate
         if !is_old_quarter(plate) { continue }
@@ -296,7 +278,7 @@ fn push_old_yards(
         }
     }
 
-    // Pass 2: Open .Garden plots (aligned along their front lane edge), then standalone homes and lots.
+    // Pass 2: Open .Garden plots, standalone homes, and built town lots.
     for h in town {
         if !is_old_quarter(h.plate) || h.kind != .Garden { continue }
         g.place_around(h.plate, h.place.x, h.place.z, h.yaw, 0.0, 0.0, hash_u32(0x4F4C4404, h.lot.to_u32()), 0u8, t, hgrid, home_anchors, mut still)
@@ -309,7 +291,6 @@ fn push_old_yards(
     }
     for h in town {
         if !is_old_quarter(h.plate) || h.kind == .Garden { continue }
-        let mode: u8 = if h.kind == .Shop { 3u8 } else { 2u8 }
-        g.place_around(h.plate, h.place.x, h.place.z, h.yaw, h.wide * 0.5, h.deep * 0.5, hash_u32(0x4F4C4402, h.lot.to_u32()), mode, t, hgrid, home_anchors, mut still)
+        g.place_around(h.plate, h.place.x, h.place.z, h.yaw, h.wide * 0.5, h.deep * 0.5, hash_u32(0x4F4C4402, h.lot.to_u32()), if h.kind == .Shop { 2u8 } else { 1u8 }, t, hgrid, home_anchors, mut still)
     }
 }
