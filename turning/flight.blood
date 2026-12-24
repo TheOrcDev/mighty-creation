@@ -30,10 +30,23 @@ pub struct Flight {
     pub shore_reach: f32 = 0.0
 }
 
-/// The plate an era raises, or `.None`.
-pub fn quarter_of(era: u8) -> Option<u64> {
-    for p in 0..content.PLATE_COUNT { if era > 0 && content.PLATES[p].quarter_era == era { return .Some(p) } }
-    .None
+/// The middle of the land an era raises and how far it goes from there, or 0 far when it raises none.
+pub fn quarters_of(plates: u32, era: u8) -> (math.Vec3, f32) {
+    let low = math.Vec2 { x: 1.0e6, y: 1.0e6 }
+    let high = math.Vec2 { x: -1.0e6, y: -1.0e6 }
+    for p in 0..content.PLATE_COUNT {
+        if content.PLATES[p].quarter_era != era || (plates >> p.to_u32()) & 1 == 0 { continue }
+        low = low.min(corner_of(p, -1.0))
+        high = high.max(corner_of(p, 1.0))
+    }
+    if era == 0 || high.x < low.x { return (math.Vec3.ZERO, 0.0) }
+    (math.Vec3 { x: (low.x + high.x) * 0.5, y: 0.0, z: (low.y + high.y) * 0.5 }, std.f32.max(high.x - low.x, high.y - low.y) * 0.5)
+}
+
+/// A corner of the square round a plate: the near left one with -1, the far right one with 1.
+fn corner_of(p: u64, way: f32) -> math.Vec2 {
+    let r = centi(content.PLATES[p].radius_centi) * way
+    math.Vec2 { x: centi(content.PLATES[p].center_x_centi) + r, y: centi(content.PLATES[p].center_z_centi) + r }
 }
 
 fn centi(v: i32) -> f32 { v.to_f32() / 100.0 }
@@ -44,11 +57,8 @@ pub fn Flight.over(plates: u32, era: u8, aspect: f32, now: stage.Gaze) -> Flight
     let high = math.Vec2 { x: -1.0e6, y: -1.0e6 }
     for p in 0..content.PLATE_COUNT {
         if (plates >> p.to_u32()) & 1 == 0 { continue }
-        let x = centi(content.PLATES[p].center_x_centi)
-        let z = centi(content.PLATES[p].center_z_centi)
-        let r = centi(content.PLATES[p].radius_centi)
-        low = math.Vec2 { x: std.f32.min(low.x, x - r), y: std.f32.min(low.y, z - r) }
-        high = math.Vec2 { x: std.f32.max(high.x, x + r), y: std.f32.max(high.y, z + r) }
+        low = low.min(corner_of(p, -1.0))
+        high = high.max(corner_of(p, 1.0))
     }
     let f = Flight { begin: now }
     f.wide = stage.Gaze {
@@ -59,11 +69,12 @@ pub fn Flight.over(plates: u32, era: u8, aspect: f32, now: stage.Gaze) -> Flight
     f.wide = above_the_ring(f.wide, aspect)
     // On the last night it comes down over the roofs.
     f.near = stage.Gaze { target: math.Vec3 { x: f.wide.target.x * 0.5, y: 5.0, z: f.wide.target.z * 0.5 + 6.0 }, across: std.f32.max(CLOSEST, f.wide.across * ROOFS), turn: f.wide.turn }
-    if quarter_of(era) is .Some(p) && (plates >> p.to_u32()) & 1 == 1 {
-        let x = centi(content.PLATES[p].center_x_centi)
-        let z = centi(content.PLATES[p].center_z_centi)
-        let r = centi(content.PLATES[p].radius_centi)
-        f.shore = math.Vec3 { x, y: 0.0, z }
+    let new = quarters_of(plates, era)
+    if new.1 > 0.0 {
+        let x = new.0.x
+        let z = new.0.z
+        let r = new.1
+        f.shore = new.0
         f.shore_reach = r
         f.near = stage.Gaze {
             // A little of the old island stays in view, so it is clear where this is.
@@ -118,10 +129,26 @@ pub fn Keystone.gaze(k: Keystone) -> Option<stage.Gaze> {
     .Some(k.flight.at(k.clock, k.calm))
 }
 
-/// The middle of the rising plate, how wide it is, and how far the sea has drawn away, 0 to 1.
+/// When a sea that leaves its bed bare sets out, when it turns, and when it is back.
+const SEA_LEAVES: f32 = 1.4
+const SEA_RETURNS: f32 = 3.85
+const SEA_BACK: f32 = 4.5
+/// How far around the new land its bed is bare, for the land's own reach.
+const BARE_AROUND: f32 = 1.75
+
+/// The sea goes down so far that it leaves its bed bare: how far around, in units, or 0.
+pub fn Keystone.bares_the_sea(k: Keystone) -> f32 { if k.on && !k.calm && stage.arrival_of(k.era) == .Tide { k.flight.shore_reach * BARE_AROUND } else { 0.0 } }
+
+/// The middle of the rising land, how far the sea goes down around it, and how far it has drawn away, 0 to 1.
 pub fn Keystone.ebb(k: Keystone) -> (math.Vec3, f32, f32) {
     let f = k.flight
     if !k.on || k.calm || f.shore_reach <= 0.0 { return (math.Vec3.ZERO, 0.0, 0.0) }
+    let bare = k.bares_the_sea()
+    if bare > 0.0 {
+        // The water opens from the middle, and rushes in again from all sides.
+        let open = std.f32.smoothstep(SEA_LEAVES, stage.BEAT_LAND, k.clock) * (1.0 - std.f32.smoothstep(SEA_RETURNS, SEA_BACK, k.clock))
+        return (f.shore, bare * open, std.f32.min(1.0, open * 5.0))
+    }
     let out = std.f32.smoothstep(stage.BEAT_CAMERA - 0.1, stage.BEAT_LAND, k.clock)
     // It comes rushing back faster than it left.
     let back = std.f32.smoothstep(stage.BEAT_LAND + 0.7, stage.BEAT_HOMES, k.clock)

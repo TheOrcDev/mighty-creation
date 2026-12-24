@@ -1,0 +1,129 @@
+/// Every new era changes the towns that stood before it. Each home has something on its roof that belongs to
+/// one of the new eras, most of them to the newest; nets and boats stay at the walls, and ropes with pennants
+/// and lights run over the streets from roof to roof. Nothing of it stands in anybody's way.
+namespace world
+
+/// So many of a hundred homes wear what the newest era brought. The others keep what an earlier one did.
+const NEWEST_SHARE: u32 = 58
+/// Ropes go over streets between homes so far apart, in units, and hang no lower than this over the ground.
+const ROPE_LEAST: f32 = 2.6
+const ROPE_MOST: f32 = 8.5
+const ROPE_UNDER: f32 = 1.7
+/// How far a rope hangs through, for its length.
+const ROPE_SAGS: f32 = 0.18
+const ROPES_AT_MOST: u32 = 80
+/// A phone draws fewer of both: so many homes of five wear something, and so many ropes.
+const ON_A_PHONE: u32 = 3
+const ROPES_ON_A_PHONE: u32 = 36
+/// The colours of the pennants on the roofs, and of the airships.
+const SEA_COATS: [u32; 4] = [0x35E4F2, 0xFF7F6E, 0x4FA4FF, 0x4DF0C8]
+const AIR_COATS: [u32; 4] = [0xFFC94A, 0xFF8FB0, 0x7CC6FF, 0xB79CFF]
+
+/// A house of the towns, whatever put it there.
+@derive(Copy)
+struct OldHouse { plate: u8, place: math.Vec3, yaw: f32, wide: f32, tall: f32, fit: forms.HomeFit, top: math.Vec3, luck: u32 }
+
+/// The homes that are not made from a line of the table of houses.
+const HOMES_BY_HAND: [u16; 7] = [forms.FORM_HOMESTEAD, forms.FORM_CLAY_HUT, forms.FORM_CLAY_TWIN, forms.FORM_CLAY_FLAT, forms.FORM_CLAY_TALL, forms.FORM_STAR_TOWER, forms.FORM_STAR_DOME]
+
+fn wears_an_age(form: u16) -> bool {
+    for f in HOMES_BY_HAND { if f == form { return true } }
+    forms.house_line(form).is_some()
+}
+
+/// Dresses all houses that are older than the newest era. Lies in the second file (`tools/later.blood`).
+@inline(never)
+fn dress_for_new_eras(roads: RoadNet, era: u8, mut still: Vec<stage.Still>) {
+    let houses: Vec<OldHouse> = Vec.with_capacity(256)
+    for s in still {
+        let t = s.thing
+        if s.fine || !wears_an_age(t.form) || content.PLATES[s.plate.to_u64()].quarter_era > content.ERA_STARS { continue }
+        let h = OldHouse {
+            plate: s.plate, place: t.place, yaw: 2.0 * std.f32.atan2(t.turn.y, t.turn.w), wide: t.wide, tall: t.tall
+            fit: forms.home_fit(t.form), top: math.Vec3.ZERO, luck: hash_u32(t.place.x.to_bits(), t.place.z.to_bits())
+        }
+        let top = h.fit.top()
+        h.top = h.at(top.x, top.y, top.z)
+        houses.push(h)
+    }
+    for h in houses {
+        let luck = h.luck
+        if !roads.rich && luck % 5 >= ON_A_PHONE { continue }
+        let whose = if (luck >> 3) % 100 < NEWEST_SHARE { era } else { content.ERA_TIDES + ((luck >> 8) % (era - content.ERA_TIDES + 1).to_u32()).to_u8() }
+        wear_on_roof(h, whose, luck >> 16, mut still)
+        // On the wall that has neither the door nor the washing.
+        if luck % 3 == 0 {
+            let at = h.at(-h.fit.half - 0.05, 0.0, -0.08)
+            stage.set(mut still, h.plate, true, forms.FORM_TOWN_NET, at.x, at.y, at.z, h.yaw - 1.5708, 0.95, 0.95, 0xFFFFFF, 0, false)
+        }
+    }
+    let ropes: u32 = 0
+    let most = if roads.rich { ROPES_AT_MOST } else { ROPES_ON_A_PHONE }
+    for i in 0..houses.len() {
+        if ropes >= most { break }
+        for k in i + 1..houses.len() {
+            if rope_between(houses[i], houses[k], roads) is .Some(r) {
+                let form = if era == content.ERA_SUNS && ropes % 2 == 1 { forms.FORM_TOWN_LIGHTS } else { forms.FORM_TOWN_PENNANTS }
+                stage.set_turned(mut still, houses[i].plate, false, form, r.0.x, r.0.y, r.0.z, r.1, r.2, r.2, 0xFFFFFF, 0, false)
+                ropes += 1
+                break
+            }
+        }
+    }
+}
+
+/// A spot at a house: `x` to its right, `y` up and `z` to its front, in the units of its model.
+fn OldHouse.at(h: OldHouse, x: f32, y: f32, z: f32) -> math.Vec3 {
+    let s = std.f32.sin(h.yaw) * h.wide
+    let c = std.f32.cos(h.yaw) * h.wide
+    math.Vec3 { x: h.place.x + x * c + z * s, y: h.place.y + y * h.tall, z: h.place.z - x * s + z * c }
+}
+
+fn wear_on_roof(h: OldHouse, era: u8, luck: u32, mut still: Vec<stage.Still>) {
+    let fit = h.fit
+    let top = h.top
+    // Large things sit in the middle of the roof, sunk into it a little.
+    let mid = h.at(fit.side, fit.roof(fit.side, fit.ridge), fit.ridge)
+    let is_even = luck % 2 == 0
+    let coat = (luck >> 2) % 4
+    let size = 0.72 + 0.28 * std.f32.min(1.0, fit.half)
+    match era {
+        content.ERA_TIDES => stage.set(mut still, h.plate, false, forms.FORM_TOWN_FLAG, top.x, top.y, top.z, 0.5, size, size, SEA_COATS[coat.to_u64()], 40, true)
+        content.ERA_GLASS => stage.set(mut still, h.plate, false, if is_even { forms.FORM_TOWN_ROOF_TREE } else { forms.FORM_TOWN_GLASS_DOME }, mid.x, mid.y, mid.z, h.yaw, size, size, 0xFFFFFF, 0, true)
+        content.ERA_CLOUDS => {
+            if luck % 3 == 0 {
+                stage.set(mut still, h.plate, false, forms.FORM_TOWN_AIRSHIP, top.x, top.y, top.z, 0.4 + 0.5 * coat.to_f32(), 0.9, 0.9 + 0.1 * coat.to_f32(), AIR_COATS[coat.to_u64()], 0, true)
+            } else {
+                stage.set(mut still, h.plate, false, forms.FORM_TOWN_VANE, top.x, top.y, top.z, 0.5, size, size, 0xFFFFFF, 0, true)
+            }
+        }
+        content.ERA_MOONS => stage.set(mut still, h.plate, false, if is_even { forms.FORM_TOWN_DISH } else { forms.FORM_TOWN_MOON_DOME }, mid.x, mid.y, mid.z, if is_even { 0.3 } else { h.yaw }, size, size, 0xFFFFFF, 0, true)
+        _ => stage.set(mut still, h.plate, false, forms.FORM_TOWN_SUN, top.x, top.y, top.z, 0.5, size, size, 0xFFFFFF, 0, true)
+    }
+}
+
+/// Whether a rope can hang between two homes: its middle, its turn and its length. It has to cross a street.
+fn rope_between(a: OldHouse, b: OldHouse, roads: RoadNet) -> Option<(math.Vec3, math.Quat, f32)> {
+    let from = a.top
+    let to = b.top
+    let way = to.sub(from)
+    let long = way.length()
+    if long < ROPE_LEAST || long > ROPE_MOST || std.f32.abs(way.y) > 0.9 { return .None }
+    let mid = from.add(to).scale(0.5)
+    if mid.y - long * ROPE_SAGS < std.f32.max(a.place.y, b.place.y) + ROPE_UNDER { return .None }
+    for r in roads.roads {
+        if off_road(r, mid.x, mid.z) > r.half { continue }
+        // The model lies along x.
+        let turn = math.Quat.from_rotation_y(std.f32.atan2(-way.z, way.x)).mul(math.Quat.from_rotation_z(std.f32.atan2(way.y, std.f32.hypot(way.x, way.z))))
+        return .Some((mid, turn, long))
+    }
+    .None
+}
+
+/// How far a spot is from the middle of a street.
+fn off_road(r: Road, x: f32, z: f32) -> f32 {
+    let dx = r.bx - r.ax
+    let dz = r.bz - r.az
+    let along = std.f32.clamp(((x - r.ax) * dx + (z - r.az) * dz) / std.f32.max(0.01, dx * dx + dz * dz), 0.0, 1.0)
+    std.f32.hypot(x - r.ax - dx * along, z - r.az - dz * along)
+}
