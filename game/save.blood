@@ -12,6 +12,10 @@ pub const SAVE_MAGIC_0: u8 = 0x4Du8 // 'M'
 pub const SAVE_MAGIC_1: u8 = 0x43u8 // 'C'
 pub const MAX_SAVE_BYTES: u64 = 10240
 pub const MAX_ODDITIES_IN_SAVE: u64 = 1024
+/// The list of Oddities, oldest first, also says in which order the finds were made: a find stands in
+/// it as this plus its item. Builds from before 2026-12-25 pass over numbers they do not know, so
+/// they still open such an island whole.
+priv const FIND_IN_LOG: u16 = 0x4000
 /// The second form of the save. The first is `CURRENT_SAVE_VERSION`.
 pub const WIDE_SAVE_VERSION: u8 = 2u8
 /// The third form of the save: eras beyond Stars (up to `MAX_FUTURE_ERA`) and `celebrated_era`.
@@ -173,7 +177,8 @@ pub fn encode_save(state: SaveData) -> Vec<u8> {
     } else {
         MAX_ODDITIES_IN_SAVE
     }
-    let total_len = 18 + (word_count * 4) + 2 + tried_len + 2 + (oddity_len * 2) + 4
+    let order_len = std.num.min(state.order.len(), MAX_ODDITIES_IN_SAVE - oddity_len)
+    let total_len = 18 + (word_count * 4) + 2 + tried_len + 2 + (oddity_len + order_len) * 2 + 4
     let out: Vec<u8> = Vec.with_capacity(total_len)
 
     content.add(mut out, SAVE_MAGIC_0)
@@ -205,13 +210,22 @@ pub fn encode_save(state: SaveData) -> Vec<u8> {
     for i in 0..tried_len {
         content.add(mut out, state.tried.bytes[i])
     }
-    push_u16_le(mut out, oddity_len.to_u16())
+    push_u16_le(mut out, (oddity_len + order_len).to_u16())
     for i in 0..oddity_len {
         push_u16_le(mut out, state.oddities[i])
     }
+    for i in 0..order_len { push_u16_le(mut out, FIND_IN_LOG + state.order[i].to_u16()) }
     let chk = crc32(out.view_of(), out.len())
     push_u32_le(mut out, chk)
     out
+}
+
+/// Takes `count` entries of the log apart: which are Oddities, and which are finds.
+priv fn read_log(raw: [u8], from: u64, count: u64, mut oddities: Vec<u16>, mut order: Vec<u8>) {
+    for i in 0..count {
+        let entry = read_u16_le(raw, from + i * 2)
+        if (entry & 0xFF00u16) == FIND_IN_LOG { content.add(mut order, (entry & 255).to_u8()) } else { content.add(mut oddities, entry) }
+    }
 }
 
 /// Decodes a legacy v0 save: [magic:2][ver=0:1][seed:4][era:1][era_started_at:1][found:5*4][crc32:4] = 33 bytes.
@@ -239,6 +253,7 @@ priv fn decode_save_v0(raw: [u8]) -> Result<SaveData, SaveError> {
         found
         tried: TriedPairs.empty()
         oddities: []
+        order: []
         settings: Settings.default()
     }
     .Ok(sanitize_loaded(move state))
@@ -300,10 +315,9 @@ priv fn decode_save_v1(raw: [u8]) -> Result<SaveData, SaveError> {
     if oddity_len > MAX_ODDITIES_IN_SAVE || pos + oddity_len * 2 != payload_end {
         return .Err(.CorruptPayload)
     }
-    let oddities: Vec<u16> = Vec.with_capacity(oddity_len)
-    for i in 0..oddity_len {
-        content.add(mut oddities, read_u16_le(raw, pos + i * 2))
-    }
+    let oddities: Vec<u16> = []
+    let order: Vec<u8> = []
+    read_log(raw, pos, oddity_len, mut oddities, mut order)
 
     let state = SaveData {
         version: CURRENT_SAVE_VERSION
@@ -315,6 +329,7 @@ priv fn decode_save_v1(raw: [u8]) -> Result<SaveData, SaveError> {
         found
         tried
         oddities
+        order
         settings
     }
     .Ok(sanitize_loaded(move state))
@@ -698,6 +713,7 @@ pub fn decode_link(bytes: [u8]) -> Result<SaveData, SaveError> {
     }
 
     let oddities: Vec<u16> = []
+    let order: Vec<u8> = []
     if has_oddities {
         if finds_end + 2 > payload_end {
             return .Err(.CorruptPayload)
@@ -709,10 +725,7 @@ pub fn decode_link(bytes: [u8]) -> Result<SaveData, SaveError> {
         {
             return .Err(.CorruptPayload)
         }
-        oddities.reserve(oddity_len)
-        for i in 0..oddity_len {
-            content.add(mut oddities, read_u16_le(raw.view_of(), finds_end + 2 + i * 2))
-        }
+        read_log(raw.view_of(), finds_end + 2, oddity_len, mut oddities, mut order)
     } else if payload_end != finds_end {
         return .Err(.CorruptPayload)
     }
@@ -727,6 +740,7 @@ pub fn decode_link(bytes: [u8]) -> Result<SaveData, SaveError> {
         found
         tried: TriedPairs.empty()
         oddities
+        order
         settings: Settings.default()
     }
     .Ok(sanitize_loaded(move state))
