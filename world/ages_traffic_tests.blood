@@ -1,0 +1,125 @@
+/// Tests for Ages 8 (Clouds), 9 (Moons) and 10 (Suns) moving traffic:
+/// - Each age's traffic activates strictly when its land stands and stays dormant before.
+/// - Airships, sky-skiffs, lunar rovers, orbital shuttle, golden barges and gliders move,
+///   react to taps, keep clear of craters/pads/islands, allocate zero memory per frame,
+///   and pause cleanly during phone Turnings.
+namespace world
+
+const ALL_CLOUDS_PLATES: u64 = 0x3F00_0000_0000u64
+const ALL_MOONS_PLATES: u64 = 0x0003_C000_0000_0000u64
+
+fn ages_world(up: u64, phone: bool) -> World {
+    let cap: u32 = if phone { PHONE_PEOPLE_CAP } else { 240 }
+    let w = World.living(77, cap)
+    let _ = w.load_pack(extra.build_pack())
+    w.apply(plan_with(up))
+    w
+}
+
+test "Clouds, Moons and Suns traffic stay dormant in Stars and activate strictly with each age's land" {
+    let stars = ages_world(0u64, false)
+    assert !stars.ages_traffic.clouds_on
+    assert !stars.ages_traffic.moons_on
+    assert !stars.ages_traffic.suns_on
+    let empty: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(32)
+    stars.ages_traffic.push_things(stars.height_grid, false, mut empty)
+    assert empty.len() == 0
+
+    let w = ages_world(ALL_CLOUDS_PLATES | ALL_MOONS_PLATES | AGES_SUNS_MASK, false)
+    assert w.ages_traffic.clouds_on
+    assert w.ages_traffic.moons_on
+    assert w.ages_traffic.suns_on
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(32)
+    w.ages_traffic.push_things(w.height_grid, false, mut things)
+    let ships: u64 = 0
+    let skiffs: u64 = 0
+    let rovers: u64 = 0
+    let shuttles: u64 = 0
+    let barges: u64 = 0
+    let gliders: u64 = 0
+    for th in things {
+        if th.form == forms.FORM_CLOUD_AIRSHIP { ships += 1 }
+        if th.form == forms.FORM_CLOUD_SKIFF { skiffs += 1 }
+        if th.form == forms.FORM_MOON_ROVER { rovers += 1 }
+        if th.form == forms.FORM_MOON_SHUTTLE { shuttles += 1 }
+        if th.form == forms.FORM_SUN_BARGE { barges += 1 }
+        if th.form == forms.FORM_SUN_GLIDER { gliders += 1 }
+    }
+    assert ships == 2
+    assert skiffs == 2
+    assert rovers == 2
+    assert shuttles == 1
+    assert barges == 3
+    assert gliders == 3
+}
+
+test "Clouds airships, Moons rovers/shuttle and Suns barges/gliders move, respond to taps and take zero memory" {
+    let w = ages_world(ALL_CLOUDS_PLATES | ALL_MOONS_PLATES | AGES_SUNS_MASK, false)
+    let sky = stage.Sky { hour: 0.45, sun: 1.0 }
+    let s0 = (w.ages_traffic.ships[0].x, w.ages_traffic.ships[0].z)
+    let r0 = (w.ages_traffic.rovers[0].x, w.ages_traffic.rovers[0].z)
+    let sh0 = (w.ages_traffic.shuttle.x, w.ages_traffic.shuttle.z)
+    let b0 = (w.ages_traffic.barges[0].x, w.ages_traffic.barges[0].z)
+    let g0 = (w.ages_traffic.gliders[0].x, w.ages_traffic.gliders[0].z)
+
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(32)
+    w.ages_traffic.step(sky, 0.05)
+    w.ages_traffic.push_things(w.height_grid, false, mut things)
+    assert things.len() == 13
+
+    let allocs_before = std.perf.heap_allocs()
+    for _ in 0..100u32 {
+        things.clear()
+        w.ages_traffic.step(sky, 0.1)
+        w.ages_traffic.push_things(w.height_grid, false, mut things)
+    }
+    assert std.perf.heap_allocs() == allocs_before
+    assert things.len() == 13
+
+    assert std.f32.hypot(w.ages_traffic.ships[0].x - s0.0, w.ages_traffic.ships[0].z - s0.1) > 4.0
+    assert std.f32.hypot(w.ages_traffic.rovers[0].x - r0.0, w.ages_traffic.rovers[0].z - r0.1) > 4.0
+    assert std.f32.hypot(w.ages_traffic.shuttle.x - sh0.0, w.ages_traffic.shuttle.z - sh0.1) > 8.0
+    assert std.f32.hypot(w.ages_traffic.barges[0].x - b0.0, w.ages_traffic.barges[0].z - b0.1) > 8.0
+    assert std.f32.hypot(w.ages_traffic.gliders[0].x - g0.0, w.ages_traffic.gliders[0].z - g0.1) > 10.0
+
+    let tap_ship = math.Vec3 { x: w.ages_traffic.ships[0].x, y: w.ages_traffic.ships[0].y, z: w.ages_traffic.ships[0].z }
+    assert w.ages_traffic.tap(tap_ship)
+    assert w.ages_traffic.ships[0].tap_timer > 1.0
+}
+
+test "Moons coast rover clears Launch Pad and crater towns, and stays on dry lunar ground" {
+    let w = ages_world(ALL_MOONS_PLATES, false)
+    let checked: u64 = 0
+    for i in 0..ROVER_COAST_ROUTE.len() {
+        let a = ROVER_COAST_ROUTE[i]
+        let b = ROVER_COAST_ROUTE[(i + 1) % ROVER_COAST_ROUTE.len()]
+        for s in 0..8u32 {
+            let u = s.to_f32() / 8.0
+            let x = a.x + (b.x - a.x) * u
+            let z = a.z + (b.z - a.z) * u
+            let d_pad = std.f32.hypot(x - PAD.0, z - PAD.1)
+            if d_pad <= PAD.2 + 0.3 { dbg("rover seg=$i u=$u ($x,$z) hit pad d=$d_pad") }
+            assert d_pad > PAD.2 + 0.3
+            let ground = w.height_grid.height(x, z)
+            if ground <= 0.5 { dbg("rover seg=$i u=$u ($x,$z) off ground y=$ground") }
+            assert ground > 0.5
+            for c in TOWN_CRATERS {
+                let d_crater = std.f32.hypot(x - c.x, z - c.z)
+                assert d_crater > 4.6
+            }
+            checked += 1
+        }
+    }
+    assert checked == ROVER_COAST_ROUTE.len() * 8
+}
+
+test "Clouds, Moons and Suns traffic trim counts on phone and pause during phone Turning" {
+    let w = ages_world(ALL_CLOUDS_PLATES | ALL_MOONS_PLATES | AGES_SUNS_MASK, true)
+    let normal: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(32)
+    w.ages_traffic.push_things(w.height_grid, false, mut normal)
+    assert normal.len() == 8
+
+    let turning: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(32)
+    w.ages_traffic.push_things(w.height_grid, true, mut turning)
+    assert turning.len() == 0
+}
