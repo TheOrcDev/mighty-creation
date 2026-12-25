@@ -151,6 +151,9 @@ pub struct Scene {
     /// How large each form is that somebody on foot has met (`in_the_way.blood`).
     girths: Vec<Girth>
     light_triangles: u32 = 0
+    /// The models in it, and their corners (`joined.blood`).
+    kept_models: Vec<KeptModel>
+    kept_corners: Vec<wire.Vertex>
     /// Opaque hand/Ring tokens joined into one hand-space mesh, cached until a token changes.
     hand_tokens_triangles: u32 = 0
     /// The tokens as they are in the mesh that was sent.
@@ -285,6 +288,8 @@ pub fn Scene.new(flags: u32) -> Scene {
         air: Air.new()
         lagoons: [0.0, 0.0]
         all: Vec.with_capacity<stage.Thing>(512)
+        kept_models: Vec.with_capacity<KeptModel>(64)
+        kept_corners: Vec.with_capacity<wire.Vertex>(KEPT_MOST)
     }
 }
 
@@ -354,6 +359,7 @@ pub fn Scene.load_pack(mut s: Scene, pack: [u8]) -> bool {
     // Nothing on the island looks different when the kitchen's food arrives: nothing of it is sent again.
     if content.pack_payload_span(pack) is .Some(span) { if content.pack_u16_le(pack, span.0 + 4) == content.HOLDS_KITCHEN { return true } }
     s.close_up.forget()
+    s.forget_models()
     let rebuilt_any = false
     for f in 0..FORMS {
         if !s.mesh.pack.changes(f.to_u16()) { continue }
@@ -940,6 +946,7 @@ priv fn write_person(mut out: wire.Out, t: stage.Thing) {
 pub fn Scene.dress(mut s: Scene, era: u8) {
     if s.mesh.era == era { return }
     s.mesh.era = era
+    s.forget_models()
     for form in forms.FORM_PERSON..forms.FORM_PERSON + forms.PERSON_OUTFITS {
         s.built[mesh_of(form, .Near).to_u64()] = false
         s.built[mesh_of(form, .Far).to_u64()] = false
@@ -986,20 +993,22 @@ priv fn is_hand_token_form(form: u16) -> bool {
 }
 
 priv fn is_ring_token(t: stage.Thing, view: stage.View) -> bool {
-    t.in_hand && t.alpha == 255 && is_hand_token_form(known(t.form)) && view.world_to_hand(t.place).y < HAND_RING_TOP * view.plane_height
+    t.in_hand && t.alpha == 255 && is_hand_token_form(t.form) && view.world_to_hand(t.place).y < HAND_RING_TOP * view.plane_height
 }
 
 /// Sorts this frame's things into one batch for each form and layer, and sends them.
 fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
+    // Once for each thing, and not in the loops below: they compare every thing for every kind.
+    for t in mut s.all { t.form = known(t.form) }
     for layer in LAYER_WORLD..=LAYER_HAND_CLEAR { s.clear_layer(layer) }
     let simple = s.on_street() && s.may_rest_small()
     let all_simple = simple || s.shows_simple()
     for a in mut s.afar { a = all_simple }
     // On a laptop whatever throws a shadow stays as fine as it is, above all the last find: it cannot share a mesh anyway.
-    if all_simple { for t in s.all { if !t.in_hand && (if simple { t.place.distance(view.eye) < FINE_WITHIN * std.f32.max(1.0, t.wide) } else { t.shadow || t.form == forms.FORM_LITTLE_SUN }) { s.afar[known(t.form).to_u64()] = false } } }
+    if all_simple { for t in s.all { if !t.in_hand && (if simple { t.place.distance(view.eye) < FINE_WITHIN * std.f32.max(1.0, t.wide) } else { t.shadow || t.form == forms.FORM_LITTLE_SUN }) { s.afar[t.form.to_u64()] = false } } }
     for p in 0..PERSON_SLOTS.to_u64() { s.near_people[p] = 0 }
     for i in 0..s.all.len() {
-        let form = known(s.all[i].form)
+        let form = s.all[i].form
         let layer = layer_of(s.all[i])
         if layer == LAYER_WORLD && has_limbs(form) && s.person_near(s.all[i].place) {
             s.need(mut out, form, .Near)
@@ -1018,7 +1027,7 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
             if layer == LAYER_HAND && is_hand_token_form(form) { s.need(mut out, form, .Near) }
             out.begin_batch(slot(layer, form).to_u32(), s.mesh_in(layer, form))
             for t in s.all {
-                if known(t.form) == form && layer_of(t) == layer {
+                if t.form == form && layer_of(t) == layer {
                     if layer == LAYER_WORLD && has_limbs(form) && s.person_near(t.place) { continue }
                     if layer == LAYER_HAND && s.hand_tokens_triangles > 0 && is_ring_token(t, view) { continue }
                     write(mut out, t)
@@ -1032,7 +1041,7 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
         let form = person_form(p)
         out.begin_batch(BATCH_PERSON_NEAR + p.to_u32(), mesh_of(form, .Near))
         for t in s.all {
-            if known(t.form) == form && layer_of(t) == LAYER_WORLD && s.person_near(t.place) { write(mut out, t) }
+            if t.form == form && layer_of(t) == LAYER_WORLD && s.person_near(t.place) { write(mut out, t) }
         }
         out.end()
     }
@@ -1066,7 +1075,7 @@ fn Scene.send_hand_tokens(mut s: Scene, mut out: wire.Out, view: stage.View) {
     for f in 0..FORMS.to_u64() { s.light[f] = false }
     for t in s.all {
         if !is_ring_token(t, view) { continue }
-        let f = known(t.form).to_u64()
+        let f = t.form.to_u64()
         if !s.light[f] {
             s.light[f] = true
             kinds += 1
@@ -1093,7 +1102,7 @@ fn Scene.send_hand_tokens(mut s: Scene, mut out: wire.Out, view: stage.View) {
             let shape = s.mesh.build(form, .Near)
             s.shapes[f.to_u64()] = shape
             for t in s.all {
-                if known(t.form) == form && is_ring_token(t, view) {
+                if t.form == form && is_ring_token(t, view) {
                     bake_hand_thing(mut out, s.mesh, t, view, inv, base_y)
                     tris += shape.triangles
                 }
@@ -1103,7 +1112,7 @@ fn Scene.send_hand_tokens(mut s: Scene, mut out: wire.Out, view: stage.View) {
         s.hand_tokens_triangles = tris
     }
     for t in s.all {
-        if is_ring_token(t, view) { s.counts[slot(LAYER_HAND, known(t.form))] -= 1 }
+        if is_ring_token(t, view) { s.counts[slot(LAYER_HAND, t.form)] -= 1 }
     }
     let anchor = view.middle.add(view.up.scale(base_y))
     out.begin_batch(BATCH_HAND_TOKENS, MESH_HAND_TOKENS)
@@ -1209,10 +1218,10 @@ fn Scene.send_light(mut s: Scene, mut out: wire.Out) {
     if kinds <= own { return }
     // What throws a shadow is drawn into the shadow map from its own batch. And no corner may lie too far out.
     for t in s.all {
-        if layer_of(t) == LAYER_WORLD && !has_limbs(t.form) { s.light[known(t.form).to_u64()] = true }
+        if layer_of(t) == LAYER_WORLD && !has_limbs(t.form) { s.light[t.form.to_u64()] = true }
     }
     for t in s.all {
-        if layer_of(t) == LAYER_WORLD && (t.shadow || std.f32.max(std.f32.abs(t.place.x), std.f32.abs(t.place.z)) > LIGHT_REACH) { s.light[known(t.form).to_u64()] = false }
+        if layer_of(t) == LAYER_WORLD && (t.shadow || std.f32.max(std.f32.abs(t.place.x), std.f32.abs(t.place.z)) > LIGHT_REACH) { s.light[t.form.to_u64()] = false }
     }
     let open = false
     // One draw call more than it saves would be none saved.
@@ -1234,9 +1243,8 @@ fn Scene.send_light(mut s: Scene, mut out: wire.Out) {
         if !open { out.begin_mesh(MESH_LIGHT) }
         open = true
         let detail = s.detail_of(LAYER_WORLD, which.to_u16())
-        let _ = s.mesh.build(which.to_u16(), detail)
-        if detail == .Far { leave_out_undersides(mut s.mesh) }
-        for t in s.all { if known(t.form).to_u64() == which && layer_of(t) == LAYER_WORLD { bake_thing(mut out, s.mesh, t) } }
+        let model = s.kept_model(which.to_u16(), detail)
+        for t in s.all { if t.form.to_u64() == which && layer_of(t) == LAYER_WORLD { bake_thing(mut out, s.kept_corners[model.from..model.end], t) } }
     }
     if open {
         out.end()
@@ -1345,7 +1353,7 @@ fn Scene.draw_casters(mut s: Scene, mut out: wire.Out) {
         let n = s.counts[slot(LAYER_WORLD, form)]
         if n == 0 { continue }
         let casts = false
-        for t in s.all { if t.shadow && !t.in_hand && known(t.form) == form && (!s.on_street() || s.off_shade(t.place) < s.shade.reach + CAST_ROOM) { casts = true } }
+        for t in s.all { if t.shadow && !t.in_hand && t.form == form && (!s.on_street() || s.off_shade(t.place) < s.shade.reach + CAST_ROOM) { casts = true } }
         if casts { s.one(mut out, PROGRAM_SHADOW, slot(LAYER_WORLD, form).to_u32(), s.shapes[s.mesh_in(LAYER_WORLD, form).to_u64()].triangles * n) }
     }
 }
