@@ -67,23 +67,75 @@ const BELL_FAST: f32 = 6.6
 const WHEEL_TURNS: f32 = 1.1
 /// So far behind the front of the lights that go on a home still flares, in units.
 const FLARES_FOR: f32 = 9.0
-/// In Brass a roof puffs steam and sparks so often, in seconds.
-const PUFF_EVERY: f32 = 0.08
+/// In Brass this share of the homes puffs steam and embers, each in its own time and one puff in so many seconds.
+const PUFFS: f32 = 0.45
+const PUFF_TAKES: f32 = 1.5
 const EMBER: [u8; 3] = [255, 120, 36]
 
-/// The lights that go on in Bells: each home flares up as they reach it. Answers how many sprites that took.
-fn Scene.flares(s: Scene, mut out: wire.Out) -> u32 {
-    if s.great.eras != content.ERA_BELLS || s.great.lit <= 0.0 { return 0 }
+/// Where the light of a home that stands comes out above its roof, or nothing for what is no home.
+fn Scene.over_roof(s: Scene, i: u64) -> Option<math.Vec3> {
+    let home = s.kept.things[i].thing
+    let window = window_height(home.form)
+    if window == 0.0 || s.growth.unsettled(i) { return .None }
+    .Some(home.place.add(math.Vec3 { x: 0.0, y: home.tall * (window + 0.6), z: 0.0 }))
+}
+
+/// From far away steam, embers and flares are larger, or a phone would show dots.
+fn Scene.feast_size(s: Scene) -> f32 { std.f32.clamp(s.camera.now().across / 40.0, 0.9, 2.4) }
+
+/// How far the puff of home `i` in Brass is, 0 to 1, if it has one now.
+fn Scene.puff_of(s: Scene, roof: math.Vec3) -> Option<f32> {
+    let own = chance((roof.x * 4.0).to_i32(), (roof.z * 4.0).to_i32(), 57)
+    let u = (s.great.feast - stage.FEAST_OWN) / PUFF_TAKES - own / PUFFS
+    // The last ones are over before the name is gone.
+    if own >= PUFFS || u <= 0.0 || s.great.feast - std.f32.fract(u) * PUFF_TAKES > stage.BEAT_CRUMBLE - 0.6 { return .None }
+    .Some(std.f32.fract(u))
+}
+
+/// The steam over the roofs of Brass. It follows from the clock alone: while homes are built there is no room in the
+/// pool. Lies in the second file (`tools/later.blood`). Answers how many sprites that took.
+@inline(never)
+fn Scene.steam(s: Scene, mut out: wire.Out) -> u32 {
+    if s.great.eras != content.ERA_BRASS { return 0 }
     let n: u32 = 0
-    // From far away they are larger, or a phone would show dots.
-    let big = std.f32.clamp(s.camera.now().across / 40.0, 0.8, 2.6)
+    let big = s.feast_size()
     for i in 0..s.kept.things.len() {
-        let home = s.kept.things[i].thing
-        let window = window_height(home.form)
-        if window == 0.0 || s.growth.unsettled(i) { continue }
-        let behind = (s.great.lit - home.place.distance(s.great.place)) / FLARES_FOR
-        if behind <= 0.0 || behind >= 1.0 { continue }
-        let roof = home.place.add(math.Vec3 { x: 0.0, y: home.tall * (window + 0.5), z: 0.0 })
+        let .Some(roof) = s.over_roof(i) else { continue }
+        let .Some(u) = s.puff_of(roof) else { continue }
+        // A small cloud, and a smaller one behind it.
+        for k in 0..3u32 {
+            let up = u - 0.13 * k.to_f32()
+            if up <= 0.0 { continue }
+            let there = roof.add(math.Vec3 { x: (s.wind * 0.6 + 0.35 * std.f32.sin(roof.x + k.to_f32() * 2.0)) * up * big, y: up * (2.0 - up) * 2.3 * big, z: 0.0 })
+            still_sprite(mut out, .Dust, there, (0.3 + (1.0 - 0.2 * k.to_f32()) * up) * big, STEAM, (185.0 * std.f32.min(1.0, up * 8.0) * (1.0 - u) * (1.0 + u)).to_u8())
+            n += 1
+        }
+    }
+    n
+}
+
+/// The light over the roofs: in Bells each home flares up as the lights reach it, in Brass embers fly out of the steam.
+/// Answers how many sprites that took.
+fn Scene.flares(s: Scene, mut out: wire.Out) -> u32 {
+    let n: u32 = 0
+    let big = s.feast_size()
+    if s.great.eras != content.ERA_BELLS && s.great.eras != content.ERA_BRASS { return 0 }
+    for i in 0..s.kept.things.len() {
+        let .Some(roof) = s.over_roof(i) else { continue }
+        if s.great.eras == content.ERA_BRASS {
+            let .Some(u) = s.puff_of(roof) else { continue }
+            for k in 0..4u32 {
+                let a = roof.x * 7.0 + k.to_f32() * 1.7
+                let wide = (0.7 + 0.3 * (k % 2).to_f32()) * 1.6 * u
+                let off = math.Vec3 { x: std.f32.cos(a) * wide, y: 4.4 * u - 4.0 * u * u, z: std.f32.sin(a) * wide }
+                still_sprite(mut out, .Glow, roof.add(off.scale(big)), 0.2 * big, EMBER, (255.0 * (1.0 - u * u)).to_u8())
+                still_sprite(mut out, .Flash, roof.add(off.scale(big)), 0.14 * big, WHITE, (170.0 * (1.0 - u)).to_u8())
+                n += 2
+            }
+            continue
+        }
+        let behind = (s.great.lit - s.kept.things[i].thing.place.distance(s.great.place)) / FLARES_FOR
+        if s.great.lit <= 0.0 || behind <= 0.0 || behind >= 1.0 { continue }
         still_sprite(mut out, .Glow, roof, 2.6 * big * (0.5 + behind), RAY, (150.0 * (1.0 - behind)).to_u8())
         still_sprite(mut out, .Flash, roof, 1.1 * big, WHITE, (220.0 * (1.0 - behind)).to_u8())
         n += 2
@@ -91,40 +143,11 @@ fn Scene.flares(s: Scene, mut out: wire.Out) -> u32 {
     n
 }
 
-/// One roof of Brass that is in view puffs steam, and embers fly out of it.
-fn Scene.puffs(mut s: Scene) {
-    // The rockets go first.
-    if s.sprites.count() > FIREWORKS_MOST { return }
-    let across = s.camera.now().across
-    let aim = s.camera.aim()
-    let big = std.f32.clamp(across / 40.0, 0.9, 1.9)
-    // Each home in view has the same chance.
-    let seen: f32 = 0.0
-    let roof = math.Vec3.ZERO
-    for i in 0..s.kept.things.len() {
-        let home = s.kept.things[i].thing
-        let window = window_height(home.form)
-        if window == 0.0 || s.growth.unsettled(i) || home.place.distance(aim) > across * 0.5 { continue }
-        seen += 1.0
-        if s.sprites.chance() * seen < 1.0 { roof = home.place.add(math.Vec3 { x: 0.0, y: home.tall * (window * 1.5 + 0.7), z: 0.0 }) }
-    }
-    if seen == 0.0 { return }
-    for k in 0..2u32 {
-        let way = math.Vec3 { x: s.wind * 0.5 + (s.sprites.chance() - 0.5) * 1.2, y: (2.6 + 1.6 * k.to_f32()) * big, z: 0.0 }
-        s.sprites.add(Sprite { look: .Dust, place: roof, speed: way, fall: -0.6, age: -0.12 * k.to_f32(), life: 1.6, size: 0.35 * big, grown: (1.0 + 0.35 * k.to_f32()) * big, color: STEAM, strength: 0.72, in_hand: false })
-    }
-    for _ in 0..4u32 {
-        let way = s.sprites.any_way()
-        s.sprites.add(Sprite { look: .Spark, place: roof, speed: math.Vec3 { x: way.x * 5.0, y: 6.0 + 2.5 * way.y, z: way.z * 5.0 }.scale(big), fall: 10.0 * big, life: 0.9, size: 0.34 * big, grown: 0.14 * big, color: EMBER, in_hand: false })
-    }
-}
-
-/// The rockets of a feast, and the steam of Brass: two waves round the whole coast, the second between the places of the first.
+/// The rockets of a feast: two waves round the whole coast, the second between the places of the first.
 fn Scene.feast_rockets(mut s: Scene, seconds: f32) {
     let t = s.great.feast
     // The Keystone's clock never goes in longer steps than these, for each time it is hurried.
     let was = t - std.f32.min(seconds, 0.05 * s.growth.pace)
-    if s.great.eras == content.ERA_BRASS && was >= stage.FEAST_OWN && t < stage.BEAT_CRUMBLE && std.f32.floor(t / PUFF_EVERY) != std.f32.floor(was / PUFF_EVERY) { s.puffs() }
     // They open when the camera is far away again, so they are as large as the whole island asks for.
     let big = std.f32.clamp(s.camera.island.x / 26.0, 1.2, 6.0)
     for (at, between) in [(stage.FEAST_ROCKETS, 0.5f32), (stage.FEAST_LAST, 0.0)] {
