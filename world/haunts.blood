@@ -1,0 +1,274 @@
+/// Where friends meet when they go along with nobody: before the market stall, on the pavements of the main streets,
+/// on the squares, and on the beach, where they lie in the sun, sit and talk, walk along the water and swim.
+///
+/// `company.blood` sends people there. Whoever has had enough goes along with somebody or home.
+namespace world
+
+@derive(Copy, Eq)
+enum Haunting {
+    /// They stand and talk, or look at what is for sale.
+    Talk
+    Shop
+    /// To and fro between two points: on a pavement, and barefoot along the water.
+    Stroll
+    Shore
+    /// In the sand, and in the sea.
+    Lie
+    Sit
+    Swim
+}
+
+/// One person's place.
+@derive(Copy)
+struct Haunt {
+    does: Haunting
+    x: f32
+    z: f32
+    /// What they look at, or the other end of their way.
+    to_x: f32
+    to_z: f32
+    /// Whose turn it is to talk, and where on the way they are.
+    own: f32 = 0.0
+    taken: bool = false
+}
+
+/// So many are known at most.
+const HAUNTS_MOST: u64 = 420
+/// How fast they stroll, in units a second, and how long they stand at each end.
+const STROLLS: f32 = 0.42
+const TURNS_ROUND_FOR: f32 = 5.0
+/// From one group on a pavement to the next, in units.
+const GROUPS_APART: f32 = 4.6
+/// Where people meet, and how many of them.
+const MEETING_FINDS: [(u8, u64); 11] = [
+    (content.ITEM_MARKET, 9), (content.ITEM_WELL, 4), (content.ITEM_FOUNTAIN, 6), (content.ITEM_BREAD, 4), (content.ITEM_BELL, 3), (content.ITEM_LIBRARY, 3)
+    (content.ITEM_THEATRE, 5), (content.ITEM_STATUE, 4), (content.ITEM_TOWN_HALL, 5), (content.ITEM_CINEMA, 4), (content.ITEM_MALL, 5)
+]
+/// The beaches, in the frame of their towels: the land, x and z, and where the sea is, in degrees. The first is under
+/// the Promenade once that has risen.
+const BEACHES: [(u8, f32, f32, i32); 3] = [(content.PLATE_SANDY_BAY, -3.0, 33.2, 35), (content.PLATE_PROMENADE, -2.6, 46.7, 0), (content.PLATE_SOUTH_SANDS, 35.0, 46.8, 40)]
+/// Who is where: along the shore from the towels, and out from the middle of the sand; in the sea from the edge of the
+/// water. Where something else lies or stands nobody goes.
+const ON_THE_SAND: [(Haunting, f32, f32); 20] = [
+    (.Lie, 2.35, 0.1), (.Lie, 2.9, 0.0), (.Sit, -2.35, -0.3), (.Sit, -1.95, -0.15), (.Sit, 1.7, -2.1), (.Sit, 2.15, -2.0)
+    (.Lie, -1.9, -2.2), (.Lie, -2.45, -2.1), (.Lie, 4.4, -0.7), (.Lie, 4.95, -0.8), (.Sit, -4.4, -0.9), (.Sit, -4.0, -0.75)
+    (.Sit, -4.2, -1.3), (.Lie, -0.4, -2.5), (.Lie, 0.15, -2.6), (.Sit, 4.6, -2.0), (.Lie, -0.6, 0.0), (.Lie, -0.05, -0.05), (.Sit, 0.9, -0.3), (.Sit, 1.25, -0.1)
+]
+const IN_THE_SEA: [(f32, f32); 6] = [(-2.6, 1.5), (-2.2, 1.75), (1.7, 1.3), (2.1, 1.6), (4.2, 1.9), (-4.4, 1.7)]
+
+/// A beach that is there and lies at the sea, as a frame.
+fn beach_now(k: u64, plates: u32, t: Terrain) -> Option<Pastime> {
+    let b = BEACHES[k]
+    if !has_bit(plates, b.0.to_u32()) || k == 0 && has_bit(plates, content.PLATE_PROMENADE.to_u32()) { return .None }
+    let p = Pastime { doing: .Towels, plate: b.0, x: b.1, z: b.2, yaw: b.3, people: 0, any: [0, 0] }
+    if p.sea_from(t, 0.0) > SEA_WITHIN { .None } else { .Some(p) }
+}
+
+/// Towels for those who lie on the sand beside the ones of `PASTIMES`.
+fn push_beach_towels(t: Terrain, hgrid: HeightGrid, obs: ObstacleGrid, plan: game.Plan, mut still: Vec<stage.Still>) {
+    if !plan_has(plan, content.ITEM_CLOTH) { return }
+    for k in 0..BEACHES.len() {
+        let .Some(p) = beach_now(k, plan.old_plates(), t) else { continue }
+        for i in 0..ON_THE_SAND.len() {
+            let s = ON_THE_SAND[i]
+            if s.0 != .Lie || !is_sand(p, t, hgrid, obs, s.1, s.2) { continue }
+            p.stands(t, hgrid, FORM_TOWEL, s.1, s.2, 0.0, TOWEL_COATS[(i / 2 + i) % 4], false, mut still)
+        }
+    }
+}
+
+/// Dry sand with room to lie down, not far from the water: `u` along the shore and `v` out.
+fn is_sand(p: Pastime, t: Terrain, hgrid: HeightGrid, obs: ObstacleGrid, u: f32, v: f32) -> bool {
+    let q = p.at(u, v)
+    let y = hgrid.height(q.0, q.1)
+    y > SEA_LEVEL + 0.08 && y < 2.2 && !obs.hits(q.0, q.1, 0.2) && t.shore(q.0, q.1) > -6.0 && t.shore(q.0, q.1) < 0.0
+}
+
+fn Haunting.on_beach(h: Haunting) -> bool { h == .Shore || h == .Lie || h == .Sit || h == .Swim }
+
+/// Whether it is the hour for it, and the weather.
+fn Haunt.is_open(h: Haunt, hour: f32, has_time: bool, stormy: bool) -> bool {
+    if h.does.on_beach() { return !stormy && (!has_time || hour > DAWN + 0.03 && hour < DUSK) }
+    !has_time || hour > DAWN && hour < (if h.does == .Shop { 0.72 } else { 0.62 + 0.26 * h.own })
+}
+
+/// Whether somebody can walk straight from one point to the other.
+fn World.is_way(w: World, ax: f32, az: f32, bx: f32, bz: f32) -> bool {
+    let steps = std.f32.ceil(std.f32.hypot(bx - ax, bz - az) / 0.35)
+    for k in 0..=steps.to_u32() {
+        let u = k.to_f32() / std.f32.max(1.0, steps)
+        if !w.stands_free(ax + (bx - ax) * u, az + (bz - az) * u) { return false }
+    }
+    true
+}
+
+fn World.may_stand(w: World, x: f32, z: f32) -> bool { w.stands_free(x, z) && !w.crowd.pavements.on_carriageway(x, z) }
+
+/// Two or three who stand together, `RING_OF_FRIENDS` apart, if there is room for them.
+fn World.adds_group(w: World, x: f32, z: f32, many: u32, turn: f32, mut all: Vec<Haunt>) {
+    let r = RING_OF_FRIENDS[many.to_u64() - 1]
+    for k in 0..many {
+        let a = turn + k.to_f32() / many.to_f32() * std.f32.TAU
+        if !w.may_stand(x + std.f32.sin(a) * r, z + std.f32.cos(a) * r) { return }
+    }
+    let own = hash_f32(all.len().to_u32(), 61u32)
+    for k in 0..many {
+        let a = turn + k.to_f32() / many.to_f32() * std.f32.TAU
+        stage.add(mut all, Haunt { does: .Talk, x: x + std.f32.sin(a) * r, z: z + std.f32.cos(a) * r, to_x: x, to_z: z, own: std.f32.fract(own + k.to_f32() / many.to_f32()) })
+    }
+}
+
+/// Finds all these places on the island as it is now.
+fn World.know_haunts(mut w: World) {
+    let all: Vec<Haunt> = Vec.with_capacity(HAUNTS_MOST)
+    w.know_beach(mut all)
+    // Round the finds of the old middle, in twos and threes, as near as one can stand.
+    for s in MEETING_FINDS {
+        let p = place_of(w.plan, w.terrain, s.0)
+        if !p.on { continue }
+        let k: u64 = 0
+        while k < s.1 {
+            let shops = s.0 == content.ITEM_MARKET && k < 6
+            let a = (if k % 2 == 0 { 1.0f32 } else { -1.0 }) * (0.34 + (k / 2).to_f32() * 0.62)
+            let far = p.door + (if shops { 0.0 } else { 0.35 })
+            let many: u64 = if shops { 1 } else { std.num.min(2 + k % 2, s.1 - k) }
+            for step in 0..14u32 {
+                let r = far + step.to_f32() * 0.1
+                let at = p.at(std.f32.sin(a) * r, std.f32.cos(a) * r, 0.0)
+                if shops {
+                    if !w.may_stand(at.x, at.z) { continue }
+                    // With a friend at their side.
+                    let by = p.at(std.f32.sin(a) * r + std.f32.cos(a) * 0.36, std.f32.cos(a) * r - std.f32.sin(a) * 0.36, 0.0)
+                    stage.add(mut all, Haunt { does: .Shop, x: at.x, z: at.z, to_x: p.x, to_z: p.z, own: k.to_f32() * 0.16 })
+                    if w.may_stand(by.x, by.z) { stage.add(mut all, Haunt { does: .Shop, x: by.x, z: by.z, to_x: p.x, to_z: p.z, own: k.to_f32() * 0.16 + 0.5 }) }
+                    break
+                }
+                let before = all.len()
+                if many > 1 { w.adds_group(at.x, at.z, many.to_u32(), a, mut all) }
+                if all.len() > before { break }
+            }
+            k += many
+        }
+    }
+    // The wider streets first, then the lanes.
+    for turn in 0..2u32 {
+        for i in 0..content.STREETS.len() {
+            let s = content.STREETS[i]
+            if (s.kind == .Lane) != (turn == 1u32) { continue }
+            for way in 0..2u32 {
+                if !(if way == 0u32 { w.crowd.pavements.there[i] } else { w.crowd.pavements.back[i] }) { continue }
+                let p = if way == 0u32 { pavement(s.from, s.to, s.kind) } else { pavement(s.to, s.from, s.kind) }
+                w.know_pavement(p, i.to_u32() * 2u32 + way, turn == 1u32, mut all)
+            }
+        }
+    }
+    // Whoever has a place that is still there keeps it.
+    for f in mut w.company.folk {
+        if f.with != AT_HAUNT { continue }
+        let old = w.company.haunts[f.haunt.to_u64()]
+        f.with = NOBODY_ELSE
+        for k in 0..all.len() {
+            let h = all[k]
+            if h.taken || h.does != old.does || std.f32.hypot(h.x - old.x, h.z - old.z) > 0.3 { continue }
+            all[k].taken = true
+            f.with = AT_HAUNT
+            f.haunt = k.to_u16()
+            break
+        }
+    }
+    w.company.haunts = move all
+}
+
+/// Along one pavement: two who stroll, two or three who stand and talk, and so on.
+fn World.know_pavement(w: World, p: (f32, f32, f32, f32), seed: u32, lane: bool, mut all: Vec<Haunt>) {
+    let long = std.f32.hypot(p.2 - p.0, p.3 - p.1)
+    if long < 2.4 || lane && hash_f32(seed, 5u32) < 0.5 { return }
+    let ux = (p.2 - p.0) / long
+    let uz = (p.3 - p.1) / long
+    let groups = std.f32.max(1.0, std.f32.round(long / GROUPS_APART)).to_u32()
+    for k in 0..groups {
+        if all.len() + 4 > HAUNTS_MOST { return }
+        let from = long * k.to_f32() / groups.to_f32()
+        let part = long / groups.to_f32()
+        // The first of two walks on the line everybody takes, the second behind their shoulder.
+        let ax = p.0 + ux * (from + 0.4)
+        let az = p.1 + uz * (from + 0.4)
+        let bx = p.0 + ux * (from + part - 0.1)
+        let bz = p.1 + uz * (from + part - 0.1)
+        let own = hash_f32(seed * 8u32 + k, 7u32)
+        if part > 2.0 && w.is_way(ax, az, bx, bz) {
+            stage.add(mut all, Haunt { does: .Stroll, x: ax, z: az, to_x: bx, to_z: bz, own })
+            stage.add(mut all, Haunt { does: .Stroll, x: ax - ux * 0.32 - uz * 0.10, z: az - uz * 0.32 + ux * 0.10, to_x: bx - ux * 0.32 - uz * 0.10, to_z: bz - uz * 0.32 + ux * 0.10, own })
+        }
+        // They stand off the pavement, where they are in nobody's way, or on its outer edge.
+        if (seed + k) % 2u32 == 0u32 {
+            let along = from + part * (0.3 + 0.4 * own)
+            for off in [0.42f32, 0.30, 0.55, 0.20] {
+                let before = all.len()
+                w.adds_group(p.0 + ux * along - uz * off, p.1 + uz * along + ux * off, 2u32 + (seed / 2u32 + k) % 2u32, own * 6.0, mut all)
+                if all.len() > before { break }
+            }
+        }
+    }
+}
+
+/// On the beaches.
+fn World.know_beach(w: World, mut all: Vec<Haunt>) {
+    for n in 0..BEACHES.len() {
+        let .Some(p) = beach_now(n, w.plan.old_plates(), w.terrain) else { continue }
+        let ahead = p.out()
+        for s in ON_THE_SAND {
+            if !is_sand(p, w.terrain, w.height_grid, w.obstacles, s.1, s.2) { continue }
+            let q = p.at(s.1, s.2)
+            stage.add(mut all, Haunt { does: s.0, x: q.0, z: q.1, to_x: q.0 + ahead.0, to_z: q.1 + ahead.1, own: hash_f32(all.len().to_u32(), 9u32) })
+        }
+        // Along the water, two and two.
+        for from in [-6.5f32, -4.2, -1.9, 0.4, 2.7, 5.0] {
+            let a = p.at(from, p.sea_from(w.terrain, from) - 0.4)
+            let b = p.at(from + 2.3, p.sea_from(w.terrain, from + 2.3) - 0.4)
+            if std.f32.hypot(b.0 - a.0, b.1 - a.1) > 5.0 { continue }
+            let is_dry = for k in 0..=6u32 {
+                let u = k.to_f32() / 6.0
+                let x = a.0 + (b.0 - a.0) * u
+                let z = a.1 + (b.1 - a.1) * u
+                if w.height_grid.height(x, z) < SEA_LEVEL - 0.08 || w.obstacles.hits(x, z, 0.04) { break false }
+            } else { true }
+            if !is_dry { continue }
+            for k in 0..2u32 {
+                let back = 0.34 * k.to_f32()
+                stage.add(mut all, Haunt { does: .Shore, x: a.0 - ahead.0 * back, z: a.1 - ahead.1 * back, to_x: b.0 - ahead.0 * back, to_z: b.1 - ahead.1 * back, own: std.f32.fract(from * 0.137 + 1.0) })
+            }
+        }
+        for s in IN_THE_SEA {
+            let q = p.at(s.0, p.sea_from(w.terrain, s.0) + s.1)
+            if w.height_grid.height(q.0, q.1) > SEA_LEVEL - 0.3 || w.obstacles.hits(q.0, q.1, 0.2) { continue }
+            stage.add(mut all, Haunt { does: .Swim, x: q.0, z: q.1, to_x: q.0 + ahead.1, to_z: q.1 - ahead.0, own: hash_f32(all.len().to_u32(), 13u32) })
+        }
+    }
+}
+
+/// Where the person of a place is now and what they do there. Whoever strolls is walked there by `step_friend`.
+fn Haunt.now(h: Haunt, time: f32) -> Spot {
+    let far = std.f32.hypot(h.to_x - h.x, h.to_z - h.z)
+    let looks = std.f32.atan2(h.to_x - h.x, h.to_z - h.z)
+    let talk = std.f32.fract(time * 0.09 + h.own)
+    let chats = if talk < 0.4 { stage.CHAT } else if talk < 0.48 { stage.POINT } else if talk < 0.54 { stage.WAVE } else { stage.HANG }
+    match h.does {
+        .Talk => Spot { x: h.x, z: h.z, facing: looks, act: stage.pose(chats, stage.STAND) }
+        .Shop => Spot { x: h.x, z: h.z, facing: looks + (if talk > 0.55 && talk < 0.75 { 0.9 } else { 0.0 }), act: stage.pose(if talk > 0.8 { stage.EAT } else { chats }, stage.STAND) }
+        .Stroll | .Shore => {
+            let walks = far / STROLLS
+            let round = 2.0 * (walks + TURNS_ROUND_FOR)
+            let t = std.f32.rem_euclid(time + h.own * round, round)
+            let u = if t < walks { t / walks } else if t < walks + TURNS_ROUND_FOR { 1.0 } else if t < 2.0 * walks + TURNS_ROUND_FOR { 1.0 - (t - walks - TURNS_ROUND_FOR) / walks } else { 0.0 }
+            Spot { x: h.x + (h.to_x - h.x) * u, z: h.z + (h.to_z - h.z) * u, facing: looks + std.f32.HALF_PI * (if u > 0.5 { 1.0 } else { -1.0 }), act: stage.pose(chats, stage.STAND) }
+        }
+        .Lie => Spot { x: h.x, z: h.z, facing: looks, act: stage.pose(if talk < 0.15 { stage.READ } else { stage.BASK }, if talk < 0.15 { stage.SIT } else { stage.LIE }), lift: 0.03 }
+        .Sit => Spot { x: h.x, z: h.z, facing: looks + (h.own - 0.5) * 0.8, act: stage.pose(if talk > 0.8 { stage.EAT } else { chats }, stage.SIT) }
+        .Swim => {
+            // Round and round in a small circle.
+            let a = time * 0.42 + h.own * std.f32.TAU
+            Spot { x: h.x + std.f32.sin(a) * 0.75, z: h.z + std.f32.cos(a) * 0.45, facing: std.f32.atan2(std.f32.cos(a) * 0.75, -std.f32.sin(a) * 0.45), act: stage.pose(if talk < 0.3 { stage.WAVE } else { stage.CRAWL }, stage.SWIM), beat: std.f32.fract(time * 0.9 + h.own), afloat: true }
+        }
+    }
+}
