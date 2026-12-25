@@ -165,6 +165,33 @@ fn friend_place(w: Walker, k: u8, many: u8, stands: bool) -> (f32, f32, f32) {
 @inline(never)
 fn World.stands_free(w: World, x: f32, z: f32) -> bool { w.height_grid.walkable_ground(x, z) && !w.obstacles.hits(x, z, 0.04) }
 
+/// Whether a friend may be at a spot. `on_road`: the one they keep company is on the road as well.
+@inline(never)
+fn World.may_go(w: World, x: f32, z: f32, on_road: bool) -> bool { if on_road { w.stands_free(x, z) } else { w.may_stand(x, z) } }
+
+/// Where friend `k` finds room when their own place has none: behind the walker, or if those stand or wait at the kerb
+/// in one of the free spots round them.
+@inline(never)
+fn World.room_beside(w: World, a: Walker, k: u8, waits: bool, on_road: bool) -> (f32, f32, f32) {
+    let back = 0.40 * (k + 1u8).to_f32()
+    let best = (a.x - std.f32.sin(a.facing) * back, a.z - std.f32.cos(a.facing) * back, a.facing)
+    if !waits { return best }
+    let free: u8 = 0
+    for far in [0.36f32, 0.62] {
+        for turn in ROUND_A_WALKER {
+            let x = a.x + std.f32.sin(a.facing + turn) * far
+            let z = a.z + std.f32.cos(a.facing + turn) * far
+            if !w.may_go(x, z, on_road) { continue }
+            best = (x, z, a.facing + turn + std.f32.PI)
+            if free == k { return best }
+            free += 1
+        }
+    }
+    best
+}
+/// First behind them, then at their sides, and before them last, in radians from where they look.
+const ROUND_A_WALKER: [f32; 7] = [3.14, 2.2, -2.2, 1.3, -1.3, 0.5, -0.5]
+
 @inline(never)
 fn World.step_company(mut w: World, seconds: f32) {
     if w.crowd.walkers.len() == 0 { return }
@@ -289,7 +316,7 @@ fn World.step_friend(mut w: World, i: u64, sight: Sight, shown: u64, seconds: f3
         return
     }
     if f.with == NOBODY_ELSE {
-        f.alone += seconds
+        f.alone += if w.crowd.pavements.on_carriageway(f.x, f.z) { 5.0 * seconds } else { seconds }
         if f.alone > STANDS_ABOUT + (i % 5).to_f32() {
             f.alone -= 1.0
             let nearest = JOINS_WITHIN
@@ -317,11 +344,9 @@ fn World.step_friend(mut w: World, i: u64, sight: Sight, shown: u64, seconds: f3
     if f.place >= many { f.place = many - 1 }
     let stands = a.wait > 0.0 && w.crowd.errands[j].stop == NO_STOP
     let to = friend_place(a, f.place, many, stands)
-    // Nobody stands on the road, in a wall or in the water: then behind them.
-    if !w.stands_free(to.0, to.1) || !w.crowd.ways[j].crosses && w.crowd.pavements.on_carriageway(to.0, to.1) && !w.crowd.pavements.on_carriageway(a.x, a.z) {
-        let back = 0.40 * (f.place + 1u8).to_f32()
-        to = (a.x - std.f32.sin(a.facing) * back, a.z - std.f32.cos(a.facing) * back, a.facing)
-    }
+    // Nobody stands on the road, in a wall or in the water.
+    let on_road = w.crowd.pavements.on_carriageway(a.x, a.z)
+    if !w.may_go(to.0, to.1, on_road) { to = w.room_beside(a, f.place, a.wait > 0.0 || w.crowd.ways[j].crosses, on_road) }
     let far = w.walks_to(mut f, i, to, false, seconds)
     // Left far behind, by a tram or a gate: they give it up.
     if far > 9.0 { f.with = NOBODY_ELSE; f.alone = 0.0 }
