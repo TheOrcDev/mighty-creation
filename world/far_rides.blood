@@ -1,0 +1,203 @@
+/// Rides through the lands of the new ages: the Monorail and the boats of the lagoon here, what flies in
+/// `last_rides.blood`. Whoever stands where one of them stops calls it, and it waits a little for them. `Ride.New`
+/// in `rides.blood` stands for all of them, so the first file knows none by name.
+///
+/// Everything here lies in the later files and takes no memory.
+namespace world
+
+pub const FAR_RAIL: u8 = 1
+pub const FAR_BOAT: u8 = 2
+pub const FAR_SHIP: u8 = 3
+pub const FAR_LIFT: u8 = 4
+pub const FAR_GLIDER: u8 = 5
+
+/// A vehicle waits at most so long for somebody who only stands there, in seconds, and sets off so soon after they got in.
+const FAR_WAITS: f32 = 8.0
+const FAR_SETS_OFF: f32 = 1.3
+/// So long after getting in nobody is asked to get off again.
+const FAR_SETTLES: f32 = 2.5
+/// The body turns with the vehicle no faster than this, in radians a second.
+const FAR_TURNS: f32 = 1.4
+
+/// The train: the roof of a car over its middle, how near one has to stand to get in, and from how far one calls it.
+const RAIL_ROOF: f32 = 0.38
+const RAIL_DOOR: f32 = 3.0
+const RAIL_CALLS: f32 = 8.0
+/// One gets off so far before the train, on the side of the player.
+const RAIL_OFF: f32 = 1.6
+/// The same for a boat; its roof is over the water, and one sits so far before its middle.
+const BOAT_ROOF: f32 = 0.70
+const BOAT_SEAT: f32 = 0.22
+const BOAT_DOOR: f32 = 3.4
+const BOAT_CALLS: f32 = 7.0
+/// How much faster a boat comes that is called.
+const BOAT_HURRIES: f32 = 1.4
+
+/// Where the visitor sits, and what is worth seeing from there.
+@derive(Copy, Eq)
+pub struct FarSeat {
+    pub place: math.Vec3 = math.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    /// Radians, 0 toward +z.
+    pub yaw: f32 = 0.0
+    /// It stands at a stop.
+    pub stands: bool = false
+    /// How far behind them the camera would like to be, in units, and how far it looks down, in radians.
+    pub behind: f32 = 5.0
+    pub tips: f32 = -0.2
+    /// The sight the camera leans toward, and how much: 0 looks straight ahead.
+    pub sight_x: f32 = 0.0
+    pub sight_z: f32 = 0.0
+    pub leans: f32 = 0.0
+    /// Nothing stands beside its way, so the camera may look far to the side.
+    pub flies: bool = false
+}
+
+/// Who rides, on what, and what waits for them.
+@derive(Copy, Eq)
+pub struct FarRides {
+    /// What stands open beside the visitor, or 0.
+    pub near: u8 = 0
+    /// What carries them, or 0, and for how many seconds.
+    pub rider: u8 = 0
+    pub since: f32 = 0.0
+    /// For how many seconds it has moved since its last stop.
+    pub moves: f32 = 0.0
+    pub seat: FarSeat = FarSeat {}
+    /// They sit inside and are not seen; the camera looks out of the window.
+    pub hides: bool = false
+    /// Where they get off: beside the last stop.
+    pub exit_x: f32 = 0.0
+    pub exit_z: f32 = 0.0
+    /// Which of several boats or gliders.
+    which: u64 = 0
+    /// For how long it has waited for somebody who only stands there.
+    held: f32 = 0.0
+    air: AirRides = AirRides {}
+}
+
+/// Whether what stands here still waits for the visitor.
+fn FarRides.holds(f: FarRides) -> bool { f.held < FAR_WAITS }
+
+/// They sit here now. At a stop they would get off at `(off.0, off.1)`, or on the nearest free ground.
+fn FarRides.sits(mut f: FarRides, place: math.Vec3, yaw: f32, stands: bool, off: (f32, f32), s: f32) {
+    f.seat.yaw = if f.since < 0.06 { yaw } else { step_angle_towards(f.seat.yaw, yaw, FAR_TURNS * s) }
+    f.seat.place = place
+    f.seat.stands = stands && f.since > FAR_SETTLES
+    f.moves = if stands || f.rider == 0 { 0.0 } else { f.moves + s }
+    if stands {
+        f.exit_x = off.0
+        f.exit_z = off.1
+    }
+}
+
+/// How the camera looks from there.
+fn FarRides.views(mut f: FarRides, behind: f32, tips: f32, sight: (f32, f32), leans: f32, flies: bool) {
+    f.seat.behind = behind
+    f.seat.tips = tips
+    f.seat.sight_x = sight.0
+    f.seat.sight_z = sight.1
+    f.seat.leans = leans
+    f.seat.flies = flies
+}
+
+/// Once a frame, when everything has moved, and before `step_last_rides`.
+fn World.step_far_rides(mut w: World, s: f32) {
+    w.far.held = if w.far.near == 0 { 0.0 } else { w.far.held + s }
+    w.far.near = 0
+    w.far.since = if w.far.rider == 0 { 0.0 } else { w.far.since + s }
+    let who: Option<(f32, f32)> = if w.far.rider == 0 { w.visitor } else { .None }
+    if w.last_finds.rail.on { w.step_rail_ride(who, s) }
+    if w.tides_traffic.active { w.step_boat_ride(who, s) }
+}
+
+fn World.step_rail_ride(mut w: World, who: Option<(f32, f32)>, s: f32) {
+    let stopped = w.last_finds.rail.waits > 0.0
+    let rides = w.far.rider == FAR_RAIL
+    if !rides {
+        let .Some(v) = who else { return }
+        let at = w.last_finds.rail.spot(w.last_finds.rail.at)
+        if !stopped || std.f32.hypot(v.0 - at.x, v.1 - at.z) > RAIL_DOOR {
+            for d in [STOP_AT, w.last_finds.rail.long() - STOP_AT] {
+                let p = w.last_finds.rail.spot(d)
+                if std.f32.hypot(v.0 - p.x, v.1 - p.z) < RAIL_CALLS { w.last_finds.rail.hurry = 0.3 }
+            }
+            return
+        }
+        w.far.near = FAR_RAIL
+        if w.far.holds() { w.last_finds.rail.waits = std.f32.max(w.last_finds.rail.waits, FAR_SETS_OFF) }
+    } else if w.far.since < 0.2 {
+        w.last_finds.rail.waits = std.f32.min(w.last_finds.rail.waits, FAR_SETS_OFF)
+    }
+    let ahead = w.last_finds.rail.spot(w.last_finds.rail.at + 0.6).sub(w.last_finds.rail.spot(w.last_finds.rail.at - 0.6))
+    let way = std.f32.atan2(ahead.x, ahead.z) + (if w.last_finds.rail.back { std.f32.PI } else { 0.0 })
+    let car = w.last_finds.rail.car(1)
+    w.far.sits(car.add(math.Vec3 { x: 0.0, y: RAIL_ROOF, z: 0.0 }), way, stopped, (car.x, car.z + RAIL_OFF), s)
+    // The garden tower on Glass hill stands in the middle of its round.
+    w.far.views(6.0, -0.32, (46.0, -66.0), 0.55, false)
+}
+
+fn World.step_boat_ride(mut w: World, who: Option<(f32, f32)>, s: f32) {
+    if w.far.rider == FAR_BOAT { return w.sits_in_boat(s) }
+    let .Some(v) = who else { return }
+    for i in 0..TIDES_FERRY_COUNT {
+        let c = w.tides_traffic.ferries[i]
+        if !c.active { continue }
+        if c.pause_left > 0.0 && std.f32.hypot(v.0 - c.x, v.1 - c.z) < BOAT_DOOR {
+            w.far.near = FAR_BOAT
+            w.far.which = i
+            if w.far.holds() { w.tides_traffic.ferries[i].pause_left = std.f32.max(c.pause_left, FAR_SETS_OFF) }
+            return w.sits_in_boat(s)
+        }
+        // It hurries while somebody stands where it stops.
+        let called = for k in 0..route_len(c.route) {
+            let p = route_stop(c.route, k)
+            if p.pause > 0.0 && std.f32.hypot(v.0 - p.x, v.1 - p.z) < BOAT_CALLS { break true }
+        } else { false }
+        if called { step_route_craft(mut w.tides_traffic.ferries[i], s, BOAT_HURRIES) }
+    }
+}
+
+fn World.sits_in_boat(mut w: World, s: f32) {
+    let c = w.tides_traffic.ferries[w.far.which]
+    let place = math.Vec3 { x: c.x + std.f32.sin(c.facing) * BOAT_SEAT, y: BOAT_ROOF, z: c.z + std.f32.cos(c.facing) * BOAT_SEAT }
+    w.far.sits(place, c.facing, c.pause_left > 0.0, (c.x, c.z), s)
+    w.far.views(5.0, -0.20, (TIDES_X, TIDES_Z), 0.5, false)
+}
+
+/// It has just left its stop while it has moved for less than this, in seconds.
+const FAR_CALLS: f32 = 0.3
+
+/// What the ride itself sounds like. What flies has only the wind.
+fn FarRides.push_heard(f: FarRides, mut heard: Vec<stage.Heard>) {
+    if f.moves <= 0.0 { return }
+    let called = f.moves < FAR_CALLS
+    if f.rider == FAR_RAIL { stage.hears(mut heard, .Tram, f.seat.place, called) }
+    // While it sails `TidesTraffic.push_heard` lists it.
+    if f.rider == FAR_BOAT && called { stage.hears(mut heard, .Boats, f.seat.place, true) }
+    // Over the moon there is no air.
+    if f.rider == FAR_LIFT && f.seat.place.y < LIFT_HEARD { stage.hears(mut heard, .Crane, f.seat.place, called) }
+}
+const LIFT_HEARD: f32 = 21.0
+
+/// Between spot 1 and spot 2 of these four, `t` from 0 to 1 of the way: the place, and which way it goes there, one
+/// unit long. It goes round both ends in a bow, `wide` units before and behind them, and right up to one where it stops.
+fn bends(way: [math.Vec3; 4], stops: (bool, bool), t: f32, wide: f32) -> (math.Vec3, math.Vec3) {
+    let long = way[1].distance(way[2])
+    if long < 0.01 { return (way[1], way[2].sub(way[0]).normalize_or_zero()) }
+    let ahead = way[2].sub(way[1]).scale(1.0 / long)
+    let gone = t * long
+    let first = if stops.0 { 0.0 } else { std.f32.min(wide, std.f32.min(long, way[0].distance(way[1])) * 0.5) }
+    if gone < first { return bow(way[1], way[1].sub(way[0]).normalize_or_zero(), ahead, first, 0.5 + 0.5 * gone / first) }
+    let last = if stops.1 { 0.0 } else { std.f32.min(wide, std.f32.min(long, way[2].distance(way[3])) * 0.5) }
+    if long - gone < last { return bow(way[2], ahead, way[3].sub(way[2]).normalize_or_zero(), last, 0.5 - 0.5 * (long - gone) / last) }
+    (way[1].add(ahead.scale(gone)), ahead)
+}
+
+/// The bow round a corner, from `wide` units before it to as far behind it.
+fn bow(corner: math.Vec3, comes: math.Vec3, goes: math.Vec3, wide: f32, u: f32) -> (math.Vec3, math.Vec3) {
+    let v = 1.0 - u
+    let place = corner.sub(comes.scale(wide * v * v)).add(goes.scale(wide * u * u))
+    let ahead = comes.scale(v).add(goes.scale(u))
+    // Where it goes straight back there is a moment without a way.
+    (place, if ahead.length() < 0.02 { goes } else { ahead.normalize_or_zero() })
+}
