@@ -98,6 +98,11 @@ struct OyStreet {
 
 struct OyState {
     busy: Vec<Obstacle>
+    /// The same by squares: the number of the last one in each and of the one before it, counted from 1, and those
+    /// too wide for that.
+    first: Vec<u32>
+    after: Vec<u32>
+    wide: Vec<u32>
     /// Every street with the room that stays free beside it, and the box outside of which it is not in the way.
     streets: Vec<OyStreet>
     per_plate: [u8; 32]
@@ -149,28 +154,96 @@ fn OyState.new(home_anchors: [HomeAnchor], still: Vec<stage.Still>, rich: bool) 
         let need = half_street(content.STREETS[si].kind) + OLD_YARD_STREET_CLEAR
         streets.push(OyStreet { ends: e, need, low: (std.f32.min(e.0, e.2) - need, std.f32.min(e.1, e.3) - need), high: (std.f32.max(e.0, e.2) + need, std.f32.max(e.1, e.3) + need) })
     }
-    OyState {
+    let g = OyState {
         busy: move busy
+        first: Vec.filled(BUSY_ACROSS * BUSY_ACROSS, 0u32)
+        after: Vec.with_capacity<u32>(still.len() + 256)
+        wide: []
         streets: move streets
         per_plate: [0u8; 32]
         total: 0u32
         max_per_plate: if rich { OLD_YARD_LAPTOP_PER_QUARTER } else { OLD_YARD_PHONE_PER_QUARTER }
         max_total: if rich { OLD_YARD_LAPTOP_TOTAL } else { OLD_YARD_PHONE_TOTAL }
     }
+    g.sort_busy()
+    g
+}
+
+/// Circles up to this radius are found by the square they lie in; the few larger ones are asked every time.
+const BUSY_SMALL: f32 = 1.2
+const BUSY_CELL: f32 = 4.0
+const BUSY_ACROSS: u64 = 64
+fn busy_cell(at: f32) -> u64 { std.f32.clamp(at / BUSY_CELL + 32.0, 0.0, 63.0).to_u64() }
+
+fn OyState.is_in_the_way(g: OyState, p: Patch, reach: f32, i: u32) -> bool {
+    let o = g.busy[i.to_u64()]
+    if std.f32.abs(p.x - o.x) >= o.radius + reach || std.f32.abs(p.z - o.z) >= o.radius + reach { return false }
+    p.touches(o, 1.0e6, 0.0)
+}
+
+/// Puts the circles that came since the last call into their squares.
+fn OyState.sort_busy(mut g: OyState) {
+    while g.after.len() < g.busy.len() {
+        let i = g.after.len()
+        let o = g.busy[i]
+        if o.radius > BUSY_SMALL {
+            stage.add(mut g.wide, i.to_u32())
+            stage.add(mut g.after, 0u32)
+            continue
+        }
+        let cell = busy_cell(o.z) * BUSY_ACROSS + busy_cell(o.x)
+        stage.add(mut g.after, g.first[cell])
+        g.first[cell] = i.to_u32() + 1
+    }
 }
 
 fn OyState.try_place(mut g: OyState, p: Patch, form: u16, size: f32, t: Terrain, hgrid: HeightGrid, home_anchors: [HomeAnchor], mut still: Vec<stage.Still>) -> bool {
     if g.total >= g.max_total || p.plate.to_u64() >= 32 || g.per_plate[p.plate.to_u64()] >= g.max_per_plate { return false }
     let reach = p.wide + p.deep
-    for o in g.busy {
-        if std.f32.abs(p.x - o.x) >= o.radius + reach || std.f32.abs(p.z - o.z) >= o.radius + reach { continue }
-        if p.touches(o, 1.0e6, 0.0) { return false }
+    for i in g.wide { if g.is_in_the_way(p, reach, i) { return false } }
+    let far = reach + BUSY_SMALL
+    for row in busy_cell(p.z - far)..=busy_cell(p.z + far) {
+        for col in busy_cell(p.x - far)..=busy_cell(p.x + far) {
+            let next = g.first[row * BUSY_ACROSS + col]
+            while next != 0 {
+                if g.is_in_the_way(p, reach, next - 1) { return false }
+                next = g.after[(next - 1).to_u64()]
+            }
+        }
+    }
+
+    let points: [(f32, f32); 9] = [(0.0, 0.0); 9]
+    for i in 0..9u32 { points[i.to_u64()] = p.at(((i % 3).to_f32() - 1.0) * p.wide, ((i / 3).to_f32() - 1.0) * p.deep) }
+    // What is not near the patch as a whole is near none of its points, and that is nearly everything.
+    for o in g.streets {
+        if p.x < o.low.0 - reach || p.x > o.high.0 + reach || p.z < o.low.1 - reach || p.z > o.high.1 + reach { continue }
+        for q in points { if oy_seg_dist2(q.0, q.1, o.ends.0, o.ends.1, o.ends.2, o.ends.3) < o.need * o.need { return false } }
+    }
+    for c in content.CORNERS {
+        let cx = c.x_centi.to_f32() / 100.0
+        let cz = c.z_centi.to_f32() / 100.0
+        if std.f32.abs(p.x - cx) > OLD_YARD_CORNER_CLEAR + reach || std.f32.abs(p.z - cz) > OLD_YARD_CORNER_CLEAR + reach { continue }
+        for q in points { if (q.0 - cx) * (q.0 - cx) + (q.1 - cz) * (q.1 - cz) < OLD_YARD_CORNER_CLEAR * OLD_YARD_CORNER_CLEAR { return false } }
+    }
+    for l in content.LOTS {
+        if l.kind == .Garden { continue }
+        let lx = l.x_centi.to_f32() / 100.0
+        let lz = l.z_centi.to_f32() / 100.0
+        // Whatever is farther away than both halves together cannot be inside.
+        let far = (l.wide_centi + l.deep_centi).to_f32() / 200.0 + OLD_YARD_WALL_CLEAR * 2.0 + reach
+        if std.f32.abs(p.x - lx) > far || std.f32.abs(p.z - lz) > far { continue }
+        for q in points { if oy_hits_box(q.0, q.1, lx, lz, front(l.yaw), l.wide_centi.to_f32() / 200.0 + OLD_YARD_WALL_CLEAR, l.deep_centi.to_f32() / 200.0 + OLD_YARD_WALL_CLEAR) { return false } }
+    }
+    for a in home_anchors {
+        let hh = oy_home_half(a)
+        let far = hh.0 + hh.1 + OLD_YARD_WALL_CLEAR * 2.0 + reach
+        if std.f32.abs(p.x - a.x) > far || std.f32.abs(p.z - a.z) > far { continue }
+        for q in points { if oy_hits_box(q.0, q.1, a.x, a.z, a.yaw, hh.0 + OLD_YARD_WALL_CLEAR, hh.1 + OLD_YARD_WALL_CLEAR) { return false } }
     }
 
     let high: f32 = -99.0
     let low: f32 = 99.0
-    for i in 0..9u32 {
-        let q = p.at(((i % 3).to_f32() - 1.0) * p.wide, ((i / 3).to_f32() - 1.0) * p.deep)
+    for q in points {
         if !hgrid.walkable_ground(q.0, q.1) || t.nearest_plate(q.0, q.1) != p.plate || content.near_rails(q.0, q.1, HALF_RAILS + 0.35) { return false }
         let gk = t.ground_at(q.0, q.1)
         if gk == .Pond || gk == .Path || gk == .WetSand || gk == .Beach || gk == .Water { return false }
@@ -178,29 +251,6 @@ fn OyState.try_place(mut g: OyState, p: Patch, form: u16, size: f32, t: Terrain,
         high = std.f32.max(high, y)
         low = std.f32.min(low, y)
         if high - low > OLD_YARD_MAX_FALL { return false }
-
-        for o in g.streets {
-            if q.0 < o.low.0 || q.0 > o.high.0 || q.1 < o.low.1 || q.1 > o.high.1 { continue }
-            if oy_seg_dist2(q.0, q.1, o.ends.0, o.ends.1, o.ends.2, o.ends.3) < o.need * o.need { return false }
-        }
-        for c in content.CORNERS {
-            let dx = q.0 - c.x_centi.to_f32() / 100.0
-            let dz = q.1 - c.z_centi.to_f32() / 100.0
-            if dx * dx + dz * dz < OLD_YARD_CORNER_CLEAR * OLD_YARD_CORNER_CLEAR { return false }
-        }
-        for l in content.LOTS {
-            if l.kind == .Garden { continue }
-            // Whatever is farther away than both halves together cannot be inside.
-            let far = (l.wide_centi + l.deep_centi).to_f32() / 200.0 + OLD_YARD_WALL_CLEAR * 2.0
-            if std.f32.abs(q.0 - l.x_centi.to_f32() / 100.0) > far || std.f32.abs(q.1 - l.z_centi.to_f32() / 100.0) > far { continue }
-            if oy_hits_box(q.0, q.1, l.x_centi.to_f32() / 100.0, l.z_centi.to_f32() / 100.0, front(l.yaw), l.wide_centi.to_f32() / 200.0 + OLD_YARD_WALL_CLEAR, l.deep_centi.to_f32() / 200.0 + OLD_YARD_WALL_CLEAR) {
-                return false
-            }
-        }
-        for a in home_anchors {
-            let hh = oy_home_half(a)
-            if oy_hits_box(q.0, q.1, a.x, a.z, a.yaw, hh.0 + OLD_YARD_WALL_CLEAR, hh.1 + OLD_YARD_WALL_CLEAR) { return false }
-        }
     }
 
     stage.set(mut still, p.plate, true, form, p.x, high, p.z, p.yaw, size, size, 0xFFFFFF, 0, false)
@@ -210,6 +260,7 @@ fn OyState.try_place(mut g: OyState, p: Patch, form: u16, size: f32, t: Terrain,
         let q = p.at(f * (p.wide - rmin), f * (p.deep - rmin))
         oy_add(mut g.busy, q.0, q.1, rmin + 0.14)
     }
+    g.sort_busy()
     g.per_plate[p.plate.to_u64()] += 1u8
     g.total += 1u32
     true
