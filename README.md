@@ -119,7 +119,7 @@ Tests and checks fail when one of these is broken.
 | First download, compressed | 512,000 bytes | the same |
 | The whole game, compressed | 870,000 bytes | the same |
 
-On 25 December 2026 our check counted 482,912 bytes for the first download and 864,498 for the whole game. It
+On 25 December 2026 our check counted 483,204 bytes for the first download and 864,577 for the whole game. It
 packs the files itself; a web server may pack them a little better or worse. What a new player does not need at
 once comes in two more files after the start. The Festival's own file, at most 35,000 bytes, is not in that sum: only
 islands that have found the Festival load it. Nor is the kitchen's, at most 100,000 bytes: it comes when somebody goes
