@@ -76,6 +76,66 @@ const SMALL_WALLS: [SmallWall; 48] = [
     SmallWall { form: SUN_FORM_AMPHORA, x: 0, z: 0, wide: 51, deep: 24 }
 ]
 
+/// How far the head of a lamp reaches from its post, in units of its model; 0 for what is no lamp.
+fn lamp_head(form: u16) -> f32 {
+    match form {
+        forms.FORM_CLOUD_LAMP => 0.20
+        forms.FORM_GLASS_LAMP => 0.36
+        forms.FORM_SUN_LANTERN_POST => 0.42
+        CLOUD_FORM_LANTERN => 0.40
+        _ => 0.0
+    }
+}
+
+/// Where the camera stands instead of at (x, z) when it looks at `to` and a lamp hangs close before it, or the post of
+/// a tube stands between them: a little to the side. So the lamp does not fill the picture, and the hoop is not cut
+/// open by the window round the player. It begins and ends softly as they go by. Lies in the second file
+/// (`tools/later.blood`).
+@inline(never)
+fn ObstacleGrid.past_lamps(g: ObstacleGrid, x: f32, z: f32, to: math.Vec3) -> (f32, f32) {
+    let long = std.f32.max(0.01, std.f32.hypot(to.x - x, to.z - z))
+    let ahead_x = (to.x - x) / long
+    let ahead_z = (to.z - z) / long
+    let aside: f32 = 0.0
+    let cells = obs_cell_bounds((x + to.x) * 0.5, (z + to.z) * 0.5, LAMP_FAR)
+    for row in cells.2..=cells.3 {
+        for column in cells.0..=cells.1 {
+            let span = g.cells[row * OBS_COLS + column]
+            for k in span.start.to_u64()..(span.start + span.len).to_u64() {
+                let o = g.list[g.refs[k].to_u64()]
+                if o.lamp == 0.0 { continue }
+                let dx = o.x - x
+                let dz = o.z - z
+                let far = dx * ahead_x + dz * ahead_z
+                // How far on the way to the player it is: the picture turns with the camera, less the nearer it is to them.
+                let part = far / long
+                if part <= -0.1 || part >= POST_LAST { continue }
+                let is_post = o.lamp == HOOP_POST
+                let ends = if is_post { 1.0 - std.f32.smoothstep(POST_FIRST, POST_LAST, part) } else { 1.0 - std.f32.smoothstep(LAMP_NEAR, LAMP_FAR, far) }
+                let room = o.lamp + (if is_post { POST_ROOM * part } else { LAMP_ROOM * far })
+                let side = dx * ahead_z - dz * ahead_x
+                let more = (room - std.f32.abs(side)) / (1.0 - std.f32.max(0.0, part)) * std.f32.smoothstep(-0.1, 0.2, far) * ends
+                if more > std.f32.abs(aside) { aside = if side > 0.0 { -more } else { more } }
+            }
+        }
+    }
+    aside = std.f32.clamp(aside, -ASIDE_MOST, ASIDE_MOST)
+    (x + ahead_z * aside, z - ahead_x * aside)
+}
+/// Nearer than the first a lamp is all in the way, farther than the second not at all, in units; and how much room
+/// beside it the camera wants for each unit it is away.
+const LAMP_NEAR: f32 = 0.75
+const LAMP_FAR: f32 = 1.05
+const LAMP_ROOM: f32 = 0.4
+/// A post is one by this reach. From the first to the second part of the way to the player it matters less and less,
+/// and beside the player it wants the room of their window (`WINDOW_WIDE` in `draw/scene.blood`).
+const HOOP_POST: f32 = 0.14
+const POST_FIRST: f32 = 0.6
+const POST_LAST: f32 = 0.82
+const POST_ROOM: f32 = 0.80
+/// The camera steps aside at most so far, in units.
+const ASIDE_MOST: f32 = 1.1
+
 /// Adds the pieces of one small thing, turned as it stands.
 fn add_small_walls(s: stage.Still, mut all: Vec<Obstacle>) {
     let t = s.thing
@@ -86,7 +146,7 @@ fn add_small_walls(s: stage.Still, mut all: Vec<Obstacle>) {
     for w in SMALL_WALLS {
         if w.form != t.form { continue }
         let mid = t.turn.mul_vec3(math.Vec3 { x: w.x.to_f32() * size, y: 0.0, z: w.z.to_f32() * size })
-        let one = Obstacle { x: t.place.x + mid.x, z: t.place.z + mid.z, radius: w.wide.to_f32() * size, plate: s.plate }
+        let one = Obstacle { x: t.place.x + mid.x, z: t.place.z + mid.z, radius: w.wide.to_f32() * size, plate: s.plate, lamp: lamp_head(t.form) * t.wide }
         if w.deep > 0 {
             one.half_x = one.radius
             one.half_z = w.deep.to_f32() * size
