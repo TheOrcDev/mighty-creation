@@ -132,8 +132,8 @@ fn nobody_out() -> TownLife { TownLife {} }
 /// Which town lies near where the player looks, on which land, and how far away.
 fn town_near(up: u64, x: f32, z: f32) -> (u8, u8, f32) {
     let best: (u8, u8, f32) = (NO_TOWN, 0, 1.0e6)
-    // Who looks at Clouds looks at the ground far behind them.
-    let towns: [(u8, u8, f32, f32); 5] = [(TOWN_MOONS, PLATE_THE_MOON, 83.0, -52.0), (TOWN_TIDES, PLATE_LAGOON, TIDES_X, TIDES_Z), (TOWN_GLASS, PLATE_GLASS_HILL, 48.0, -62.0), (TOWN_CLOUDS, PLATE_CLOUD_TOWN, -45.0, -70.0), (TOWN_MOONS, PLATE_LAUNCH_COAST, 78.0, 2.0)]
+    // Who looks at Clouds or at the moon looks at the ground far behind them.
+    let towns: [(u8, u8, f32, f32); 5] = [(TOWN_MOONS, PLATE_THE_MOON, 83.0, -68.0), (TOWN_TIDES, PLATE_LAGOON, TIDES_X, TIDES_Z), (TOWN_GLASS, PLATE_GLASS_HILL, 48.0, -62.0), (TOWN_CLOUDS, PLATE_CLOUD_TOWN, -45.0, -70.0), (TOWN_MOONS, PLATE_LAUNCH_COAST, 78.0, 2.0)]
     for t in towns {
         if !stands(up, t.1) { continue }
         let far = std.f32.hypot(x - t.2, z - t.3)
@@ -236,6 +236,7 @@ fn TownLife.look_round(mut l: TownLife, eye: (f32, f32), at: (f32, f32), grid: H
             l.seen[i] = off[i] < WALKER_SEES
         } else {
             let ahead = (x - eye.0) * ux + (z - eye.1) * uz
+            // The spot it looks at lies on a plane one unit high, also where a town floats.
             let drop = far * EYE_LEANS.2 + 1.0 - std.f32.max(0.0, grid.height(x, z))
             let depth = ahead * EYE_LEANS.1 + drop * EYE_LEANS.0
             let side = std.f32.abs((x - eye.0) * uz - (z - eye.1) * ux)
@@ -250,8 +251,15 @@ fn TownLife.look_round(mut l: TownLife, eye: (f32, f32), at: (f32, f32), grid: H
         let sum = l.funs[i].people.to_u64()
         for j in 0..l.count { if j != i && l.seen[j] && l.is_time(j) && (off[j] < off[i] || off[j] == off[i] && j < i) { sum += l.funs[j].people.to_u64() } }
         l.near[i] = l.seen[i] && sum <= most
-        // Nobody sees them come or go there.
-        if !l.seen[i] { l.into[i] = 0.0 } else if !was[i] && l.goes(i) { l.into[i] = 1.0 }
+        if !l.seen[i] { l.into[i] = 0.0 }
+    }
+    // Nobody sees them come where it is off the screen, if those who are on their way home leave room.
+    let left = l.count_people()
+    for i in 0..l.count {
+        let n = l.funs[i].people.to_u64()
+        if was[i] || !l.goes(i) || l.into[i] > 0.0 || n > left { continue }
+        l.into[i] = 1.0
+        left -= n
     }
     let _ = l.count_people()
 }
@@ -261,26 +269,29 @@ fn TownLife.look_round(mut l: TownLife, eye: (f32, f32), at: (f32, f32), grid: H
 fn World.lend_from_afar(mut w: World, x: f32, z: f32) {
     let n = std.num.min(w.pegs().walkers, w.crowd.walkers.len())
     let from = n - std.num.min(n, TOWN_LAPTOP)
-    let j: u64 = 0
+    // Grown-ups and children each with their own kind.
+    let next: [u64; 2] = [0; 2]
     for i in from..n {
         let a = w.crowd.walkers[i]
         if std.f32.hypot(a.x - x, a.z - z) > TOWN_ROUND || !w.crowd.may_change(i) { continue }
+        let kind: u64 = if a.child { 1 } else { 0 }
+        let j = next[kind]
         while j < from {
             let b = w.crowd.walkers[j]
             if b.child == a.child && std.f32.hypot(b.x - x, b.z - z) > LENT_FROM && w.crowd.may_change(j) { break }
             j += 1
         }
-        if j >= from { return }
+        next[kind] = j + 1
+        if j >= from { continue }
         w.crowd.walkers[i] = w.crowd.walkers[j]
         w.crowd.walkers[j] = a
         let way = w.crowd.ways[i]
         w.crowd.ways[i] = w.crowd.ways[j]
         w.crowd.ways[j] = way
-        j += 1
     }
 }
 
-fn Crowd.may_change(c: Crowd, i: u64) -> bool { i < c.ways.len() && i < c.errands.len() && c.is_free(i) && c.walkers[i].fun == NO_FUN && c.errands[i].stop == NO_STOP && !c.at_kerb[i] }
+fn Crowd.may_change(c: Crowd, i: u64) -> bool { i < c.ways.len() && i < c.errands.len() && c.is_free(i) && c.walkers[i].fun == NO_FUN && c.errands[i].stop == NO_STOP && !c.at_kerb[i] && i != c.meeting.greeter && i != c.meeting.child }
 
 fn TownLife.step(mut l: TownLife, sky: stage.Sky, seconds: f32) {
     l.time = std.f32.rem_euclid(l.time + seconds, 3600.0)
