@@ -1,0 +1,119 @@
+/// Shows where a new find comes down. The island grows so large that most places are a speck on the screen, off its
+/// edge or behind the Ring. So a short column of light stands on the spot (`draw/finding.blood`), and when the spot
+/// cannot be seen the view goes there with the find and comes back. Any touch gives the view back at once.
+/// All but the struct lies in the second file (`tools/later.blood`).
+namespace app
+
+/// The view is there in as many seconds as the find flies, and stays so long after it has landed.
+const GOES_THERE: f32 = 0.6
+const STAYS: f32 = 0.9
+/// Somebody who makes finds faster than this, in seconds, wants no view that flies about.
+const TOO_SOON: f32 = 5.0
+/// It takes in this much of what the player saw before, and of the way there if that is farther.
+const NEARER: f32 = 0.75
+const OF_THE_WAY: f32 = 0.8
+/// How long the view takes to go on to the people who are glad of it, or who call, in seconds.
+const TO_PEOPLE: f32 = 0.7
+/// Later than all of it.
+const SHOWN: f32 = 100.0
+
+@derive(Copy)
+struct Finding {
+    item: u8 = 0
+    place: math.Vec3 = math.Vec3.ZERO
+    /// Seconds since it set out for its place, below 0 before that.
+    since: f32 = SHOWN
+    /// The view goes along, from here to there.
+    flies: bool = false
+    begin: stage.Gaze = stage.Gaze { target: math.Vec3.ZERO, across: 60.0 }
+    goal: stage.Gaze = stage.Gaze { target: math.Vec3.ZERO, across: 60.0 }
+    /// Seconds since the last new find.
+    quiet: f32 = 0.0
+    fingers: u32 = 0
+    /// Seconds since the view set out for the people, and from where.
+    to_people: f32 = 0.0
+    from: stage.Gaze = stage.Gaze { target: math.Vec3.ZERO, across: 60.0 }
+}
+
+/// Hears every finger, key and wheel: the view is the player's again.
+fn Finding.touched(mut f: Finding, e: wire.Event) {
+    match e.kind {
+        wire.IN_DOWN => f.fingers += 1
+        wire.IN_UP | wire.IN_CANCEL => {
+            if f.fingers > 0 { f.fingers -= 1 }
+            return
+        }
+        wire.IN_HIDDEN => f.fingers = 0
+        wire.IN_WHEEL | wire.IN_KEY => {}
+        _ => return
+    }
+    f.flies = false
+    f.since = SHOWN
+}
+
+/// Something new was made. It hovers a moment before it sets out for the island.
+@inline(never)
+fn Game.finds_place(mut g: Game, item: u8) {
+    let soon = g.finding.quiet < TOO_SOON
+    g.finding.quiet = 0.0
+    g.finding.flies = false
+    // The finish of the game has a flight of its own, and what brings its own land is shown with it.
+    g.finding.since = if soon || g.stone.shows_find() || !g.land.has_spot(item) { SHOWN } else { -hand.CLASH_LAUNCH_DELAY }
+    g.finding.item = item
+    g.finding.place = g.land.spot(item)
+}
+
+/// Moves it on. Call it before the camera is told where to look.
+@inline(never)
+fn Game.step_finding(mut g: Game, seconds: f32) {
+    g.finding.quiet = std.f32.min(SHOWN, g.finding.quiet + seconds)
+    if g.asks.looking() && !g.finding.stays() { g.finding.to_people += seconds } else {
+        g.finding.to_people = 0.0
+        g.finding.from = g.scene.camera.now()
+    }
+    if g.finding.since >= SHOWN { return }
+    let sets_out = g.finding.since < 0.0
+    g.finding.since += seconds
+    if sets_out && g.finding.since >= 0.0 && g.may_go_along() && g.is_out_of_sight(g.finding.place) {
+        let now = g.scene.camera.now()
+        let way = std.f32.hypot(g.finding.place.x - now.target.x, g.finding.place.z - now.target.z)
+        g.finding.flies = true
+        g.finding.begin = now
+        g.finding.goal = stage.Gaze { target: g.finding.place, across: std.f32.max(now.across * NEARER, way * OF_THE_WAY), turn: now.turn }
+    }
+    if g.finding.since > GOES_THERE + STAYS {
+        g.finding.flies = false
+        g.finding.since = SHOWN
+    }
+}
+
+/// The find is on its way or has just landed: the people wait.
+fn Finding.stays(f: Finding) -> bool { f.since < SHOWN }
+
+/// Nobody touches the island, and nothing else shows itself.
+fn Game.may_go_along(g: Game) -> bool {
+    g.finding.fingers == 0 && !g.is_calm() && !g.walks() && !g.turning && !g.stone.on && !g.stone.is_arriving() && !g.scene.camera.showing && !g.page.is_list() && !g.visiting.on && !g.bench.on && !g.names.on && g.flies_to().is_none()
+}
+
+/// Whether a spot is off the screen or behind the Ring.
+fn Game.is_out_of_sight(g: Game, place: math.Vec3) -> bool {
+    let .Some(at) = g.view.on_screen(place) else { return true }
+    at.0 < EDGE || at.0 > g.width - EDGE || at.1 < EDGE || g.hand.ring.covers(at.0, at.1 + EDGE, g.view)
+}
+/// So near the edge, or the Ring, nothing is seen well, in CSS pixels.
+const EDGE: f32 = 14.0
+
+/// Where the view is on its way there.
+fn Finding.gaze(f: Finding) -> stage.Gaze { turning.between(f.begin, f.goal, std.f32.smoothstep(0.0, GOES_THERE, f.since)) }
+
+/// The look at the people: after the find, and gliding there instead of jumping.
+@inline(never)
+fn Game.on_to_people(g: Game, look: stage.Gaze) -> Option<stage.Gaze> {
+    if g.finding.stays() { return .None }
+    if g.is_calm() { return .Some(look) }
+    .Some(turning.between(g.finding.from, look, std.f32.smoothstep(0.0, TO_PEOPLE, g.finding.to_people)))
+}
+
+/// It has come down and stands there.
+@inline(never)
+fn Game.find_lands(mut g: Game, item: u8) { if g.stands(item) && !g.stone.shows_find() { g.scene.points_at(g.land.spot(item)) } }
