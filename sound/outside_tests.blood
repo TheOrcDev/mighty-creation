@@ -1,0 +1,110 @@
+/// The voices of the new lands on foot, the rides, and snow, mist and dusk.
+namespace sound
+
+/// How often and how loudly each sample is played in so many seconds here.
+fn heard_in(mut s: Sound, feet: Option<math.Vec3>, sky: stage.Sky, ride: u8, seconds: f32) -> ([u32; 128], [f32; 128]) {
+    let count = [0u32; 128]
+    let loud = [0.0f32; 128]
+    let out = wire.Out.new()
+    let view = town_view()
+    let t: f32 = 0.0
+    while t < seconds {
+        out.clear()
+        s.sky(sky)
+        if ride != 0 { s.rides(ride) }
+        s.on_foot(feet)
+        s.town([], view)
+        s.step(mut out, [], view, 0.05)
+        for p in played(out) {
+            count[p.sample.to_u64()] += 1
+            loud[p.sample.to_u64()] = std.f32.max(loud[p.sample.to_u64()], p.loudness)
+        }
+        t += 0.05
+    }
+    (count, loud)
+}
+
+fn town_view() -> stage.View { stage.View.looking(math.Vec3 { x: 0.0, y: 30.0, z: 42.0 }, math.Vec3.ZERO, 0.6, 9.0, 1650.0, 962.0) }
+
+fn stands(x: f32, y: f32, z: f32) -> Option<math.Vec3> { .Some(math.Vec3 { x, y, z }) }
+
+const NOON: stage.Sky = stage.Sky { sun: 1.0, moon: 1.0, hour: 0.5 }
+
+test "each new land has its own voice wherever one stands in it, and the old towns have none of them" {
+    let lands: [(f32, f32, f32, u8); 12] = [
+        (-47.0, 1.2, 58.0, 6), (-73.0, 1.0, 48.0, 6), (48.0, 4.0, -62.0, 7), (13.0, 2.0, -70.0, 7), (-43.0, 15.0, -63.0, 8), (-42.0, 22.0, -84.0, 8)
+        (76.6, 2.0, 1.5, 9), (83.0, 21.0, -40.0, 9), (0.0, 3.0, 100.0, 10), (0.0, 3.0, -107.0, 10), (104.0, 2.0, 0.0, 10), (73.5, 2.0, 73.5, 10)
+    ]
+    for l in lands { assert land_under(math.Vec3 { x: l.0, y: l.1, z: l.2 }) == l.3 }
+    for p in content.PLATES[0..content.OLD_PLATE_COUNT] {
+        assert land_under(math.Vec3 { x: p.center_x_centi.to_f32() / 100.0, y: 1.0, z: p.center_z_centi.to_f32() / 100.0 }) == 0
+    }
+}
+
+test "every ride has its own sound, never louder than a wave, and none while it stands" {
+    let own: [u32; 5] = [SAMPLE_RAIL, SAMPLE_LAP, SAMPLE_AIRSHIP, SAMPLE_LIFT, SAMPLE_HIGH_WIND]
+    for i in 0..own.len() {
+        let (s, _) = in_age(content.ERA_SUNS)
+        // Over an old town, where no new land is heard.
+        let (still, _) = heard_in(mut s, stands(12.0, 12.0, 27.0), NOON, 0, 20.0)
+        let (rides, loud) = heard_in(mut s, stands(12.0, 12.0, 27.0), NOON, i.to_u8() + 1, 20.0)
+        assert rides[own[i].to_u64()] >= still[own[i].to_u64()] + 4 && rides[own[i].to_u64()] < 14
+        assert loud[own[i].to_u64()] <= 0.26
+    }
+}
+
+test "the lift hums higher the higher it is, and near the moon it hums no more" {
+    let (s, _) = in_age(content.ERA_SUNS)
+    let (_, _) = heard_in(mut s, stands(12.0, 2.0, 27.0), NOON, 0, 5.0)
+    let (up, _) = heard_in(mut s, stands(12.0, 30.0, 27.0), NOON, ON_LIFT, 20.0)
+    assert up[SAMPLE_LIFT.to_u64()] == 0 && up[SAMPLE_MOON_TONE.to_u64()] >= 2
+}
+
+test "falling snow makes everything outside softer, and snow that only lies hardly does" {
+    let (s, _) = in_age(content.ERA_SUNS)
+    let out = wire.Out.new()
+    let surf = [0.0f32; 3]
+    let skies = [NOON, stage.Sky { lying: 0.6, ..NOON }, stage.Sky { snowfall: 1.0, lying: 1.0, ..NOON }]
+    for i in 0..3u64 {
+        s.sky(skies[i])
+        s.on_foot(.None)
+        s.step(mut out, [], town_view(), 0.05)
+        surf[i] = s.surf()
+    }
+    assert surf[1] > surf[0] * 0.9 && surf[1] < surf[0]
+    assert surf[2] < surf[0] * 0.6 && surf[2] > surf[0] * 0.35
+}
+
+test "a ship is heard far out in the mist now and then, and never without it" {
+    let (s, _) = in_age(content.ERA_SUNS)
+    s.found = game.Found.first_items(content.item_count())
+    let out = wire.Out.new()
+    for (mist, least, most) in [(0.0f32, 0u32, 0u32), (1.0, 2, 4), (0.0, 0, 0)] {
+        let horns: u32 = 0
+        for _ in 0..700u32 {
+            out.clear()
+            s.sky(stage.Sky { mist, ..NOON })
+            s.on_foot(.None)
+            s.step(mut out, [], town_view(), 0.05)
+            for p in played(out) { if p.sample == SAMPLE_HORN && p.pitch < SHIP_HORN { horns += 1; assert p.loudness < 0.1 } }
+        }
+        assert horns >= least && horns <= most
+    }
+}
+
+test "one bird still sings at dusk, lower than by day, and not in the middle of the night" {
+    let (s, _) = in_age(content.ERA_SUNS)
+    s.found = game.Found.first_items(content.item_count())
+    let out = wire.Out.new()
+    for (hour, sings) in [(0.725f32, true), (0.95, false)] {
+        let low: u32 = 0
+        for _ in 0..600u32 {
+            out.clear()
+            s.sky(stage.Sky { sun: 1.0, hour, ..NOON })
+            s.on_foot(.None)
+            s.step(mut out, [], town_view(), 0.05)
+            for p in played(out) { if p.sample >= SAMPLE_BIRD && p.sample < SAMPLE_BIRD + 3 && p.pitch < 0.87 { low += 1 } }
+        }
+        assert if sings { low >= 6 && low < 40 } else { low == 0 }
+    }
+}

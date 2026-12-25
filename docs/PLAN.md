@@ -785,11 +785,13 @@ List mode is the same game state with real `<button>` elements: families, items,
 | --- | --- |
 | The game crashes in a frame | The loader reads what Blood reports, throws that copy away, and starts a fresh one from the last save. In 20 forced crashes in a row on a desktop, the next picture came after 4 ms (5 at worst), the save was intact every time, and memory did not grow. The meshes stay on the graphics chip, so nothing is rebuilt. A small note says "The island hiccuped". The last discovery is safe, because every discovery is saved before its animation |
 | Three crashes in a minute | It stops and offers three buttons: try again, open list mode, copy my island. "Copy report" gives the build number, the crash place and the last 50 events, so an agent can replay it. Preview builds use `--symbols` (3 KB more), which puts Blood function names in the browser's own error text |
-| The save is damaged | The one before it is used. Two are always kept, each with a checksum |
+| The save is damaged | The one before it is used. Two are always kept, each with a checksum. A save this version cannot read, damaged or from a newer one, is copied to slot 2 or 3 before anything is written over it, and comes home by itself once a version can read it |
+| The island is open in two tabs | A tab that comes back after the other one played on opens again with the newest island; it never writes over it |
+| The browser refuses to store, and then the game crashes | The fresh copy starts from the save the loader holds in memory |
 | The graphics context is lost | A still frame for a moment, then everything is sent again. Five out of five in a test, in 8 ms |
 | No WebGL 2 | List mode, with one sentence saying why |
 | No sound, or no storage | The game goes on; the settings gear shows a dot, and the island link is offered for keeping progress |
-| The download fails | A retry button. Files carry their checksum in their name, so old and new never mix |
+| The download fails | A retry button. Files carry their checksum in their name, so old and new never mix. A later file that hangs holds up the first picture for 20 seconds at most. One that a new publish took away (404) makes the page open again, once for each build, when the player comes back to the tab or has touched nothing for 30 seconds |
 
 ### Blood packages we use
 

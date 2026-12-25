@@ -1,0 +1,142 @@
+/// What is heard around whoever is outside: the voice of the new land they stand in, what carries them,
+/// and what snow, mist and dusk do. Everything here is quiet and never repeats itself exactly.
+/// It lies in the second file (`tools/later.blood`), as do the samples and rows it plays.
+namespace sound
+
+/// On foot the land one stands in is so many times louder than from above, and has so many times more to say:
+/// everywhere else on the island there are the same waves, birds and steps.
+const LAND_UNDERFOOT: f32 = 2.0
+const LAND_TALKS: f32 = 1.4
+/// The ring of Suns: how far out its middle is, how far one may be from that, and how high, in units.
+const RING_OUT: f32 = 104.0
+const RING_WIDE: f32 = 12.0
+const RING_HIGH: f32 = 9.0
+
+/// How much less there is to hear while snow falls, while it only lies, and in mist, 0 to 1.
+const SNOW_HUSH: f32 = 0.45
+const LYING_HUSH: f32 = 0.12
+const MIST_HUSH: f32 = 0.25
+/// And how much of that goes for the town.
+const TOWN_HUSH: f32 = 0.8
+
+const MIST_HORN: f32 = 0.06
+const LAST_BIRD: f32 = 0.05
+
+/// What carries the player, by the numbers of `world.FAR_RAIL` and those after it.
+const ON_RAIL: u8 = 1
+const ON_BOAT: u8 = 2
+const ON_AIRSHIP: u8 = 3
+const ON_LIFT: u8 = 4
+/// Higher than this the lift is nearer to the moon than to the coast, in units.
+const LIFT_FAR_UP: f32 = 21.0
+
+@derive(Copy, Eq)
+struct Outside {
+    snow: f32 = 0.0
+    lying: f32 = 0.0
+    mist: f32 = 0.0
+    /// What carries the player in this frame, and seconds until it is heard again.
+    ride: u8 = 0
+    hums: f32 = 0.0
+    /// Seconds until the horn in the mist and the bird at dusk.
+    horn: f32 = 0.0
+    bird: f32 = 0.0
+}
+
+/// What carries the player now. Call it before `step`, in each frame in which it moves.
+pub fn Sound.rides(mut s: Sound, ride: u8) { s.outside.ride = ride }
+
+/// Which age made this piece of land.
+fn age_of_land(plate: u64) -> u8 {
+    let p = plate.to_u8()
+    if p < content.OLD_PLATE_COUNT.to_u8() { 0 } else if p < content.PLATE_GLASS_HILL { content.ERA_TIDES } else if p < content.PLATE_CLOUD_TOWN { content.ERA_GLASS } else if p < content.PLATE_LAUNCH_COAST { content.ERA_CLOUDS } else if p < content.PLATE_GOLDEN_GROVE { content.ERA_MOONS } else { content.ERA_SUNS }
+}
+
+/// The new age whose land lies under these feet, or 0.
+fn land_under(feet: math.Vec3) -> u8 {
+    for i in content.OLD_PLATE_COUNT..content.PLATE_GOLDEN_GROVE.to_u64() {
+        let p = content.PLATES[i]
+        let off = std.f32.hypot(feet.x - p.center_x_centi.to_f32() / 100.0, feet.z - p.center_z_centi.to_f32() / 100.0)
+        if off < p.radius_centi.to_f32() / 100.0 + 1.0 { return age_of_land(i) }
+    }
+    if feet.y < RING_HIGH && std.f32.abs(std.f32.hypot(feet.x, feet.z) - RING_OUT) < RING_WIDE { content.ERA_SUNS } else { 0 }
+}
+
+/// All of it, once a frame and before anything else around the player: what is said here makes the rest softer.
+/// Lies in the second file (`tools/later.blood`).
+@inline(never)
+fn Sound.listen_outside(mut s: Sound, ear: Ear, view: stage.View, seconds: f32, mut out: wire.Out) {
+    if s.era >= FIRST_NEW_AGE { s.listen_to_ages(ear, view, seconds, mut out) }
+    s.carries(seconds, mut out)
+    s.last_bird(seconds, mut out)
+    s.horn_in_mist(seconds, mut out)
+    let o = s.outside
+    let hush = std.f32.max(o.snow * SNOW_HUSH + o.lying * LYING_HUSH, o.mist * MIST_HUSH)
+    s.hush = std.f32.max(s.hush, hush)
+    for near in mut s.town.near { near *= 1.0 - hush * TOWN_HUSH }
+}
+
+/// What the player rides on. The town below has less to say meanwhile.
+fn Sound.carries(mut s: Sound, seconds: f32, mut out: wire.Out) {
+    let ride = s.outside.ride
+    s.outside.ride = 0
+    if ride == 0 {
+        s.outside.hums = 0.0
+        return
+    }
+    s.town.rest += seconds * 0.5
+    s.outside.hums -= seconds
+    if s.outside.hums > 0.0 { return }
+    let high = if s.feet is .Some(at) { std.f32.clamp(at.y, 0.0, LIFT_FAR_UP) } else { 0.0 }
+    // The sample, how fast it is played at least and at most, how loud, and about how many seconds until the next.
+    let (sample, low, wide, loud, every): (u32, f32, f32, f32, f32) = match ride {
+        // It sings on its beam, one long note into the next.
+        ON_RAIL => (SAMPLE_RAIL, 0.62, 0.08, 0.13, 2.9)
+        // Water along the hull.
+        ON_BOAT => (SAMPLE_LAP, 0.75, 0.45, 0.12, 2.3)
+        // Slow blades, and the wood that carries them.
+        ON_AIRSHIP => (SAMPLE_AIRSHIP, 0.84, 0.1, 0.26, 3.4)
+        // It hums higher the higher it is, and near the moon there is hardly anything.
+        ON_LIFT => if high >= LIFT_FAR_UP { (SAMPLE_MOON_TONE, 0.5, 0.0, 0.09, 7.0) } else { (SAMPLE_LIFT, 0.75 + 0.022 * high, 0.02, 0.26, 2.8) }
+        // Only the wind.
+        _ => (SAMPLE_HIGH_WIND, 0.85, 0.4, 0.13, 3.0)
+    }
+    s.outside.hums = every * s.dice.between(0.75, 1.25)
+    let pitch = s.dice.between(low, low + wide)
+    let force = loud * s.score.level * s.dice.between(0.75, 1.0)
+    let side = s.dice.between(-0.3, 0.3)
+    s.play_behind(sample, pitch, force, side, 0.0, mut out)
+    if ride == ON_BOAT && s.dice.next() % 4 == 0 { s.play_behind(SAMPLE_CREAK, pitch * 0.7, 0.05 * s.score.level, -side, 0.6, mut out) }
+}
+
+/// When the sun goes down the others are quiet already, and one bird still sings: slowly, and lower than by day.
+fn Sound.last_bird(mut s: Sound, seconds: f32, mut out: wire.Out) {
+    let dusk = hill(s.day.hour, 0.66, 0.79)
+    if dusk <= 0.0 || !s.found.has(content.ITEM_TREE) { return }
+    s.outside.bird -= seconds
+    if s.outside.bird > 0.0 { return }
+    s.outside.bird = s.dice.between(6.0, 11.0)
+    let loud = LAST_BIRD * dusk * s.air() * s.score.level
+    if loud < 0.004 { return }
+    let side = s.dice.between(-WIDEST, WIDEST)
+    let voice = SAMPLE_BIRD + s.dice.next() % 3
+    let when: f32 = 0.0
+    for _ in 0..3 + s.dice.next() % 3 {
+        s.play_behind(voice, s.dice.between(0.6, 0.86), loud * s.dice.between(0.6, 1.0), side, when, mut out)
+        when += s.dice.between(0.42, 0.75)
+    }
+}
+
+/// A ship far out says that it is there, twice or so while the mist lasts.
+fn Sound.horn_in_mist(mut s: Sound, seconds: f32, mut out: wire.Out) {
+    if s.outside.mist < 0.5 || !s.found.has(content.ITEM_HARBOUR) {
+        s.outside.horn = 2.0
+        return
+    }
+    s.outside.horn -= seconds
+    if s.outside.horn > 0.0 { return }
+    s.outside.horn = s.dice.between(12.0, 17.0)
+    let loud = MIST_HORN * s.air() * s.score.level
+    let side = s.dice.between(-WIDEST, WIDEST)
+    s.play_behind(SAMPLE_HORN, SHIP_HORN * 0.9, loud, side, 0.0, mut out)
+}
