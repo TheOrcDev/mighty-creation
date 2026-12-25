@@ -141,6 +141,8 @@ The kitchen helps little, on purpose:
 | Window sills | The favourites, for good | On a walk |
 | Festival and other missions (`docs/MISSIONS.md`) | The six newest meals are carried over and stand on the table. In a mission with food one place takes its find or any one meal: Feast at the Festival, Pie at the Winter Market and at the Picnic on the Moon | Yes |
 
+**The door on a walk.** Whoever walks up to the open door gets "Go in" on the button that is there already for sitting. The little person goes in through the door, and the roof stays on. On the way out they step out of it again and stand before it, on foot, and the walk goes on. Nothing says so and nothing points there.
+
 **Sizes follow the people.** They are 0.62 units tall now. Tables, plates and carried meals are made for that size.
 
 **The missions and the kitchen do not need each other.** The kitchen tells one thing ("a meal is ready: number, first time or not") and answers one question ("which meals were made last, at most six"). Without a kitchen the answer is "none", and the place takes its find. What stands on the table by itself is only for the eyes: the place counts when the player brings a dish in the mission's view. No mission asks for a certain meal. During a big moment the kitchen cannot be entered and nothing is carried; no mission opens and no big moment begins while somebody is inside.

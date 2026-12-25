@@ -28,7 +28,11 @@ fn Game.cook_tries(mut g: Game) {
 fn Game.cook_flies(mut g: Game, near: f32, step: f32) {
     g.land.kitchen.meal_seen = g.sees_sign()
     g.land.kitchen.lifted = ROOF_LIFTS * std.f32.smoothstep(ROOF_FROM, 1.0, near)
-    g.scene.flies_to_kitchen(g.land.kitchen.foot, world.KITCHEN_YAW, if near > 0.0 { .Some(near) } else { .None }, g.width, g.height)
+    // Whoever came on foot goes through the door, and the roof stays on.
+    let on_foot = g.walks()
+    if on_foot { g.land.kitchen.lifted = 0.0 }
+    g.scene.flies_to_kitchen(g.land.kitchen.foot, world.KITCHEN_YAW, if near > 0.0 && !on_foot { .Some(near) } else { .None }, g.width, g.height)
+    if on_foot { g.walks_through_door(near, step) }
     g.view = g.scene.look(0.0, g.width, g.height, stage.Look {}, 0.0)
     g.view.edges = g.edges
     g.hand.ring.sinks_to = hand.OUT_OF_SIGHT
@@ -36,7 +40,69 @@ fn Game.cook_flies(mut g: Game, near: f32, step: f32) {
     g.told.clear()
     g.hand.things(g.view, mut g.things)
     g.land.things(mut g.things)
+    if on_foot { g.walk_things() }
     g.scene.draw(mut g.out, g.view, g.things, 0.0)
     // One piece of the kitchen in each frame, so that none of them takes long.
     g.scene.prepares_room(mut g.out, g.height > g.width)
+}
+
+/// So far behind the sill they are when the picture has melted, and so far before it the camera stops, in units.
+const GOES_INSIDE: f32 = 0.45
+const STOPS_BEFORE: f32 = 1.05
+/// Whoever comes out is seen from the front and a little from the side, with the open door behind them, so far from the
+/// way they look, in radians: right behind them there is no room for a camera, only the house.
+const SEES_THEM_COME: f32 = 2.3
+/// The camera looks at this height over the foot of the house.
+const DOOR_MIDDLE: f32 = 0.62
+
+/// In: the little person walks through the open door, and the camera comes after them. Out: they step out of it, and the
+/// camera is where it will be on the walk. `near` is 1 inside and 0 where they stand before the door.
+fn Game.walks_through_door(mut g: Game, near: f32, step: f32) {
+    let k = g.land.kitchen
+    let goes_in = g.cook.room[0].room.way == .GoingIn
+    let sill = k.at(world.KITCHEN_DOOR)
+    let inside = sill.add(math.Quat.from_rotation_y(world.KITCHEN_YAW).mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: -GOES_INSIDE }))
+    let outside = g.cook.stood_at
+    let before = math.Vec3 { x: g.walking.x, y: 0.0, z: g.walking.z }
+    // First to the sill, which is a step up, and then on.
+    let place = if near < 0.5 { outside.lerp(sill, near * 2.0) } else { sill.lerp(inside, near * 2.0 - 1.0) }
+    g.walking.x = place.x
+    g.walking.y = place.y
+    g.walking.z = place.z
+    let went = std.f32.hypot(place.x - before.x, place.z - before.z)
+    g.walking.stride = std.f32.rem_euclid(g.walking.stride + went * stage.STRIDE, std.f32.TAU)
+    g.walking.speed_x = (place.x - before.x) / std.f32.max(step, 0.001)
+    g.walking.speed_z = (place.z - before.z) / std.f32.max(step, 0.001)
+    if went > 0.0001 { g.walking.facing = std.f32.atan2(place.x - before.x, place.z - before.z) }
+    if goes_in && g.walking.from is .Some(from) {
+        let there = stage.Street { eye: math.Vec3.ZERO, yaw: world.KITCHEN_YAW + std.f32.PI, pitch: PITCH, lens: STREET_LENS, far: STOPS_BEFORE }
+        there.eye = k.at(math.Vec3 { x: world.KITCHEN_DOOR.x, y: DOOR_MIDDLE, z: world.KITCHEN_DOOR.z }).sub(there.ahead().scale(there.far))
+        let now = stage.Street.flight(from, there, near)
+        now.low = 1.0
+        g.scene.camera.street = .Some(now)
+    } else {
+        // Whoever is nearer to the camera than this is left out as somebody in the way: so it is where they come to stand.
+        g.scene.player = .Some(outside.add(math.Vec3 { x: 0.0, y: 0.58 * stage.PERSON_TALL, z: 0.0 }))
+        // Seen from where they will stand, so that it is at rest when they are.
+        g.walking.x = outside.x
+        g.walking.y = outside.y
+        g.walking.z = outside.z
+        g.scene.camera.street = .Some(g.street_camera(step))
+        g.walking.x = place.x
+        g.walking.y = place.y
+        g.walking.z = place.z
+    }
+}
+
+/// On the way out of the kitchen whoever came on foot stands before the door again and looks away from the house.
+fn Game.stands_at_door(mut g: Game) {
+    if !g.walks() { return }
+    let door = g.land.kitchen.before_door()
+    door.y = g.land.walk_height(door.x, door.z)
+    g.cook.stood_at = door
+    g.walking.facing = world.KITCHEN_YAW
+    g.walking.pitch = PITCH
+    g.walking.yaw = world.KITCHEN_YAW - SEES_THEM_COME
+    g.walking.camera = math.Vec3.ZERO
+    g.walking.looked = 0.0
 }

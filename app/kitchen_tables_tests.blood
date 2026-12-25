@@ -1,0 +1,171 @@
+/// The newest meals outside: what they cost, and that nobody gets them who never cooked.
+namespace app
+
+/// The six meals with the heaviest models.
+fn cooked_six(mut state: game.SaveData) { for m in [90u8, 65, 73, 77, 18, 68] { let _ = game.cook(mut state, m, 0, false) } }
+
+fn tables_laid(g: Game) -> u32 {
+    let n: u32 = 0
+    for s in g.land.scenery().things { if s.thing.form >= forms.FORM_KITCHEN_TABLE && s.thing.form <= forms.FORM_KITCHEN_TABLE + 6 { n += 1 } }
+    n
+}
+
+fn has_all_files(mut g: Game) needs { std.test.Asserts } {
+    assert g.load_pack(extra.build_second()) && g.load_pack(extra.build_third()) && g.load_pack(extra.build_missions()) && g.load_pack(extra.build_kitchen())
+}
+
+test "the meals on the tables are no draw call more, and a phone that sees the whole island draws none of them" {
+    let calls: [[u32; 2]; 2] = [[0; 2]; 2]
+    let triangles: [[u32; 2]; 2] = [[0; 2]; 2]
+    for cooked in 0..2u64 {
+        let state = everything_in(3)
+        if cooked == 1 { cooked_six(mut state) }
+        let g = Game.new(std.bytes.of_str("${game.encode_save_text(state)}\n\n"), wire.FLAG_TOUCH | wire.FLAG_REDUCED_MOTION)
+        has_all_files(mut g)
+        g.frame(sized(390.0, 844.0), 1000.0)
+        g.cook.said = true
+        for _ in 0..200 { g.frame([], g.now_ms + 16.0) }
+        // One meal at each cafe: a phone's town has four of them, a laptop's seven or more.
+        let cafes: u32 = 0
+        for s in g.land.scenery().things { if s.thing.form == forms.FORM_CAFE_TABLES { cafes += 1 } }
+        assert cafes >= 4 && tables_laid(g) == (if cooked == 1 { 1 + std.num.min(cafes, 6) } else { 0 })
+        // The meal on the sign is a call of its own, and older than these.
+        g.land.kitchen.meal_seen = false
+        for place in 0..2u64 {
+            g.scene.camera.go_to(g.land.kitchen.foot, if place == 0 { 14.0 } else { 150.0 })
+            for _ in 0..200 { g.frame([], g.now_ms + 16.0) }
+            assert !g.scene.still_bakes() || place == 1
+            let sign = 0u32
+            for t in g.things { if t.form == forms.FORM_SIGN_MEAL { sign = 1 } }
+            calls[cooked][place] = g.scene.drawn.calls - sign
+            triangles[cooked][place] = g.scene.drawn.triangles
+        }
+    }
+    // Whoever walks about there may stand elsewhere.
+    for i in 0..2u64 { assert calls[1][i] <= calls[0][i] }
+    assert triangles[0][1] == triangles[1][1] && triangles[1][0] > triangles[0][0]
+}
+
+test "a new meal comes onto the tables when the player leaves the kitchen, and only then are they baked again" {
+    let g = at_home()
+    g.kitchen_here = true
+    assert tables_laid(g) == 0
+    g.carry_out(.Cook { on: true })
+    for _ in 0..200 { g.frame([], g.now_ms + 16.0) }
+    let before = g.land.scenery().version
+    g.carry_out(.Cook { on: false })
+    for _ in 0..200 { g.frame([], g.now_ms + 16.0) }
+    // Nothing cooked, nothing changed.
+    assert tables_laid(g) == 0 && g.land.scenery().version == before
+    for round in 0..2u32 {
+        g.carry_out(.Cook { on: true })
+        for _ in 0..200 { g.frame([], g.now_ms + 16.0) }
+        if round == 0 { let _ = g.keeps_meal(.Meal { meal: stage.MEAL_FRIED_EGG, way: 0 }) }
+        g.carry_out(.Cook { on: false })
+        for _ in 0..200 { g.frame([], g.now_ms + 16.0) }
+        assert tables_laid(g) >= 1 && g.land.scenery().version == before + 1
+    }
+}
+
+test "whoever visits an island with meals gets the kitchen's file once the island has stood for a while, and sees them" {
+    let theirs = everything_in(3)
+    cooked_six(mut theirs)
+    let g = opened("", game.encode_link(theirs))
+    assert g.visiting.on
+    assert g.load_pack(extra.build_second()) && g.load_pack(extra.build_third())
+    // The island stands long before anybody asks for the file.
+    for _ in 0..200 {
+        g.frame([], g.now_ms + 16.0)
+        assert !g.asks_kitchen && g.wants() < 4
+    }
+    assert g.land.kitchen.on
+    for _ in 0..400 { g.frame([], g.now_ms + 16.0) }
+    assert g.asks_kitchen && g.wants() == 4 && tables_laid(g) == 0
+    assert g.load_pack(extra.build_missions()) && g.load_pack(extra.build_kitchen())
+    for _ in 0..60 { g.frame([], g.now_ms + 16.0) }
+    assert tables_laid(g) == 7 && g.land.kitchen.meal && !g.cook.said
+}
+
+test "whoever visits an island where nobody cooked never gets the kitchen's file" {
+    let g = opened("", game.encode_link(everything_in(3)))
+    assert g.visiting.on
+    assert g.load_pack(extra.build_second()) && g.load_pack(extra.build_third())
+    for _ in 0..1000 { g.frame([], g.now_ms + 16.0) }
+    assert g.land.kitchen.on && !g.asks_kitchen && g.wants() < 4 && tables_laid(g) == 0
+}
+
+test "another newest meal is baked onto the same tables, though nothing else on the island changed" {
+    let state = everything_in(3)
+    cooked_six(mut state)
+    let g = Game.new(std.bytes.of_str("${game.encode_save_text(state)}\n\n"), wire.FLAG_REDUCED_MOTION)
+    has_all_files(mut g)
+    g.frame(sized(1440.0, 900.0), 1000.0)
+    g.cook.said = true
+    for _ in 0..400 { g.frame([], g.now_ms + 16.0) }
+    assert !g.scene.still_bakes() && tables_laid(g) == 7
+    let first = g.scene.mesh.served_to
+    let _ = game.cook(mut g.island, stage.MEAL_FRIED_EGG, 0, false)
+    // As when the player comes out: the sign at once, the tables in the first quiet moment.
+    g.puts_up_sign()
+    let before = g.land.scenery().version
+    g.finding.flies = true
+    g.step_sign(0.016)
+    assert g.land.scenery().version == before
+    g.finding.flies = false
+    g.turning = true
+    g.step_sign(0.016)
+    assert g.land.scenery().version == before
+    g.turning = false
+    // Nor on the Festival's evening.
+    g.missions.all.evening.begin(0xFFFFF, false, false)
+    assert g.missions_here && g.feasts()
+    g.step_sign(0.016)
+    assert g.land.scenery().version == before
+    g.missions.all.evening.time = -1.0
+    assert !g.feasts()
+    g.step_sign(0.016)
+    assert g.land.scenery().version == before + 1
+    // The same six again change nothing.
+    g.puts_up_sign()
+    g.step_sign(0.016)
+    assert g.land.scenery().version == before + 1
+    g.frame([], g.now_ms + 16.0)
+    assert g.scene.still_bakes() && tables_laid(g) == 7 && g.scene.mesh.served_to != first
+    for _ in 0..400 { g.frame([], g.now_ms + 16.0) }
+    assert !g.scene.still_bakes()
+}
+
+test "the small table is in nobody's way through the kitchen's door, and never between the camera and them" {
+    for touch in [false, true] {
+        let g = on_foot_at_door(false, touch)
+        has_all_files(mut g)
+        let _ = game.cook(mut g.island, stage.MEAL_FRIED_EGG, 0, false)
+        g.cook.said = true
+        rest(mut g, 30)
+        assert tables_laid(g) >= 1 && g.walk_offer() == .GoIn
+        let table = g.land.kitchen.at(world.KITCHEN_TABLE)
+        let door = g.land.kitchen.before_door()
+        let least: f32 = 9.0
+        let sight: f32 = 9.0
+        for i in 0..400u32 {
+            if i == 0 { g.carry_out(.WalkDo) }
+            if i == 150 { g.carry_out(.Cook { on: false }) }
+            g.frame([], g.now_ms + 16.6667)
+            if g.scene.is_inside() { continue }
+            assert is_in_picture(g)
+            least = std.f32.min(least, std.f32.hypot(g.walking.x - table.x, g.walking.z - table.z))
+            // How near the line from the eye to them comes to the table, seen from above.
+            for k in 0..=20 {
+                let u = k.to_f32() / 20.0
+                sight = std.f32.min(sight, std.f32.hypot(std.f32.lerp(g.view.eye.x, g.walking.x, u) - table.x, std.f32.lerp(g.view.eye.z, g.walking.z, u) - table.z))
+            }
+        }
+        assert least > 0.5 && sight > 0.4
+        // They stand at the door, and the button is there again.
+        assert !g.cooks() && far_from(g, door.x, door.z) < 0.02 && g.walk_offer() == .GoIn
+        // And nothing holds them there.
+        tell(mut g, wire.Event { kind: wire.IN_KEY, id: wire.KEY_DOWN })
+        rest(mut g, 60)
+        assert far_from(g, door.x, door.z) > 0.8
+    }
+}
