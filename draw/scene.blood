@@ -14,6 +14,8 @@ const PROGRAM_SPRITE: u32 = 5
 /// `PROGRAM_SOLID` with a window round the player on the street.
 const PROGRAM_STREET: u32 = 6
 const PROGRAM_GLASS: u32 = 7
+const PROGRAM_SKY: u32 = 8
+const PROGRAM_AURORA: u32 = 9
 
 /// A form's mesh has the form's own number. Its batches are `layer * FORMS + form`.
 const FORMS: u32 = forms.FORMS_END.to_u32()
@@ -59,6 +61,11 @@ const BATCH_RIM: u32 = 5071
 const BATCH_POOLS: u32 = 5072
 /// Four groups of sprites: `BATCH_SPRITES + (in the hand: 2) + (adds light: 1)`.
 const BATCH_SPRITES: u32 = 5080
+/// The sky as one sees it on foot (`high_sky.blood`).
+const BATCH_SKY: u32 = 5085
+const BATCH_BOW: u32 = 5086
+const MESH_BOW: u32 = 885
+const BATCH_AURORA: u32 = 5087
 /// Under a person, and under a cloud: how wide the soft shadow is and how dark.
 const PERSON_BLOB: f32 = 0.42
 const CLOUD_BLOB: f32 = 2.7
@@ -167,6 +174,8 @@ pub struct Scene {
     houses: u32 = 0
     rest: u32 = 0
     rest_most: f32 = 200000.0
+    /// Whether the camera flew in the last picture.
+    flew: bool = false
     /// What the island's shadows took the last time they were drawn, and whether this picture has them.
     shadow_cost: u32 = 0
     shadow_now: bool = false
@@ -207,6 +216,9 @@ pub struct Scene {
     fine: u8 = 0
     /// So is the glass of its domes, and so many seconds ago the last of them stood.
     glass_sent: bool = false
+    sky_sent: bool = false
+    bow_sent: bool = false
+    aurora_sent: bool = false
     glass_age: f32 = 0.0
     ebbing: Ebb = Ebb {}
     /// How far each lagoon has spread, from 0 to 1.
@@ -255,7 +267,9 @@ pub fn Scene.new(flags: u32) -> Scene {
 
 /// Flies the camera; `.None` gives it back to the player, who goes on from where it was left.
 pub fn Scene.gaze(mut s: Scene, gaze: Option<stage.Gaze>) {
-    if gaze.is_none() && s.camera.gaze is .Some(_) { s.camera.take_over() }
+    if gaze.is_none() && s.camera.gaze is .Some(_) {
+        s.camera.take_over()
+    }
     s.camera.gaze = gaze
 }
 
@@ -294,6 +308,9 @@ pub fn Scene.lost(mut s: Scene) {
     s.close_up.forget()
     s.fine = 0
     s.glass_sent = false
+    s.sky_sent = false
+    s.bow_sent = false
+    s.aurora_sent = false
     s.still_sent = false
     s.shadow_fresh = false
     s.hand_shadow = false
@@ -348,8 +365,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         s.street_sent = true
         if !s.mesh.pack.loaded { out.program(PROGRAM_STREET, solid_vertex(false, "", ""), solid_fragment(false, true)) }
     }
-    let fine = FINE + (if s.has_new_ages() || s.flags & wire.FLAG_SELF_TEST != 0 { FINE_AGES } else { 0u8 }) + (if s.street_sent { FINE_STREET } else { 0u8 }) + (if s.softer >= SOFTEST { FINE_SLOW } else { 0u8 })
-    if s.mesh.pack.loaded && s.fine != fine { s.send_fine(mut out, fine) }
+    if s.mesh.pack.loaded { s.send_fine(mut out) }
     s.fit_flowers(mut out)
     let grew = s.growth.busy()
     s.send_island(mut out, seconds)
@@ -358,11 +374,14 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     let seen = s.in_view(view)
     s.across = view.plane_width / view.eye.sub(view.middle).length() * view.eye.sub(s.camera.aim()).length()
     // A camera that flies away leaves them out sooner: nobody looks at grass then, and more land comes into view.
-    let leaves = if s.camera.gaze.is_some() && s.has_new_ages() { FLOWN_SOONER } else { 1.0 }
+    let flies = s.camera.flies()
+    if flies != s.flew && s.may_rest_small() { s.shadow_fresh = false }
+    s.flew = flies
+    let leaves = if flies && s.has_new_ages() { if s.may_rest_small() && view.width < view.height { FLOWN_SOONER_UPRIGHT } else { FLOWN_SOONER } } else { 1.0 }
     // On the flight down to the street and up again it counts from where the player looks above: the small things of all
     // those lands would come back while nearly the whole world is still in the picture.
-    let flies = s.low() > 0.0 && !s.on_street()
-    let distant = (if flies { s.camera.span } else { s.across }) > distant_span(view.width / view.height) * leaves
+    let goes_down = s.low() > 0.0 && !s.on_street()
+    let distant = (if goes_down { s.camera.span } else { s.across }) > distant_span(view.width / view.height) * leaves
     let planned = s.things_due
     let blooms = s.lands_with_flowers(view)
     if seen != s.seen || distant != s.distant || blooms != s.blooms || s.things_due {
@@ -496,6 +515,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
         if !s.growth.is_rising() && s.growth.age > 0.5 || !s.growth.brings_land() { s.old_sea_triangles = 0 }
     }
     s.one(mut out, PROGRAM_SEA, BATCH_RIM, 8)
+    if s.mesh.pack.loaded { s.draw_high_sky(mut out, view) }
     if s.has_layer(LAYER_WORLD_CLEAR) {
         out.state(s.solid_state() | wire.DRAW_BLEND)
         s.draw_layer(mut out, LAYER_WORLD_CLEAR, s.solid())
@@ -624,7 +644,7 @@ fn Scene.send_sprites(mut s: Scene, mut out: wire.Out, view: stage.View, group: 
                 let foot = s.shapes[t.form.to_u64()].foot * t.tall
                 still_sprite(mut out, .Blob, math.Vec3 { x: t.place.x, y: t.place.y - foot + 0.06, z: t.place.z }, WALKER_BLOB * t.wide, BLOB_COLOR, 125)
                 n += 1
-            } else if t.form == forms.FORM_CLOUD {
+            } else if t.form == forms.FORM_CLOUD && t.wide < CLOUD_OF_THE_ISLAND {
                 still_sprite(mut out, .Shade, s.shade_of(t.place), CLOUD_BLOB * t.wide, BLOB_COLOR, (30.0 + 50.0 * s.air.sun_up).to_u8())
                 n += 1
             }
@@ -711,6 +731,8 @@ fn has_tiny_shadow(form: u16) -> bool {
 /// On a phone with lands of the new ages, tiny things and the shadows of flowers rest while the view is distant.
 fn Scene.may_rest_small(s: Scene) -> bool { s.flags & wire.FLAG_TOUCH != 0 && s.has_new_ages() }
 fn Scene.rests_small(s: Scene) -> bool { s.distant && s.may_rest_small() }
+/// The shadows of the smallest things rest there too while the camera flies: it passes many lands from close by.
+fn Scene.rests_small_shadows(s: Scene) -> bool { s.may_rest_small() && (s.distant || s.flew) }
 
 /// Clouds shade the land at about this height, in units.
 const CLOUD_SHADE_HEIGHT: f32 = 1.3
@@ -738,6 +760,8 @@ fn Scene.shadow_size(s: Scene) -> u32 { if s.flags & wire.FLAG_TOUCH != 0 { SHAD
 
 /// For a camera that flies, on an island with new ages, `distant_span` is so much less.
 const FLOWN_SOONER: f32 = 0.86
+/// An upright phone or tablet sees more of the lands behind.
+const FLOWN_SOONER_UPRIGHT: f32 = 0.6
 
 /// Beyond this many units across, grass, flowers and small props are left out.
 priv fn distant_span(aspect: f32) -> f32 { if aspect < 1.0 { 1.25 * SPAN_PHONE } else { 1.5 * SPAN_LAPTOP } }
@@ -1231,7 +1255,7 @@ fn Scene.draw_layer(mut s: Scene, mut out: wire.Out, layer: u32, program: u32) {
         let n = s.counts[at]
         if n == 0 { continue }
         let triangles = s.shapes[s.mesh_in(layer, f.to_u16()).to_u64()].triangles * n
-        if layer == LAYER_STILL_SHADOW && is_flower(f.to_u16()) && (s.rests_small() || s.leaves_shade(triangles)) { continue }
+        if layer == LAYER_STILL_SHADOW && is_flower(f.to_u16()) && (s.rests_small_shadows() || s.leaves_shade(triangles)) { continue }
         s.one(mut out, program, at.to_u32(), triangles)
     }
 }

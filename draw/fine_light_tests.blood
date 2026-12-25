@@ -105,5 +105,114 @@ test "rain and snow fall where the player looks, and not on the moon" {
         s.camera.gaze = .Some(stage.Gaze { target: math.Vec3 { x: 83.0, y: 26.0, z: -40.0 }, across: 14.0 })
         for _ in 0..40 { s.weather(0.05) }
         assert s.sprites.count() == 0
+        // Over the town in the clouds it falls as well, from above its roofs.
+        s.camera.gaze = .Some(stage.Gaze { target: math.Vec3 { x: -43.0, y: 15.0, z: -63.0 }, across: 14.0 })
+        s.weather(0.05)
+        assert s.sprites.count() > 0 && s.sprites.all[0].place.y > 18.0
     }
+}
+
+/// How often a program draws in one frame seen by `s`.
+fn draws_of(mut s: Scene, mut out: wire.Out, w: f32, h: f32, program: u32) -> u32 {
+    let view = s.look(0.016, w, h, stage.Look {}, 0.0)
+    out.clear()
+    s.draw(mut out, view, [], 0.016)
+    let n: u32 = 0
+    for r in wire.records(out.words) { if r.op == wire.OUT_DRAW && out.words[r.at] == program { n += 1 } }
+    n
+}
+
+test "from above the sky draws nothing on any screen, and on foot it is one draw call" {
+    for (w, h) in [(390.0f32, 844.0f32), (1280.0f32, 800.0f32), (1440.0f32, 900.0f32), (820.0f32, 1180.0f32), (1440.0f32, 600.0f32)] {
+        let s = island_scene(0)
+        assert s.load_pack(extra.build_pack())
+        s.sky(stage.Sky { sun: 1.0, clouds: 1.0, hour: 0.5 })
+        let out = wire.Out.new()
+        for (across, turn) in [(12.0f32, 0.0f32), (90.0f32, 0.9f32), (260.0f32, 3.0f32)] {
+            s.camera.gaze = .Some(stage.Gaze { target: math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, across, turn })
+            assert draws_of(mut s, mut out, w, h, PROGRAM_SKY) == 0
+        }
+        s.camera.gaze = .None
+        for yaw in 0..6u32 {
+            s.camera.street = .Some(stage.Street { eye: at(0.0, 2.5, 3.0), yaw: yaw.to_f32(), pitch: -0.1, lens: 0.9, far: 4.0 })
+            assert draws_of(mut s, mut out, w, h, PROGRAM_SKY) == 1
+        }
+    }
+}
+
+test "the clouds round a walker stay few enough for a phone, shade no street, and wait for Cloud" {
+    let s = island_scene(wire.FLAG_TOUCH)
+    assert s.load_pack(extra.build_pack())
+    let out = wire.Out.new()
+    for (clouds, some) in [(0.0f32, false), (1.0f32, true)] {
+        s.sky(stage.Sky { sun: 1.0, clouds, hour: 0.5 })
+        let most: u64 = 0
+        for yaw in 0..24u32 {
+            // A wide tablet sees the most of them.
+            s.camera.street = .Some(stage.Street { eye: at(0.0, 2.5, 3.0), yaw: yaw.to_f32() * 0.2618, pitch: 0.1, lens: 0.9, far: 4.0 })
+            let _ = draws_of(mut s, mut out, 1440.0, 900.0, PROGRAM_SKY)
+            let n: u64 = 0
+            for t in s.all {
+                if t.form != forms.FORM_CLOUD || t.wide < CLOUD_OF_THE_ISLAND { continue }
+                n += 1
+                // Over the World Tree, and no copy may be larger than it can be sent.
+                assert t.place.y > 45.0 && t.wide < 16.0
+            }
+            most = std.num.max(most, n)
+        }
+        assert (most > 0) == some
+        if some { assert most.to_u32() * s.shape(forms.FORM_CLOUD).triangles <= 1500 }
+    }
+}
+
+test "the rainbow is one mesh, sent once, fits what a mesh can hold, and waits for the day" {
+    let s = island_scene(0)
+    assert s.load_pack(extra.build_pack())
+    let out = wire.Out.new()
+    s.sky(stage.Sky { sun: 1.0, hour: 0.5, rainbow: 1.0 })
+    for sent in [1u32, 0u32] {
+        let view = look(mut s)
+        out.clear()
+        s.draw(mut out, view, [], 0.016)
+        let meshes: u32 = 0
+        let draws: u32 = 0
+        for r in wire.records(out.words) {
+            if r.op == wire.OUT_MESH && out.words[r.at] == MESH_BOW { meshes += 1 }
+            if r.op == wire.OUT_DRAW && out.words[r.at + 1] == BATCH_BOW { draws += 1 }
+        }
+        assert meshes == sent && draws == 1
+    }
+    assert BOW_REACH < 127.0 && s.bow() == 1.0
+    s.sky(stage.Sky { sun: 1.0, hour: 0.0, rainbow: 1.0 })
+    assert s.bow() == 0.0
+}
+
+test "cloud shadows and mist go on unseen when the clock of the waves starts over" {
+    // What the shader does, for a few spots, at the end of the round and at its beginning.
+    for i in 0..40u32 {
+        let x = i.to_f32() * 3.7 - 70.0
+        let y = i.to_f32() * 2.3 - 40.0
+        assert std.f32.abs(clouded(x, y, CLOCK_ROUND) - clouded(x, y, 0.0)) < 0.01
+    }
+    // And the text has the same numbers.
+    for part in ["p.x * 0.10 - eye.w * 0.09", "eye.w * 0.01", "p.x * 0.07 - eye.w * 0.08"] { assert DRIFTING.contains(part) }
+}
+
+fn clouded(x: f32, y: f32, t: f32) -> f32 {
+    let q = x * 0.10 - t * 0.09
+    let r = y * 0.13
+    std.f32.sin(q + 1.4 * std.f32.sin(r + t * 0.01)) * std.f32.sin(r + 1.2 * std.f32.sin(x * 0.07 - t * 0.08) + 0.8)
+}
+
+test "the aurora is one draw call at night and when it was just found, and none by day" {
+    for (hour, aurora, calls) in [(0.0f32, 1.0f32, 1u32), (0.5f32, 0.32f32, 0u32), (0.5f32, 1.0f32, 1u32), (0.0f32, 0.0f32, 0u32)] {
+        let s = island_scene(0)
+        assert s.load_pack(extra.build_pack())
+        s.sky(stage.Sky { sun: 1.0, hour, aurora })
+        let out = wire.Out.new()
+        assert draws_of(mut s, mut out, 1280.0, 800.0, PROGRAM_AURORA) == calls
+        // The ribbon that hung there without the second file is gone.
+        for t in s.all { assert t.form != content.shape(content.ITEM_AURORA) }
+    }
+    assert CURTAIN_WIDE / CURTAIN_LARGER < 16.0 && CURTAIN_HIGH / CURTAIN_LARGER < 16.0
 }
