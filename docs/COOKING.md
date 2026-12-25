@@ -341,7 +341,7 @@ Read "or" as another way to the same meal. **F** helps Food, **J** helps Fun. "A
 | 22 | Tomato soup | Tomato, or Tomato + Milk | A red bowl with a white swirl | F |
 | 23 | Pumpkin soup | Pumpkin, or Pumpkin + Milk | An orange soup in a pumpkin | F |
 | 24 | Mushroom soup | Mushroom + Milk, or Mushroom | A pale soup with a brown cap | F |
-| 25 | Onion soup | Onion + Cheese, or Onion + Bread | A brown pot with a cheese lid | F |
+| 25 | Onion soup | Onion + Cheese, or Onion + Bread | A brown bowl, melted cheese in it, white rings round that | F |
 | 26 | Fish soup | Fish + Potato, or Fish + Tomato, or Fish + Milk | A blue bowl, a tail looks out | F |
 | 27 | Coconut soup | Coconut + Shrimp, or Coconut + Chili | White soup in half a coconut | F |
 | 28 | Miso soup | Seaweed + Beans | A red bowl with white cubes, a lid beside it | F |
@@ -363,7 +363,7 @@ Read "or" as another way to the same meal. **F** helps Food, **J** helps Fun. "A
 | 44 | Hot chocolate | Cocoa + Milk | A big mug with two white cubes | J |
 | 45 | Herb tea | Herbs, or Herbs + Honey, or Herbs + Lemon | A round teapot and a cup | J |
 | 46 | Berry jam | Berries + Honey, or Berries, or Berries + Apple | A jar with a checked cloth | J |
-| 47 | Star jelly | Star fruit + Honey, or Star fruit | A golden jelly in folds with a star on top | J |
+| 47 | Star jelly | Star fruit + Honey, or Star fruit | A shining golden jelly, stars round its side, two leaves on top | J |
 | 48 | Vegetable soup | any two or three vegetables | A bowl of many colours | F |
 | 49 | Seafood stew | any two or three things from the sea | A wide pot with a claw and a shell | F |
 
@@ -406,7 +406,7 @@ Read "or" as another way to the same meal. **F** helps Food, **J** helps Fun. "A
 | No. | Meal | From | Looks like | |
 | --- | --- | --- | --- | --- |
 | 79 | Greek salad | Tomato + Olives, or Tomato + Olives + Cheese, or Tomato + Cheese | A bowl with a white block on top | F |
-| 80 | Salsa | Tomato + Chili, or Tomato + Onion | A stone bowl of red, two chips | J |
+| 80 | Salsa | Tomato + Chili, or Tomato + Onion | A stone bowl of red, one chip in it, some beside it | J |
 | 81 | Hummus | Beans + Olives, or Beans + Lemon | A beige swirl with oil in it | F |
 | 82 | Sandwich | Bread + Ham, or Bread + Cheese, or Bread + Tomato, or Bread + Egg, or Bread + Ham + Cheese | A tall triangle with a pick | F |
 | 83 | Sushi rolls | Rice + Fish, or Rice + Fish + Seaweed, or Rice + Fish + Carrot | Five round slices on a board | F |
@@ -422,7 +422,7 @@ Read "or" as another way to the same meal. **F** helps Food, **J** helps Fun. "A
 | 93 | Chocolate strawberries | Strawberry + Cocoa | Three hearts, half dark | J |
 | 94 | Melon with ham | Melon + Ham | A green boat with a pink sail | F |
 | 95 | Melon ice | Melon, or Melon + Ice | A slice on a stick | J |
-| 96 | Dragon bowl | Dragon fruit, or Dragon fruit + Banana, or Dragon fruit + Coconut | A pink half filled with colours | J |
+| 96 | Dragon bowl | Dragon fruit, or Dragon fruit + Banana, or Dragon fruit + Coconut | A pink half, white inside, four fruits in it | J |
 | 97 | Star punch | Star fruit + Ice, or Star fruit + Lemon, or Star fruit + Melon | A round glass bowl, stars swim in it | J |
 | 98 | Garden salad | any two or three vegetables | A big wooden bowl, two spoons | F |
 | 99 | Fruit salad | any two or three fruits | Half a melon full of cubes | J |
