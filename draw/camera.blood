@@ -169,9 +169,10 @@ pub fn Camera.now(c: Camera) -> stage.Gaze { if c.gaze is .Some(g) { g } else { 
 /// The flight is over: the player goes on from where it left them, and it eases back from there.
 pub fn Camera.take_over(mut c: Camera) {
     let last = c.now()
-    c.focus = last.target
     c.span = last.across
-    c.turn = last.turn
+    // The goal goes along, so on the way back both come round together.
+    c.turns(last.turn - c.turn)
+    c.focus = last.target
     c.sets_out = 0.0
     c.returns = true
 }
@@ -185,7 +186,11 @@ pub fn Camera.grown(mut c: Camera, island: math.Vec2, middle: math.Vec3) {
     c.island = island
     c.middle = middle
     c.whole_for = 0.0
-    if at_home { c.come_home(c.aspect) } else if c.wide { c.see_whole() }
+    if at_home { c.come_home(c.aspect) } else if c.wide {
+        let far = c.span_goal
+        c.see_whole()
+        c.span_goal = std.f32.max(c.span_goal, far)
+    }
 }
 
 pub fn Camera.turn_by(mut c: Camera, angle: f32) {
@@ -203,7 +208,8 @@ pub fn Camera.zoom_by(mut c: Camera, factor: f32, at: Option<math.Vec3> = .None)
     if c.span_goal < old {
         if at is .Some(p) { c.focus_goal = c.on_island(p).lerp(c.focus_goal, c.span_goal / old) }
     } else if c.span_goal > old {
-        c.focus_goal = c.focus_goal.lerp(whole.target, std.f32.clamp((c.span_goal - old) / std.f32.max(0.1, whole.across - old), 0.0, 1.0))
+        c.wide = c.span_goal >= whole.across
+        c.focus_goal = c.focus_goal.lerp(c.round_middle(whole.target, c.turn), std.f32.clamp((c.span_goal - old) / std.f32.max(0.1, whole.across - old), 0.0, 1.0))
     }
 }
 /// An island this much larger than the working view still counts as fitting into it.
@@ -243,12 +249,31 @@ pub fn Camera.follow(mut c: Camera, look: stage.Look, aspect: f32, at: Option<ma
 }
 
 /// Goes out to the whole island, wherever it was.
-pub fn Camera.see_whole(mut c: Camera) {
+pub fn Camera.see_whole(mut c: Camera) { c.see_whole_on(c.aspect) }
+
+fn Camera.see_whole_on(mut c: Camera, aspect: f32) {
     c.wide = true
-    let whole = c.whole_view(c.aspect)
+    let whole = c.whole_view(aspect)
     c.span_goal = whole.across
-    c.focus_goal = whole.target
+    c.focus_goal = c.round_middle(whole.target, c.turn)
 }
+
+/// A spot carried round the middle of the island by an angle, as the view turns.
+fn Camera.round_middle(c: Camera, p: math.Vec3, angle: f32) -> math.Vec3 {
+    let x = p.x - c.middle.x
+    let z = p.z - c.middle.z
+    math.Vec3 { x: c.middle.x + x * std.f32.cos(angle) + z * std.f32.sin(angle), y: p.y, z: c.middle.z - x * std.f32.sin(angle) + z * std.f32.cos(angle) }
+}
+
+/// Turns on by an angle. The whole island turns round its own middle: the view looks at the sea before it, and round that
+/// spot it would swing out of the picture. Nearer by, the view turns round what it looks at.
+fn Camera.turns(mut c: Camera, angle: f32) {
+    c.turn += angle
+    if std.f32.abs(angle) < 0.00001 || c.span_goal < c.whole_view(c.aspect).across * NEARLY_WHOLE { return }
+    c.focus = c.round_middle(c.focus, angle)
+    c.focus_goal = c.round_middle(c.focus_goal, angle)
+}
+const NEARLY_WHOLE: f32 = 0.95
 
 /// The screen has another shape. Whoever had the working view keeps it, and a turned phone goes back to it.
 pub fn Camera.leave_room(mut c: Camera, room: Room, aspect: f32) {
@@ -390,7 +415,9 @@ pub fn Camera.come_home(mut c: Camera, aspect: f32) {
     let farthest = usual * (if phone { STRETCH_PHONE } else if c.island.y > AGES_DEEP { STRETCH_AGES } else { STRETCH_LAPTOP })
     if whole.across <= farthest || c.sees_all {
         c.span_home = whole.across
-        c.focus_goal = whole.target
+        c.see_whole_on(aspect)
+        // That is the working view, which grows by itself.
+        c.wide = false
     } else {
         let x = c.middle.x
         c.span_home = farthest
@@ -529,7 +556,7 @@ fn Camera.grown_up(c: Camera) -> f32 { std.f32.clamp((c.people.to_f32() - YOUNG_
 
 /// Goes there at once, for the first frame and for reduced motion.
 pub fn Camera.settle(mut c: Camera) {
-    c.turn = c.turn_goal
+    c.turns(c.turn_goal - c.turn)
     c.span = c.span_goal
     c.focus = c.focus_goal
     c.free = c.free_goal
@@ -556,7 +583,7 @@ const SETTLES: f32 = 2.0
 pub fn Camera.step(mut c: Camera, seconds: f32) {
     c.sets_out = std.f32.min(1.0, c.sets_out + seconds / SETS_OUT)
     let t: f32 = 1.0 - std.f32.exp(-FOLLOW * c.sets_out * seconds)
-    c.turn += (c.turn_goal - c.turn) * t
+    c.turns((c.turn_goal - c.turn) * t)
     let goal = c.steep_goal()
     c.steep = if !c.sees_all { -1.0 } else if c.steep > goal { std.f32.max(goal, c.steep - seconds * 2.0) } else { std.f32.min(goal, c.steep + seconds) }
     c.free += (c.free_goal - c.free) * (1.0 - std.f32.exp(-SETTLES * seconds))
@@ -564,7 +591,7 @@ pub fn Camera.step(mut c: Camera, seconds: f32) {
         let slow: f32 = 1.0 - std.f32.exp(-PULL_BACK * seconds)
         let whole = c.whole_view(c.aspect)
         c.span += (std.f32.max(c.span_goal, whole.across) - c.span) * slow
-        c.focus = c.focus.lerp(whole.target, slow)
+        c.focus = c.focus.lerp(c.round_middle(whole.target, c.turn), slow)
         return
     }
     c.span += (c.span_goal - c.span) * t
