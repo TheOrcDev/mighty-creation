@@ -36,7 +36,20 @@ const TOWN_TAP_REACH: f32 = 3.0
 const TOWN_GREETS: f32 = 2.3
 /// The numbers of these people, far from those of all others, so that each keeps their looks.
 const TOWN_PEG: u32 = 9400
-const TOWN_SCENES: u64 = 8
+const TOWN_SCENES: u64 = 11
+/// A scene farther than this outside the screen is certainly not seen, in units. Of the screen only the eye and the spot
+/// it looks at are known here, so it counts as wide as that of a laptop: these are the sine and cosine of the camera's
+/// tilt, the eye's height for each unit it is away, and half of what it sees for each unit of depth, to the side and up.
+const UNSEEN_BY: f32 = 9.0
+const EYE_LEANS: (f32, f32, f32) = (0.589, 0.808, 0.729)
+const EYE_TAKES: (f32, f32) = (0.53, 0.43)
+/// Whoever walks sees this far.
+const WALKER_SEES: f32 = 36.0
+/// A scene that is out stays out until another one is so much nearer to where the player looks.
+const STAYS_OUT: f32 = 5.0
+/// When a town wakes, those who live this near stay on its streets, and others go into its scenes, from this far away.
+const TOWN_ROUND: f32 = 21.0
+const LENT_FROM: f32 = 55.0
 
 /// Straight from the door to the place.
 const NO_VIA: (f32, f32) = (1.0e6, 1.0e6)
@@ -93,9 +106,12 @@ pub struct TownLife {
     waits: bool = false
     phone: bool = false
     count: u64 = 0
-    funs: [TownFun; 8] = [TownFun {}; 8]
+    funs: [TownFun; 11] = [TownFun {}; 11]
     /// How far each scene has come: 0 everybody is at home, 1 everybody is there.
-    into: [f32; 8] = [0.0; 8]
+    into: [f32; 11] = [0.0; 11]
+    /// Which ones may be on the screen, and which of these have room: those nearest to where the player looks.
+    seen: [bool; 11] = [false; 11]
+    near: [bool; 11] = [false; 11]
     glad: f32 = 0.0
     /// Where the last find stands.
     news: (f32, f32) = MIDDLE
@@ -117,7 +133,7 @@ fn nobody_out() -> TownLife { TownLife {} }
 fn town_near(up: u64, x: f32, z: f32) -> (u8, u8, f32) {
     let best: (u8, u8, f32) = (NO_TOWN, 0, 1.0e6)
     // Who looks at Clouds looks at the ground far behind them.
-    let towns: [(u8, u8, f32, f32); 4] = [(TOWN_TIDES, PLATE_LAGOON, TIDES_X, TIDES_Z), (TOWN_GLASS, PLATE_GLASS_HILL, 48.0, -62.0), (TOWN_CLOUDS, PLATE_CLOUD_TOWN, -45.0, -70.0), (TOWN_MOONS, PLATE_LAUNCH_COAST, 78.0, 2.0)]
+    let towns: [(u8, u8, f32, f32); 5] = [(TOWN_MOONS, PLATE_THE_MOON, 83.0, -52.0), (TOWN_TIDES, PLATE_LAGOON, TIDES_X, TIDES_Z), (TOWN_GLASS, PLATE_GLASS_HILL, 48.0, -62.0), (TOWN_CLOUDS, PLATE_CLOUD_TOWN, -45.0, -70.0), (TOWN_MOONS, PLATE_LAUNCH_COAST, 78.0, 2.0)]
     for t in towns {
         if !stands(up, t.1) { continue }
         let far = std.f32.hypot(x - t.2, z - t.3)
@@ -137,24 +153,19 @@ fn town_near(up: u64, x: f32, z: f32) -> (u8, u8, f32) {
 fn TownLife.read(mut l: TownLife, funs: [TownFun]) {
     l.waits = false
     l.count = std.num.min(funs.len(), TOWN_SCENES)
-    // Everybody is there already: the town was off the screen until now.
-    for i in 0..l.count {
-        l.funs[i] = funs[i]
-        l.into[i] = if l.is_time(i) { 1.0 } else { 0.0 }
-    }
-    let _ = l.count_people()
+    for i in 0..l.count { l.funs[i] = funs[i] }
 }
 
 /// Nobody does this: what it needs is not there.
-fn TownLife.leaves_out(mut l: TownLife, i: u64) {
-    l.funs[i].people = 0
-    let _ = l.count_people()
-}
+fn TownLife.leaves_out(mut l: TownLife, i: u64) { l.funs[i].people = 0 }
 
 fn TownLife.is_time(l: TownLife, i: u64) -> bool {
     let f = l.funs[i]
     if f.from > f.until { l.hour >= f.from || l.hour < f.until } else { l.hour >= f.from && l.hour < f.until }
 }
+
+/// Whether people are at it, or on their way there.
+fn TownLife.goes(l: TownLife, i: u64) -> bool { l.near[i] && l.is_time(i) }
 
 /// Counts those who are out. Returns how many places are left.
 fn TownLife.count_people(mut l: TownLife) -> u64 {
@@ -186,24 +197,90 @@ fn World.look_at_town(mut w: World) {
     let at = w.crowd.fun.look ?? (0.0, 0.0)
     if w.visitor is .Some(v) { at = v }
     let near = town_near(w.terrain.new_up, at.0, at.1)
-    if l.town != NO_TOWN && (near.0 != l.town || near.1 != l.plate || near.2 > TOWN_RESTS) { l = TownLife { phone: l.phone, time: l.time, hour: l.hour, glad: l.glad, news: l.news, kite: l.kite, balloon: l.balloon, butterfly: l.butterfly } }
+    if l.town != NO_TOWN && (near.0 != l.town || near.0 == TOWN_SUNS && near.1 != l.plate || near.2 > TOWN_RESTS) { l = TownLife { phone: l.phone, time: l.time, hour: l.hour, glad: l.glad, news: l.news, kite: l.kite, balloon: l.balloon, butterfly: l.butterfly } }
     if l.town == NO_TOWN && near.2 < TOWN_WAKES {
         l.town = near.0
         l.plate = near.1
         l.waits = true
         l.hour = w.laws.current.hour
+        w.lend_from_afar(at.0, at.1)
         if l.town == TOWN_TIDES {
             l.read(TIDES_FUN)
             if !w.tides_traffic.ferries[1].active { l.leaves_out(TIDES_GONDOLA) }
             // On a laptop a third one sails.
             if w.tides_traffic.ferries[2].active { l.funs[TIDES_GONDOLA].people = 6 }
-            let _ = l.count_people()
         }
         if l.town == TOWN_GLASS { l.read(GLASS_FUN) }
     }
     l.guest = w.visitor ?? NO_VIA
+    l.look_round((w.crowd.meeting.eye_x, w.crowd.meeting.eye_z), at, w.height_grid)
     w.town_life = l
 }
+
+/// Which scenes the player may see from `eye`, looking at `at`, and which of them have room.
+fn TownLife.look_round(mut l: TownLife, eye: (f32, f32), at: (f32, f32), grid: HeightGrid) {
+    let far = std.f32.max(1.0, std.f32.hypot(at.0 - eye.0, at.1 - eye.1))
+    let ux = (at.0 - eye.0) / far
+    let uz = (at.1 - eye.1) / far
+    let was = l.seen
+    let off: [f32; 11] = [0.0; 11]
+    for i in 0..l.count {
+        let f = l.funs[i]
+        let x = l.x + f.x
+        let z = l.z + f.z
+        if f.until > 1.0 {
+            // It goes about everywhere, all day.
+            l.seen[i] = true
+        } else if l.guest.0 < 1.0e5 {
+            off[i] = std.f32.hypot(x - at.0, z - at.1)
+            l.seen[i] = off[i] < WALKER_SEES
+        } else {
+            let ahead = (x - eye.0) * ux + (z - eye.1) * uz
+            let drop = far * EYE_LEANS.2 + 1.0 - std.f32.max(0.0, grid.height(x, z))
+            let depth = ahead * EYE_LEANS.1 + drop * EYE_LEANS.0
+            let side = std.f32.abs((x - eye.0) * uz - (z - eye.1) * ux)
+            let up = std.f32.abs(ahead * EYE_LEANS.0 - drop * EYE_LEANS.1)
+            off[i] = std.f32.hypot(side, up)
+            l.seen[i] = side < depth * EYE_TAKES.0 + UNSEEN_BY && up < depth * EYE_TAKES.1 + UNSEEN_BY
+        }
+        if l.into[i] > 0.0 { off[i] -= STAYS_OUT }
+    }
+    let most = if l.phone { TOWN_PHONE } else { TOWN_LAPTOP }
+    for i in 0..l.count {
+        let sum = l.funs[i].people.to_u64()
+        for j in 0..l.count { if j != i && l.seen[j] && l.is_time(j) && (off[j] < off[i] || off[j] == off[i] && j < i) { sum += l.funs[j].people.to_u64() } }
+        l.near[i] = l.seen[i] && sum <= most
+        // Nobody sees them come or go there.
+        if !l.seen[i] { l.into[i] = 0.0 } else if !was[i] && l.goes(i) { l.into[i] = 1.0 }
+    }
+    let _ = l.count_people()
+}
+
+/// Those last in the crowd are the ones who go into the scenes. When they live in the very town that wakes, others far
+/// away change places with them, or its streets would empty.
+fn World.lend_from_afar(mut w: World, x: f32, z: f32) {
+    let n = std.num.min(w.pegs().walkers, w.crowd.walkers.len())
+    let from = n - std.num.min(n, TOWN_LAPTOP)
+    let j: u64 = 0
+    for i in from..n {
+        let a = w.crowd.walkers[i]
+        if std.f32.hypot(a.x - x, a.z - z) > TOWN_ROUND || !w.crowd.may_change(i) { continue }
+        while j < from {
+            let b = w.crowd.walkers[j]
+            if b.child == a.child && std.f32.hypot(b.x - x, b.z - z) > LENT_FROM && w.crowd.may_change(j) { break }
+            j += 1
+        }
+        if j >= from { return }
+        w.crowd.walkers[i] = w.crowd.walkers[j]
+        w.crowd.walkers[j] = a
+        let way = w.crowd.ways[i]
+        w.crowd.ways[i] = w.crowd.ways[j]
+        w.crowd.ways[j] = way
+        j += 1
+    }
+}
+
+fn Crowd.may_change(c: Crowd, i: u64) -> bool { i < c.ways.len() && i < c.errands.len() && c.is_free(i) && c.walkers[i].fun == NO_FUN && c.errands[i].stop == NO_STOP && !c.at_kerb[i] }
 
 fn TownLife.step(mut l: TownLife, sky: stage.Sky, seconds: f32) {
     l.time = std.f32.rem_euclid(l.time + seconds, 3600.0)
@@ -212,7 +289,7 @@ fn TownLife.step(mut l: TownLife, sky: stage.Sky, seconds: f32) {
     let left = l.count_people()
     for i in 0..l.count {
         let n = l.funs[i].people.to_u64()
-        let goes = l.is_time(i)
+        let goes = l.goes(i)
         if goes && l.into[i] <= 0.0 {
             if n > left { continue }
             left -= n
@@ -251,7 +328,7 @@ fn TownLife.show(l: TownLife, i: u64, k: u32, s: TownSpot, era: u8, grid: Height
         let to = if gone < first { f.via } else { (std.f32.lerp(f.x, s.x, own), std.f32.lerp(f.z, s.z, own)) }
         at.x = l.x + std.f32.lerp(from.0, to.0, part)
         at.z = l.z + std.f32.lerp(from.1, to.1, part)
-        let homeward = !l.is_time(i)
+        let homeward = !l.goes(i)
         facing = std.f32.atan2(to.0 - from.0, to.1 - from.1) + (if homeward { std.f32.PI } else { 0.0 })
         act = stage.pose(if k % 3 == 1 { stage.CHAT } else { stage.HANG }, stage.WALK)
         beat = std.f32.fract(gone * STRIDE / std.f32.TAU)
