@@ -10,20 +10,25 @@ pub const BIODOME_Z: f32 = -70.0
 const BIODOME_SIZE: f32 = 4.4
 /// Its model from the middle down to the ground.
 const BIODOME_FOOT: f32 = 0.481
-/// These fly round under the bars all the time, and all of them come out when a finger knocks, for so long.
+/// These live under the bars, and all of them come out when a finger knocks, for so long.
 const PARROTS: u64 = 14
 const PARROTS_IN: u64 = 4
-const FLOCK_FLIES: f32 = 10.5
+const FLOCK_FLIES: f32 = 15.0
 /// They leave one after another, so many seconds apart, and each is away so long.
 const FLOCK_NEXT: f32 = 0.16
 const FLOCK_AWAY: f32 = FLOCK_FLIES - FLOCK_NEXT * 13.0
-const FLOCK_EVERY: f32 = 52.0
+const FLOCK_EVERY: f32 = 85.0
 const FLOCK_OUT: f32 = 5.0
 /// The dome is glass, but one of the five panes round its top stands open: which way it looks, how far its middle is
 /// from the middle of the dome, and how high. `draw/glass.blood` leaves this pane out.
 const WINDOW_TURN: f32 = 0.748
 const WINDOW_OUT: f32 = 1.34
 const WINDOW_HIGH: f32 = 3.41
+/// One of those inside sits so long, a flight to the next branch and back into the leaves with it: this part of the time
+/// it flies, and so far round the middle, in radians.
+const PARROT_SITS: f32 = 10.0
+const PARROT_FLIES: f32 = 0.26
+const PARROT_GOES: f32 = 1.9
 const PARROT_COLOURS: [u32; 5] = [0xFF5A4A, 0x3FC8F0, 0xFFD23F, 0x5AD66A, 0xFF8AD0]
 
 // ---- The Sky Garden ------------------------------------------------------------------------
@@ -53,6 +58,8 @@ pub struct GlassFinds {
     garden: bool = false
     dark: bool = false
     time: f32 = 0.0
+    /// Without the nights: they sleep then.
+    awake: f32 = 0.0
     dome_y: f32 = 0.0
     garden_y: f32 = 0.0
     /// Seconds since the flock came out, and since the light began to run.
@@ -74,6 +81,7 @@ fn GlassFinds.apply(mut f: GlassFinds, plan: game.Plan, grid: HeightGrid, fresh:
 
 fn GlassFinds.step(mut f: GlassFinds, dark: bool, s: f32) {
     f.time += s
+    if !dark { f.awake += s }
     f.dark = dark
     f.flock += s
     // Birds sleep at night.
@@ -108,9 +116,12 @@ fn GlassFinds.push_stills(f: GlassFinds, t: Terrain, mut still: Vec<stage.Still>
 /// open window, once round over the dome, and in by the same way.
 fn GlassFinds.parrot(f: GlassFinds, k: u64, ago: f32) -> math.Vec3 {
     let own = k.to_f32() * 2.39996
-    let round = (f.time - ago) * 0.75 + own
+    let t = (f.awake - ago) / PARROT_SITS + own
+    let hop = std.f32.floor(t)
+    let part = std.f32.smoothstep(0.0, PARROT_FLIES, t - hop)
+    let round = (hop + part) * PARROT_GOES + own
     let near = 1.0 + (k % 3).to_f32() * 0.3
-    let home = math.Vec3 { x: std.f32.sin(round) * near, y: 1.7 + (k % 4).to_f32() * 0.22 + std.f32.sin((f.time - ago) * 1.3 + own) * 0.16, z: std.f32.cos(round) * near }
+    let home = math.Vec3 { x: std.f32.sin(round) * near, y: 1.7 + (k % 4).to_f32() * 0.22 + std.f32.lerp(std.f32.sin(hop * 2.4), std.f32.sin((hop + 1.0) * 2.4), part) * 0.16 + std.f32.sin(part * std.f32.PI) * 0.2, z: std.f32.cos(round) * near }
     let since = f.away(k) - ago
     if since <= 0.0 || since >= FLOCK_AWAY { return home }
     let left = FLOCK_AWAY - since
@@ -138,14 +149,16 @@ fn GlassFinds.push_things(f: GlassFinds, mut things: Vec<stage.Thing>) {
             let size = 0.46 * (if k < PARROTS_IN { 1.0 } else { std.f32.smoothstep(0.0, 0.5, away) * std.f32.smoothstep(0.0, 0.5, FLOCK_AWAY - away) })
             if size < 0.01 { continue }
             let ahead = p.sub(f.parrot(k, 0.05))
-            let way = std.f32.atan2(ahead.x, ahead.z)
+            // One that sits looks where it would fly on.
+            let goes = std.f32.clamp(ahead.length() * 40.0 - 0.1, 0.0, 1.0)
+            let way = if goes > 0.0 { std.f32.atan2(ahead.x, ahead.z) } else { std.f32.atan2(p.z, -p.x) }
             if !f.known.bird {
                 petal(mut things, BIODOME_X + p.x, f.dome_y + p.y, BIODOME_Z + p.z, way, size * 0.7, PARROT_COLOURS[k % 5])
                 continue
             }
-            let flaps = std.f32.sin(f.time * 11.0 + k.to_f32() * 1.7)
+            let flaps = std.f32.sin(f.time * 11.0 + k.to_f32() * 1.7) * goes
             let climbs = std.f32.clamp(std.f32.atan2(ahead.y, std.f32.hypot(ahead.x, ahead.z)), -0.9, 0.9)
-            stage.put_turned(mut things, content.ITEM_BIRD.to_u16(), BIODOME_X + p.x, f.dome_y + p.y + flaps * 0.03, BIODOME_Z + p.z, nose_along(way, climbs + 0.06 + flaps * 0.1, -0.35), size, size, PARROT_COLOURS[k % 5], 0, flies)
+            stage.put_turned(mut things, content.ITEM_BIRD.to_u16(), BIODOME_X + p.x, f.dome_y + p.y + flaps * 0.03, BIODOME_Z + p.z, nose_along(way, (climbs + 0.06) * goes + flaps * 0.1, -0.35 * goes), size, size, PARROT_COLOURS[k % 5], 0, flies)
         }
     }
     if f.garden { f.push_lamps(mut things) }

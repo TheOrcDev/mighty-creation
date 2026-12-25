@@ -1,0 +1,189 @@
+/// The birds of the roofs. Most of the time they sit, each on a roof or a tree of its own. Now and then two or three
+/// take off one after another, fly one wide round over the village and come down on other perches.
+namespace world
+
+/// So many perches are kept, so far apart, in units: always more than there are birds.
+const PERCHES: u64 = 12
+const PERCHES_APART: f32 = 2.6
+/// For a bird that was not shown a perch yet.
+const NOWHERE: f32 = -99.0
+/// Higher places are better, but not when they are so far from the middle of the village: units up for each unit away.
+const PERCH_NEAR: f32 = 0.3
+/// The crown of a tree reaches so high, for a tree of size 1, and a bird sits a little in it.
+const TREE_TOP: f32 = 2.12
+/// How far over the highest perch they fly, over any ground, and the least above the sea, in units.
+const BIRD_OVER_ROOFS: f32 = 2.4
+const BIRD_OVER_HILLS: f32 = 4.5
+const BIRD_LEAST_HIGH: f32 = 6.5
+/// The round: how far from the middle, how much farther one of them flies than the next, and how many seconds.
+const FLOCK_WIDE: f32 = 9.0
+const FLOCK_BESIDE: f32 = 0.9
+const FLOCK_FLIES_FOR: f32 = 13.0
+/// The next few take off so many seconds later, at least, and up to as much again.
+const FLOCK_RESTS: f32 = 34.0
+/// They are used to a loud noise so many seconds after the last one that made them fly.
+const USED_TO_NOISE: f32 = 75.0
+/// The state of one that will take off in a moment.
+const WAITS_TO_GO: u8 = 2
+/// How much a bird leans for each radian a second it turns, and lifts its nose for each unit a second it climbs.
+const BIRD_LEANS: f32 = 0.5
+const BIRD_NOSE_UP: f32 = 0.2
+
+/// What the birds of the roofs know together.
+@derive(Copy)
+struct Flock {
+    perches: [math.Vec3; 12] = [math.Vec3.ZERO; 12]
+    count: u64 = 0
+    /// The middle of their rounds, and how high they fly.
+    x: f32 = 0.0
+    z: f32 = 0.0
+    high: f32 = BIRD_LEAST_HIGH
+    /// Seconds until the next few take off, and until a loud noise startles them again.
+    next: f32 = 9.0
+    used_to: f32 = 0.0
+    /// At night, and for a player who wants less movement, nobody takes off.
+    stays: bool = false
+}
+
+/// Shows the birds where they can sit: on the highest roofs and trees round the middle of the village. One whose perch is
+/// still there keeps it, the others fly to a new one. Call it when the island was built.
+@inline(never)
+fn LifeWorld.find_perches(mut lw: LifeWorld, homes: [HomeAnchor], still: [stage.Still], heart: math.Vec3) {
+    let f = Flock { next: lw.flock.next, used_to: lw.flock.used_to, stays: lw.flock.stays }
+    let top = BIRD_LEAST_HIGH - BIRD_OVER_ROOFS
+    while f.count < PERCHES {
+        let best = -1.0e6f32
+        let place = math.Vec3.ZERO
+        for h in homes { f.better(perch_on(h), heart, mut best, mut place) }
+        for s in still {
+            let t = s.thing
+            if t.form != FORM_TREE && t.form != FORM_PINE && t.form != forms.FORM_OAK { continue }
+            f.better(math.Vec3 { x: t.place.x, y: t.place.y + TREE_TOP * t.tall, z: t.place.z }, heart, mut best, mut place)
+        }
+        if best < -1.0e5 { break }
+        f.perches[f.count] = place
+        f.count += 1
+        f.x += place.x
+        f.z += place.z
+        top = std.f32.max(top, place.y)
+    }
+    if f.count == 0 { return }
+    f.x /= f.count.to_f32()
+    f.z /= f.count.to_f32()
+    f.high = top + BIRD_OVER_ROOFS
+    lw.flock = f
+    for i in 0..lw.creatures.len() {
+        let c = lw.creatures[i]
+        if c.species != .Bird { continue }
+        let is_new = c.roost == NOWHERE
+        if c.tag == 1u8 && lw.has_cactus {
+            c.home_x = lw.cactus_perch.x
+            c.home_z = lw.cactus_perch.z
+            c.roost = lw.cactus_perch.y
+        } else {
+            let kept = false
+            for p in f.perches { if std.f32.hypot(p.x - c.home_x, p.z - c.home_z) < 0.2 { c.roost = p.y; kept = true } }
+            if is_new || !kept {
+                lw.takes_perch(mut c, i)
+                if !is_new && c.state == 0u8 { c.leaves(f.x, f.z, FLOCK_WIDE, 0.0) }
+            }
+        }
+        if is_new {
+            c.x = c.home_x
+            c.y = c.roost
+            c.z = c.home_z
+        }
+        lw.creatures[i] = c
+    }
+}
+
+/// Keeps `p` if it is better than the best place so far and far enough from those that are taken.
+fn Flock.better(f: Flock, p: math.Vec3, heart: math.Vec3, mut best: f32, mut place: math.Vec3) {
+    let worth = p.y - PERCH_NEAR * std.f32.hypot(p.x - heart.x, p.z - heart.z)
+    if worth <= best { return }
+    for k in 0..f.count { if std.f32.hypot(p.x - f.perches[k].x, p.z - f.perches[k].z) < PERCHES_APART { return } }
+    best = worth
+    place = p
+}
+
+/// Where a bird sits on a home: on its ridge or beside its tip.
+fn perch_on(h: HomeAnchor) -> math.Vec3 {
+    // Half way to where something shines: there is a small post.
+    let fit = forms.home_fit(h.form)
+    let p = fit.top().scale(0.5)
+    let s = std.f32.sin(h.yaw)
+    let c = std.f32.cos(h.yaw)
+    math.Vec3 { x: h.x + p.x * c + p.z * s, y: h.y + fit.roof(p.x, p.z) * h.tall, z: h.z - p.x * s + p.z * c }
+}
+
+/// Bird `i` chooses a perch where no other sits or will sit.
+fn LifeWorld.takes_perch(mut lw: LifeWorld, mut c: Creature, i: u64) {
+    let from = next_life_u32(mut lw.rng).to_u64()
+    for k in 0..lw.flock.count {
+        let p = lw.flock.perches[(from + k) % lw.flock.count]
+        let free = true
+        for j in 0..lw.creatures.len() {
+            let o = lw.creatures[j]
+            if o.species == .Bird && j != i && o.roost != NOWHERE && std.f32.hypot(p.x - o.home_x, p.z - o.home_z) < 0.2 { free = false }
+        }
+        if !free { continue }
+        c.home_x = p.x
+        c.home_z = p.z
+        c.roost = p.y
+        return
+    }
+}
+
+/// Now and then a few of those that sit take off together. The first chooses the way round, the others keep beside it.
+fn LifeWorld.step_flock(mut lw: LifeWorld, dt: f32) {
+    lw.flock.used_to = std.f32.max(0.0, lw.flock.used_to - dt)
+    lw.flock.next -= dt
+    if lw.flock.next > 0.0 || lw.flock.stays { return }
+    lw.flock.next = FLOCK_RESTS * (1.0 + next_life_f32(mut lw.rng))
+    let birds: u64 = 0
+    for c in lw.creatures { if c.species == .Bird { birds += 1 } }
+    if birds == 0 { return }
+    let many = (birds + 1) / 2
+    if many > 3 { many = 3 }
+    let first = next_life_u32(mut lw.rng).to_u64() % birds
+    let wide = (FLOCK_WIDE + next_life_f32(mut lw.rng) * 2.5) * (if next_life_f32(mut lw.rng) < 0.5 { -1.0 } else { 1.0 })
+    let gone: u64 = 0
+    for i in 0..lw.creatures.len() {
+        let c = lw.creatures[i]
+        if c.species != .Bird || c.state != 0u8 || (c.tag.to_u64() + birds - first) % birds >= many { continue }
+        if c.tag == 1u8 && lw.has_cactus {
+            c.leaves(c.home_x, c.home_z, wide * 0.7, FLOCK_FLIES_FOR)
+        } else {
+            let own = gone.to_f32() * FLOCK_BESIDE
+            c.leaves(lw.flock.x, lw.flock.z, if wide < 0.0 { wide - own } else { wide + own }, FLOCK_FLIES_FOR + own)
+            // One after another.
+            c.timer += own
+            c.state = WAITS_TO_GO
+            c.rise = own * 0.6
+            lw.takes_perch(mut c, i)
+        }
+        gone += 1
+        lw.creatures[i] = c
+    }
+}
+
+/// Something startles a bird: it takes off at once, flies a short round, and comes back.
+fn LifeWorld.startles(mut lw: LifeWorld, mut c: Creature, react: f32) {
+    let alone = c.tag == 1u8 && lw.has_cactus
+    let wide = FLOCK_WIDE + (c.tag % 3).to_f32() * FLOCK_BESIDE
+    c.leaves(if alone { c.home_x } else { lw.flock.x }, if alone { c.home_z } else { lw.flock.z }, wide, 6.0 + next_life_f32(mut lw.rng) * 4.0)
+    c.react = react
+}
+
+/// Steps one bird of the flock.
+fn step_bird(mut c: Creature, high: f32, stays: bool, dt: f32) {
+    let perch = math.Vec3 { x: c.home_x, y: if c.roost == NOWHERE { 3.0 } else { c.roost }, z: c.home_z }
+    if c.state == 0u8 { return c.sits(perch, dt) }
+    if c.state == WAITS_TO_GO {
+        c.rise -= dt
+        if c.rise <= 0.0 { c.state = 1u8 }
+        return
+    }
+    if stays && c.react <= 0.0 { c.timer = std.f32.min(c.timer, 0.0) }
+    let _ = c.flies(perch, high + (c.tag % 3).to_f32() * 0.5, dt)
+}
