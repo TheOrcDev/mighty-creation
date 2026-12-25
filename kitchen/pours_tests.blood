@@ -1,0 +1,305 @@
+/// Only the food goes in: played with all forty things in all four places.
+namespace kitchen
+
+/// The models that are in the places or in the air now, without what stands on the counter.
+fn Play.models(p: Play) -> Vec<u16> {
+    let things: Vec<stage.Thing> = []
+    p.k.cooking.things(p.view, mut things)
+    let seen: Vec<u16> = []
+    for t in things { if t.place.z < 2.9 { seen.push(t.form) } }
+    seen
+}
+fn Play.shows(p: Play, form: u16) -> bool { for f in p.models() { if f == form { return true } }
+    false
+}
+
+/// This thing is sent into this place by a tap. Answers after how many frames the dish has it.
+fn Play.puts(mut p: Play, i: u64, thing: u8) -> u32 {
+    p.k.cooking.chosen = i.to_u8()
+    p.k.cooking.sends(thing)
+    for n in 0..90u32 {
+        for t in p.k.cooking.lies[i] { if t == thing { return n } }
+        p.runs(FRAME)
+    }
+    999
+}
+fn Play.opened(p: Play) -> u64 {
+    let n: u64 = 0
+    for t in p.told { if t is .Opens { .. } { n += 1 } }
+    n
+}
+fn a_food(form: u16) -> bool { form >= stage.FORM_FOOD && form < stage.FORM_FOOD + 40 }
+
+test "for all forty things and all four places no container lies there, neither before the knife nor after it" {
+    for size in [(390.0f32, 844.0f32), (1440.0f32, 900.0f32)] {
+        for i in 0..4u64 {
+            for thing in 0..40u8 {
+                let p = playing([thing], size.0, size.1)
+                assert p.puts(i, thing) < 60
+                p.runs(1.8)
+                for cut in [false, true] {
+                    for form in p.models() {
+                        assert !a_food(form) || form == stage.FORM_FOOD + thing.to_u16() && !has_container(thing)
+                        assert form < stage.FORM_EMPTY_BASKET || form > stage.FORM_EMPTY_JAR
+                        assert form != stage.FORM_STREAM && form != stage.FORM_BITS
+                    }
+                    let form = looks(thing, stage.PLACES[i], cut && i == 3)
+                    if form != DISSOLVED && !(thing == EGG && i != 3 && i != 1) { assert p.shows(form) }
+                    p.taps(p.at_dish(i))
+                    p.runs(if i == 3 { KNOCKS[0] + 0.05 } else { 1.0 })
+                }
+            }
+        }
+    }
+}
+
+test "a container is as fast as anything else, holds nothing up, and the next thing goes in while it still pours" {
+    for i in 0..4u64 {
+        let p = on_phone([stage.THING_APPLE, stage.THING_MILK, stage.THING_FLOUR, stage.THING_BERRIES, TOMATO])
+        // One frame more or less, because they set out from different crates.
+        let as_before = p.puts(i, stage.THING_APPLE).to_i32()
+        p.key(wire.KEY_BACKSPACE)
+        p.runs(1.0)
+        assert p.lie() == 0
+        for thing in [stage.THING_MILK, stage.THING_FLOUR, stage.THING_BERRIES] {
+            assert p.puts(i, thing).to_i32() - as_before <= 1
+            assert p.k.cooking.food_in(thing, i.to_u8()) < MOST_BODIES
+        }
+        let one = on_phone([stage.THING_MILK])
+        let _ = one.puts(i, stage.THING_MILK)
+        assert one.k.cooking.bodies[one.k.cooking.food_in(stage.THING_MILK, i.to_u8())].poured() < 0.1
+        one.told.clear()
+        one.taps(one.at_dish(i))
+        one.runs(LIES_FIRST + 0.1)
+        assert one.story() == "b"
+    }
+}
+
+test "a container flies home empty, once, and the crate has its thing all the time" {
+    for thing in [stage.THING_BERRIES, stage.THING_FLOUR, stage.THING_SALT, stage.THING_SPICE, stage.THING_RICE, stage.THING_OLIVES, stage.THING_MILK, stage.THING_HONEY] {
+        let p = on_phone([thing])
+        let _ = p.puts(0, thing)
+        let fell = false
+        let empty = false
+        for _ in 0..120u32 {
+            p.runs(FRAME)
+            fell = fell || p.shows(if stage.comes_as(thing) == .Pours { stage.FORM_STREAM } else { stage.FORM_BITS })
+            empty = empty || p.shows(empty_of(thing))
+        }
+        assert fell && empty
+        // Only the food is left.
+        assert p.bodies() == 1
+        assert p.story() == "twf"
+    }
+}
+
+test "nothing pours through a cap or a lid, and what trickles comes out of the open container" {
+    for thing in [stage.THING_MILK, stage.THING_HONEY, stage.THING_OLIVES, stage.THING_BERRIES, stage.THING_FLOUR, stage.THING_SALT, stage.THING_SPICE, stage.THING_RICE] {
+        let p = on_phone([thing])
+        let _ = p.puts(1, thing)
+        for _ in 0..40u32 {
+            p.runs(FRAME)
+            for b in p.k.cooking.bodies {
+                if !b.on || b.how != .Tips { continue }
+                let things: Vec<stage.Thing> = []
+                p.k.cooking.body_things(b, mut things)
+                let closed = false
+                let falls = false
+                for t in things {
+                    closed = closed || t.form == stage.FORM_FOOD + thing.to_u16()
+                    falls = falls || t.form == stage.FORM_BITS || t.form == stage.FORM_STREAM
+                }
+                assert !(closed && falls)
+                if stage.comes_as(thing) == .Pours || thing == stage.THING_OLIVES { assert !closed }
+            }
+        }
+    }
+}
+
+test "two containers over one dish pour from two sides" {
+    for i in 0..4u64 {
+        let p = on_phone([stage.THING_MILK, stage.THING_FLOUR])
+        let _ = p.k.cooking.hops(stage.PLACES[i], [stage.THING_MILK, stage.THING_FLOUR, stage.NOTHING])
+        let both: u32 = 0
+        for _ in 0..120u32 {
+            p.runs(FRAME)
+            let at: Vec<math.Vec3> = []
+            for b in p.k.cooking.bodies { if b.on && b.how == .Tips && b.since > 0.1 { at.push(b.at) } }
+            if at.len() < 2 { continue }
+            both += 1
+            assert at[0].distance(at[1]) > 0.6
+        }
+        assert both > 10
+    }
+}
+
+test "taken back it is whole again, while it pours and long after, and never twice" {
+    for i in 0..4u64 {
+        for thing in 0..40u8 {
+            for later in [0.1f32, 0.5, 0.85, 1.05, 2.0] {
+                let p = on_phone([thing])
+                let _ = p.puts(i, thing)
+                p.runs(later)
+                p.key(wire.KEY_BACKSPACE)
+                let flying: u64 = 0
+                for b in p.k.cooking.bodies { if b.on && b.shell == 0 {
+                    flying += 1
+                    assert b.how == .Home && !b.empty && !b.broken
+                    let things: Vec<stage.Thing> = []
+                    p.k.cooking.body_things(b, mut things)
+                    assert things.len() == 1 && things[0].form == stage.FORM_FOOD + thing.to_u16()
+                } }
+                assert flying == 1 && p.lie() == 0
+                p.runs(1.5)
+                assert p.bodies() == 0
+            }
+        }
+    }
+}
+
+test "an egg opens everywhere but in the water it boils in, and there when something else joins it" {
+    for i in [0u64, 2, 3] {
+        let p = on_phone([EGG])
+        let _ = p.puts(i, EGG)
+        for _ in 0..90u32 {
+            p.runs(FRAME)
+            let n = p.k.cooking.food_in(EGG, i.to_u8())
+            // Its white never hangs over the tin.
+            if i == 2 && n < MOST_BODIES { assert p.k.cooking.bodies[n].at.z < spot(.Oven, true).z + 0.2 }
+        }
+        assert p.opened() == (if i == 0 { 0u64 } else { 1 })
+        assert p.k.cooking.bodies[p.k.cooking.food_in(EGG, i.to_u8())].broken == (i != 3)
+        assert !p.shows(stage.FORM_FOOD + EGG.to_u16())
+    }
+    let p = on_phone([EGG, stage.THING_SALT, stage.THING_FLOUR, POTATO])
+    let _ = p.puts(1, EGG)
+    p.runs(0.5)
+    let _ = p.puts(1, stage.THING_SALT)
+    p.runs(1.2)
+    // With salt it is still a boiled egg.
+    assert p.opened() == 0 && p.shows(stage.FORM_FOOD + EGG.to_u16())
+    let _ = p.puts(1, stage.THING_FLOUR)
+    p.runs(1.2)
+    assert p.opened() == 1 && !p.shows(stage.FORM_FOOD + EGG.to_u16()) && p.shows(stage.FORM_YOLK)
+    // It does not close again.
+    p.key(wire.KEY_BACKSPACE)
+    p.runs(1.0)
+    assert p.opened() == 1 && p.shows(stage.FORM_YOLK)
+    // And at once when something else is there first.
+    let q = on_phone([EGG, POTATO])
+    let _ = q.puts(1, POTATO)
+    let _ = q.puts(1, EGG)
+    q.runs(FRAME)
+    assert q.opened() == 1
+}
+
+test "the knife's first knock changes what lies there, not the tap before it" {
+    let p = on_phone([TOMATO])
+    let _ = p.puts(3, TOMATO)
+    p.runs(1.0)
+    p.taps(p.at_dish(3))
+    p.runs(KNOCKS[0] - 0.05)
+    assert p.shows(stage.FORM_FOOD + TOMATO.to_u16()) && !p.shows(stage.FORM_PIECES + TOMATO.to_u16())
+    p.runs(0.1)
+    assert !p.shows(stage.FORM_FOOD + TOMATO.to_u16()) && p.shows(stage.FORM_PIECES + TOMATO.to_u16())
+}
+
+test "without big movements nothing tips and nothing streams: it is there" {
+    for thing in [stage.THING_MILK, stage.THING_BERRIES, stage.THING_SPICE] {
+        for i in 0..4u64 {
+            let p = on_phone([thing])
+            p.k.cooking.calm = true
+            let _ = p.puts(i, thing)
+            for _ in 0..80u32 {
+                assert p.bodies() == 1
+                for form in p.models() { assert !a_food(form) && form != stage.FORM_STREAM && form != stage.FORM_BITS }
+                p.runs(FRAME)
+            }
+        }
+    }
+}
+
+test "milk turns the water white and lets it rise, honey turns it golden, and the next pot has clear water again" {
+    let p = on_phone([stage.THING_MILK, stage.THING_HONEY])
+    let _ = p.puts(1, stage.THING_HONEY)
+    p.runs(1.5)
+    assert p.k.cooking.broth.z < 0.4 && p.k.cooking.broth.x > 0.95 && p.k.cooking.cloud > 0.9
+    p.key(wire.KEY_BACKSPACE)
+    p.runs(1.5)
+    assert p.k.cooking.broth.distance(math.Vec3.ONE) < 0.02 && p.k.cooking.cloud < 0.02
+    let _ = p.puts(1, stage.THING_MILK)
+    p.runs(1.5)
+    assert p.k.cooking.water() > WATER + 0.12 && p.k.cooking.water() < RIM[1] - 0.2 && p.k.cooking.cloud > 0.9
+    p.taps(p.at_dish(1))
+    p.runs(COOKS + GOLDEN + 2.0)
+    assert p.k.cooking.water() < WATER + 0.01
+    // Ice does not bleach it.
+    let q = on_phone([stage.THING_HONEY, stage.THING_ICE])
+    let _ = q.k.cooking.hops(.Pot, [stage.THING_HONEY, stage.THING_ICE, stage.NOTHING])
+    q.runs(4.0)
+    assert q.k.cooking.heat(.Pot) > 0.3 && q.k.cooking.broth.z < 0.4
+}
+
+test "ice melts while it cooks, but not on the board, and flour is gone from the water after a second" {
+    for i in 0..4u64 {
+        let p = on_phone([stage.THING_ICE])
+        let _ = p.puts(i, stage.THING_ICE)
+        p.runs(1.0)
+        let before = p.widest(stage.FORM_FOOD + stage.THING_ICE.to_u16())
+        p.taps(p.at_dish(i))
+        p.runs(COOKS_FOR[i] - 0.1)
+        if i < 3 { assert p.widest(stage.FORM_FOOD + stage.THING_ICE.to_u16()) < 0.6 * before }
+        assert p.shows(stage.FORM_POOL) == (i == 0 || i == 2)
+    }
+    let p = on_phone([stage.THING_FLOUR])
+    let _ = p.puts(1, stage.THING_FLOUR)
+    p.runs(0.7)
+    assert p.shows(stage.FORM_HEAP)
+    p.runs(1.0)
+    assert !p.shows(stage.FORM_HEAP) && p.k.cooking.cloud > 0.9
+}
+fn Play.widest(p: Play, form: u16) -> f32 {
+    let things: Vec<stage.Thing> = []
+    p.k.cooking.things(p.view, mut things)
+    let most: f32 = 0.0
+    for t in things { if t.form == form && t.place.z < 2.9 { most = std.f32.max(most, t.wide) } }
+    most
+}
+
+test "every mix of three has its room: in the pan, in the tin and on the board, beside the bowl" {
+    // Half as wide and as deep as each floor is, and half as wide as pieces are at size 1: up to 1.1 across. In the tin
+    // nothing may reach through the sides, elsewhere there is air around them.
+    let room: [(f32, f32); 4] = [(1.15, 1.15), (1.1, 1.1), (0.67, 0.47), (1.35, 0.95)]
+    let half: [f32; 4] = [0.45, 0.45, 0.55, 0.45]
+    let some: [u8; 7] = [EGG, stage.THING_MILK, stage.THING_HONEY, stage.THING_FLOUR, TOMATO, stage.THING_ICE, stage.THING_FISH]
+    for i in 0..4u64 { for a in some { for b in some { for c in some {
+        if a == b || b == c || a == c { continue }
+        for k in 0..3u64 {
+            let lies = [a, b, c]
+            let at = place_of(lies, k, i)
+            if spreads(lies[k], i) || i == 2 && lies[k] == EGG { continue }
+            // The pot is round, and on a phone its near rim hides the front of the water.
+            if i == 1 {
+                assert at.0.length() + 0.55 * at.1 < 1.1 && at.0.z < -0.15
+                continue
+            }
+            assert std.f32.abs(at.0.x) + half[i] * at.1 < room[i].0 && std.f32.abs(at.0.z) + half[i] * at.1 < room[i].1
+        }
+    } } } }
+}
+
+test "fish, shrimp and sausages lie down in the pan, and what is cut on the board lies level again" {
+    for thing in [stage.THING_FISH, stage.THING_SHRIMP, stage.THING_SAUSAGE] {
+        assert lies_down(thing, 0, false) && lies_down(thing, 2, false) && lies_down(thing, 3, false) && !lies_down(thing, 3, true)
+        let p = on_phone([thing])
+        p.taps(p.at_dish(0))
+        p.runs(0.1)
+        p.taps(p.at_crate(thing))
+        p.runs(1.8)
+        let n = p.k.cooking.food_in(thing, 0)
+        assert n < MOST_BODIES
+        // Its back is down: what was up points away from the player, and it does not hang in the air.
+        let up = p.k.cooking.bodies[n].turn.mul_vec3(math.Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+        assert up.z < -0.8 && p.k.cooking.bodies[n].at.y < floor_of(0, true) + 0.4
+    }
+}

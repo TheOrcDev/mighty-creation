@@ -133,6 +133,53 @@ The kitchen helps little, on purpose:
 - **Visiting somebody's island:** you see their last meal on the sign and their newest ones on the tables. Cooking is only at home. (A look into their kitchen: later, perhaps.)
 - **Never two loud things at once:** no shortage, Turning or festival begins while you are inside.
 
+**Only food is cooked.** What lies in pan, pot, oven and on the board is the food itself, as a cook puts it there. Bottle, sack, bowl, basket, jar, stone, string and rolling pin go back to the counter. Milk and honey are poured, powders, berries, rice and olives trickle out, and an egg is cracked unless it is to be a boiled one. The gesture is the same for all of them, and the place has the thing the moment it arrives: the pouring goes on beside that. With reduced motion the contents are simply there. `kitchen/looks.blood` has this table, and a test looks at all forty things in all four places.
+
+W is the model of the counter, P the pieces of the thing, C a second cut. On the board the arrow is the knife's first knock.
+
+| Thing | On the counter | Pan | Pot | Oven, in a tin | Board |
+| --- | --- | --- | --- | --- | --- |
+| 0 Berries | basket | P loose berries | P | P | P -> C halves |
+| 1 Milk | bottle | poured: a pool | poured: the water turns white and rises | a pool | poured into a small mixing bowl at the back corner |
+| 2 Egg | egg | cracked, as today | whole only for a boiled egg, else cracked | cracked | peeled egg -> C slices |
+| 3 Potato | potato | P sticks | P | W | W -> P |
+| 4 Flour | sack | sprinkled: a white heap | sprinkled, dissolves, the water gets cloudy | a heap | a heap, pressed flat |
+| 5 Apple | apple | P wedges | P | P | W -> P |
+| 6 Tomato | tomato | P quarters | P | P | W -> P |
+| 7 Carrot | with its green | P discs | P | P | W -> P |
+| 8 Onion | onion | P rings | P | P | W -> P |
+| 9 Pumpkin | pumpkin | P cubes | P | P | W -> P |
+| 10 Mushroom | mushroom | P slices | P | P | W -> P |
+| 11 Corn | cob in its husk | P three short pieces of the bare cob | P | P | W -> P |
+| 12 Beans | open pod | P loose beans | P | P | W -> P |
+| 13 Honey | pot with a dipper | poured: a golden pool | poured: the water turns golden | a pool | into the mixing bowl |
+| 14 Herbs | tied bunch | P loose leaves | P | P | P, finer |
+| 15 Salt | bowl | sprinkled: a small heap | dissolves | a small heap | a small heap |
+| 16 Spice | dish | sprinkled: a small golden heap | dissolves, golden | a small heap | a small heap |
+| 17 Chili | two pods | P rings | P | P | W -> P |
+| 18 Fish | fish | W | P fillets | W | W -> P |
+| 19 Shrimp | shrimp | W | W | W | W -> P |
+| 20 Seaweed | on a stone | P strands | P | P | P, finer |
+| 21 Rice | bowl, chopsticks | P a loose heap of rice | P | P | P |
+| 22 Olives | glass jar | P loose olives | P | P | P -> C rings |
+| 23 Lemon | with half a one | P slices | P | P | W -> P |
+| 24 Coconut | with half a one | P white pieces | P | P | W -> P |
+| 25 Banana | bunch | P discs | P | P | W -> P |
+| 26 Cocoa | open pod | P dark beans | P | P | W -> P |
+| 27 Ice | three cubes | W, melts | W, melts | W, melts | W -> P crushed |
+| 28 Ham | with bone | P slices | P | W | W -> P |
+| 29 Sausage | three links | W | P coins | W | W -> P |
+| 30 Roast | tied roll | W | P slices | W | W -> P |
+| 31 Pineapple | with crown | P rings | P | P | W -> P |
+| 32 Strawberry | strawberry | P halves | P | P | W -> P |
+| 33 Dragon fruit | with half a one | P slices | P | P | W -> P |
+| 34 Melon | with a slice | P triangles | P | P | W -> P |
+| 35 Star fruit | star | P star slices | P | P | W -> P |
+| 36 Cheese | wedge | P cubes | P | P | W -> P |
+| 37 Dough | with rolling pin | C flat and round | P plain balls | P one round ball | P -> C flat |
+| 38 Pasta | nest | W | W | W | W |
+| 39 Bread | loaf | P slices | P | P | W -> P |
+
 ## 6. The island eats
 
 | Where | What is seen | From above, on a phone |

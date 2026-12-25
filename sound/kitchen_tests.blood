@@ -132,15 +132,76 @@ fn times_of(out: wire.Out, sample: u32) -> Vec<f32> {
     at
 }
 
-test "the board knocks three times when the knife comes down, cracks through a carrot and is dull through flour" {
-    for hard in [true, false] {
+test "the board knocks three times: it cracks through what is hard, and is dull through what came out of a bottle, a jar or a shell" {
+    for c in [(stage.THING_CARROT, true), (stage.THING_COCONUT, true), (stage.THING_ICE, true), (stage.THING_FLOUR, false), (stage.THING_MILK, false), (stage.THING_HONEY, false), (stage.THING_OLIVES, false), (stage.THING_EGG, false)] {
         let (s, out) = in_kitchen()
-        s.cooked(mut out, [.FellIn { thing: if hard { stage.THING_CARROT } else { stage.THING_FLOUR }, place: .Board, speed: 5.0, at: PAN }], kitchen_view(), 0.016)
+        s.cooked(mut out, [.FellIn { thing: c.0, place: .Board, speed: 5.0, at: PAN }], kitchen_view(), 0.016)
         out.clear()
         s.cooked(mut out, [.Begins { place: .Board, seconds: 2.4, at: PAN }], kitchen_view(), 0.016)
         let knocks: u32 = 0
         for p in played(out) { if p.sample >= strike_id(.Wood, 0) && p.sample < strike_id(.Wood, 0) + VARIANTS { knocks += 1; assert p.delay >= 0.4 } }
-        assert knocks == 3 && times_of(out, edge_id(.Wood)).len() == (if hard { 3 } else { 0 })
+        assert knocks == 3 && times_of(out, edge_id(.Wood)).len() == (if c.1 { 3 } else { 0 })
+    }
+}
+
+/// What is heard in the frame in which a thing arrives.
+fn arrives(thing: u8, place: stage.Place) -> wire.Out {
+    let (s, out) = in_kitchen()
+    out.clear()
+    s.cooked(mut out, [.FellIn { thing, place, speed: 8.0, at: PAN }], kitchen_view(), 0.016)
+    move out
+}
+
+fn strikes_of(out: wire.Out, m: Material) -> u32 {
+    let count: u32 = 0
+    for p in played(out) { if p.sample >= strike_id(m, 0) && p.sample <= edge_id(m) { count += 1 } }
+    count
+}
+
+test "milk and honey are poured and their bottle does not knock: the stream ends by itself, and honey runs deeper" {
+    for place in stage.PLACES {
+        let pitches: [f32; 2] = [0.0, 0.0]
+        for i in 0..2u64 {
+            let out = arrives([stage.THING_MILK, stage.THING_HONEY][i], place)
+            assert strikes_of(out, .Glass) == 0 && strikes_of(out, .Wood) == 0 && strikes_of(out, .Metal) == 0
+            for p in played(out) { if p.sample == SAMPLE_POUR { pitches[i] = p.pitch; assert p.voice == VOICE_POURS && p.loudness < EGG_LOUDNESS && p.delay == LEANS_OVER } }
+            let ends: f32 = 0.0
+            for r in wire.records(out.words) { if r.op == wire.OUT_STOP && out.words[r.at] == VOICE_POURS { ends = std.f32.from_bits(out.words[r.at + 1]) } }
+            assert ends > FIRST_DROP + TRICKLES && ends < 1.5
+            // What runs on a voice is the stream, or the place itself.
+            for p in played(out) { assert p.voice != 0 || p.delay >= FIRST_DROP }
+            assert has_sound(out, SAMPLE_HISS) == (place == .Pan) && has_sound(out, SAMPLE_SPLASH) == (place == .Pot)
+            assert has_sound(out, SAMPLE_BUBBLE) == (i == 1)
+        }
+        assert pitches[0] > 0.0 && pitches[1] > 0.0 && pitches[1] < pitches[0] * 0.6
+    }
+}
+
+test "nothing trickles before the sack leans over, and all is down in under a second: powder and grains rustle, berries and olives patter, and the pot answers" {
+    for place in stage.PLACES {
+        for thing in [stage.THING_FLOUR, stage.THING_SALT, stage.THING_SPICE, stage.THING_RICE, stage.THING_BERRIES, stage.THING_OLIVES] {
+            let out = arrives(thing, place)
+            let is_hard = thing == stage.THING_BERRIES || thing == stage.THING_OLIVES
+            let bit = if !is_hard { SAMPLE_SHAKER } else if place == .Pot { SAMPLE_DROP } else if place == .Board { edge_id(.Wood) } else { edge_id(.Metal) }
+            let times = times_of(out, bit)
+            assert times.len() >= 5 && times[0] >= FIRST_DROP && times[0] < FIRST_DROP + 0.05 && times[times.len() - 1] > 0.6
+            for p in played(out) { assert p.voice != 0 || p.delay >= FIRST_DROP && p.delay < FIRST_DROP + TRICKLES + 0.05 && p.loudness < 0.3 }
+            assert strikes_of(out, .Glass) == 0
+            assert has_sound(out, SAMPLE_HISS) == (place == .Pan) && has_sound(out, SAMPLE_SPLASH) == (place == .Pot)
+        }
+    }
+}
+
+test "an egg that opens over the pot, the tin or the board cracks once, softer than in the pan, and nothing of it is hard" {
+    for place in stage.PLACES {
+        let (s, out) = in_kitchen()
+        out.clear()
+        s.cooked(mut out, [.FellIn { thing: stage.THING_EGG, place, speed: 8.0, at: PAN }, .Opens { place, at: PAN }], kitchen_view(), 0.016)
+        let cracks: u32 = 0
+        for p in played(out) { if p.sample == SAMPLE_EGG { cracks += 1; assert place == .Pan || p.loudness < EGG_LOUDNESS } }
+        assert cracks == 1
+        if place == .Oven || place == .Board { assert strikes_of(out, .Soft) > 0 }
+        if place == .Board { assert strikes_of(out, .Stone) == 0 }
     }
 }
 
@@ -239,6 +300,10 @@ test "cooking takes no memory" {
     while round < 3 {
         // The first round gives every list its size.
         if round == 1 { before = std.perf.heap_allocs() }
+        for thing in [stage.THING_HONEY, stage.THING_OLIVES, stage.THING_RICE] {
+            for place in stage.PLACES { out.clear(); s.cooked(mut out, [.FellIn { thing, place, speed: 8.0, at: PAN }], kitchen_view(), 0.016) }
+        }
+        out.clear()
         s.cooked(mut out, [.FellIn { thing: stage.THING_EGG, place: .Pan, speed: 8.0, at: PAN }, .Begins { place: .Pan, seconds: 3.0, at: PAN }], kitchen_view(), 0.016)
         for _ in 0..190u32 { out.clear(); s.cooked(mut out, [], kitchen_view(), 0.016) }
         s.cooked(mut out, [.Golden { place: .Pan, seconds: 1.0, at: PAN }], kitchen_view(), 0.016)

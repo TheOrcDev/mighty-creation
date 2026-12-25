@@ -60,6 +60,19 @@ const SPITS_GOLDEN: f32 = 26.0
 const HISS_LOUDNESS: f32 = 0.3
 const EGG_LOUDNESS: f32 = 0.5
 const GOLDEN_BELL: f32 = 0.34
+/// An egg that opens over the pot, the tin or the board: nothing but the crack, without the fat under it.
+const OPENS_LOUDNESS: f32 = 0.3
+/// A bottle or sack leans over first (`LEANS_OVER` in `kitchen/pours.blood`), the first drop is down so many seconds after
+/// it arrived (`FIRST_DROP`), and from then on it pours for so long.
+const LEANS_OVER: f32 = 0.16
+const FIRST_DROP: f32 = 0.28
+const TRICKLES: f32 = 0.48
+/// The stream out of a bottle, on the voice the board has free. It fades from the arrival on, within so many seconds, but is
+/// only heard once the bottle leans over. So its loudness is what it would have been at the arrival: a good half more.
+const VOICE_POURS: u32 = VOICE_COOKS + 3
+const MILK_POURS: f32 = 1.1
+const HONEY_POURS: f32 = 1.4
+const POUR_LOUDNESS: f32 = 0.28
 const PLATE_LOUDNESS: f32 = 0.36
 /// The notes when a meal is ready, in half tones from D. A new meal has the last two as well.
 const READY_NOTES: [i32; 6] = [0, 4, 7, 12, 16, 19]
@@ -316,11 +329,13 @@ fn Sound.kitchen_hears(mut s: Sound, c: stage.Cooked, view: stage.View, mut out:
             s.is_ready(place, if first { 6u32 } else { 4 }, false, side_of(view, at), mut out)
         }
         .Funny { place, kind, at } => s.is_funny(place, kind, side_of(view, at), mut out)
+        // In the pan the egg itself brings its crack along.
+        .Opens { place, at } => if place != .Pan { s.cook(SAMPLE_EGG, s.dice.between(1.02, 1.1), OPENS_LOUDNESS, side_of(view, at), 0.0, mut out) }
         .Eaten { at } => s.cat_eats(side_of(view, at), mut out)
     }
 }
 
-/// What a thing is made of, for the ear.
+/// What a thing is made of, for the ear, as it stands on the counter: milk is its bottle.
 fn feels(thing: u8) -> Material {
     match thing {
         stage.THING_MILK | stage.THING_HONEY | stage.THING_OLIVES => .Glass
@@ -331,6 +346,11 @@ fn feels(thing: u8) -> Material {
     }
 }
 
+/// What of it lies in the pan or on the board. The bottle and the shell are gone by then.
+fn food_feels(thing: u8) -> Material {
+    if thing == stage.THING_EGG || stage.comes_as(thing) != .Falls { .Soft } else { feels(thing) }
+}
+
 fn Sound.falls_in(mut s: Sound, thing: u8, place: stage.Place, force: f32, side: f32, mut out: wire.Out) {
     let b = s.stove.burners[place.index().to_u64()]
     b.lies = b.lies | 1u64 << (thing & 63).to_u32()
@@ -338,22 +358,79 @@ fn Sound.falls_in(mut s: Sound, thing: u8, place: stage.Place, force: f32, side:
     b.next = 0.25
     s.stove.burners[place.index().to_u64()] = b
     let pitch = s.dice.between(0.96, 1.05)
+    let comes = stage.comes_as(thing)
+    if comes != .Falls {
+        if comes == .Pours { s.pours(thing, pitch, side, mut out) } else { s.trickles(thing, place, side, mut out) }
+        // The fat takes it, or the water answers, when the first of it is down. Powder hardly hisses.
+        let is_powder = thing == stage.THING_FLOUR || thing == stage.THING_SALT || thing == stage.THING_SPICE
+        match place {
+            .Pan => s.cook(SAMPLE_HISS, pitch, HISS_LOUDNESS * (if is_powder { 0.4f32 } else { 0.8 }), side, FIRST_DROP + 0.02, mut out)
+            .Pot => {
+                s.strike(.Water, 0.3, if is_powder { 0.15 } else { 0.3 }, side, FIRST_DROP, mut out)
+                s.play(SAMPLE_SPLASH, 1.5 * pitch, if is_powder { 0.04 } else { 0.08 }, side, FIRST_DROP + 0.02, mut out)
+            }
+            _ => {}
+        }
+        return
+    }
     let is_egg = thing == stage.THING_EGG
     match place {
         .Pan => {
             // The pan itself is only just heard, under the splat. Then the fat takes it.
             s.strike(.Metal, force, 0.13, side, 0.0, mut out)
             if is_egg { s.cook(SAMPLE_EGG, pitch, EGG_LOUDNESS, side, 0.0, mut out) } else { s.strike(feels(thing), force, 0.6 * force, side, 0.0, mut out) }
-            s.cook(SAMPLE_HISS, pitch, HISS_LOUDNESS * (if thing == stage.THING_FLOUR { 0.4f32 } else { 1.0 }), side, if is_egg { 0.09 } else { 0.02 }, mut out)
+            s.cook(SAMPLE_HISS, pitch, HISS_LOUDNESS, side, if is_egg { 0.09 } else { 0.02 }, mut out)
         }
         .Pot => {
             s.strike(.Water, force, 0.7 * force + 0.15, side, 0.0, mut out)
             s.play(SAMPLE_SPLASH, 1.35 * pitch, 0.16 * force, side, 0.02, mut out)
-            // The shell comes to rest on the bottom.
-            if is_egg { s.strike(.Stone, 0.2, 0.12, side, 0.24, mut out) }
+            // Alone in there it stays whole, and its shell comes to rest on the bottom.
+            if is_egg && b.lies == 1u64 << stage.THING_EGG.to_u32() { s.strike(.Stone, 0.2, 0.12, side, 0.24, mut out) }
         }
-        .Oven => s.hit(feels(thing), .Stone, force * 0.7, side, 0.0, mut out)
-        .Board => s.hit(feels(thing), .Wood, force * 0.7, side, 0.0, mut out)
+        .Oven => s.hit(food_feels(thing), .Stone, force * 0.7, side, 0.0, mut out)
+        .Board => s.hit(food_feels(thing), .Wood, force * 0.7, side, 0.0, mut out)
+    }
+}
+
+/// A bottle is tipped: the stream swells and thins out. Honey runs deeper and longer, and comes in two thick gulps.
+fn Sound.pours(mut s: Sound, thing: u8, pitch: f32, side: f32, mut out: wire.Out) {
+    let is_thick = thing == stage.THING_HONEY
+    s.need(SAMPLE_POUR, mut out)
+    if s.is_heard() && s.have[SAMPLE_POUR.to_u64()] {
+        out.hold(SAMPLE_POUR, VOICE_POURS, pitch * (if is_thick { 0.7f32 } else { 1.5 }), POUR_LOUDNESS, side, LEANS_OVER, false)
+        out.record(wire.OUT_STOP, [VOICE_POURS, (if is_thick { HONEY_POURS } else { MILK_POURS }).to_bits()])
+    }
+    if is_thick {
+        s.cook(SAMPLE_BUBBLE, 0.5 * pitch, 0.12, side, FIRST_DROP + 0.06, mut out)
+        s.cook(SAMPLE_BUBBLE, 0.42 * pitch, 0.09, side, FIRST_DROP + 0.32, mut out)
+    }
+}
+
+/// A sack, a jar or a basket is tipped: powder and grains rustle, berries and olives patter on what is under them.
+fn Sound.trickles(mut s: Sound, thing: u8, place: stage.Place, side: f32, mut out: wire.Out) {
+    let (bits, pitch, loud): (u32, f32, f32) = match thing {
+        stage.THING_FLOUR => (5, 0.5, 0.09)
+        stage.THING_RICE => (11, 1.0, 0.13)
+        stage.THING_BERRIES => (6, 1.1, 0.09)
+        stage.THING_OLIVES => (6, 1.35, 0.1)
+        _ => (8, 1.35, 0.08)
+    }
+    let is_hard = thing == stage.THING_BERRIES || thing == stage.THING_OLIVES
+    let under: Material = if place == .Board { .Wood } else { .Metal }
+    for i in 0..bits {
+        let done = i.to_f32() / bits.to_f32()
+        let when = FIRST_DROP + TRICKLES * done + s.dice.between(0.0, 0.04)
+        let own = pitch * s.dice.between(0.88, 1.14)
+        // Most of it comes at once, the last ones are few and small.
+        let level = loud * s.dice.between(0.7, 1.0) * (1.0 - 0.6 * done)
+        if !is_hard {
+            s.play(SAMPLE_SHAKER, own, level, side, when, mut out)
+        } else if place == .Pot {
+            s.play(SAMPLE_DROP, own, level, side, when, mut out)
+        } else {
+            s.strike(.Soft, 0.4, 2.5 * level, side, when, mut out)
+            s.play(edge_id(under), own, level, side, when, mut out)
+        }
     }
 }
 
@@ -373,10 +450,10 @@ fn Sound.hatch_opens(mut s: Sound, place: stage.Place, side: f32, mut out: wire.
     s.strike(.Metal, 0.25, 0.2, side, HATCH_FALLS, mut out)
 }
 
-/// Three knocks of the knife. Through something hard it cracks, through something soft one hears more of the board.
+/// Three knocks of the knife. It meets the food and never what the food came in: through something hard it cracks, through something soft one hears more of the board.
 fn Sound.knife_knocks(mut s: Sound, lies: u64, side: f32, mut out: wire.Out) {
     let hard = false
-    for t in 0..stage.THING_COUNT.to_u8() { if lies >> t.to_u32() & 1 == 1 && feels(t) != .Soft { hard = true } }
+    for t in 0..stage.THING_COUNT.to_u8() { if lies >> t.to_u32() & 1 == 1 && food_feels(t) != .Soft { hard = true } }
     for i in 0..KNOCKS.len() {
         s.strike(.Wood, 0.5, 0.75, side, KNOCKS[i], mut out)
         if hard {

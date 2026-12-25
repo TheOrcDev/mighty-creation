@@ -1,0 +1,321 @@
+/// How food comes out of what it is kept in: bottle and pot pour, sack, bowl, basket and jar trickle, the egg opens. The
+/// container is a body of its own beside the food (`.Tips`), so nothing waits for it: the dish has the thing at once.
+///
+/// And what the pot's water makes of it: its colour, its level, powder that dissolves.
+namespace kitchen
+
+// ---- What shapes the feeling: seconds, room units, radians ----------------------------------------------------------
+/// The container leans over in this time, pours for so long, and stands up again in this.
+const LEANS_OVER: f32 = 0.16
+const POURS: f32 = 0.6
+const STANDS_UP: f32 = 0.15
+/// So long after the container came the first of it is in the dish, and there it grows for as long as it pours.
+const FIRST_DROP: f32 = 0.28
+/// How far it leans, and how much it is shaken when something trickles.
+const LEANS_FAR: f32 = 1.95
+const SHAKEN: f32 = 0.1
+/// How high its middle is over y = 0 for each place: over the pot's rim, and under the oven's arch.
+const POURS_HIGH: [f32; 4] = [1.75, 2.75, 0.85, 1.5]
+/// Its opening is so far from its middle, at size 1.
+const TO_OPENING: f32 = 0.42
+/// In the oven it pours into the front of the tin.
+const TIN_FRONT: f32 = 0.28
+/// Handfuls that fall one after the other, so many seconds apart.
+const HANDFULS: u32 = 5
+const HANDFULS_APART: f32 = 0.12
+/// A thing that comes apart when it lands is this small at first, and long: it bursts open.
+const APART_FROM: f32 = 0.55
+const APART_LONG: f32 = 1.35
+const APART_HOPS: f32 = 1.6
+
+// ---- How it lies ----------------------------------------------------------------------------------------------------
+/// How large a puddle is in each place: on the floor of the pan, in the tin, in the mixing bowl.
+const POOL_WIDE: [f32; 4] = [1.2, 1.0, 0.75, 0.38]
+/// Honey lies on milk, smaller.
+const HONEY_WIDE: f32 = 0.62
+const HONEY_ON: f32 = 0.025
+/// The bowl stands at the back corner of the board, clear of the knife, so high is what is in it, and the rest moves aside.
+const BOWL_AT: (f32, f32) = (-0.76, -0.52)
+const BOWL_FULL: f32 = 0.2
+const BESIDE_BOWL: (f32, f32) = (0.3, 0.14)
+/// The tin's floor is so thick.
+const TIN_FLOOR: f32 = 0.04
+/// What cannot be cut is pressed: so flat, and so much wider.
+const PRESSED: (f32, f32) = (0.55, 1.2)
+/// Of the ice so much is left when it is golden, and the puddle around it is so large then.
+const ICE_LEFT: f32 = 0.25
+const ICE_POOL: f32 = 0.7
+
+// ---- The water ------------------------------------------------------------------------------------------------------
+/// It rises for milk, for honey and for anything else that comes in, and takes its colour and height this fast.
+const MILK_RISES: f32 = 0.14
+const HONEY_RISES: f32 = 0.06
+const FOOD_RISES: f32 = 0.02
+const WATER_FOLLOWS: f32 = 9.0
+/// What is in it spreads on its top as a cloud, up to so large. A powder lies on it for so long.
+const CLOUD_WIDE: f32 = 1.28
+const DISSOLVES: f32 = 0.95
+/// The water is a little darker around what swims in it, so wide for its size: pale food is seen in milk by it.
+const RING_WIDE: f32 = 0.8
+const RING_DARK: math.Vec3 = math.Vec3 { x: 0.84, y: 0.8, z: 0.76 }
+
+/// The colour of what is poured or sprinkled, as one sees it before it cooks. The models are white.
+fn raw_color(thing: u8) -> math.Vec3 {
+    match thing {
+        stage.THING_MILK => math.Vec3 { x: 1.0, y: 0.99, z: 0.95 }
+        stage.THING_HONEY => math.Vec3 { x: 1.0, y: 0.68, z: 0.16 }
+        stage.THING_FLOUR => math.Vec3 { x: 1.0, y: 0.97, z: 0.9 }
+        stage.THING_SPICE => math.Vec3 { x: 0.95, y: 0.56, z: 0.14 }
+        stage.THING_BERRIES => math.Vec3 { x: 0.52, y: 0.24, z: 0.6 }
+        stage.THING_OLIVES => math.Vec3 { x: 0.5, y: 0.6, z: 0.24 }
+        stage.THING_ICE => math.Vec3 { x: 0.76, y: 0.92, z: 1.0 }
+        _ => math.Vec3 { x: 1.0, y: 1.0, z: 0.97 }
+    }
+}
+
+/// Whether it lies there as a puddle, or is in the water: then it needs no room of its own.
+fn spreads(thing: u8, i: u64) -> bool {
+    let form = looks(thing, stage.PLACES[i], false)
+    form == stage.FORM_POOL || form == DISSOLVED
+}
+
+/// Whether the egg among these is out of its shell: everywhere but in the water of a boiled egg. On the board it is peeled.
+fn is_opened(i: u64, lies: [u8; 3]) -> bool {
+    if i != 1 { return i < 3 }
+    let n: u64 = 0
+    while n < 3 && lies[n] != stage.NOTHING { n += 1 }
+    !(resolve(.Pot, lies[0..n]) is .Meal { meal: stage.MEAL_BOILED_EGG, .. })
+}
+
+/// The floor of a place, where food comes to rest.
+fn floor_of(i: u64, tall: bool) -> f32 { spot(stage.PLACES[i], tall).y + (if i == 2 { TIN_FLOOR } else { 0.0 }) }
+
+/// How high the water in the pot stands now.
+fn Cooking.water(c: Cooking) -> f32 { WATER + c.brim }
+
+/// After the knife's first knock.
+fn Cooking.is_cut(c: Cooking, i: u64) -> bool {
+    let d = c.dishes[i]
+    i == 3 && (d.doing == .Cooks && d.since >= KNOCKS[0] || d.doing == .Golden || d.doing == .Tossed)
+}
+
+/// How far it is cooked, also while it takes its run-up.
+fn Cooking.is_done(c: Cooking, i: u64) -> f32 { if c.dishes[i].doing == .Tossed { 1.0 } else { c.heat(stage.PLACES[i]) } }
+
+/// How much of it is out of its container, 0 to 1.
+fn Body.poured(b: Body) -> f32 { if stage.comes_as(b.thing) == .Falls { 1.0 } else { part_of(b.since, FIRST_DROP, FIRST_DROP + POURS) } }
+
+/// So long after it came one sees the container open and empty. Bottle, honey pot and jar have a cap, a dipper or a lid, and
+/// are open at once; the others when the first of it falls.
+fn Body.opens_after(b: Body) -> f32 { if stage.comes_as(b.thing) == .Pours || b.thing == stage.THING_OLIVES { 0.0 } else { LEANS_OVER } }
+
+// ---- Coming in ------------------------------------------------------------------------------------------------------
+
+/// The way a container leans: away from the room's middle, and into the oven over one of its front corners. The second one
+/// of a dish leans the other way (`side` -1), or the two would hang in the same spot.
+fn pours_way(i: u64, side: f32, tall: bool) -> math.Vec3 {
+    let x = if spot(stage.PLACES[i], tall).x < 0.0 { -side } else { side }
+    if i == 2 { math.Vec3 { x: 0.8 * x, y: 0.0, z: -0.6 } } else { math.Vec3 { x, y: 0.0, z: 0.0 } }
+}
+
+/// Where the middle of a container is while it pours on this spot: beside it.
+fn pours_from(i: u64, side: f32, x: f32, z: f32, tall: bool) -> math.Vec3 {
+    let on = math.Vec3 { x, y: POURS_HIGH[i], z: if i == 2 { spot(.Oven, tall).z + TIN_FRONT } else { z } }
+    on.sub(pours_way(i, side, tall).scale(TO_OPENING * std.f32.sin(LEANS_FAR)))
+}
+
+/// Whether a container pours into this dish from its usual side, or is on its way there.
+fn Cooking.someone_pours(c: Cooking, i: u64) -> bool {
+    for b in c.bodies { if b.on && (b.how == .Tips || b.how == .Aimed && stage.comes_as(b.thing) != .Falls) && b.dish.to_u64() == i && b.side > 0.0 { return true } }
+    false
+}
+
+/// Where a container flies to: the place where its contents will lie, as far as one knows now.
+fn pours_at(i: u64, side: f32, tall: bool) -> math.Vec3 {
+    let p = spot(stage.PLACES[i], tall)
+    pours_from(i, side, p.x, p.z, tall)
+}
+
+/// It is there. Its food lies in the dish from this moment on; the container is a body of its own and pours it.
+fn Cooking.is_poured(mut c: Cooking, n: u64, i: u64) {
+    let b = c.bodies[n]
+    let rest = place_of(c.lies[i], c.count(i) - 1, i)
+    let p = spot(stage.PLACES[i], c.tall)
+    let low = if i == 1 { c.water() } else { floor_of(i, c.tall) + 0.5 * rest.1 }
+    c.bodies[n] = Body { on: true, how: .Lies, thing: b.thing, dish: b.dish, at: math.Vec3 { x: p.x + rest.0.x, y: low, z: p.z + rest.0.z }, size: rest.1, size_to: rest.1 }
+    let s = c.free_body()
+    // Without big movements, or with no room in the air, it is simply there.
+    if c.calm || s >= MOST_BODIES {
+        c.bodies[n].since = FIRST_DROP + POURS + DISSOLVES
+        return
+    }
+    c.bodies[s] = Body { on: true, how: .Tips, thing: b.thing, dish: b.dish, at: b.at, turn: b.turn, size: b.size, size_to: 1.0, side: b.side }
+}
+
+/// The body of this food in this dish, or `MOST_BODIES`.
+fn Cooking.food_in(c: Cooking, thing: u8, dish: u8) -> u64 {
+    for n in 0..c.bodies.len() { if c.bodies[n].on && c.bodies[n].how == .Lies && c.bodies[n].thing == thing && c.bodies[n].dish == dish { return n } }
+    MOST_BODIES
+}
+
+/// A container leans over, pours, stands up and flies home without its food.
+fn Cooking.tips_over(mut c: Cooking, n: u64, time: f32) {
+    let b = c.bodies[n]
+    let i = b.dish.to_u64()
+    let food = c.food_in(b.thing, b.dish)
+    if food < MOST_BODIES { c.bodies[n].at = b.at.lerp(pours_from(i, b.side, c.bodies[food].at.x, c.bodies[food].at.z, c.tall), std.f32.min(1.0, time * 18.0)) }
+    let ends = LEANS_OVER + POURS
+    let far = LEANS_FAR * smooth(part_of(b.since, 0.0, LEANS_OVER)) * (1.0 - smooth(part_of(b.since, ends, ends + STANDS_UP)))
+    if stage.comes_as(b.thing) == .Trickles && far >= LEANS_FAR { far += SHAKEN * std.f32.sin(b.since * 55.0) }
+    let way = pours_way(i, b.side, c.tall)
+    c.bodies[n].turn = math.Quat.from_axis_angle(math.Vec3 { x: way.z, y: 0.0, z: -way.x }, far)
+    if b.since < ends + STANDS_UP { return }
+    c.bodies[n].how = .Home
+    c.bodies[n].empty = true
+    c.bodies[n].size_to = c.in_crate()
+    c.bodies[n].speed = math.Vec3 { x: 0.0, y: 0.5 * HOPS_HOME, z: 0.0 }
+}
+
+/// The food flies home: when its container is still in the air it is full again, and that is the one that flies.
+fn Cooking.is_refilled(mut c: Cooking, n: u64) {
+    for s in 0..c.bodies.len() {
+        if s == n || !c.bodies[s].on || c.bodies[s].thing != c.bodies[n].thing || !c.bodies[s].empty && c.bodies[s].how != .Tips { continue }
+        c.bodies[n].at = c.bodies[s].at
+        c.bodies[n].turn = c.bodies[s].turn
+        c.bodies[n].size = c.bodies[s].size
+        c.bodies[s].on = false
+    }
+}
+
+/// It came down as a whole and lies there as pieces: small and long for a moment, and then all over its place.
+fn Cooking.comes_apart(mut c: Cooking, n: u64) {
+    let b = c.bodies[n]
+    if looks(b.thing, stage.PLACES[b.dish.to_u64()], false) == stage.FORM_FOOD + b.thing.to_u16() { return }
+    c.bodies[n].turn = math.Quat.IDENTITY
+    c.bodies[n].spin = math.Vec3.ZERO
+    c.bodies[n].size = b.size * APART_FROM
+    c.bodies[n].squash = APART_LONG
+    c.bodies[n].squash_speed = 0.0
+    c.bodies[n].speed.y = std.f32.max(b.speed.y, APART_HOPS)
+}
+
+/// Opens the egg that lies in this dish, when it is not to be a boiled one. On the board only the one that just came.
+fn Cooking.opens_egg(mut c: Cooking, i: u64, came: u8, mut told: Vec<stage.Cooked>) {
+    if i == 0 || i == 3 && came != stage.THING_EGG { return }
+    let n = c.food_in(stage.THING_EGG, i.to_u8())
+    if n >= MOST_BODIES || c.bodies[n].broken || i < 3 && !is_opened(i, c.lies[i]) { return }
+    c.shells_fly(n)
+    stage.add(mut told, .Opens { place: stage.PLACES[i], at: c.bodies[n].at })
+    c.bodies[n].turn = math.Quat.IDENTITY
+    c.bodies[n].spin = math.Vec3.ZERO
+    c.bodies[n].size = 0.5
+    c.bodies[n].squash = APART_LONG
+    c.bodies[n].squash_speed = 0.0
+    c.bodies[n].broken = i < 3
+    // Over the tin, not before it in the oven's mouth.
+    if i == 2 {
+        c.bodies[n].at.z = std.f32.min(c.bodies[n].at.z, spot(.Oven, c.tall).z + 0.1)
+        c.bodies[n].speed.z = 0.0
+    }
+}
+
+/// The halves of the shell fly off, away from the middle of the dish.
+fn Cooking.shells_fly(mut c: Cooking, n: u64) {
+    let b = c.bodies[n]
+    let out = b.at.sub(spot(stage.PLACES[b.dish.to_u64()], c.tall))
+    let flat = math.Vec3 { x: out.x, y: 0.0, z: out.z + 0.001 }.normalize_or_zero()
+    let aside = math.Vec3 { x: flat.z, y: 0.0, z: -flat.x }
+    for k in 0..2u32 {
+        let s = c.free_body()
+        if s >= MOST_BODIES { break }
+        let way: f32 = if k == 0 { 1.0 } else { -1.0 }
+        c.bodies[s] = Body {
+            on: true, how: .Loose, shell: (k + 1).to_u8(), at: b.at, turn: b.turn, size: b.size, size_to: b.size
+            speed: flat.scale(2.2).add(aside.scale(way * 3.1)).add(math.Vec3 { x: 0.0, y: 6.4 + 0.9 * way, z: 0.0 })
+            spin: aside.scale(way * 9.0).add(flat.scale(way * 7.0))
+        }
+    }
+}
+
+// ---- The water ------------------------------------------------------------------------------------------------------
+
+/// The water takes the colour of what is in it: at once from what dissolves, and from the rest while it cooks.
+fn Cooking.step_water(mut c: Cooking, time: f32) {
+    let sum = math.Vec3.ZERO
+    let all: f32 = 0.0
+    let strong: f32 = 0.0
+    let cloud: f32 = 0.0
+    let up: f32 = 0.0
+    let warm = std.f32.min(1.0, c.is_done(1) * 1.2)
+    for t in c.lies[1] {
+        if t == stage.NOTHING { continue }
+        let color = taste(t)
+        // What has no colour leaves the water as it is.
+        let part = if color == math.Vec3.ONE { 0.0 } else { warm }
+        up += if t == stage.THING_MILK { MILK_RISES } else if t == stage.THING_HONEY { HONEY_RISES } else { FOOD_RISES }
+        if spreads(t, 1) {
+            let n = c.food_in(t, 1)
+            part = if n < MOST_BODIES { c.bodies[n].poured() } else { 0.0 }
+            // Salt cannot be seen in water.
+            if t == stage.THING_SALT { part = 0.0 }
+            color = raw_color(t)
+            cloud = std.f32.max(cloud, part)
+        }
+        sum = sum.add(color.scale(part))
+        all += part
+        strong = std.f32.max(strong, part)
+    }
+    let goal = if all > 0.001 { math.Vec3.ONE.lerp(sum.scale(1.0 / all), strong) } else { math.Vec3.ONE }
+    let near = std.f32.min(1.0, WATER_FOLLOWS * time)
+    c.broth = c.broth.lerp(goal, near)
+    c.brim += (up - c.brim) * near
+    c.cloud += (cloud - c.cloud) * near
+}
+
+// ---- What is drawn --------------------------------------------------------------------------------------------------
+
+/// What falls out of a container: a strand for milk and honey, handfuls for the rest.
+fn Cooking.pour_things(c: Cooking, b: Body, mut things: Vec<stage.Thing>) {
+    let t = b.since - LEANS_OVER
+    let i = b.dish.to_u64()
+    if t <= 0.0 || c.food_in(b.thing, b.dish) >= MOST_BODIES { return }
+    let from = b.at.add(b.turn.mul_vec3(math.Vec3 { x: 0.0, y: TO_OPENING * b.size, z: 0.0 }))
+    let floor = if i == 1 { c.water() } else { floor_of(i, c.tall) }
+    let tint = tint_of(raw_color(b.thing))
+    if stage.comes_as(b.thing) == .Pours {
+        let low = std.f32.max(floor, from.y - drops(t))
+        let high = from.y - drops(t - POURS)
+        if high > low + 0.02 { stage.put(mut things, stage.FORM_STREAM, from.x, low, from.z, 0.0, 1.0, high - low, tint, 0, false) }
+        return
+    }
+    for k in 0..HANDFULS {
+        let fell = t - k.to_f32() * HANDFULS_APART
+        let y = from.y - drops(fell)
+        if fell <= 0.0 || y < floor { continue }
+        stage.put(mut things, stage.FORM_BITS, from.x + (if k % 2 == 0 { 0.06 } else { -0.06 }), y, from.z, k.to_f32() * 2.1, 1.0, 1.0, tint, 0, false)
+    }
+}
+/// How far something is down after so many seconds. It does not begin quite slowly: it is pushed from behind.
+fn drops(t: f32) -> f32 { if t <= 0.0 { 0.0 } else { t * (2.5 + 0.5 * FALLS * t) } }
+
+/// Puddle, heap in the water, and the mixing bowl: what `body_things` does not draw like a piece of food.
+fn Cooking.spread_things(c: Cooking, b: Body, at: math.Vec3, turn: math.Quat, glow: u8, mut things: Vec<stage.Thing>) {
+    let i = b.dish.to_u64()
+    let color = raw_color(b.thing)
+    if i == 1 {
+        // A powder swims on the water, and is gone.
+        let u = hill(part_of(b.since, FIRST_DROP, FIRST_DROP + DISSOLVES))
+        if stage.comes_as(b.thing) == .Trickles && u > 0.02 { stage.put_turned(mut things, stage.FORM_HEAP, at.x, at.y - 0.03, at.z, turn, 0.9 * u, 0.6 * u, tint_of(color), 0, false) }
+        return
+    }
+    let honey = b.thing == stage.THING_HONEY
+    let on_milk = honey && c.food_in(stage.THING_MILK, b.dish) < MOST_BODIES
+    let foot = at.y - 0.5 * b.size + (if honey { HONEY_ON } else { 0.0 })
+    let part = b.poured()
+    if i == 3 {
+        if !on_milk { stage.put(mut things, stage.FORM_MIXING_BOWL, at.x, foot, at.z, 0.0, 1.0, 1.0, 0xFFFFFF, 0, true) }
+        foot += BOWL_FULL * (0.4 + 0.6 * part)
+    }
+    let wide = b.size * std.f32.sqrt(part) * (if on_milk { HONEY_WIDE } else { 1.0 })
+    if part > 0.0 { stage.put_turned(mut things, stage.FORM_POOL, at.x, foot, at.z, turn, wide, b.size, tint_of(color.lerp(color.mul(GOLD), if i == 3 { 0.0 } else { c.is_done(i) })), glow, false) }
+}
