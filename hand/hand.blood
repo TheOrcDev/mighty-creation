@@ -108,6 +108,8 @@ pub struct Hand {
     chips: Vec<Chip>
     /// Pre-allocated discovery landing queue (`MAX_LANDINGS` slots).
     landings: Vec<LandingSlot>
+    /// The body that a finger pulled off the Ring last and has not let go since, or -1.
+    off_ring: i32 = -1
     /// Cached discovery state passed to `Ring.know` on pickup, release or clash (never per frame).
     known_found: game.Found
     known_tried: game.TriedPairs
@@ -234,6 +236,7 @@ pub fn Hand.touched(mut h: Hand, e: wire.Event, view: stage.View) {
             let .Some(bi) = picked else { return }
             let .Some(slot) = h.tracker.on_event(e) else { return }
             h.attach_finger_to_body(slot, bi, clamp_to_hand_view(spot, view))
+            h.off_ring = -1
             if again {
                 // The other one may be on its way already.
                 h.bodies[bi].clash_cooldown = SPARED
@@ -268,7 +271,7 @@ pub fn Hand.touched(mut h: Hand, e: wire.Event, view: stage.View) {
         .Lift { item, place, size } => {
             let synthetic_down = wire.Event { kind: wire.IN_DOWN, id: e.id, x: e.x, y: e.y, a: e.a, b: e.b, time: e.time }
             h.start_lift_from_ring(synthetic_down, view, item, place, size)
-            return
+            if e.kind != wire.IN_UP { return }
         }
         .Take { item, place, size } => {
             h.take_from(item, place, size, view)
@@ -334,7 +337,16 @@ pub fn Hand.touched(mut h: Hand, e: wire.Event, view: stage.View) {
             if bi < h.bodies.len() && h.bodies[bi].active {
                 let item = h.bodies[bi].item
                 h.bodies[bi].finger_slot = -1
-                if was_tap && h.tapped.again && h.tapped.body == bi {
+                // Use the finger's raw spot (not lifted) when checking if released over the Ring.
+                let over_ring = h.ring.covers(e.x, e.y, view)
+                let onto: Option<(u8, math.Vec3, f32)> = if over_ring && h.off_ring == bi_i { h.ring.dropped_on(item, e.x, e.y, view) } else { .None }
+                h.off_ring = -1
+                if onto is .Some(other) {
+                    // Dragged from the Ring onto something else on it: the two are to meet.
+                    h.bodies[bi].let_go(math.Vec3 { x: 0.0, y: RISES_TO_MEET, z: 0.0 }, false)
+                    h.queue_happening(stage.Happening.LetGo { item, place: view.hand_to_world(h.bodies[bi].place) })
+                    h.take_from(other.0, other.1, other.2, view)
+                } else if was_tap && h.tapped.again && h.tapped.body == bi {
                     h.tapped = Tapped {}
                     h.give_back(bi, math.Vec3 { x: 0.0, y: HOPS_HOME, z: 0.0 })
                 } else if was_tap {
@@ -352,8 +364,6 @@ pub fn Hand.touched(mut h: Hand, e: wire.Event, view: stage.View) {
                     let vx = view.units(vel_px.0)
                     let vy = -view.units(vel_px.1)
                     let throw_vel = clamp_speed(math.Vec3 { x: vx, y: vy, z: 0.0 }, MAX_THROW_SPEED)
-                    // Use the finger's raw spot (not lifted) when checking if released over the Ring.
-                    let over_ring = h.ring.covers(e.x, e.y, view)
                     if flick_down || over_ring {
                         h.give_back(bi, throw_vel)
                     } else {
@@ -416,6 +426,8 @@ pub fn Hand.looked(h: Hand) -> stage.Look { h.look }
 pub fn Hand.take(mut h: Hand, item: u8) {
     // What was just made sets off for the island now, so the two never meet.
     for l in mut h.landings { if l.phase == LandingPhase.Waiting { l.timer = 0.0 } }
+    // That it is in hand is said now, so not its name once more.
+    h.ring.pointed_for = -1.0
     let lim_x = std.f32.max(0.25, h.craft_half_x - 0.45)
     let partner = h.find_any_crafting_body()
     if partner.is_some() {
@@ -743,7 +755,7 @@ pub fn Hand.things(h: Hand, view: stage.View, mut things: Vec<stage.Thing>) {
                 shadow: true
             })
         } else {
-            let bob: f32 = if h.bodies[i].mode == BodyMode.Hovering {
+            let bob: f32 = if h.bodies[i].mode == BodyMode.Hovering && !h.reduced_motion {
                 std.f32.sin(h.bodies[i].bob_phase) * HOVER_BOB_AMPLITUDE
             } else {
                 0.0
@@ -793,22 +805,29 @@ pub fn Hand.things(h: Hand, view: stage.View, mut things: Vec<stage.Thing>) {
 /// Appends floating labels for Ring tokens/stones and hovering items into `labels`, in CSS pixels.
 pub fn Hand.labels(h: Hand, view: stage.View, mut labels: Vec<stage.Label>) {
     h.ring.labels(view, mut labels)
+    // Two that melt together have lost their names: the next one to read is that of what they make.
+    let melts = h.clash.active && h.clash.elapsed >= CLASH_SUCK_SECONDS
     for i in 0..h.bodies.len() {
         if !h.bodies[i].active || h.bodies[i].mode == BodyMode.Free { continue }
+        if melts && (i == h.clash.index_a || i == h.clash.index_b) { continue }
         let p = h.bodies[i].place
         let foot = h.bodies[i].scale * h.bodies[i].squash * 1.12
-        let under = math.Vec3 { x: p.x, y: p.y - foot, z: p.z }
-        if view.on_screen(view.hand_to_world(under)) is .Some(screen) {
-            stage.add(mut labels, stage.Label {
-                item: h.bodies[i].item
-                x: screen.0
-                y: screen.1 + LABEL_DROP_PIXELS
-                room: 140.0
-                on_ring: false
-                opacity: 1.0
-                size: 1.0
-            })
+        name_under(h.bodies[i].item, view.hand_to_world(math.Vec3 { x: p.x, y: p.y - foot, z: p.z }), view, mut labels)
+    }
+    // A new discovery takes its name along to the island.
+    for slot in h.landings {
+        if slot.phase == LandingPhase.Named {
+            name_under(slot.item, slot.target_spot, view, mut labels)
+        } else if slot.phase == LandingPhase.Falling && slot.body_index < h.bodies.len() {
+            name_under(slot.item, h.bodies[slot.body_index].place, view, mut labels)
         }
+    }
+}
+
+@inline(never)
+priv fn name_under(item: u8, place: math.Vec3, view: stage.View, mut labels: Vec<stage.Label>) {
+    if view.on_screen(place) is .Some(screen) {
+        stage.add(mut labels, stage.Label { item, x: screen.0, y: screen.1 + LABEL_DROP_PIXELS, room: 140.0, on_ring: false, opacity: 1.0, size: 1.0 })
     }
 }
 
@@ -902,10 +921,13 @@ priv fn Hand.start_lift_from_ring(mut h: Hand, e: wire.Event, view: stage.View, 
         let .Some(bi) = spawned else { return }
         h.bodies[bi].scale = std.f32.clamp(size, 0.2, 1.5)
         h.attach_finger_to_body(slot, bi, target)
+        h.off_ring = bi.to_i32()
         h.queue_happening(stage.Happening.Taken { item, place: view.hand_to_world(place) })
     }
 }
 
+/// Two that were dragged together on the Ring rise from it before they meet, so fast at first, in units a second.
+const RISES_TO_MEET: f32 = 9.0
 /// How far below the finger's place a lifted copy begins, in units.
 const LIFTS_BY: f32 = 0.7
 
@@ -1057,6 +1079,11 @@ priv fn Hand.step_landings(mut h: Hand, dt: f32, view: stage.View, ground: stage
     for i in 0..h.landings.len() {
         let slot = h.landings[i]
         if slot.phase == LandingPhase.Empty { continue }
+        if slot.phase == LandingPhase.Named {
+            h.landings[i].timer = slot.timer - dt
+            if slot.timer <= dt { h.landings[i].phase = LandingPhase.Empty }
+            continue
+        }
         let bi = slot.body_index
         if bi >= h.bodies.len() || !h.bodies[bi].active {
             h.landings[i].phase = LandingPhase.Empty
@@ -1121,7 +1148,8 @@ priv fn Hand.step_landings(mut h: Hand, dt: f32, view: stage.View, ground: stage
             }
             if slot.landed_emitted && (h.bodies[bi].sleeping || next_elapsed >= slot.flight + 0.40) {
                 h.bodies[bi].active = false
-                h.landings[i].phase = LandingPhase.Empty
+                h.landings[i].phase = LandingPhase.Named
+                h.landings[i].timer = NAME_STAYS
             }
         }
     }
@@ -1173,7 +1201,7 @@ priv fn Hand.is_puttable_body(h: Hand, bi: u64) -> bool {
     if h.bodies[bi].mode == BodyMode.Free { return false }
     if h.clash.active && (bi == h.clash.index_a || bi == h.clash.index_b) { return false }
     for slot in h.landings {
-        if slot.phase != LandingPhase.Empty && slot.body_index == bi { return false }
+        if slot.phase != LandingPhase.Empty && slot.phase != LandingPhase.Named && slot.body_index == bi { return false }
     }
     true
 }
