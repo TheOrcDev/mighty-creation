@@ -109,6 +109,10 @@ pub struct World {
     new_lands: Vec<stage.Land> = []
     /// The island that is half laid out. None or one.
     laying: Vec<Laying> = []
+    /// The island was asked what it lacks since it was opened.
+    was_asked: bool = false
+    /// The island as it stands now was finished by this very step.
+    pub came_in_steps: bool = false
     new_built: u64 = 0
     /// Legacy milestone 1 dark-island bitmask & measured first-ten feet.
     placed_mask: u32 = 0
@@ -201,6 +205,7 @@ pub fn World.living(seed: u32, people_cap: u32) -> World {
 /// and in tests). Sets `scenery.grown = .None` so `draw` shows everything settled at once.
 pub fn World.apply(mut w: World, plan: game.Plan) {
     if w.kind != .Living { return }
+    w.was_asked = false
     w.reconcile(plan, .None)
 }
 
@@ -421,7 +426,9 @@ pub fn World.place(mut w: World, item: u8) {
 /// `seconds`. Takes zero heap memory.
 pub fn World.step(mut w: World, seconds: f32) {
     if w.dark { return }
-    w.finishes_laying()
+    let version = w.scenery_data.version
+    w.goes_on_laying()
+    w.came_in_steps = w.scenery_data.version != version
     if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
     let dt = std.f32.clamp(seconds, 0.0, 0.05)
     if w.kind == .Living {
@@ -639,9 +646,11 @@ pub fn World.asking(mut w: World, asking: stage.Asking) {
     // Half laid out, the island still has its old plan. The question comes again with the next frame.
     if w.kind == .Living && w.home_anchors.len() > 0 && w.laying.len() == 0 {
         let next_mask = home_need_mask(w.plan, asking)
-        if next_mask != w.home_dress_mask {
-            w.reconcile(w.plan.clone(), .None)
-        }
+        // What homes hang out changes with the next steps. Only when an island has just been opened does it come at
+        // once: that is part of its first picture, which must not be sent twice.
+        let is_first = !w.was_asked
+        w.was_asked = true
+        if next_mask != w.home_dress_mask { if is_first { w.reconcile(w.plan.clone(), .None) } else { w.begins_laying(w.plan.clone(), .None) } }
     }
 }
 
@@ -952,6 +961,8 @@ struct Laying {
     lands: Vec<stage.Land>
     pools: Vec<wire.Vertex>
     layout: LivingLayout
+    /// The lands of the ages after Stars are laid out too: with them it takes three frames.
+    has_new_lands: bool
 }
 
 /// The first half: the ground, its streets, and what stands on it. Nothing that moves hears of it yet, and the
@@ -1031,15 +1042,25 @@ priv fn World.begins_laying(mut w: World, plan: game.Plan, grown: Option<stage.G
     if new_up == 0 {
         w.height_grid.beyond = Beyond.empty()
         w.new_built = 0
-    } else { w.build_new_lands(terrain, terrain.new_up, next_mask, mut lands, mut layout) }
-    w.laying.push(Laying { plan: plan.clone(), grown, next_mask, same_land, terrain: move terrain, roads: move roads, lands: move lands, pools: move pools, layout: move layout })
+    }
+    w.laying.push(Laying { has_new_lands: new_up == 0, plan: plan.clone(), grown, next_mask, same_land, terrain: move terrain, roads: move roads, lands: move lands, pools: move pools, layout: move layout })
 }
 
+/// All that is left of it, at once.
+priv fn World.finishes_laying(mut w: World) { while w.laying.len() > 0 { w.goes_on_laying() } }
+
 /// The second half: people, traffic, animals and all else that goes by the ground, and the island is shown. After a
-/// find it comes with the next step, so that neither half holds up the picture for long.
-priv fn World.finishes_laying(mut w: World) {
+/// find it comes with the next step, so that neither half holds up the picture for long. Before it, in a step of
+/// their own, come the lands of the new ages.
+priv fn World.goes_on_laying(mut w: World) {
     let work = w.laying.pop() catch { std.NotFound { .. } => return }
-    let Laying { plan, grown, next_mask, same_land, terrain, roads, lands, pools, layout } = move work
+    if !work.has_new_lands {
+        work.has_new_lands = true
+        w.build_new_lands(work.terrain, work.terrain.new_up, work.next_mask, mut work.lands, mut work.layout)
+        w.laying.push(move work)
+        return
+    }
+    let Laying { has_new_lands: _, plan, grown, next_mask, same_land, terrain, roads, lands, pools, layout } = move work
     let home_count = layout.home_count
     let site_count = layout.site_count
     let tree_count = layout.tree_count

@@ -89,13 +89,13 @@ fn lamp_head(form: u16) -> f32 {
     }
 }
 
-/// Where the camera stands instead of at `spot` when a lamp hangs close before it, or the post of a tube or a
-/// scarecrow stands between it and `from`: to the left or to the right, wherever least is in the way and there is
-/// room. So no lamp fills the picture, and no hoop and no hat is cut open by the window round the player. Lies in the
-/// second file (`tools/later.blood`).
+/// Where the camera stands instead of at `spot` when it is in the crown of a tree, when a lamp hangs close before it,
+/// or when the post of a tube or a scarecrow stands between it and `from`: to the left or to the right, wherever least
+/// is in the way and there is room. So no crown and no lamp fills the picture, and no hoop and no hat is cut open by
+/// the window round the player. Lies in the second file (`tools/later.blood`).
 @inline(never)
 fn World.steps_aside(w: World, from: math.Vec3, spot: math.Vec3) -> math.Vec3 {
-    let least = w.walls.in_the_way(from, spot)
+    let least = w.walls.in_the_way(from, spot) + w.walls.in_a_crown(spot)
     if least <= 0.0 { return spot }
     let long = std.f32.max(0.01, std.f32.hypot(from.x - spot.x, from.z - spot.z))
     let ahead_x = (from.x - spot.x) / long
@@ -109,7 +109,7 @@ fn World.steps_aside(w: World, from: math.Vec3, spot: math.Vec3) -> math.Vec3 {
         let size = long / std.f32.max(0.01, std.f32.hypot(from.x - x, from.z - z))
         let one = math.Vec3 { x: from.x + (x - from.x) * size, y: spot.y, z: from.z + (z - from.z) * size }
         // Rather a small step than a picture that is a little freer.
-        let costs = w.walls.in_the_way(from, one) + std.f32.abs(aside) * ASIDE_COSTS
+        let costs = w.walls.in_the_way(from, one) + w.walls.in_a_crown(one) + std.f32.abs(aside) * ASIDE_COSTS
         if costs < least && w.camera_fits(from, one, EAVES) {
             least = costs
             best = one
@@ -140,15 +140,32 @@ fn ObstacleGrid.in_the_way(g: ObstacleGrid, from: math.Vec3, spot: math.Vec3) ->
                 let far = dx * ahead_x + dz * ahead_z
                 let part = far / long
                 if far <= -0.1 || part >= POST_LAST { continue }
+                let side = std.f32.abs(dx * ahead_z - dz * ahead_x)
+                // Every lamp hangs on a post, and that is in the way farther off than its light.
                 let is_post = o.lamp == HOOP_POST || o.lamp == SCARECROW
-                let ends = if is_post { 1.0 - std.f32.smoothstep(POST_FIRST, POST_LAST, part) } else { 1.0 - std.f32.smoothstep(LAMP_NEAR, LAMP_FAR, far) }
-                let room = o.lamp + (if is_post { std.f32.max(POST_LEAST, POST_ROOM * part) } else { LAMP_ROOM * std.f32.max(0.0, far) })
-                all += std.f32.max(0.0, room - std.f32.abs(dx * ahead_z - dz * ahead_x)) * std.f32.smoothstep(-0.1, 0.1, far) * ends
+                let post = ((if is_post { o.lamp } else { HOOP_POST }) + std.f32.max(POST_LEAST, POST_ROOM * part) - side) * (1.0 - std.f32.smoothstep(POST_FIRST, POST_LAST, part))
+                let light = if is_post { 0.0 } else { (o.lamp + LAMP_ROOM * std.f32.max(0.0, far) - side) * (1.0 - std.f32.smoothstep(LAMP_NEAR, LAMP_FAR, far)) }
+                all += std.f32.max(0.0, std.f32.max(post, light)) * std.f32.smoothstep(-0.1, 0.1, far)
             }
         }
     }
     all
 }
+/// How deep a camera at `spot` stands in the crown of a tree, or between the lamps of a traffic light, in units: 0 when
+/// it is well outside.
+fn ObstacleGrid.in_a_crown(g: ObstacleGrid, spot: math.Vec3) -> f32 {
+    let c = obs_cell_of(spot.x, spot.z)
+    let span = g.cells[c.1 * OBS_COLS + c.0]
+    let all: f32 = 0.0
+    for k in span.start.to_u64()..(span.start + span.len).to_u64() {
+        let o = g.list[g.refs[k].to_u64()]
+        if o.crown > 0.0 { all += std.f32.max(0.0, o.crown + CROWN_ROOM - std.f32.hypot(o.x - spot.x, o.z - spot.z)) }
+    }
+    all
+}
+/// Leaves so close to the camera still fill much of the picture, in units.
+const CROWN_ROOM: f32 = 0.4
+
 /// The camera tries places so far apart, in units, so many to both sides together, and what a step of one unit has to
 /// be worth.
 const ASIDE_EVERY: f32 = 0.15
