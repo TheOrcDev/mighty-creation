@@ -12,7 +12,7 @@ You hold two chunky things above a small dark island and smash them together. If
 
 1. Combining makes land and homes. New land rises from the sea when something needs it.
 2. Homes bring people. You see them arrive by boat, move in and walk about.
-3. More people outgrow what the island has: food first, then warmth, water, cleanliness, culture and more. The next boats wait offshore, and one small object shows what is short.
+3. More people outgrow what the island has: food first, then warmth, water, cleanliness, culture and more. The next boats wait out at sea, and one small object shows what is short.
 4. That shortage is your reason to combine. Invent the farm, and people pour in until the farm is too small. When the island is full it turns to a new era, with new land, new homes and new needs.
 
 Four rules make this its own game. When a decision is unclear, choose what serves them.
@@ -22,7 +22,7 @@ Four rules make this its own game. When a decision is unclear, choose what serve
 3. **Nothing you made is ever erased, and nothing ever gets worse.** Things grow and get neighbours, but one of every discovery stays visible forever. People never leave, starve or fall ill for good.
 4. **The island asks for things.** Hints are small scenes in the world: a dry hollow, a person holding an empty bowl. There is no hint button in a menu and no row of meters.
 
-**Size:** 4 elements, 136 discoveries, 251 working pairs, all made by hand. AI-made extras (Oddities) sit beside this set and never inside it. 9 needs that keep growing across five eras. Since 2026-12-24 there are ten eras, 12 needs and 251 discoveries (`docs/MORE.md`, and "The five ages after Stars" in section 4).
+**Size (since 2026-12-24):** 255 things to have: the 4 elements and 251 discoveries, from 452 working pairs, all made by hand. 12 needs that keep growing across ten eras, and up to 1,600 people. 40 AI-made extras (Oddities) sit beside this set and never inside it. The first plan had 136 discoveries, 251 pairs, 9 needs and five eras; sections 14 and 15 are that tree. The 100 finds after it are in `docs/MORE.md`, the last 15 under "The five ages after Stars" in section 4. Where a number here and one in `content/` differ, `content/` is right.
 
 **Not in version 1:** accounts, multiplayer, purchases, ads, app-store builds, translation, free building on the main island.
 
@@ -147,7 +147,7 @@ This is how big it gets for a player who follows the shortages about half the ti
 | Third era, Bells | 28 | 11 x | 4 x | 70 |
 | Fourth era, Brass | 59 | 17 x | 6 x | 131 |
 | Fifth era, Stars | 84 | 21 x | 7 x | 210 |
-| Everything found | 136 | 23 x | 7 x | 300 |
+| Everything found, before the ages after Stars | 136 | 23 x | 7 x | 300 |
 | With the four plates of `docs/MORE.md` | later updates | 27 x | 7 x | set by the update |
 
 The start is 19 x 19 units; with everything found the island is 117 across and 106 deep. The rows between are rounded: the first four plates of open country depend on which others stand.
@@ -354,6 +354,13 @@ It is joined in `app/walking.blood`; `world/walking.blood` knows where one can g
 
 New World sends a rocket over the horizon, and a small bare rock rises there under its own dawn. It takes at least 10 steps in a row to reach. After it the island stays open to finish and wander.
 
+Since the ages after Stars the game has two more endings, and they may come in either order:
+
+- **The greatest night.** When Suns is full, the last smash brings night: the signs of all ten eras light up one after another, rockets run round the coast, everything bursts at once, and golden light runs both ways round the ring until it meets.
+- **The very last find, 255 of 255.** The view rises until the whole world is in it, golden light runs once more from the sun square to the World Tree, two harps go with it, and the words say "That is everything there is." If Mighty Creation is that find, the view first goes to its square, where it rises.
+
+Then the island is calm: the Hint button is gone, the Keystone asks for nothing, and the lanterns rise every night.
+
 ## 4. What the island asks for
 
 Aimless guessing is this genre's main failure. In 600 simulated playthroughs, a random pair works 100% of the time at the start, 7% after 20 discoveries and under 2% after 60. Even with resting items out of the way it is only 3 to 5% for most of the game. So there is always something to aim at: shortages among the people, and a clue from the Hint button. Both are free and need no AI.
@@ -385,6 +392,8 @@ Each number is how many more people that discovery serves. "Alone" is how many m
 
 **An example, from one simulated game.** Food ran short at 3, 55, 140, 155, 171, 229 and 281 people. In between, other things were scarcer: homes at 6, warmth at 35, water at 25, culture at 70 and learning at 131.
 
+**What people call them.** The list, the headlines and the sentences use the same plain word for a need everywhere: Food, Beds, Warmth, Water, A wash, Fun, Help with carrying, Lessons, Wonders, Animals, Plants, Trips (`content/needs.blood`). The names in the table are for us.
+
 **Why nine, and why only three more.** Each sends the player to a different part of the recipe tree, and each has a scene that cannot be mistaken for another. An earlier draft had eighteen. "Plenty" was food again, "Health" and "Fresh air" looked like cleanliness, and "Power" like warmth, so they were merged. Left out: crime, war and fire (they punish), money and taxes (a spreadsheet), and religion (section 5 keeps it out of the game).
 
 ### Seeing how the island is doing
@@ -392,9 +401,9 @@ Each number is how many more people that discovery serves. "Alone" is how many m
 **The Charm: one small object that always shows the scarcest thing.** It sits on the left shoulder of the Ring, about 56 px across, in every view. It is a real 3D thing, and it changes: an empty bowl when food is short, a dry bucket when water is, a cold ember for warmth. The number of people is carved under it, and a bar under the number shows how many of those the era has room for that is.
 
 - It **fills up** with room to grow. Just after a good harvest the bowl is heaped. As boats arrive it empties, and at the limit it is bare and rocks gently. So one glance answers "how are we doing, and what is running out?"
-- **Tap it** and the camera glides to the people who are short, with a headline, a bar and one plain sentence: "**Food for 33 of 60.** Your Farm helps, but 27 still wait offshore. What else feeds us?"
+- **Tap it** and the camera glides to the people who are short, with a headline, a bar and one plain sentence: "**Food for 33 of 60.** Your Farm helps, but 27 still wait at sea. What else feeds us?"
 - When the island is full and ready for a new era, it turns into a small glowing copy of the Keystone.
-- Only ever one object. There is no row of meters. Plain list mode shows every supply as text: "Food 33 of 33, Water 46, Warmth 35".
+- Only ever one object. There is no row of meters. Plain list mode shows every supply as text: "Food for 33 and no more", "Water for 46", "Warmth for 35".
 
 **In the world:**
 
@@ -405,7 +414,7 @@ Each number is how many more people that discovery serves. "Alone" is how many m
 
 **One at a time.** Only the scarcest thing is ever acted out. After each arrival the island takes a breath: nobody asks for anything until you have made two more discoveries or a minute has passed. If a shortage is ignored for eight discoveries, the acting stops and only the Charm and the boats remain.
 
-**It points without telling.** Hungry people hop around an empty bowl beside rows scratched in bare ground. Tap them for a line of text ("Berries again. If only something grew where we wanted it"). Tap again and one ingredient hops on the Ring. When the answer is more than one step away, the help is always for a step you can make right now.
+**It points without telling.** Hungry people hop around an empty bowl beside rows scratched in bare ground. Tap them for a line of text ("We eat berries every day. Something that grows or makes food would help."). Tap again and one ingredient hops on the Ring. When the answer is more than one step away, the help is always for a step you can make right now.
 
 **Answering one is a small celebration (about 3 s, crafting never stops).** The new thing is carried from door to door on somebody's head, and each home brightens as it passes. The boats race in and people jump off. The Charm fills as far as the answer goes, and a sentence says how far that is ("Water for 100 of 120. The River brings water for 23 more."), or that it is done ("Water for all 120!"). A find that helps something less short is told in the same words, without the celebration, so that nothing seems to go unnoticed. Newcomers bring news, so the next wish starts with its first ingredient already showing. Once in a while two things are equally short; then the boat stays and simply changes its flag.
 
@@ -473,9 +482,9 @@ When the third gem lights, the Keystone hums, its cracks glow, and people gather
 | 6.5 s | Everyone cheers. The music gains a new voice for good. The era's name stands over the island in big stone letters, then crumbles |
 | 9 s | The stone lands back by the lake with one more band around it and three dark gems |
 
-A Turning always brings at least ten people and always raises land. A tap after two seconds speeds it up. `prefers-reduced-motion` replaces the camera move and shake with a cross-fade. When the last era is full, the final smash sends paper lanterns up from every home, and they return every night.
+A Turning always brings at least ten people and always raises land. A tap after two seconds speeds it up. `prefers-reduced-motion` replaces the camera move and shake with a cross-fade. When Stars is full, a smash sends paper lanterns up from every home, and they return every night. When Suns is full, the last one brings the greatest night ("The end" in section 3).
 
-**What a new era does to combining. Decision: it opens land, homes, people and new things to want. It never opens or closes a recipe.** All 251 pairs work from the first minute, in any era.
+**What a new era does to combining. Decision: it opens land, homes, people and new things to want. It never opens or closes a recipe.** All pairs, 452 today, work from the first minute, in any era.
 
 Rejected: recipes, elements or items that only work once an era has begun. It would make correct ideas bounce, which teaches players to stop trying, and it would let someone get stuck behind a need they dislike.
 
@@ -508,13 +517,35 @@ A person combining purely at random therefore meets people after 16 discoveries,
 
 **OrcDev took the wishes off the island on 2026-12-23: "don't show these helper things what needs to be built".** Until then up to three faint, see-through shapes stood where something was missing. Nothing that is not found yet is shown on the island any more, at no moment and in no form, and the plain list names no wishes either. A test looks for it.
 
-- **A shortage says what is wrong.** The first time something is short, the number comes by itself, once: "**Food for 3 of 15.**" Whatever comes by itself states facts and never gives advice (OrcDev). What kind of thing helps is told to who taps the Charm or the people, or asks for a hint: "**Water for 25 of 60.** The walk is long. Something that brings it closer would help." Once something was found for it, the words say that it counts: "**Water for 77 of 120.** Your Well and Pottery help, but 43 still wait offshore. What else brings water?" An answer says how far it goes and that it helped: "**Water for 100 of 120.** The River brings water for 23 more." Nothing that is still to find is ever named.
-- **The Hint button** sits beside sound and settings while anything is left to find. The first press gives a clue: what the island needs most, or else what opens up the most. A second press gives one ingredient, but only after the player has tried a pair or thought for 20 seconds; until then it repeats the clue. Then it rests for a minute, or until the next discovery, so that pressing it again and again leads nowhere. While something is short, the clue is always about that and says so: "For more to drink: ...", or "First, for more to drink: ..." for a step on the way. Of two answers equally near, it is about the one that is enough.
+- **A shortage says what is wrong.** The first time something is short, the number comes by itself, once: "**Food for 3 of 15.**" Whatever comes by itself states facts and never gives advice (OrcDev). What kind of thing helps is told to who taps the Charm or the people, or asks for a hint: "**Water for 25 of 60.** We have to walk far for it. Something that brings water closer would help." Once something was found for it, the words say that it counts: "**Water for 77 of 120.** Your Well and Pottery help, but 43 still wait at sea. What else brings water?" An answer says how far it goes and that it helped: "**Water for 100 of 120.** The River brings water for 23 more." Nothing that is still to find is ever named.
+- **The Hint button** sits beside sound and settings while anything is left to find. The first press gives a clue: what the island needs most, or else what opens up the most. A second press gives one ingredient, but only after the player has tried a pair or thought for 20 seconds; until then it repeats the clue. Then it rests for a minute, or until the next discovery, so that pressing it again and again leads nowhere. While something is short, the clue is always about that and says so: "For more to drink: ...", or "For more to drink, first: ..." for a step on the way. Of two answers equally near, it is about the one that is enough.
 - **A clue** begins with "Wanted:" and says plainly what is missing, so nobody takes it for a riddle. The ingredient hops on the Ring. **That is the most help there is, anywhere in the game:** the Hint button, the Charm, the people and the plain list give a clue and at most one ingredient, never the second. Finding the partner is the game. No clue names what it is about, or both things that make it, and a test checks every line.
 - **A gentle nudge.** After five duds in a row, or 90 seconds without a discovery, the people who are short of something call out by themselves. When nobody is, the Hint button jumps a few times. Once you hold something, tokens in a family that still has a partner for it glimmer.
 - **Common sense counts.** 86 results have more than one recipe, and everything that gates a large part of the tree has several or is a pair of basic things. Playtests from milestone 2 log every dud pair and every hint used. A pair three testers try should become a recipe; an item most testers needed a hint for gets another one.
 
 In simulation at least one hand-made discovery is always open until the last one is found, and usually ten to twenty-five are.
+
+### Words
+
+OrcDev read "It is a long way to the lake with a bucket on your head." and had to ask what it means. So every line a player reads follows these rules (2026-12-25):
+
+- **Somebody whose first language is not English understands it at once.** Short sentences, everyday words, no sayings, no wordplay that needs a dictionary.
+- **A shortage says what is short** in its first words, how many have enough, and only then how it feels.
+- **A line after a find says what can be seen now.** It never says what will come later, and leaves out the name of a find that may not be there yet.
+- **A clue describes the thing and names no half of its pair.** Facts may come by themselves; advice only after a tap or a hint.
+- **The same thing has the same word everywhere:**
+
+| Say | Not | For |
+| --- | --- | --- |
+| era | age | The ten eras. In this plan and in the code both words are used |
+| discovery | find, item | Something new the player made |
+| people | folk, newcomers, pegs | Those who live there. "Folk" is only the discovery and its family |
+| smash | clash | Two things knocked together, and the Keystone |
+| hint | clue, wish | What the Hint button gives |
+| The Keystone is ready | hums, glows, is warm | The island is full and a new era can begin |
+| come ashore, wait at sea | jump off, wait offshore | People who arrive, and those who cannot yet |
+
+The words are in `content/needs.blood` and `content/items.blood` (first file), `extra/texts.blood` and `extra/oddities.blood` (later finds and Oddities), `game/telling.blood`, `asks/words.blood`, `page/words.blood`, `page/list.blood` and `page/corner.blood`.
 
 ## 5. Oddities: the AI-made layer
 
@@ -572,7 +603,7 @@ Rejected: voxels (they read as another famous game, and small outlines blur toge
 - **Clash sounds are layered.** Each item has one of nine materials (stone, wood, water, metal, glass, soft, fire, air, spirit) with three variants each. A clash plays both materials plus a thump, with pitch shifted by up to 8% and volume by speed.
 - **The score grows with the island.** One slow piece in one scale, played by the game from short notes. Each family adds a voice when its first item is found. Each new era adds a deeper voice, and Music adds the melody.
 - **Every discovery plays three notes** that fit whatever is playing.
-- Quiet place sounds (waves, birds, forge) follow the camera.
+- Quiet place sounds (waves, birds, forge) follow the camera. On foot the land one stands in is heard first: each of the five new lands has a voice of its own (`sound/ages_table.blood`), and every ride sounds like what carries you. Falling snow and mist make everything outside softer, a ship's horn is heard in the mist, and one bird sings at dusk (`sound/outside.blood`).
 - Sound starts on the first touch. The loader sets `navigator.audioSession.type = 'playback'` where it exists, so an iPhone's silent switch does not mute the game. A mute button is always in reach.
 - If a made-up sound is not good enough after two tries, use a file from Kenney's CC0 packs. The browser decodes it and the game plays it the same way.
 
@@ -970,6 +1001,16 @@ Each milestone ends with something OrcDev can play. Do not start the next until 
 
 **How work lands** (OrcDev, 2026-12-23): in small slices, straight to `main`. Each slice works on its own and leaves the game running. Its author merges it when `./mc check` and GitHub's check pass. There are no reviews for now.
 
+**The night of 24 to 25 December 2026** brought, besides the age of Suns and the two endings:
+
+- Shortages that say how many have enough of how many, in words, with a bar, and in stone digits over the people.
+- Life in the towns of the five new lands, and rides over them: train, boat, airship, lift and glider.
+- The course of the day, sea with depth, shadows of clouds, morning mist, and snow that falls and lies.
+- Old towns that show more to somebody who walks there: gardens, fences, ivy, roofs in the colour of the newest era.
+- The Ring with all 255: everything upright and lit, Recent in the order of making, a double tap that puts one thing back.
+- Sounds for the new lands on foot, the rides, and the weather; and plainer words everywhere (section 4, "Words").
+- No island lost to a second tab, an unreadable save, blocked storage or a file that is gone.
+
 The playtests need real people: OrcDev plus four others for milestones 1 to 3, and ten new players for milestone 6. Agents cannot stand in for them.
 
 ### Milestone 1: The clash
@@ -1145,6 +1186,8 @@ After Grain nothing in this build can answer the next shortage, so nobody asks. 
 | 27 | Grain | Farm + Sun | The plots turn gold and ripple once Wind is found. **Feeds 22** | "Wanted: golden ears that fill the fields. One crop is not enough." |
 
 ## 15. The core tree
+
+This is the first plan's tree. All 452 pairs of today are in `content/recipes.blood`, and what the game says about each discovery is in `content/items.blood` and `extra/texts.blood`; the wording here is for builders.
 
 136 discoveries, 251 pairs. ◆ marks the slice. Checked by script on 2026-12-23: every item is reachable from the four elements, no pair has two results, no family exceeds 16, and the slice is complete by itself. Nine discoveries are new in this version because needs lacked answers: Well, Canal, Soap, Bath, Herbs, Hospital, School, Statue and Park. Things people build now always need people somewhere in their recipe. Milestone 1 turns these tables into the Blood package `content` and moves the checks into the repo as Blood tools; after that the code is the source of truth.
 
