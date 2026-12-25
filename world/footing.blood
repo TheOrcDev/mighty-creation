@@ -1,0 +1,66 @@
+/// How high streets lie over the land, for the feet of everybody who stands on them. The land knows nothing of
+/// its paving: it is drawn a few hundredths higher, up to the ankle of somebody in true size.
+namespace world
+
+/// One byte for each square of a quarter unit, in thousandths of a unit.
+pub struct Footing { lifts: Vec<u8> }
+
+const FOOTING_FINE: f32 = 4.0
+const FOOTING_COLS: u64 = HGRID_COLS * 4
+const FOOTING_ROWS: u64 = HGRID_ROWS * 4
+
+pub fn Footing.new() -> Footing { Footing { lifts: [] } }
+
+/// How high the paving lies here over the land, in units. 0 beside the streets.
+pub fn Footing.at(f: Footing, x: f32, z: f32) -> f32 {
+    let i = (x - HGRID_X0) * FOOTING_FINE
+    let k = (z - HGRID_Z0) * FOOTING_FINE
+    if f.lifts.is_empty() || !(i >= 0.0 && k >= 0.0 && i < FOOTING_COLS.to_f32() && k < FOOTING_ROWS.to_f32()) { return 0.0 }
+    f.lifts[k.to_u64() * FOOTING_COLS + i.to_u64()].to_f32() * 0.001
+}
+
+/// Learns the streets anew, as `RoadNet.pave` lays them. Lies in the second file (`tools/later.blood`).
+@inline(never)
+fn Footing.learn(mut f: Footing, net: RoadNet) {
+    if f.lifts.is_empty() { f.lifts = Vec.filled(FOOTING_COLS * FOOTING_ROWS, 0u8) }
+    for i in 0..f.lifts.len() { f.lifts[i] = 0u8 }
+    for r in net.roads {
+        let finer = FINER_LIFT * r.surface.rank().to_f32()
+        let wheels = match r.surface {
+            .None => continue
+            .Path => r.half * 0.55
+            .Dirt => r.half * 0.85
+            .Cobbles => r.half - 0.1
+            _ => r.wheels
+        }
+        // Paths have no pavement beside them.
+        let half = if r.surface.rank() < Surface.Cobbles.rank() { wheels } else { r.half }
+        let from_i = std.f32.max(0.0, (std.f32.min(r.ax, r.bx) - half - HGRID_X0) * FOOTING_FINE).to_u64()
+        let to_i = std.num.min(FOOTING_COLS, std.f32.max(0.0, (std.f32.max(r.ax, r.bx) + half - HGRID_X0) * FOOTING_FINE + 1.0).to_u64())
+        let from_k = std.f32.max(0.0, (std.f32.min(r.az, r.bz) - half - HGRID_Z0) * FOOTING_FINE).to_u64()
+        let to_k = std.num.min(FOOTING_ROWS, std.f32.max(0.0, (std.f32.max(r.az, r.bz) + half - HGRID_Z0) * FOOTING_FINE + 1.0).to_u64())
+        for k in from_k..to_k {
+            for i in from_i..to_i {
+                let x = HGRID_X0 + (i.to_f32() + 0.5) / FOOTING_FINE
+                let z = HGRID_Z0 + (k.to_f32() + 0.5) / FOOTING_FINE
+                let far = point_seg_dist2(x, z, r.ax, r.az, r.bx, r.bz)
+                if far > half * half { continue }
+                let lift = (((if far < wheels * wheels { WHEELS_LIFT } else { PAVEMENT_LIFT }) + finer) * 1000.0).to_u8()
+                let at = k * FOOTING_COLS + i
+                if f.lifts[at] < lift { f.lifts[at] = lift }
+            }
+        }
+    }
+}
+
+/// Puts the feet of everybody from thing `first` on onto the paving. Whoever is higher already, in a tram or on a
+/// step, stays there, and so do swimmers. Lies in the second file as well.
+@inline(never)
+fn World.on_the_paving(w: World, first: u64, mut things: Vec<stage.Thing>) {
+    for i in first..things.len() {
+        let t = things[i]
+        if t.form < FORM_PERSON_0 || t.form > FORM_PERSON_0 + 4 || ((t.pose >> 4) & 7) == stage.SWIM { continue }
+        let lift = w.footing.at(t.place.x, t.place.z)
+        if lift > 0.0 { things[i].place.y = std.f32.max(t.place.y, w.height_grid.height(t.place.x, t.place.z) + lift) }
+    }
+}
