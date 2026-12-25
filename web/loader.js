@@ -512,15 +512,20 @@ function frame(now) {
     recent.push(...told);
     recent.splice(0, recent.length - 50);
     const before = clock();
-    let size = game.mc_frame(state, inbox, told.length * W.EVENT_WORDS, now, outbox, room) >>> 0;
-    if (size > room) {
-      game.blood_free(outbox, room * 4);
-      outbox = lend((room = size) * 4);
-      size = game.mc_take(state, outbox, room) >>> 0;
-    }
+    let size = game.mc_frame(state, inbox, told.length * W.EVENT_WORDS, now, outbox, room);
     const between = clock();
-    look();
-    carryOut(size);
+    for (;;) {
+      const count = size & 0x7fffffff;
+      if (count > room) {
+        game.blood_free(outbox, room * 4);
+        outbox = lend((room = count) * 4);
+      } else {
+        look();
+        carryOut(count);
+        if (size >= 0) break; // or there is more
+      }
+      size = game.mc_take(state, outbox, room);
+    }
     spent = [between - before, clock() - between];
   } catch (error) {
     crashed(error);
