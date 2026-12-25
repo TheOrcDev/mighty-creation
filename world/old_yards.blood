@@ -1,0 +1,276 @@
+/// Quarter-specific long fence lines, hedges, stone-edged beds, cobbled borders, brick yards,
+/// and architectural plaza planters across the old quarters (Home, Village green, Low cottages,
+/// Uptown, Bell quarter, Brass terraces, City shelf, Star gardens, Works slope, Harbour point,
+/// Far point).
+///
+/// Called only behind `World.build_new_ages` so all code and models (`763..768`) live in the
+/// second file (`extra-*.wasm`). Every instance is placed `fine: true, shadow: false` so far
+/// views and draw calls cost nothing. Places fewer, longer (`1.44..1.86 x 0.50..0.66`) borders
+/// hugging the lane edge or house boundary — never floating mats in the open.
+namespace world
+
+const OLD_FORM_COTTAGE_GARDEN: u16 = 763
+const OLD_FORM_COTTAGE_SWING: u16 = 764
+const OLD_FORM_COBBLED_COURT: u16 = 765
+const OLD_FORM_BRICK_YARD: u16 = 766
+const OLD_FORM_STAR_PARTERRE: u16 = 767
+const OLD_FORM_CITY_PLANTER: u16 = 768
+
+const OLD_YARD_WALL_CLEAR: f32 = 0.26
+const OLD_YARD_DOOR_CLEAR: f32 = 0.22
+const OLD_YARD_STREET_CLEAR: f32 = 0.05
+const OLD_YARD_CORNER_CLEAR: f32 = 0.62
+const OLD_YARD_MAX_FALL: f32 = 0.21
+
+const OLD_YARD_PHONE_PER_QUARTER: u8 = 8
+const OLD_YARD_PHONE_TOTAL: u32 = 56
+const OLD_YARD_LAPTOP_PER_QUARTER: u8 = 14
+const OLD_YARD_LAPTOP_TOTAL: u32 = 105
+
+/// Bitmask of the 11 old town quarter plates (0, 4, 6, 9, 10, 11, 13, 14, 15, 16, 18).
+const OLD_QUARTER_MASK: u32 = 0x0005_EE51u32
+
+/// Half-extents `(wide, deep)` of forms `763..768` at size 1.0, in world units.
+const OLD_YARD_HALVES: [(f32, f32); 6] = [
+    (0.90, 0.31), (0.88, 0.32), (0.86, 0.30), (0.89, 0.32), (0.93, 0.33), (0.72, 0.25)
+]
+
+fn old_yard_half(form: u16) -> (f32, f32) {
+    let i = if form >= OLD_FORM_COTTAGE_GARDEN && form <= OLD_FORM_CITY_PLANTER { (form - OLD_FORM_COTTAGE_GARDEN).to_u64() } else { 5 }
+    OLD_YARD_HALVES[i]
+}
+
+fn is_old_quarter(plate: u8) -> bool {
+    plate < 32u8 && ((OLD_QUARTER_MASK >> plate.to_u32()) & 1u32) != 0u32
+}
+
+/// Picks a quarter-distinct form so neighbours differ and each quarter keeps its own character.
+fn quarter_yard_form(plate: u8, luck: u32, compact: bool) -> u16 {
+    if compact && (plate == content.PLATE_CITY_SHELF || plate == content.PLATE_UPTOWN || plate == content.PLATE_BELL_QUARTER) {
+        return OLD_FORM_CITY_PLANTER
+    }
+    match plate {
+        0u8 | 4u8 | 6u8 => if (luck % 3u32) == 0u32 { OLD_FORM_COTTAGE_SWING } else { OLD_FORM_COTTAGE_GARDEN }
+        15u8 => if (luck % 3u32) == 0u32 { OLD_FORM_CITY_PLANTER } else { OLD_FORM_STAR_PARTERRE }
+        16u8 => if (luck % 4u32) == 0u32 { OLD_FORM_BRICK_YARD } else { OLD_FORM_CITY_PLANTER }
+        9u8 | 10u8 | 14u8 | 18u8 => if (luck % 4u32) == 0u32 { OLD_FORM_COBBLED_COURT } else { OLD_FORM_BRICK_YARD }
+        _ => if (luck % 3u32) == 0u32 { OLD_FORM_CITY_PLANTER } else { OLD_FORM_COBBLED_COURT }
+    }
+}
+
+priv fn oy_add(mut busy: Vec<Obstacle>, x: f32, z: f32, radius: f32) {
+    stage.add(mut busy, Obstacle { x, z, radius, plate: 0 })
+}
+
+priv fn oy_home_half(a: HomeAnchor) -> (f32, f32) {
+    let hw = if a.id.to_u64() < content.HOME_SLOTS.len() { content.HOME_SLOTS[a.id.to_u64()].wide_centi.to_f32() / 200.0 } else { 0.85 }
+    (hw, std.f32.max(forms.home_fit(a.form).door_wall, 0.72))
+}
+
+@inline(never)
+priv fn oy_hits_box(qx: f32, qz: f32, bx: f32, bz: f32, yaw: f32, hw: f32, hd: f32) -> bool {
+    let dx = qx - bx
+    let dz = qz - bz
+    if std.f32.abs(dx) >= hw + hd || std.f32.abs(dz) >= hw + hd { return false }
+    let s = std.f32.sin(yaw)
+    let c = std.f32.cos(yaw)
+    std.f32.abs(dx * c - dz * s) < hw && std.f32.abs(dx * s + dz * c) < hd
+}
+
+priv fn oy_seg_dist2(px: f32, pz: f32, ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
+    let dx = bx - ax
+    let dz = bz - az
+    let len2 = dx * dx + dz * dz
+    if len2 < 0.000001 { return (px - ax) * (px - ax) + (pz - az) * (pz - az) }
+    let t = std.f32.clamp(((px - ax) * dx + (pz - az) * dz) / len2, 0.0, 1.0)
+    let cx = ax + dx * t
+    let cz = az + dz * t
+    (px - cx) * (px - cx) + (pz - cz) * (pz - cz)
+}
+
+struct OyState {
+    busy: Vec<Obstacle>
+    per_plate: [u8; 32]
+    total: u32
+    max_per_plate: u8
+    max_total: u32
+}
+
+fn OyState.new(home_anchors: [HomeAnchor], still: Vec<stage.Still>, rich: bool) -> OyState {
+    let busy: Vec<Obstacle> = Vec.with_capacity<Obstacle>(still.len() + 256)
+    let active: [bool; 128] = [false; 128]
+    for a in home_anchors {
+        if a.id < 128u8 { active[a.id.to_u64()] = true }
+        let fit = forms.home_fit(a.form)
+        let s = std.f32.sin(a.yaw)
+        let c = std.f32.cos(a.yaw)
+        let df = fit.door_wall + BEFORE_DOOR
+        oy_add(mut busy, a.x + fit.door * c + df * s, a.z - fit.door * s + df * c, OLD_YARD_DOOR_CLEAR)
+    }
+    for i in 0..content.HOME_SLOTS.len() {
+        if i < 128 && active[i] { continue }
+        let hs = content.HOME_SLOTS[i]
+        stage.add(mut busy, taken_by(hs.x_centi, hs.z_centi, hs.radius_centi.to_f32() + 10.0))
+    }
+    for l in content.LOTS {
+        if l.kind == .Garden { continue }
+        let yaw = front(l.yaw)
+        let df = l.deep_centi.to_f32() / 200.0 + BEFORE_DOOR
+        oy_add(mut busy, l.x_centi.to_f32() / 100.0 + df * std.f32.sin(yaw), l.z_centi.to_f32() / 100.0 + df * std.f32.cos(yaw), OLD_YARD_DOOR_CLEAR)
+    }
+    for sp in content.SITE_SPOTS {
+        stage.add(mut busy, taken_by(sp.x_centi, sp.z_centi, sp.radius_centi.to_f32() + 14.0))
+    }
+    for k in 0..HALTS.len() {
+        let hp = halt_patch(k)
+        for side in [-0.36f32, 0.0, 0.36] {
+            let q = hp.at(side, 0.0)
+            oy_add(mut busy, q.0, q.1, 0.24)
+        }
+    }
+    for st in still {
+        let f = st.thing.form
+        if f == FORM_TUFT || (f >= FORM_FLOWER_0 && f <= FORM_FLOWER_2) || is_house_form(f) { continue }
+        oy_add(mut busy, st.thing.place.x, st.thing.place.z, if f >= forms.FORM_DRIVEWAY && f <= forms.FORM_KIOSK { 0.56 } else { 0.24 })
+    }
+    OyState {
+        busy: move busy
+        per_plate: [0u8; 32]
+        total: 0u32
+        max_per_plate: if rich { OLD_YARD_LAPTOP_PER_QUARTER } else { OLD_YARD_PHONE_PER_QUARTER }
+        max_total: if rich { OLD_YARD_LAPTOP_TOTAL } else { OLD_YARD_PHONE_TOTAL }
+    }
+}
+
+fn OyState.try_place(mut g: OyState, p: Patch, form: u16, size: f32, t: Terrain, hgrid: HeightGrid, home_anchors: [HomeAnchor], mut still: Vec<stage.Still>) -> bool {
+    if g.total >= g.max_total || p.plate.to_u64() >= 32 || g.per_plate[p.plate.to_u64()] >= g.max_per_plate { return false }
+    let reach = p.wide + p.deep
+    for o in g.busy {
+        if std.f32.abs(p.x - o.x) >= o.radius + reach || std.f32.abs(p.z - o.z) >= o.radius + reach { continue }
+        if p.touches(o, 1.0e6, 0.0) { return false }
+    }
+
+    let high: f32 = -99.0
+    let low: f32 = 99.0
+    for i in 0..9u32 {
+        let q = p.at(((i % 3).to_f32() - 1.0) * p.wide, ((i / 3).to_f32() - 1.0) * p.deep)
+        if !hgrid.walkable_ground(q.0, q.1) || t.nearest_plate(q.0, q.1) != p.plate || content.from_rails(q.0, q.1) < HALF_RAILS + 0.35 { return false }
+        let gk = t.ground_at(q.0, q.1)
+        if gk == .Pond || gk == .Path || gk == .WetSand || gk == .Beach || gk == .Water { return false }
+        let y = hgrid.height(q.0, q.1)
+        high = std.f32.max(high, y)
+        low = std.f32.min(low, y)
+        if high - low > OLD_YARD_MAX_FALL { return false }
+
+        for si in 0..content.STREETS.len() {
+            let e = street_ends(si.to_u16())
+            let need = half_street(content.STREETS[si].kind) + OLD_YARD_STREET_CLEAR
+            if oy_seg_dist2(q.0, q.1, e.0, e.1, e.2, e.3) < need * need { return false }
+        }
+        for c in content.CORNERS {
+            let dx = q.0 - c.x_centi.to_f32() / 100.0
+            let dz = q.1 - c.z_centi.to_f32() / 100.0
+            if dx * dx + dz * dz < OLD_YARD_CORNER_CLEAR * OLD_YARD_CORNER_CLEAR { return false }
+        }
+        for l in content.LOTS {
+            if l.kind == .Garden { continue }
+            if oy_hits_box(q.0, q.1, l.x_centi.to_f32() / 100.0, l.z_centi.to_f32() / 100.0, front(l.yaw), l.wide_centi.to_f32() / 200.0 + OLD_YARD_WALL_CLEAR, l.deep_centi.to_f32() / 200.0 + OLD_YARD_WALL_CLEAR) {
+                return false
+            }
+        }
+        for a in home_anchors {
+            let hh = oy_home_half(a)
+            if oy_hits_box(q.0, q.1, a.x, a.z, a.yaw, hh.0 + OLD_YARD_WALL_CLEAR, hh.1 + OLD_YARD_WALL_CLEAR) { return false }
+        }
+    }
+
+    stage.set(mut still, p.plate, true, form, p.x, high, p.z, p.yaw, size, size, 0xFFFFFF, 0, false)
+    let rmin = std.f32.min(p.wide, p.deep)
+    for k in 0..3u32 {
+        let f = k.to_f32() - 1.0
+        let q = p.at(f * (p.wide - rmin), f * (p.deep - rmin))
+        oy_add(mut g.busy, q.0, q.1, rmin + 0.14)
+    }
+    g.per_plate[p.plate.to_u64()] += 1u8
+    g.total += 1u32
+    true
+}
+
+/// Tries placing one long border hugging anchor `(ax, az, yaw)` along its front/lane or side edge.
+fn OyState.place_around(mut g: OyState, plate: u8, ax: f32, az: f32, yaw: f32, hw: f32, hd: f32, luck: u32, mode: u8, t: Terrain, hgrid: HeightGrid, home_anchors: [HomeAnchor], mut still: Vec<stage.Still>) {
+    let s = std.f32.sin(yaw)
+    let c = std.f32.cos(yaw)
+    for pass in 0..2u32 {
+        let scale: f32 = if pass == 0u32 { 1.0 } else { 0.84 }
+        let form = quarter_yard_form(plate, luck + pass, pass == 1u32)
+        let half = old_yard_half(form)
+        let pw = half.0 * scale
+        let pd = half.1 * scale
+        let side: f32 = if ((luck + pass) & 1u32) == 0u32 { 1.0 } else { -1.0 }
+        for k in 0..4u32 {
+            // mode 0 = .Garden lot; mode 1 = home/building; mode 2 = shop (skip front).
+            if mode == 2u8 && k == 0u32 { continue }
+            let off: (f32, f32) = if mode == 0u8 {
+                match k { 0u32 => (0.0, 0.42), 1u32 => (0.0, 0.16), 2u32 => (0.0, -0.18), _ => (side * 0.25, 0.26) }
+            } else {
+                match k { 0u32 => (0.0, hd + 0.50 + pd), 1u32 => (side * (hw + 0.28 + pd), 0.0), 2u32 => (-side * (hw + 0.28 + pd), 0.0), _ => (0.0, -(hd + 0.28 + pd)) }
+            }
+            let pyaw = if mode != 0u8 && (k == 1u32 || k == 2u32) { yaw + (if k == 1u32 { side } else { -side }) * 1.5707963 } else { yaw }
+            if g.try_place(Patch { plate, x: ax + off.0 * c + off.1 * s, z: az - off.0 * s + off.1 * c, yaw: pyaw, wide: pw, deep: pd }, form, scale, t, hgrid, home_anchors, mut still) {
+                return
+            }
+        }
+    }
+}
+
+/// Places quarter-specific long fence lines, hedges, cobbled borders, brick yards, and plaza
+/// planters hugging the lane edges and house boundaries across the old town quarters.
+/// Runs only behind `World.build_new_ages` (second file); adds zero far tris and zero draw calls.
+fn push_old_yards(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads: RoadNet, home_anchors: [HomeAnchor], town: [TownHouse], mut still: Vec<stage.Still>) {
+    if t.bare || plan.people == 0 { return }
+    let g = OyState.new(home_anchors, still, roads.rich)
+
+    // Pass 1: Long fence/hedge/wall/parterre lines running directly along the lane edges.
+    for road in roads.roads {
+        let plate = content.STREETS[road.street.to_u64()].plate
+        if !is_old_quarter(plate) { continue }
+        let long = std.f32.hypot(road.bx - road.ax, road.bz - road.az)
+        let along: f32 = 1.15
+        let step_k: u32 = 0u32
+        while along < long - 1.15 {
+            for side in 0..2u32 {
+                let luck = hash_u32(0x4F4C4403, road.street.to_u32() * 64u32 + step_k + side)
+                let yaw = std.f32.atan2(road.bz - road.az, road.ax - road.bx) + side.to_f32() * std.f32.PI
+                let sx = std.f32.lerp(road.ax, road.bx, along / long)
+                let sz = std.f32.lerp(road.az, road.bz, along / long)
+                for pass in 0..2u32 {
+                    let scale: f32 = if pass == 0u32 { 0.98 } else { 0.82 }
+                    let form = quarter_yard_form(plate, luck + pass, pass == 1u32)
+                    let half = old_yard_half(form)
+                    let pw = half.0 * scale
+                    let pd = half.1 * scale
+                    let kerb = Patch { plate, x: sx, z: sz, yaw, wide: pw, deep: pd }
+                    let q = kerb.at(0.0, -(road.half + 0.06 + pd))
+                    if g.try_place(Patch { x: q.0, z: q.1, ..kerb }, form, scale, t, hgrid, home_anchors, mut still) { break }
+                }
+            }
+            along += 1.9
+            step_k += 2u32
+        }
+    }
+
+    // Pass 2: Open .Garden plots, standalone homes, and built town lots.
+    for h in town {
+        if !is_old_quarter(h.plate) || h.kind != .Garden { continue }
+        g.place_around(h.plate, h.place.x, h.place.z, h.yaw, 0.0, 0.0, hash_u32(0x4F4C4404, h.lot.to_u32()), 0u8, t, hgrid, home_anchors, mut still)
+    }
+    for a in home_anchors {
+        if !is_old_quarter(a.plate) { continue }
+        let hh = oy_home_half(a)
+        g.place_around(a.plate, a.x, a.z, a.yaw, hh.0, hh.1, hash_u32(0x4F4C4401, a.id.to_u32()), 1u8, t, hgrid, home_anchors, mut still)
+    }
+    for h in town {
+        if !is_old_quarter(h.plate) || h.kind == .Garden { continue }
+        g.place_around(h.plate, h.place.x, h.place.z, h.yaw, h.wide * 0.5, h.deep * 0.5, hash_u32(0x4F4C4402, h.lot.to_u32()), if h.kind == .Shop { 2u8 } else { 1u8 }, t, hgrid, home_anchors, mut still)
+    }
+}

@@ -1,0 +1,208 @@
+/// The rides through the lands of the new ages in the joined game: getting in and off with the button, what a picture
+/// costs from up there, and a camera that touches nothing and never turns fast.
+namespace app
+
+/// Everything of the ten ages up, with all the finds that have a place there.
+fn town_with_rides(touch: bool) -> Game {
+    let g = new_towns(touch, TO_SUNS)
+    let plan = game.plan(game.Found.all_core(), content.ERA_STARS, g.island.seed)
+    plan.plates = plan.old_plates().to_u64() | TO_SUNS
+    for site in 107..118u8 { if !plan.sites.contains(site) { plan.sites.push(site) } }
+    g.land.apply(plan)
+    settles(mut g, 30)
+    goes_down_fast(mut g)
+    g
+}
+
+/// Waits beside this place, on ground at least so high, until the button offers a ride, and gets in.
+fn gets_in(mut g: Game, x: f32, z: f32, high: f32) needs { std.test.Asserts } {
+    let found = false
+    for ring in 0..40u32 {
+        for k in 0..20u32 {
+            let a = k.to_f32() * std.f32.TAU / 20.0
+            let at_x = x + std.f32.sin(a) * ring.to_f32() * 0.2
+            let at_z = z + std.f32.cos(a) * ring.to_f32() * 0.2
+            if found || g.land.height(at_x, at_z) < high || !g.land.walk_free(at_x, at_z) || g.land.walk_trapped(at_x, at_z) { continue }
+            found = true
+            g.walking.x = at_x
+            g.walking.z = at_z
+            g.walking.y = g.land.height(at_x, at_z)
+        }
+    }
+    assert found
+    settles(mut g, 2)
+    // Until it comes only the island goes on.
+    for _ in 0..3000u32 {
+        if g.walk_offer() == .GetIn { break }
+        g.land.step(0.05)
+    }
+    settles(mut g, 1)
+    assert g.walk_offer() == .GetIn
+    let stood = g.body()
+    tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_DO })
+    assert g.walking.ride == .Some(.New)
+    // Getting in is heard where they stood.
+    let heard = false
+    for h in g.told { if h is .Visitor { beat, place } && beat == 0 && place.distance(stood) < 0.5 { heard = true } }
+    assert heard
+}
+
+/// What a ride showed: where its camera was, and the dearest picture.
+struct Seen { eyes: Vec<math.Vec3>, calls: u32, triangles: u32, dearest: str, turned: f32, jumped: f32 }
+
+/// Rides to the next stop and gets off there.
+fn rides_on(mut g: Game, mut seen: Seen) needs { std.test.Asserts } {
+    let rolled = false
+    let since: u32 = 0
+    for i in 0..1600u32 {
+        let was = g.view
+        g.frame([], g.now_ms + 50.0)
+        since += 1
+        // Getting in is a hop of its own.
+        if since > 40 {
+            let turned = std.f32.acos(std.f32.clamp(was.toward.dot(g.view.toward), -1.0, 1.0)) * 20.0
+            if turned > 0.9 { dbg("turns $turned after ${g.land.far.since} s, from ${was.eye.x}, ${was.eye.y}, ${was.eye.z} to ${g.view.eye.x}, ${g.view.eye.y}, ${g.view.eye.z}, seat ${g.land.far.seat.place.x}, ${g.land.far.seat.place.z}") }
+            seen.turned = std.f32.max(seen.turned, turned)
+            seen.jumped = std.f32.max(seen.jumped, was.eye.distance(g.view.eye) * 20.0)
+        }
+        // In the first second the camera still comes from the street.
+        if i % 4 == 0 && since > 20 { seen.eyes.push(g.view.eye) }
+        seen.calls = std.num.max(seen.calls, g.scene.drawn.calls)
+        if g.scene.drawn.triangles > seen.triangles {
+            seen.triangles = g.scene.drawn.triangles
+            seen.dearest = "after ${g.land.far.since} s at ${g.view.eye.x}, ${g.view.eye.y}, ${g.view.eye.z}, low ${if g.scene.camera.street is .Some(c) { c.low } else { 0.0 }}"
+        }
+        if g.walk_offer() == .Nothing { rolled = true }
+        if rolled && g.walk_offer() == .GetOff { break }
+    }
+    assert rolled && g.walk_offer() == .GetOff
+    tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_DO })
+    settles(mut g, 3)
+    assert g.walking.ride.is_none() && g.walking.phase == .There
+    assert g.land.walk_free(g.walking.x, g.walking.z)
+}
+
+fn nearest_on(p: math.Vec3, a: math.Vec3, b: math.Vec3, c: math.Vec3) -> f32 {
+    // Spots of the triangle a little apart are near enough: none is larger than a wall.
+    let n = (std.f32.max(a.distance(b), std.f32.max(b.distance(c), c.distance(a))) / 0.25).to_u32() + 1
+    if n > 60 { n = 60 }
+    let least: f32 = 1.0e9
+    for i in 0..=n {
+        for j in 0..=n - i {
+            let u = i.to_f32() / n.to_f32()
+            let v = j.to_f32() / n.to_f32()
+            least = std.f32.min(least, p.distance_sq(a.scale(1.0 - u - v).add(b.scale(u)).add(c.scale(v))))
+        }
+    }
+    std.f32.sqrt(least)
+}
+
+/// Nothing that stands comes nearer to the camera than this.
+const RIDE_CLEAR: f32 = 0.3
+
+fn touches_nothing(g: Game, seen: Seen, name: str) needs { std.test.Asserts } {
+    let mesh = forms.Mesh.new()
+    assert mesh.pack.load(extra.build_pack())
+    let hits: u32 = 0
+    let last: u16 = 0
+    for s in g.land.scenery().things {
+        let t = s.thing
+        let close = false
+        for e in seen.eyes { if std.f32.hypot(e.x - t.place.x, e.z - t.place.z) < 9.0 { close = true } }
+        if !close { continue }
+        if t.form != last { let _ = mesh.build(t.form, .Near); last = t.form }
+        let reach: f32 = 0.0
+        for c in mesh.corners { reach = std.f32.max(reach, std.f32.hypot(c.x, c.z) * t.wide + std.f32.abs(c.y) * t.tall) }
+        for e in seen.eyes {
+            if e.distance(t.place) > reach + RIDE_CLEAR { continue }
+            let near: f32 = 1.0e9
+            for k in 0..mesh.corners.len() / 3 {
+                let p: [math.Vec3; 3] = [math.Vec3.ZERO; 3]
+                for i in 0..3u64 {
+                    let c = mesh.corners[k * 3 + i]
+                    p[i] = t.place.add(t.turn.mul_vec3(math.Vec3 { x: c.x * t.wide, y: c.y * t.tall, z: c.z * t.wide }))
+                }
+                let side = std.f32.max(p[0].distance(p[1]), p[1].distance(p[2]))
+                if e.distance(p[0]) > side + p[2].distance(p[0]) + RIDE_CLEAR { continue }
+                near = std.f32.min(near, nearest_on(e, p[0], p[1], p[2]))
+            }
+            if near > RIDE_CLEAR { continue }
+            hits += 1
+            if hits < 14 { dbg("$name: camera at ${e.x}, ${e.y}, ${e.z} is $near from form ${t.form} at ${t.place.x}, ${t.place.y}, ${t.place.z}") }
+        }
+    }
+    assert hits == 0
+}
+
+/// Two legs of one ride, there and back, or on: the first by day and the second at night.
+fn whole_ride(touch: bool, name: str, x: f32, z: f32, high: f32) needs { std.test.Asserts } {
+    let g = town_with_rides(touch)
+    let seen = Seen { eyes: [], calls: 0, triangles: 0, dearest: "", turned: 0.0, jumped: 0.0 }
+    gets_in(mut g, x, z, high)
+    rides_on(mut g, mut seen)
+    let (at_x, at_z) = (g.walking.x, g.walking.z)
+    // The second leg is at night, when the windows and lamps are lit.
+    g.land.laws.day_phase = 0.96
+    gets_in(mut g, at_x, at_z, g.land.height(at_x, at_z) - 0.5)
+    rides_on(mut g, mut seen)
+    dbg("$name ${if touch { "phone" } else { "laptop" }}: ${seen.calls} calls, ${seen.triangles} triangles ${seen.dearest}, turns ${seen.turned} a second, goes ${seen.jumped} units a second")
+    touches_nothing(g, seen, name)
+    assert seen.calls <= (if touch { PHONE_CALL_LIMIT } else { LAPTOP_CALL_LIMIT })
+    assert seen.triangles <= (if touch { PHONE_TRIANGLE_LIMIT } else { LAPTOP_TRIANGLE_LIMIT })
+    assert seen.turned < 0.9 && seen.jumped < 14.0
+}
+
+test "the Monorail on a phone" { whole_ride(true, "rail", 37.9, -21.9, 0.3) }
+test "the Monorail on a laptop" { whole_ride(false, "rail", 37.9, -21.9, 0.3) }
+test "a boat of the lagoon on a phone" { whole_ride(true, "boat", -47.0, 49.4, 0.3) }
+test "a boat of the lagoon on a laptop" { whole_ride(false, "boat", -47.0, 49.4, 0.3) }
+test "the airship on a phone" { whole_ride(true, "ship", -43.0, -50.2, 11.0) }
+test "the airship on a laptop" { whole_ride(false, "ship", -43.0, -50.2, 11.0) }
+test "the Space Lift on a phone" { whole_ride(true, "lift", 81.1, -19.8, 0.3) }
+test "the Space Lift on a laptop" { whole_ride(false, "lift", 81.1, -19.8, 0.3) }
+test "a golden glider on a phone" { whole_ride(true, "glider", 102.6, 11.2, 0.3) }
+test "a golden glider on a laptop" { whole_ride(false, "glider", 102.6, 11.2, 0.3) }
+
+test "the game that compares the files gets into every ride" {
+    let packs: [Vec<u8>] = [extra.build_second(), extra.build_third()]
+    let g = with_last_ages(packs)
+    let _ = g.load_pack(packs[1])
+    g.frame([], 1100.0)
+    g.land.walk_ready()
+    let rode: Vec<u8> = []
+    for p in RIDE_STOPS {
+        g.walking = Walking { phase: .There, x: p.0, z: p.1, y: g.land.walk_height(p.0, p.1), looked: 9.0 }
+        g.frame([], g.now_ms + 50.0)
+        for _ in 0..2400u32 {
+            if g.land.far.near != 0 { break }
+            g.land.step(0.05)
+        }
+        g.walk_does()
+        rode.push(g.land.far.rider)
+        g.gets_off()
+        g.drop_walk()
+    }
+    assert rode[0] == world.FAR_RAIL && rode[1] == world.FAR_BOAT && rode[2] == world.FAR_SHIP && rode[3] == world.FAR_LIFT && rode[4] == world.FAR_GLIDER
+}
+
+test "on a ride either thumb and the arrow keys turn the view, it comes back by itself, and a tap sends nobody off" {
+    let g = town_with_rides(true)
+    gets_in(mut g, 37.9, -21.9, 0.3)
+    settles(mut g, 120)
+    for side in [0.2f32, 0.8] {
+        let before = g.walking.yaw
+        tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 7, x: 390.0 * side, y: 400.0, a: 1 })
+        tell(mut g, wire.Event { kind: wire.IN_MOVE, id: 7, x: 390.0 * side + 60.0, y: 400.0, a: 1 })
+        assert std.f32.abs(g.walking.yaw - before) > 0.2 && g.walking.stick.is_none()
+        tell(mut g, wire.Event { kind: wire.IN_UP, id: 7, x: 390.0 * side + 60.0, y: 400.0, a: 1 })
+    }
+    let before = g.walking.yaw
+    tell(mut g, wire.Event { kind: wire.IN_KEY, id: wire.KEY_RIGHT })
+    settles(mut g, 10)
+    tell(mut g, wire.Event { kind: wire.IN_KEY_OFF, id: wire.KEY_RIGHT })
+    assert g.walking.yaw < before - 0.3
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 8, x: 100.0, y: 500.0, a: 1 })
+    tell(mut g, wire.Event { kind: wire.IN_UP, id: 8, x: 100.0, y: 500.0, a: 1 })
+    settles(mut g, 2)
+    assert g.walking.goal.is_none() && g.walking.ride == .Some(.New)
+}
