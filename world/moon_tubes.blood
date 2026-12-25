@@ -1,0 +1,130 @@
+/// The tubes of Moons: where a way leads out of town over open dust, it runs under hoops of white with panes of blue
+/// and a rail of light between them. The three craters touch, so these are the ways to the launch field, to Tranquil
+/// shore and to the space lift. Drawn with the ground, so they cost no draw call.
+namespace world
+
+/// From where to where. The next one begins where one that is not `closed` ends.
+@derive(Copy)
+struct Tube { plate: u8, ax: f32, az: f32, bx: f32, bz: f32, closed: bool }
+const TUBES: [Tube; 4] = [
+    Tube { plate: PLATE_LAUNCH_COAST, ax: 76.85, az: 4.5, bx: 76.12, bz: 7.0, closed: true }
+    Tube { plate: PLATE_CRATER_SHORE, ax: 80.1, az: -13.55, bx: 81.6, bz: -14.6, closed: false }
+    Tube { plate: PLATE_CRATER_SHORE, ax: 81.6, az: -14.6, bx: 82.85, bz: -16.7, closed: true }
+    // It begins behind the two who play ball in the dust, and outside the ring of the jumpers.
+    Tube { plate: PLATE_TRANQUIL, ax: 77.84, az: 18.0, bx: 78.42, bz: 20.1, closed: true }
+]
+/// From the middle of the way to the inside of a hoop, and how high its legs are before it bends. So its crown is
+/// 2.2 high: the camera behind the player stands 1.7 over the ground and goes through with them.
+const HOOP_WIDE: f32 = 0.98
+const HOOP_LEG: f32 = 1.24
+const HOOP_THICK: f32 = 0.12
+/// From hoop to hoop, about.
+const HOOP_EVERY: f32 = 1.15
+/// As a wall for the player: as thin as the leg looks.
+const HOOP_FOOT: f32 = 0.07
+
+const HOOP_WHITE: (u8, u8, u8, u8) = (255, 252, 246, 0)
+const HOOP_SHADE: (u8, u8, u8, u8) = (226, 220, 236, 0)
+const TUBE_LIGHT: (u8, u8, u8, u8) = (120, 226, 255, 220)
+/// Without a glow of its own: any glow shines by night, and to whoever walks below it the panes would look like day.
+const TUBE_GLASS: (u8, u8, u8, u8) = (150, 216, 246, 0)
+
+/// One hoop: where it stands, along which way, and how far it is to the next one, or 0 after the last. One that
+/// only ends the rails is not `drawn`.
+@derive(Copy)
+struct Hoop { x: f32, z: f32, ux: f32, uz: f32, next: f32, drawn: bool }
+
+fn tube_hoops(plate: u8, mut hoops: Vec<Hoop>) {
+    for t in TUBES {
+        if t.plate != plate { continue }
+        let long = std.f32.hypot(t.bx - t.ax, t.bz - t.az)
+        let ux = (t.bx - t.ax) / long
+        let uz = (t.bz - t.az) / long
+        let n = std.f32.max(1.0, std.f32.round(long / HOOP_EVERY))
+        let step = long / n
+        for i in 0..=n.to_u32() {
+            let is_last = i == n.to_u32()
+            stage.add(mut hoops, Hoop { x: t.ax + ux * step * i.to_f32(), z: t.az + uz * step * i.to_f32(), ux, uz, next: if is_last { 0.0 } else { step }, drawn: t.closed || !is_last })
+        }
+    }
+}
+
+/// A place on a hoop: `right` of the middle of the way, `y` high and `along` it.
+fn Hoop.at(h: Hoop, right: f32, y: f32, along: f32) -> math.Vec3 { math.Vec3 { x: h.x + h.ux * along - h.uz * right, y, z: h.z + h.uz * along + h.ux * right } }
+
+/// A corner of the bow, 0 to 6 from foot to foot, at `wide` from its middle: right and height.
+fn hoop_bow(k: u64, wide: f32) -> (f32, f32) {
+    if k == 0 { return (-wide, -0.06) }
+    if k == 6 { return (wide, -0.06) }
+    let a = (k - 1).to_f32() * 0.25 * std.f32.PI
+    (-std.f32.cos(a) * wide, HOOP_LEG + std.f32.sin(a) * wide)
+}
+
+/// Four corners, seen from the side away from `inside`.
+fn face4_from(mut out: Vec<wire.Vertex>, a: math.Vec3, b: math.Vec3, c: math.Vec3, d: math.Vec3, inside: math.Vec3, p: (u8, u8, u8, u8)) {
+    if b.sub(a).cross(c.sub(a)).dot(a.sub(inside)) >= 0.0 { face4(mut out, a, b, c, d, p) } else { face4(mut out, d, c, b, a, p) }
+}
+
+/// The tubes that begin on a plate. From afar every other hoop stands, a little thicker, with the light on its crown.
+fn push_tubes(mut out: Vec<wire.Vertex>, plate: u8, y: f32, far: bool) {
+    let hoops: Vec<Hoop> = Vec.with_capacity<Hoop>(16)
+    tube_hoops(plate, mut hoops)
+    let half = if far { 0.10 } else { 0.07 }
+    let count: u32 = 0
+    for h in hoops {
+        let is_seen = h.drawn && (!far || count % 2 == 0 || h.next == 0.0)
+        count = if h.next == 0.0 { 0 } else { count + 1 }
+        if is_seen { push_hoop(mut out, h, y, half, far) }
+        if h.next == 0.0 { continue }
+        // Panes over the crown, and on it the rail of light. The sides are open: one sees who walks there.
+        for k in 2..4u64 {
+            let (l, r) = (hoop_bow(k, HOOP_WIDE + 0.04), hoop_bow(k + 1, HOOP_WIDE + 0.04))
+            let (a, b, c, d) = (h.at(l.0, y + l.1, 0.0), h.at(l.0, y + l.1, h.next), h.at(r.0, y + r.1, h.next), h.at(r.0, y + r.1, 0.0))
+            face4_from(mut out, a, b, c, d, h.at(0.0, y, h.next * 0.5), TUBE_GLASS)
+            // Whoever walks there sees them from below.
+            if !far { face4_from(mut out, a, b, c, d, h.at(0.0, y + 9.0, h.next * 0.5), TUBE_GLASS) }
+        }
+        push_tube_rail(mut out, h, hoop_bow(3, HOOP_WIDE + HOOP_THICK * 0.5), y, if far { 0.09 } else { 0.06 }, TUBE_LIGHT)
+    }
+}
+
+fn push_hoop(mut out: Vec<wire.Vertex>, h: Hoop, y: f32, half: f32, far: bool) {
+    for k in 0..6u64 {
+        let (i0, i1) = (hoop_bow(k, HOOP_WIDE), hoop_bow(k + 1, HOOP_WIDE))
+        let (o0, o1) = (hoop_bow(k, HOOP_WIDE + HOOP_THICK), hoop_bow(k + 1, HOOP_WIDE + HOOP_THICK))
+        let inside = h.at((i0.0 + i1.0 + o0.0 + o1.0) * 0.25, y + (i0.1 + i1.1 + o0.1 + o1.1) * 0.25, 0.0)
+        face4_from(mut out, h.at(o0.0, y + o0.1, -half), h.at(o0.0, y + o0.1, half), h.at(o1.0, y + o1.1, half), h.at(o1.0, y + o1.1, -half), inside, HOOP_WHITE)
+        for side in [-half, half] {
+            face4_from(mut out, h.at(i0.0, y + i0.1, side), h.at(o0.0, y + o0.1, side), h.at(o1.0, y + o1.1, side), h.at(i1.0, y + i1.1, side), inside, HOOP_SHADE)
+        }
+        // Its inside is seen only by who walks through.
+        if !far { face4_from(mut out, h.at(i0.0, y + i0.1, -half), h.at(i0.0, y + i0.1, half), h.at(i1.0, y + i1.1, half), h.at(i1.0, y + i1.1, -half), inside, HOOP_SHADE) }
+    }
+}
+
+/// A rail with three sides to the next hoop.
+fn push_tube_rail(mut out: Vec<wire.Vertex>, h: Hoop, p: (f32, f32), y: f32, wide: f32, shade: (u8, u8, u8, u8)) {
+    let inside = h.at(p.0, y + p.1, h.next * 0.5)
+    let round: [(f32, f32); 3] = [(-wide, -wide * 0.6), (0.0, wide), (wide, -wide * 0.6)]
+    for k in 0..3u64 {
+        let a = round[k]
+        let b = round[(k + 1) % 3]
+        face4_from(mut out, h.at(p.0 + a.0, y + p.1 + a.1, 0.0), h.at(p.0 + b.0, y + p.1 + b.1, 0.0), h.at(p.0 + b.0, y + p.1 + b.1, h.next), h.at(p.0 + a.0, y + p.1 + a.1, h.next), inside, shade)
+    }
+}
+
+/// Both feet of every hoop stop the player. The bow does not, or it would push the camera.
+fn tube_walls(up: u64, mut all: Vec<Obstacle>) {
+    for plate in PLATE_LAUNCH_COAST..=PLATE_TRANQUIL {
+        if !stands(up, plate) { continue }
+        let hoops: Vec<Hoop> = Vec.with_capacity<Hoop>(16)
+        tube_hoops(plate, mut hoops)
+        for h in hoops {
+            if !h.drawn { continue }
+            for side in [-1.0f32, 1.0] {
+                let p = h.at(side * (HOOP_WIDE + HOOP_THICK * 0.5), 0.0, 0.0)
+                stage.add(mut all, Obstacle { x: p.x, z: p.z, radius: HOOP_FOOT, plate })
+            }
+        }
+    }
+}
