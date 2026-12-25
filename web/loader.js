@@ -33,7 +33,7 @@ const bits = (f) => (box.setFloat32(0, f), box.getUint32(0));
 function tell(kind, id = 0, x = 0, y = 0, a = 0, b = 0) {
   const time = Math.round(clock() * 10) >>> 0;
   const event = [kind, id >>> 0, bits(x), bits(y), a >>> 0, b >>> 0, time, 0];
-  if (kind === W.IN_MOVE) { // only a finger's newest place matters
+  if (kind === W.IN_MOVE) { // the newest is enough
     const last = waiting.findLastIndex((w) => w[1] === event[1]);
     if (waiting[last]?.[0] === kind) return void (waiting[last] = event);
   }
@@ -85,13 +85,16 @@ function listen() {
     const at = named.indexOf(key);
     return at < 0 ? ([...key].length === 1 ? key.codePointAt(0) : 0) : W.KEY_ENTER + at;
   };
+  let mouse; // was last
   addEventListener('keydown', (e) => {
     wakeSound();
     const at = document.activeElement;
     const onPage = at && at !== document.body && at !== view;
-    if (e.isComposing || (onPage && /^(Ent|Ta| )/.test(e.key))) return; // buttons keep their keys
+    if (e.key == 'Tab') mouse = 0;
+    if (e.isComposing || (onPage && /^(Ent|Ta| )/.test(e.key))) return; // theirs
+    if (onPage && mouse && !view.hidden) at.blur();
     const id = number(e.key);
-    if (id) tell(W.IN_KEY, id, 0, 0, e.shiftKey | (e.ctrlKey || e.metaKey) << 1 | e.altKey << 2);
+    if (id) tell(W.IN_KEY, id, 0, 0, e.shiftKey | (e.ctrlKey || e.metaKey) << 1 | e.altKey << 2 | (onPage && !mouse) << 3);
     if (onPage && !e.key[1] && !stopped) frame(clock()); // before Enter
   });
   addEventListener('keyup', (e) => number(e.key) && tell(W.IN_KEY_OFF, number(e.key)));
@@ -99,6 +102,7 @@ function listen() {
   addEventListener('hashchange', () => location.reload());
   addEventListener('click', (e) => {
     wakeSound();
+    mouse = e.detail;
     const id = e.target.closest?.('[data-id]')?.dataset.id;
     if (!id || stopped) return;
     tell(W.IN_CLICK, id);
@@ -224,7 +228,7 @@ function shadowPass(map, size) {
     gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, map.texture, 0);
     gl.drawBuffers([gl.NONE]);
   }
-  gl.bindTexture(gl.TEXTURE_2D, null); // it may not be read while it is written
+  gl.bindTexture(gl.TEXTURE_2D, null); // or it is read while written
   gl.viewport(0, 0, size, size);
 }
 
@@ -334,12 +338,12 @@ function label(slot) {
   return (labels[slot] ??= Object.assign($('labels').appendChild(document.createElement('span')), { style: 'opacity:0' }));
 }
 
-const shelf = asks('selftest') ? 'mc-test' : 'mc'; // a test never touches a player's save
+const shelf = asks('selftest') ? 'mc-test' : 'mc'; // never a player's save
 const held = {}; // what storage would not take
 const stored = (slot) => { try { return held[slot] ?? (localStorage.getItem(shelf + slot) || '').replace(/\s/g, ''); } catch { return ''; } };
 const saved = () => stored(0) || stored(1);
 const both = () => stored(0) + ' ' + stored(1);
-let known, visit; // the slots as this tab left them, and the link it was opened with
+let known, visit; // as this tab left the slots, and its link
 const outdated = () => saved() && both() !== known; // by another tab
 let gone; // a newer build is there
 function reopen() {
@@ -408,7 +412,7 @@ function carryOut(count) {
       case W.OUT_SHARPNESS: sharpness = Math.min(3, Math.max(0.5, floats[p] || 1)); break;
 
       case W.OUT_SAMPLE: case W.OUT_PLAY: case W.OUT_STOP: case W.OUT_LOUDNESS:
-        try { sound(op, p, size); } catch {} // no sound is no reason to stop
+        try { sound(op, p, size); } catch {}
         break;
 
       case W.OUT_REGION: region(words[p], text(p + 1)); break;
@@ -461,7 +465,7 @@ function lend(size) { // game memory, in bytes
 
 function give([late, file]) {
   try {
-    new WebAssembly.Instance(late, { g: game }); // fills the game's table
+    new WebAssembly.Instance(late, { g: game });
     const at = lend(file.length);
     look();
     bytes.set(file, at);
@@ -503,7 +507,7 @@ function frame(now) {
     if (asks('selftest') || asks('bench')) tell(W.IN_TIMING, 0, spent[0], spent[1]);
     look();
     fit();
-    const told = waiting.splice(0, INBOX_EVENTS); // the rest waits
+    const told = waiting.splice(0, INBOX_EVENTS);
     told.forEach((event, i) => words.set(event, inbox / 4 + i * W.EVENT_WORDS));
     recent.push(...told);
     recent.splice(0, recent.length - 50);
