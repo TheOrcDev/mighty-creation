@@ -1,0 +1,78 @@
+/// Walls and cliffs of the land show their stones to somebody who stands before them. The stones are read off the
+/// ground itself: every steep facet round the player gets some in level rows, a little lighter or darker than it is,
+/// so they fit whatever shape the land has. They go into the mesh of `draw/close_up.blood`, after the houses.
+namespace draw
+
+/// Stones are seen from so near, in units, and are so long and so high with their joint.
+const STONES_NEAR: f32 = 7.5
+const STONE_LONG: f32 = 0.38
+const STONE_TALL: f32 = 0.19
+/// A facet that looks up more than this is no wall.
+const STEEP: f32 = 0.55
+/// So much more green than red has only glass, of all that is blue in the land.
+const GLASSY: u8 = 30
+/// So many triangles of stones at most.
+const STONES_MOST: u32 = 1600
+
+/// Writes them round a spot, as many as there is room for, and answers how many triangles they are.
+fn Scene.close_stones(s: Scene, mut out: wire.Out, x: f32, z: f32, room: u32, begun: bool) -> u32 {
+    let most = std.num.min(room, STONES_MOST)
+    let triangles: u32 = 0
+    for l in s.kept.lands {
+        if std.f32.hypot(l.middle.x - x, l.middle.z - z) > l.reach + STONES_NEAR { continue }
+        for t in 0..l.corners.len() / 3 {
+            let c = l.corners[t * 3]
+            if std.f32.abs(c.x - x) > STONES_NEAR || std.f32.abs(c.z - z) > STONES_NEAR || std.f32.abs(c.ny) > STEEP { continue }
+            // Hedges and grassy slopes have no stones, nor has what shines or moves, nor the glass rails of the terraces.
+            if c.glow > 0 || c.sway > 0 || (c.g > c.r && (c.g > c.b || c.g - c.r > GLASSY)) { continue }
+            let a = corner_place(c)
+            let b = corner_place(l.corners[t * 3 + 1])
+            let d = corner_place(l.corners[t * 3 + 2])
+            let over = b.sub(a).cross(d.sub(a))
+            let n = over.normalize_or_zero()
+            // Under water nobody looks.
+            if over.length() < 0.16 || std.f32.max(a.y, std.f32.max(b.y, d.y)) < 0.3 { continue }
+            let along = math.Vec3 { x: n.z, y: 0.0, z: -n.x }.normalize_or_zero()
+            let up = n.cross(along)
+            // Rows and joints are counted from the middle of the world, so they go on from one facet to the next.
+            let lies = [(a.dot(along), a.dot(up)), (b.dot(along), b.dot(up)), (d.dot(along), d.dot(up))]
+            let low = (std.f32.min(lies[0].0, std.f32.min(lies[1].0, lies[2].0)), std.f32.min(lies[0].1, std.f32.min(lies[1].1, lies[2].1)))
+            let high = (std.f32.max(lies[0].0, std.f32.max(lies[1].0, lies[2].0)), std.f32.max(lies[0].1, std.f32.max(lies[1].1, lies[2].1)))
+            for r in std.f32.ceil(low.1 / STONE_TALL).to_i32()..std.f32.floor(high.1 / STONE_TALL).to_i32() {
+                let shift: f32 = if r % 2 == 0 { 0.0 } else { 0.5 }
+                for k in std.f32.ceil(low.0 / STONE_LONG - shift).to_i32()..std.f32.floor(high.0 / STONE_LONG - shift).to_i32() {
+                    let luck = chance(r, k, 41)
+                    if luck > 0.72 { continue }
+                    let left = (k.to_f32() + shift + 0.05) * STONE_LONG
+                    let foot = (r.to_f32() + 0.08) * STONE_TALL
+                    let p: [(f32, f32); 4] = [(left, foot), (left + STONE_LONG * 0.9, foot), (left + STONE_LONG * 0.9, foot + STONE_TALL * 0.84), (left, foot + STONE_TALL * 0.84)]
+                    if !(lies_in(p[0], lies) && lies_in(p[1], lies) && lies_in(p[2], lies) && lies_in(p[3], lies)) { continue }
+                    if triangles + 2 > most { return triangles }
+                    if triangles == 0 && !begun { out.begin_mesh(MESH_CLOSE_UP) }
+                    triangles += 2
+                    let light = if luck < 0.3 { 0.86 + luck * 0.2 } else { 1.0 + luck * 0.14 }
+                    let off = a.dot(n) + 0.012
+                    for i in [0u64, 1, 2, 0, 2, 3] {
+                        let q = along.scale(p[i].0).add(up.scale(p[i].1)).add(n.scale(off))
+                        out.vertex(wire.Vertex { x: q.x, y: q.y, z: q.z, nx: n.x, ny: n.y, nz: n.z, r: lit(c.r, light), g: lit(c.g, light), b: lit(c.b, light) })
+                    }
+                }
+            }
+        }
+    }
+    triangles
+}
+
+fn lit(c: u8, light: f32) -> u8 { std.f32.min(255.0, c.to_f32() * light).to_u8() }
+
+/// Whether a point of a plane lies in a triangle of it, whichever way that runs.
+fn lies_in(p: (f32, f32), t: [(f32, f32); 3]) -> bool {
+    let left = false
+    let right = false
+    for i in 0..3u64 {
+        let a = t[i]
+        let b = t[(i + 1) % 3]
+        if (b.0 - a.0) * (p.1 - a.1) - (b.1 - a.1) * (p.0 - a.0) > 0.0 { left = true } else { right = true }
+    }
+    left != right
+}
