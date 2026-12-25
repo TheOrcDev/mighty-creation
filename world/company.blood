@@ -6,14 +6,16 @@
 /// but through a door.
 namespace world
 
-/// So many of them besides those the island shows anyway, on a phone and on a laptop, and never more than live there.
-const PHONE_COMPANY: u64 = 42
+/// So many of them at most, on a phone and on a laptop. Never more people are in view than live there.
+const PHONE_COMPANY: u64 = 96
 const LAPTOP_COMPANY: u64 = 144
 /// So many go along with one, so far apart, in units.
 const FRIENDS: u8 = 3
 const FRIENDS_APART: f32 = 0.38
 /// The ring they stand in, from its middle, for two, three and four.
 const RING_OF_FRIENDS: [f32; 4] = [0.0, 0.21, 0.25, 0.30]
+/// Of those who work, play and act something out, this share is in view from close by. From high above it is all of them.
+const IN_VIEW: f32 = 0.4
 /// Whoever keeps up walks at most so fast, in units a second, and from here on it is a run.
 const KEEPS_UP: f32 = 2.1
 const KEEPS_RUNNING: f32 = 1.45
@@ -123,13 +125,16 @@ fn World.step_company(mut w: World, seconds: f32) {
     let sight = Sight { x: ex, z: ez, ux: (at.0 - ex) / far, uz: (at.1 - ez) / far, far, at_x: at.0, at_z: at.1, walks: w.visitor.is_some(), fresh }
     let phone = w.people_cap <= PHONE_PEOPLE_CAP
     let shown = w.pegs().walkers
-    let more = std.num.max(w.plan.people, w.people_cap) - w.people_cap
-    w.company.count = std.num.min(more.to_u64(), if phone { PHONE_COMPANY } else { LAPTOP_COMPANY })
+    let elsewhere = std.num.min(w.plan.people, w.people_cap).to_u64() - shown
+    let taken = shown + (elsewhere.to_f32() * std.f32.min(1.0, IN_VIEW * sight.wide())).to_u64()
+    w.company.count = std.num.min(w.plan.people.to_u64() - std.num.min(w.plan.people.to_u64(), taken), if phone { PHONE_COMPANY } else { LAPTOP_COMPANY })
     for _ in 0..(if fresh { shown } else { 3 }) { w.somebody_moves(sight, shown) }
 
     w.company.along = [0; 256]
-    for i in 0..w.company.count {
+    for i in 0..w.company.folk.len() {
         let f = w.company.folk[i]
+        // One too many goes when nobody looks.
+        if i >= w.company.count && f.out_now && !sight.sees(f.x, f.z, 1.2) { w.company.folk[i] = Friend {}; continue }
         if f.with == NOBODY_ELSE { continue }
         if f.with.to_u64() >= shown || !w.crowd.takes_along(f.with.to_u64()) {
             // Whoever they were with has gone in: they go in as well.
@@ -148,7 +153,7 @@ fn World.step_company(mut w: World, seconds: f32) {
         if stops && !w.company.talks[i] && w.crowd.takes_along(i) { w.crowd.walkers[i].wait += TALKS_LONGER + (i % 7).to_f32() }
         w.company.talks[i] = w.crowd.walkers[i].wait > 0.0 && (stops || w.company.talks[i])
     }
-    for i in 0..w.company.count { w.step_friend(i, sight, shown, seconds) }
+    for i in 0..w.company.folk.len() { if i < w.company.count || w.company.folk[i].out_now { w.step_friend(i, sight, shown, seconds) } }
 }
 
 /// Now and then somebody far off and out of sight moves into a house near the view.
@@ -250,7 +255,7 @@ fn World.step_friend(mut w: World, i: u64, sight: Sight, shown: u64, seconds: f3
         }
     }
     f.speed = if went { quick } else { 0.0 }
-    f.phase = std.f32.rem_euclid(f.phase + (if went { step } else { 0.0 }) * STRIDE, std.f32.TAU)
+    f.phase = std.f32.rem_euclid(f.phase + (if went { step } else { 0.0 }) * (if quick <= KEEPS_RUNNING { STRIDE } else if i % 4 == 1 { stage.CHILD_RUN_STRIDE } else { stage.RUN_STRIDE }), std.f32.TAU)
     if f.speed <= 0.3 { f.facing = turn_to(f.facing, to.2, 6.0 * seconds) }
     // Left far behind, by a tram or a gate: they give it up.
     if far > 9.0 { f.with = NOBODY_ELSE; f.alone = 0.0 }
@@ -267,7 +272,7 @@ fn turn_to(from: f32, to: f32, most: f32) -> f32 {
 fn World.finds_friends(mut w: World, mut f: Friend, i: u64, sight: Sight, shown: u64) {
     if shown == 0 { return }
     let stays = i % 5 < STAY_OF_FIVE
-    for _ in 0..8 {
+    for _ in 0..(if sight.fresh { 60u32 } else { 8u32 }) {
         let k = next_u32(mut w.company.rng).to_u64() % std.num.min(shown, 255)
         let a = w.crowd.walkers[k]
         if w.company.along[k] >= FRIENDS || !stays && sight.off(a.x, a.z) > MOVES_OUT * sight.wide() || !w.crowd.takes_along(k) { continue }
@@ -287,7 +292,7 @@ fn World.things_of_company(w: World, mut things: Vec<stage.Thing>) {
     let joy = w.needs.joy()
     let party = w.crowd.party.is_on()
     let family = has_bit(w.plan.lives, LIFE_FAMILY)
-    for i in 0..w.company.count {
+    for i in 0..w.company.folk.len() {
         let f = w.company.folk[i]
         if !f.out_now { continue }
         // They talk by turns.
