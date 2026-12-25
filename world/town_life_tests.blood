@@ -16,12 +16,24 @@ fn World.is_seen(mut w: World, x: f32, z: f32, hour: f32) {
     w.town_life = TownLife { phone: w.people_cap <= PHONE_PEOPLE_CAP, kite: true, balloon: true, butterfly: true }
     w.laws.current.hour = hour
     w.crowd.fun.look = .Some((x, z))
+    w.crowd.meeting.eye_x = x
+    w.crowd.meeting.eye_z = z + 45.0
     w.look_at_town()
     if w.town_life.waits { w.town_life.read_last(w.terrain.new_up) }
+    w.look_at_town()
 }
 
 const TOWNS_FROM: [(u8, f32, f32); 6] = [(TOWN_TIDES, -44.0, 60.0), (TOWN_CLOUDS, -45.0, -70.0), (TOWN_MOONS, 78.0, 2.0), (TOWN_SUNS, 107.0, 2.0), (TOWN_SUNS, 75.0, 75.0), (TOWN_SUNS, 0.0, 96.0)]
 const HOURS: [f32; 6] = [0.05, 0.3, 0.5, 0.6, 0.75, 0.9]
+
+/// Whose time it is, all of them, are there at once.
+fn TownLife.all_out(mut l: TownLife) {
+    for i in 0..l.count {
+        l.near[i] = true
+        l.into[i] = if l.is_time(i) { 1.0 } else { 0.0 }
+    }
+    let _ = l.count_people()
+}
 
 fn drawn_there(w: World) -> Vec<stage.Thing> {
     let things: Vec<stage.Thing> = []
@@ -167,4 +179,86 @@ test "Whoever walks up to a scene is greeted, and nobody waves at a player who i
         }
     }
     assert waves[0] == 0 && waves[1] > 5
+}
+
+test "The streets of Tides stay full while its scenes play" {
+    let w = all_lands(240)
+    // Everybody is on their way somewhere, far from here.
+    w.crowd.fun.look = .Some((0.0, 0.0))
+    for _ in 0..60u32 { w.step(0.05) }
+    let living: [u64; 2] = [0; 2]
+    for on in 0..2u64 {
+        if on == 1 { w.is_seen(-47.0, 62.0, 0.5) }
+        assert on == 0 || w.town_life.people > 8
+        for i in 0..std.num.min(w.pegs().walkers, w.crowd.walkers.len()) { if std.f32.hypot(w.crowd.walkers[i].x + 47.0, w.crowd.walkers[i].z - 58.0) < 17.0 { living[on] += 1 } }
+    }
+    if living[1] * 10 < living[0] * 7 { dbg("before ${living[0]}, with scenes ${living[1]}") }
+    // Without changing places 10 of 28 were left. Those at work, at table or in a queue stay in the list as they are.
+    assert living[0] >= 15 && living[1] * 10 >= living[0] * 7
+}
+
+test "On a phone the scenes nearest to where the player looks come first, and those out of sight are left" {
+    let w = all_lands(120)
+    w.is_seen(-61.0, 58.0, 0.5)
+    assert w.town_life.is_on(TIDES_MAYPOLE) && w.town_life.is_on(TIDES_FISH_LEFT)
+    w.is_seen(-41.0, 72.0, 0.5)
+    assert w.town_life.is_on(TIDES_DIVE) && w.town_life.is_on(TIDES_MARKET)
+    w.is_seen(80.0, 27.0, 0.5)
+    assert w.town_life.town == TOWN_MOONS && w.town_life.is_on(MOONS_CRATER) && w.town_life.is_on(MOONS_PANELS)
+    w.is_seen(80.0, 27.0, 0.9)
+    assert w.town_life.is_on(MOONS_NIGHT)
+}
+
+test "When the player looks along a town nobody on the screen appears or vanishes, they walk" {
+    let w = all_lands(120)
+    let sky = stage.Sky { hour: 0.5, sun: 1.0 }
+    w.is_seen(-41.0, 72.0, 0.5)
+    let before = w.town_life
+    for step in 0..500u32 {
+        let x = std.f32.lerp(-41.0, -63.0, std.f32.min(1.0, step.to_f32() / 200.0))
+        let z = std.f32.lerp(72.0, 58.0, std.f32.min(1.0, step.to_f32() / 200.0))
+        w.crowd.fun.look = .Some((x, z))
+        w.crowd.meeting.eye_x = x
+        w.crowd.meeting.eye_z = z + 45.0
+        w.look_at_town()
+        w.town_life.step(sky, 0.05)
+        for i in 0..w.town_life.count {
+            let jump = std.f32.abs(w.town_life.into[i] - before.into[i])
+            // What lies within the screen of a laptop from here, half as deep as wide.
+            if jump > 0.5 { assert std.f32.abs(w.town_life.funs[i].x - x) > 22.0 || std.f32.abs(w.town_life.funs[i].z - z) > 22.0 }
+        }
+        before = w.town_life
+    }
+    assert w.town_life.is_on(TIDES_MAYPOLE)
+}
+
+test "Close above Clouds and above the moon, the scenes in the middle of the screen are seen" {
+    let w = all_lands(120)
+    // From the front, so near that 14 units fill the screen: where that line of sight meets the plane one unit high.
+    for m in [(CLOUD_SQUARE.0, 12.0f32, CLOUD_SQUARE.1, 0.8f32, CLOUDS_NIGHT), (83.5f32, 26.0f32, -36.0f32, 0.5f32, MOONS_TOP)] {
+        let back = (m.1 - 1.0) / EYE_LEANS.2
+        let eye_z = m.2 + 18.0
+        w.town_life = TownLife { phone: true }
+        w.laws.current.hour = m.3
+        w.crowd.fun.look = .Some((m.0, m.2 - back))
+        w.crowd.meeting.eye_x = m.0
+        w.crowd.meeting.eye_z = eye_z
+        w.look_at_town()
+        if w.town_life.waits { w.town_life.read_last(w.terrain.new_up) }
+        w.look_at_town()
+        assert w.town_life.town != NO_TOWN && w.town_life.seen[m.4] && w.town_life.is_on(m.4)
+    }
+}
+
+test "People still on their way home keep their place when another scene comes into sight" {
+    let l = TownLife { phone: true, hour: 0.5, count: 3 }
+    let grid = HeightGrid.empty()
+    // One scene leaves the middle with 12 people, another one with 12 comes in from the side.
+    l.funs[0] = TownFun { x: 60.0, z: 0.0, people: 12, from: 0.0, until: 1.0 }
+    l.funs[1] = TownFun { x: 0.0, z: 0.0, people: 12, from: 0.0, until: 0.4 }
+    l.into[1] = 0.8
+    l.seen[1] = true
+    l.look_round((30.0, 45.0), (30.0, 0.0), grid)
+    assert l.seen[0] && l.seen[1]
+    assert l.into[1] == 0.8 && l.into[0] == 0.0
 }
