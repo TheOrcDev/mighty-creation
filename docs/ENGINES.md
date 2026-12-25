@@ -23,7 +23,8 @@ Warchief has both. For another Linux machine, in the folder `~/.local/share/migh
    `libicuuc` (`.so.74`, package `libicu74`) and `libxml2.so.2` (package `libxml2`) out of Ubuntu
    24.04's packages into `engines/parts/webkit/minibrowser-wpe/sys/lib`. For sound it needs
    `libgstautodetect.so` from GStreamer's good plugins, in `engines/parts/sound`.
-4. Firefox gives no WebGL 2 without a screen, so it gets one nobody sees: the program `Xvfb`.
+4. Firefox gives no WebGL 2 without a screen, so it gets one nobody sees: the program `Xvfb`,
+   on a free number from 120 on. Never let `Xvfb` choose the number itself: it takes `:0` from the desktop.
 5. Put these two programs beside `parts`, and make them executable.
 
 `engines/firefox`:
@@ -33,10 +34,25 @@ Warchief has both. For another Linux machine, in the folder `~/.local/share/migh
 # firefox <profile folder> <address>: opens one page in Firefox on a screen nobody sees.
 here=$(dirname "$(readlink -f "$0")"); mkdir -p "$1"
 echo 'user_pref("webgl.force-enabled", true); user_pref("media.volume_scale", "0.0"); user_pref("media.autoplay.default", 0); user_pref("browser.shell.checkDefaultBrowser", false); user_pref("datareporting.policy.dataSubmissionEnabled", false); user_pref("app.update.enabled", false); user_pref("browser.aboutwelcome.enabled", false);' > "$1/user.js"
-exec 3<&0 9< <(exec Xvfb -displayfd 1 -screen 0 500x1000x24 2>/dev/null 3<&-); screen=$!; read -r -u 9 n
-DISPLAY=:$n "$here/parts/firefox/firefox/firefox" --no-remote --profile "$1" "$2" 3<&- 9<&- & browser=$!
+exec 3<&0
+# A screen number of our own from 120 on, never chosen by Xvfb: `-displayfd` takes :0 away from the desktop.
+# When a run is cut off, its lock and socket stay behind; `screens/` says which are ours, and the next run clears them.
+mkdir -p "$here/screens"
+for n in $(seq 120 199); do
+  old=$(cat "$here/screens/$n" 2>/dev/null)
+  if [ -n "$old" ] && [ "$(tr -d ' ' < /tmp/.X$n-lock 2>/dev/null)" = "$old" ] && ! kill -0 "$old" 2>/dev/null; then
+    rm -f /tmp/.X$n-lock /tmp/.X11-unix/X$n
+  fi
+  [ -e /tmp/.X$n-lock ] || [ -e /tmp/.X11-unix/X$n ] && continue
+  Xvfb :$n -nolisten tcp -screen 0 500x1000x24 >/dev/null 2>&1 3<&- & screen=$!
+  for _ in $(seq 100); do [ -S /tmp/.X11-unix/X$n ] && break; kill -0 $screen 2>/dev/null || break; sleep 0.1; done
+  [ "$(tr -d ' ' < /tmp/.X$n-lock 2>/dev/null)" = "$screen" ] && { echo $screen > "$here/screens/$n"; break; }
+  kill $screen 2>/dev/null; screen=
+done
+[ -n "$screen" ] || { echo "no free screen from 120 to 199" >&2; exit 1; }
+DISPLAY=:$n "$here/parts/firefox/firefox/firefox" --no-remote --profile "$1" "$2" 3<&- & browser=$!
 # Whoever started this holds our input open. When they let go, or are gone, everything stops.
-(cat <&3 >/dev/null; kill $browser $screen 2>/dev/null) 9<&- &
+(cat <&3 >/dev/null; kill $browser $screen 2>/dev/null) &
 trap 'kill $browser $screen 2>/dev/null' EXIT TERM INT
 wait $browser
 ```
