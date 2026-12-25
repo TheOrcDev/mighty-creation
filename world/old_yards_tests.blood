@@ -1,0 +1,125 @@
+/// Tests for old-town up-close yards, gardens, and plaza planters (`world/old_yards.blood`).
+namespace world
+
+fn is_old_yard_form(form: u16) -> bool { form >= OLD_FORM_COTTAGE_GARDEN && form <= OLD_FORM_CITY_PLANTER }
+
+test "old-town yards appear across the old quarters only with the second file, all fine and shadow-free" {
+    let f = game.Found.first_items(content.ITEM_COUNT)
+    let plan = game.plan(f, content.ERA_STARS, 7)
+
+    let without = World.living(7, PHONE_PEOPLE_CAP)
+    without.apply(plan)
+    let count_without: u64 = 0
+    for s in without.scenery().things { if is_old_yard_form(s.thing.form) { count_without += 1 } }
+    assert count_without == 0
+
+    for cap in [PHONE_PEOPLE_CAP, LAPTOP_PEOPLE_CAP] {
+        let w = World.living(7, cap)
+        assert w.load_pack(extra.build_second())
+        w.apply(plan)
+
+        let total: u64 = 0
+        let plates_hit: [u64; 32] = [0; 32]
+        for s in w.scenery().things {
+            if !is_old_yard_form(s.thing.form) { continue }
+            assert s.fine && !s.thing.shadow
+            assert s.plate.to_u64() < 32 && is_old_quarter(s.plate)
+            plates_hit[s.plate.to_u64()] += 1
+            total += 1
+        }
+        assert total >= 24
+        if cap == PHONE_PEOPLE_CAP {
+            assert total <= OLD_YARD_PHONE_TOTAL.to_u64()
+        }
+        // Key bare quarters named by G53u8 receive ground detail.
+        assert plates_hit[content.PLATE_HOME.to_u64()] > 0
+        assert plates_hit[content.PLATE_LOW_COTTAGES.to_u64()] >= 2
+        assert plates_hit[content.PLATE_STAR_GARDENS.to_u64()] >= 3
+        assert plates_hit[content.PLATE_WORKS_SLOPE.to_u64()] + plates_hit[content.PLATE_HARBOUR_POINT.to_u64()] >= 3
+    }
+}
+
+test "every old-town yard keeps clear of streets, corners, rails, house side walls and doorways" {
+    let w = World.living(7, LAPTOP_PEOPLE_CAP)
+    assert w.load_pack(extra.build_second())
+    w.apply(game.plan(game.Found.first_items(content.ITEM_COUNT), content.ERA_STARS, 7))
+
+    let checked: u64 = 0
+    for s in w.scenery().things {
+        if !is_old_yard_form(s.thing.form) { continue }
+        checked += 1
+        let px = s.thing.place.x
+        let pz = s.thing.place.z
+        let half = old_yard_half(s.thing.form)
+        let pw = half.0 * s.thing.wide
+        let pd = half.1 * s.thing.wide
+        let q_turn = s.thing.turn
+
+        // All 4 corners + center clear every street, corner, rail, and house side wall (>= 0.25).
+        for corner in [(0.0f32, 0.0f32), (-pw, -pd), (pw, -pd), (-pw, pd), (pw, pd)] {
+            let off = q_turn.mul_vec3(math.Vec3 { x: corner.0, y: 0.0, z: corner.1 })
+            let qx = px + off.x
+            let qz = pz + off.z
+            for i in 0..content.STREETS.len() {
+                let e = street_ends(i.to_u16())
+                let need = half_street(content.STREETS[i].kind) + OLD_YARD_STREET_CLEAR - 0.01
+                assert oy_seg_dist2(qx, qz, e.0, e.1, e.2, e.3) >= need * need
+            }
+            for c in content.CORNERS {
+                let cx = c.x_centi.to_f32() / 100.0
+                let cz = c.z_centi.to_f32() / 100.0
+                assert std.f32.hypot(qx - cx, qz - cz) >= OLD_YARD_CORNER_CLEAR - 0.01
+            }
+            assert content.from_rails(qx, qz) >= HALF_RAILS + 0.34
+            for l in content.LOTS {
+                if l.kind == .Garden { continue }
+                let yaw = front(l.yaw)
+                let sn = std.f32.sin(yaw)
+                let cs = std.f32.cos(yaw)
+                let dx = qx - l.x_centi.to_f32() / 100.0
+                let dz = qz - l.z_centi.to_f32() / 100.0
+                let lx = dx * cs - dz * sn
+                let lz = dx * sn + dz * cs
+                assert std.f32.abs(lx) >= l.wide_centi.to_f32() / 200.0 + 0.25 || std.f32.abs(lz) >= l.deep_centi.to_f32() / 200.0 + 0.25
+            }
+        }
+    }
+    assert checked >= 24
+}
+
+test "old-town yards stay within the 5,000-triangle phone budget in every quarter" {
+    let second = extra.build_second()
+    let m = forms.Mesh.new()
+    assert m.pack.load(second)
+    let tris_of: [u64; 6] = [0; 6]
+    for i in 0..6u64 {
+        tris_of[i] = m.build(OLD_FORM_COTTAGE_GARDEN + i.to_u16(), .Near).triangles.to_u64()
+    }
+
+    let w = World.living(7, PHONE_PEOPLE_CAP)
+    assert w.load_pack(second)
+    w.apply(game.plan(game.Found.first_items(content.ITEM_COUNT), content.ERA_STARS, 7))
+
+    let plate_tris: [u64; 32] = [0; 32]
+    let total_tris: u64 = 0
+    for s in w.scenery().things {
+        if !is_old_yard_form(s.thing.form) { continue }
+        let t = tris_of[(s.thing.form - OLD_FORM_COTTAGE_GARDEN).to_u64()]
+        plate_tris[s.plate.to_u64()] += t
+        total_tris += t
+    }
+    assert total_tris > 0
+    for p in 0..32u64 { assert plate_tris[p] <= 2400 }
+
+    // On a full Suns island (last era), old-town yards still add zero far triangles and stay within phone cap.
+    let suns = World.living(7, PHONE_PEOPLE_CAP)
+    assert suns.load_pack(second)
+    suns.apply(game.plan(game.Found.first_items(content.ITEM_COUNT), content.ERA_SUNS, 7))
+    let suns_count: u64 = 0
+    for s in suns.scenery().things {
+        if !is_old_yard_form(s.thing.form) { continue }
+        assert s.fine && !s.thing.shadow
+        suns_count += 1
+    }
+    assert suns_count >= 24 && suns_count <= OLD_YARD_PHONE_TOTAL.to_u64()
+}

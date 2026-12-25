@@ -88,3 +88,117 @@ test "the credits stand last in the settings as soon as the second file is there
     let html = region_html(mut g, wire.REGION_SETTINGS, 3)?
     assert html.contains("<p class=\"credits\">${extra.CREDITS}</p></section>")
 }
+
+// ---- What this version cannot read ----
+
+/// The slots as the browser keeps them, with those for what was put aside.
+struct Shelf { slots: [str; 4] = ["", "", "", ""] }
+
+fn Shelf.open(s: Shelf, link: str) -> Game { started("${s.slots[0]}\n${s.slots[1]}\n$link\n${s.slots[2]}\n${s.slots[3]}") }
+
+fn Shelf.keep(mut s: Shelf, g: Game) fails { std.Malformed } {
+    for r in wire.records(g.out.words) {
+        if r.op == wire.OUT_SAVE { s.slots[g.out.words[r.at].to_u64()] = wire.text_of(g.out.words, r, 1)? }
+    }
+}
+
+/// Changes a setting so often that both slots are written over.
+fn Shelf.play_on(mut s: Shelf, mut g: Game) fails { std.Malformed } {
+    for turn in 0..4u32 {
+        g.frame([], g.now_ms + 16.7)
+        g.carry_out(.Mute { on: turn % 2 == 0 })
+        s.keep(g)?
+    }
+}
+
+/// An island as a version of the game from tomorrow might write it: a form nobody here knows.
+fn from_tomorrow(island: game.SaveData) -> str {
+    let raw = game.encode_save(island)
+    raw[2] = 9u8
+    let body = raw.len() - 4
+    let sum = game.crc32(raw.view_of(), body)
+    for i in 0..4u64 { raw[body + i] = ((sum >> (i * 8).to_u32()) & 0xFFu32).to_u8() }
+    game.base64url_encode(raw.view_of())
+}
+
+test "an island from a newer version is put aside before anything is written over it, and comes home when it can be read" {
+    let mine = full_island()
+    mine.generation = 40
+    let old = full_island()
+    old.found = game.Found.first_items(12)
+    old.generation = 39
+    let tomorrow = from_tomorrow(mine)
+    // Alone, or beside an older save that can be read.
+    for beside in ["", game.encode_save_text(old)] {
+        let shelf = Shelf { slots: [tomorrow.clone(), beside.clone(), "", ""] }
+        let g = shelf.open("")
+        shelf.keep(g)?
+        assert shelf.slots[2] == tomorrow
+        shelf.play_on(mut g)?
+        assert shelf.slots[0] != tomorrow && shelf.slots[1] != beside
+        // It stays there, however often this version is opened.
+        let again = shelf.open("")
+        shelf.keep(again)?
+        shelf.play_on(mut again)?
+        assert shelf.slots[2] == tomorrow
+        // The newer version is back, and reads it.
+        shelf.slots[2] = game.encode_save_text(mine)
+        let home = shelf.open("")
+        assert home.island.found == mine.found && home.island.seed == mine.seed
+        assert home.island.generation > again.island.generation
+        shelf.keep(home)?
+        assert shelf.slots[2] != ""
+        shelf.play_on(mut home)?
+        // Only when it is safe in its own slots is the place cleared.
+        let last = shelf.open("")
+        shelf.keep(last)?
+        assert last.island.found == mine.found
+        assert shelf.slots[2] == ""
+    }
+}
+
+test "a save cut in half is kept as it is, and the one before it opens" {
+    let mine = full_island()
+    mine.generation = 40
+    let whole = game.encode_save_text(mine)
+    let half = whole[0..whole.len() / 2].clone()
+    for slot in 0..2u64 {
+        let shelf = Shelf {}
+        shelf.slots[slot] = half.clone()
+        shelf.slots[1 - slot] = whole.clone()
+        let g = shelf.open("")
+        assert g.island.found == mine.found
+        shelf.keep(g)?
+        shelf.play_on(mut g)?
+        assert shelf.slots[2 + slot] == half
+        assert shelf.slots[3 - slot] == ""
+    }
+    // Both of them: a new island, and nothing thrown away.
+    let shelf = Shelf { slots: [half.clone(), half.clone(), "", ""] }
+    let g = shelf.open("")
+    assert g.fresh
+    shelf.keep(g)?
+    shelf.play_on(mut g)?
+    assert shelf.slots[2] == half && shelf.slots[3] == half
+}
+
+test "a good island puts nothing aside, and a visit does not hide what has to be" {
+    let mine = full_island()
+    mine.generation = 40
+    let g = started("${game.encode_save_text(mine)}\n\n")
+    assert wire.count_op(g.out.words, wire.OUT_SAVE) == 0
+    let friend = full_island()
+    friend.seed = 99
+    let shelf = Shelf { slots: [from_tomorrow(mine), "", "", ""] }
+    let guest = shelf.open(game.encode_link(friend))
+    assert guest.visiting.on
+    shelf.keep(guest)?
+    assert shelf.slots[2] == shelf.slots[0]
+}
+
+test "the link that the page of three crashes copies opens the island" {
+    let mine = full_island()
+    let g = started("\n\n${game.encode_save_text(mine)}")
+    assert g.island.found == mine.found && g.island.seed == mine.seed
+    assert g.visiting.on
+}
