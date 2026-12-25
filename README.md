@@ -95,6 +95,7 @@ minutes, even on a strong computer.
 | `hand/` | Fingers, held things, physics, the smash, the ring of things at the bottom |
 | `asks/`, `wishes/` | What the island asks for, and the Hint button |
 | `turning/` | How a new era begins |
+| `missions/` | The Festival: what people wish for, and its big evening |
 | `sound/`, `page/` | Sounds and music. Names, settings and the plain list |
 | `stage/`, `wire/` | Words the folders share, and the contract with the loader |
 | `app/` | Joins all of it, and tests the whole game |
@@ -117,9 +118,10 @@ Tests and checks fail when one of these is broken.
 | First download, compressed | 512,000 bytes | the same |
 | The whole game, compressed | 870,000 bytes | the same |
 
-On 25 December 2026 our check counted 475,518 bytes for the first download and 855,144 for the whole game. It
+On 25 December 2026 our check counted 476,876 bytes for the first download and 857,066 for the whole game. It
 packs the files itself; a web server may pack them a little better or worse. What a new player does not need at
-once comes in two more files after the start.
+once comes in two more files after the start. The Festival's own file, at most 35,000 bytes, is not in that sum: only
+islands that have found the Festival load it.
 
 ## How it is published
 
