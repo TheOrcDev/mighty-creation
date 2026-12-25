@@ -55,7 +55,7 @@ priv fn walker_near(walkers: [Walker], x: f32, z: f32, reach: f32) -> bool {
 
 /// Spawns a coastal sea gull across active front beaches and headlands (Sandy Bay, Fisher Shore,
 /// South Sands, Cape, Long Beach, Harbour Point), keeping gulls low and readable over open shores.
-pub fn spawn_gull(slot: u64, total: u64, plates: u32, t: Terrain, obs: ObstacleGrid, mut rng: u32) -> Creature {
+pub fn spawn_gull(slot: u64, total: u64, plates: u32, t: Terrain, obs: ObstacleGrid, placed: [Creature], mut rng: u32) -> Creature {
     // Collect active front coastal anchors in priority order so Clay-era Sandy Bay & later beaches
     // each get their own wheeling and perching gulls.
     let anchors: [(f32, f32); 6] = [(0.0, 0.0); 6]
@@ -95,21 +95,37 @@ pub fn spawn_gull(slot: u64, total: u64, plates: u32, t: Terrain, obs: ObstacleG
     } else {
         8.8 + (slot % 3).to_f32() * 1.4
     }
-    // Keep perched gulls strictly on open dry sand clear of rocks, bushes and beach props.
-    let perched = slot % 2 == 0 && t.is_dry_land(anchor_x, anchor_z) && !obs.hits(anchor_x, anchor_z, 0.55)
+    // Keep perched gulls on open dry sand clear of props and already-placed gulls.
     let ang = (slot.to_f32() + 0.5) / std.f32.max(1.0, total.to_f32()) * std.f32.TAU
+    let perched = false
+    let home_x = anchor_x
+    let home_z = anchor_z
+    if slot % 2 == 0 {
+        for k in 0..6u32 {
+            let off_r: f32 = if k == 0 { 0.0 } else { 1.35 }
+            let off_a = ang + k.to_f32() * 1.15
+            let px = anchor_x + std.f32.cos(off_a) * off_r
+            let pz = anchor_z + std.f32.sin(off_a) * off_r
+            if t.is_dry_land(px, pz) && !obs.hits(px, pz, 0.55) && clear_of_placed(placed, px, t.height(px, pz), pz, 0.95) {
+                home_x = px
+                home_z = pz
+                perched = true
+                break
+            }
+        }
+    }
     let rad = 3.6 + (slot % 3).to_f32() * 1.6
-    let gx = if perched { anchor_x } else { anchor_x + std.f32.cos(ang) * rad }
-    let gz = if perched { anchor_z } else { anchor_z + std.f32.sin(ang) * rad }
-    let gy = if perched { t.height(anchor_x, anchor_z) } else { 2.9 + (slot % 3).to_f32() * 0.7 }
+    let gx = if perched { home_x } else { home_x + std.f32.cos(ang) * rad }
+    let gz = if perched { home_z } else { home_z + std.f32.sin(ang) * rad }
+    let gy = if perched { t.height(home_x, home_z) } else { 2.9 + (slot % 3).to_f32() * 0.7 }
     Creature {
         species: .Gull
         state: if perched { 0u8 } else { 1u8 }
         plate: NO_PLATE
         tag: slot.to_u8()
         x: gx, y: gy, z: gz
-        tx: anchor_x, tz: anchor_z
-        home_x: anchor_x, home_z: anchor_z
+        tx: home_x, tz: home_z
+        home_x, home_z
         facing: ang
         phase: next_life_f32(mut rng) * std.f32.TAU
         timer: 4.5 + next_life_f32(mut rng) * 7.5
@@ -118,10 +134,30 @@ pub fn spawn_gull(slot: u64, total: u64, plates: u32, t: Terrain, obs: ObstacleG
     }
 }
 
+/// Finds an unobstructed spot inside pond `p`, sweeping both sides of `base_a` and an inner ring.
+pub fn pond_spot(p: Pond, base_a: f32, rad: f32, front_only: bool, t: Terrain, placed: [Creature], sep: f32) -> (f32, f32, f32) {
+    let step: f32 = if front_only { 0.28 } else { 0.78 }
+    let l0 = lily_at(0, true)
+    let l1 = lily_at(8, true)
+    for k in 0..16u32 {
+        let sign: f32 = if (k / 2) % 2 == 0 { 1.0 } else { -1.0 }
+        let a = base_a + sign * ((k + 2) / 4).to_f32() * step
+        let r = rad * (if k % 2 == 0 { 1.0 } else { 0.55 })
+        let cx = p.x + std.f32.cos(a) * r
+        let cz = p.z + std.f32.sin(a) * r
+        if front_only && cz < p.z { continue }
+        if p.plate == content.PLATE_HOME && (std.f32.hypot(cx - l0.x, cz - l0.z) < sep || std.f32.hypot(cx - l1.x, cz - l1.z) < sep) { continue }
+        if is_inside_pond_water(t, cx, cz) && clear_of_placed(placed, cx, p.y, cz, sep) {
+            return (a, cx, cz)
+        }
+    }
+    (base_a, p.x + std.f32.cos(base_a) * rad, p.z + std.f32.sin(base_a) * rad)
+}
+
 /// Spawns a pond duck on any active terrain pond (`Terrain.ponds()`: Home Lake, Quiet Lake,
 /// High Meadow tarn, etc.) or a sheltered coastal cove before ponds exist.
 /// On a small island (before Bells), keeps the first 2-3 ducks at the front (+z) of Home Lake.
-pub fn spawn_duck(slot: u64, total: u64, plates: u32, t: Terrain, _has_lake: bool, mut rng: u32) -> Creature {
+pub fn spawn_duck(slot: u64, total: u64, plates: u32, t: Terrain, _has_lake: bool, placed: [Creature], mut rng: u32) -> Creature {
     let small_island = era_of_land(plates.to_u64()) <= content.ERA_CLAY
     let frac = (slot.to_f32() + 0.5) / std.f32.max(1.0, total.to_f32())
     let ponds = t.ponds()
@@ -133,19 +169,18 @@ pub fn spawn_duck(slot: u64, total: u64, plates: u32, t: Terrain, _has_lake: boo
             }
         }
         let front_home = small_island && p.plate == content.PLATE_HOME
-        let ang = if front_home {
+        let base_ang = if front_home {
             // Cluster visibly along the front (+z) half of Home Lake (0.22*PI .. 0.78*PI).
             std.f32.PI * (0.22 + (slot % 3).to_f32() * 0.28)
         } else {
-            frac * std.f32.TAU
+            frac * std.f32.TAU - 0.55
         }
         let rad = if front_home {
             std.f32.min(std.f32.max(0.35, p.radius - 0.80), 0.78 + (slot % 3).to_f32() * 0.22)
         } else {
             std.f32.min(std.f32.max(0.35, p.radius - 0.9), 0.75 + (slot % 3).to_f32() * 0.42)
         }
-        let px = p.x + std.f32.cos(ang) * rad
-        let pz = p.z + std.f32.sin(ang) * rad
+        let (ang, px, pz) = pond_spot(p, base_ang, rad, front_home, t, placed, 0.78)
         return Creature {
             species: .Duck
             state: 0u8
@@ -162,7 +197,7 @@ pub fn spawn_duck(slot: u64, total: u64, plates: u32, t: Terrain, _has_lake: boo
         }
     }
     let ang = frac * std.f32.TAU
-    let cove = find_duck_cove(t, slot, total)
+    let cove = find_duck_cove(t, placed, slot, total)
     Creature {
         species: .Duck
         state: 0u8
@@ -189,7 +224,7 @@ pub fn is_inside_pond_water(t: Terrain, x: f32, z: f32) -> bool {
         && t.ground_at(x, z - 0.45) == .Pond
 }
 
-priv fn find_duck_cove(t: Terrain, slot: u64, total: u64) -> (f32, f32) {
+priv fn find_duck_cove(t: Terrain, placed: [Creature], slot: u64, total: u64) -> (f32, f32) {
     let base_a = (slot.to_f32() + 0.5) / std.f32.max(1.0, total.to_f32()) * std.f32.TAU
     for k in 0..24u32 {
         let a = base_a + k.to_f32() * 0.25
@@ -197,10 +232,10 @@ priv fn find_duck_cove(t: Terrain, slot: u64, total: u64) -> (f32, f32) {
             let x = std.f32.cos(a) * r
             let z = std.f32.sin(a) * r
             let sd = t.shore(x, z)
-            if sd > 0.6 && sd < 3.5 { return (x, z) }
+            if sd > 0.6 && sd < 3.5 && clear_of_placed(placed, x, SEA_LEVEL, z, 0.95) { return (x, z) }
         }
     }
-    (0.0, 12.5)
+    (std.f32.cos(base_a) * 2.0, 12.5 + std.f32.sin(base_a) * 2.0)
 }
 
 /// True when `(x, z)` is calm pond/lake water safe for ducks to float on (`in_pond = c.tag == 1`).

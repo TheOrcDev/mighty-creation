@@ -254,3 +254,102 @@ test "at night most people go in at their own door, and in the morning they are 
     assert tools > 1000
     assert std.perf.heap_allocs() == before
 }
+
+/// Minimum body-centre clearance for an animal `stage.Thing` form, or 0.0 for non-animals.
+fn animal_body_sep(form: u16) -> f32 {
+    match form {
+        50 | 51 | 53 | 55 | 128 | forms.FORM_CRAB_SMALL | forms.FORM_BUTTERFLY | forms.FORM_RABBIT_SMALL | forms.FORM_HEN_SMALL | forms.FORM_ROOSTER_SMALL | forms.FORM_PENGUIN_ONE | forms.FORM_OWL_SMALL => 0.32
+        52 | 54 | 56 | 58 | 60 | 61 | 62 | 63 | 64 | 120 | forms.FORM_GULL | forms.FORM_DUCK | forms.FORM_CAMEL_ONE | forms.FORM_FLAMINGO_ONE | forms.FORM_FLAMINGO_FLYING | forms.FORM_DOLPHIN_ONE | forms.FORM_SHARK_ONE | forms.FORM_SEAL_ONE | forms.FORM_UNICORN_ALONE | forms.FORM_DINOSAUR_ALONE | forms.FORM_CLOUD_SHEEP => 0.68
+        _ => 0.0
+    }
+}
+
+fn check_animals_spread(w: World, label: str) -> u32 {
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(1024)
+    w.things(mut things)
+    let animals: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(160)
+    for th in things {
+        if animal_body_sep(th.form) > 0.0 { stage.add(mut animals, th) }
+    }
+    let race = w.free_time.race
+    let overlaps: u32 = 0
+    for i in 0..animals.len() {
+        let a = animals[i]
+        let sa = animal_body_sep(a.form)
+        for j in (i + 1)..animals.len() {
+            let b = animals[j]
+            let dy = std.f32.abs(a.place.y - b.place.y)
+            if dy >= 1.2 { continue }
+            // Friends law: the cat intentionally rides on the dog's back.
+            if ((a.form == 63 && b.form == 64) || (a.form == 64 && b.form == 63)) && dy > 0.25 { continue }
+            // Miniature race starting gate: horse, rabbit and turtle stand on three adjacent lanes.
+            if race.on && std.f32.hypot(a.place.x - race.x, a.place.z - race.z) < race.reach + 0.6 && std.f32.hypot(b.place.x - race.x, b.place.z - race.z) < race.reach + 0.6 { continue }
+            let want = (sa + animal_body_sep(b.form)) * 0.5
+            let d = std.f32.hypot(std.f32.hypot(a.place.x - b.place.x, a.place.z - b.place.z), dy)
+            if d < want {
+                dbg("OVERLAP $label: form=${a.form} (${a.place.x},${a.place.y},${a.place.z}) vs form=${b.form} (${b.place.x},${b.place.y},${b.place.z}) d=$d < $want")
+                overlaps += 1
+            }
+        }
+    }
+    assert overlaps == 0
+    animals.len().to_u32()
+}
+
+test "no two animals overlap on the first frame at 140 finds, at 255 finds, and after Turnings, and saves are deterministic" {
+    let pack = extra.build_pack()
+    let f140 = game.Found.first_items(140)
+    let f255 = game.Found.all_core()
+
+    // 1. 140 finds (Stars) and 255 finds (Suns), on both laptop and phone caps.
+    let checked: u32 = 0
+    for cap in [LAPTOP_PEOPLE_CAP, PHONE_PEOPLE_CAP] {
+        let p140 = game.plan(f140, content.ERA_STARS, DEFAULT_SEED)
+        let w140 = World.living(DEFAULT_SEED, cap)
+        assert w140.load_pack(pack)
+        w140.apply(p140)
+        assert check_animals_spread(w140, "140") >= 25
+        checked += 1
+
+        let p255 = game.plan(f255, content.LAST_ERA, DEFAULT_SEED)
+        let w255 = World.living(DEFAULT_SEED, cap)
+        assert w255.load_pack(pack)
+        w255.apply(p255)
+        assert check_animals_spread(w255, "255") >= 40
+        checked += 1
+    }
+    assert checked == 4
+
+    // 2. After Turnings (Clay -> Bells -> Brass -> Stars -> Tides): spread out immediately on frame 0.
+    let wt = World.living(77u32, LAPTOP_PEOPLE_CAP)
+    assert wt.load_pack(pack)
+    let turnings: u32 = 0
+    for era in [content.ERA_CLAY, content.ERA_BELLS, content.ERA_BRASS, content.ERA_STARS, content.ERA_TIDES] {
+        wt.apply(game.plan(f255, era, 77u32))
+        assert check_animals_spread(wt, "turning") >= 30
+        turnings += 1
+    }
+    assert turnings == 5
+
+    // 3. Determinism: loading the same save twice produces identical animal coordinates.
+    let p_save = game.plan(f255, content.LAST_ERA, 19u32)
+    let a = World.living(19u32, LAPTOP_PEOPLE_CAP)
+    let b = World.living(19u32, LAPTOP_PEOPLE_CAP)
+    assert a.load_pack(pack) && b.load_pack(pack)
+    a.apply(p_save)
+    b.apply(p_save)
+    let ta: Vec<stage.Thing> = []
+    let tb: Vec<stage.Thing> = []
+    a.things(mut ta)
+    b.things(mut tb)
+    assert ta.len() == tb.len()
+    let same_animals: u32 = 0
+    for i in 0..ta.len() {
+        if animal_body_sep(ta[i].form) > 0.0 {
+            assert ta[i].form == tb[i].form
+            assert ta[i].place.x == tb[i].place.x && ta[i].place.y == tb[i].place.y && ta[i].place.z == tb[i].place.z
+            same_animals += 1
+        }
+    }
+    assert same_animals >= 50
+}

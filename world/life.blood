@@ -1091,7 +1091,8 @@ priv fn LifeWorld.rebuild_from_plan(mut lw: LifeWorld, plan: game.Plan, t: Terra
         if n == 0 { continue }
         let sp = species_from_index(si)
         for k in 0..n {
-            stage.add(mut lw.creatures, spawn_creature(sp, k, n, plan.old_plates(), lw.peace, t, obs, lw.has_lake, lw.cat_roof, lw.center_perch, lw.bird_perch, mut rng))
+            let born = spawn_creature(sp, k, n, plan.old_plates(), lw.peace, t, obs, lw.has_lake, lw.cat_roof, lw.center_perch, lw.bird_perch, lw.creatures, mut rng)
+            stage.add(mut lw.creatures, born)
         }
     }
     lw.rng = rng
@@ -1135,7 +1136,7 @@ priv fn LifeWorld.update_landmarks(mut lw: LifeWorld, plan: game.Plan, t: Terrai
 
     // Highest bird perch overall + central perch near the middle of the island for Bird #0.
     let best = math.Vec3 { x: -3.8, y: t.height(-3.8, -4.2) + 0.35, z: -4.2 }
-    let mid = math.Vec3 { x: lw.cat_roof.x, y: lw.cat_roof.y + 0.25, z: lw.cat_roof.z }
+    let mid = math.Vec3 { x: lw.cat_roof.x + 0.55, y: lw.cat_roof.y + 0.25, z: lw.cat_roof.z + 0.35 }
     for hid_u8 in plan.homes {
         let hid = hid_u8.to_u64()
         if hid < content.HOME_SLOT_COUNT && lowered(hid_u8) == 1.0 {
@@ -1182,23 +1183,20 @@ priv fn LifeWorld.update_landmarks(mut lw: LifeWorld, plan: game.Plan, t: Terrai
     lw.cactus_perch = math.Vec3 { x: cx, y: t.height(cx, cz) + 1.45, z: cz }
 }
 
+const SPECIES_ACTORS: [u8; 14] = [
+    ACTOR_BIRD, ACTOR_FISH, ACTOR_TURTLE, ACTOR_FROG, ACTOR_DEER, ACTOR_BEE, ACTOR_DRAGON,
+    ACTOR_WHALE, ACTOR_WOLF, ACTOR_SHEEP, ACTOR_HORSE, ACTOR_DOG, ACTOR_CAT, ACTOR_ROBOT,
+]
+
+const GROUND_SPEEDS: [f32; 17] = [
+    1.0, 1.0, 0.32, 1.8, 1.45, 1.0, 1.0, 1.0, 1.35, 0.72, 3.3, 2.4, 1.0, 1.05, 1.0, 1.0, 1.0,
+]
+
 priv fn species_mask_for_plan(plan: game.Plan) -> u32 {
-    let m: u32 = 0u32
-    if ((plan.lives >> ACTOR_BIRD.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 0u32) }
-    if ((plan.lives >> ACTOR_FISH.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 1u32) }
-    if ((plan.lives >> ACTOR_TURTLE.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 2u32) }
-    if ((plan.lives >> ACTOR_FROG.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 3u32) }
-    if ((plan.lives >> ACTOR_DEER.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 4u32) }
-    if ((plan.lives >> ACTOR_BEE.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 5u32) }
-    if ((plan.lives >> ACTOR_DRAGON.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 6u32) }
-    if ((plan.lives >> ACTOR_WHALE.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 7u32) }
-    if ((plan.lives >> ACTOR_WOLF.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 8u32) }
-    if ((plan.lives >> ACTOR_SHEEP.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 9u32) }
-    if ((plan.lives >> ACTOR_HORSE.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 10u32) }
-    if ((plan.lives >> ACTOR_DOG.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 11u32) }
-    if ((plan.lives >> ACTOR_CAT.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 12u32) }
-    if ((plan.lives >> ACTOR_ROBOT.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 13u32) }
-    if ((plan.laws >> LAW_BIT_PEACE.to_u32()) & 1u32) != 0u32 { m = m | (1u32 << 14u32) }
+    let m: u32 = if ((plan.laws >> LAW_BIT_PEACE.to_u32()) & 1u32) != 0u32 { 1u32 << 14u32 } else { 0u32 }
+    for i in 0..14u64 {
+        if ((plan.lives >> SPECIES_ACTORS[i].to_u32()) & 1u32) != 0u32 { m |= 1u32 << i.to_u32() }
+    }
     m | wild_species_mask(plan)
 }
 
@@ -1257,6 +1255,7 @@ priv fn spawn_creature(
     cat_roof: math.Vec3,
     center_perch: math.Vec3,
     bird_perch: math.Vec3,
+    placed: [Creature],
     mut rng: u32,
 ) -> Creature {
     let plate = habitat_plate(sp, slot, plates, peace)
@@ -1293,14 +1292,13 @@ priv fn spawn_creature(
             let ang = next_life_f32(mut rng) * std.f32.TAU
             if in_pond {
                 let p = ponds[slot % ponds.len()]
-                let a = if p.plate == content.PLATE_HOME {
-                    std.f32.PI * (0.26 + (slot % 3).to_f32() * 0.24)
+                let base_a = if p.plate == content.PLATE_HOME {
+                    std.f32.PI * (0.18 + (slot % 3).to_f32() * 0.27)
                 } else {
-                    frac * std.f32.TAU
+                    frac * std.f32.TAU + 0.55
                 }
                 let rad = std.f32.min(std.f32.max(0.35, p.radius - 0.85), 1.05)
-                let fx = p.x + std.f32.cos(a) * rad
-                let fz = p.z + std.f32.sin(a) * rad
+                let (_, fx, fz) = pond_spot(p, base_a, rad, p.plate == content.PLATE_HOME, t, placed, 0.72)
                 return Creature {
                     species: .Fish, state: 0u8, plate: p.plate, tag: 1u8
                     x: fx, y: p.y, z: fz
@@ -1313,9 +1311,9 @@ priv fn spawn_creature(
                 }
             }
             let pos = if small_island || slot == pond_slots {
-                find_front_water_spot(t, plates, 1.6, 4.6, slot, total, mut rng)
+                find_front_water_spot(t, plates, placed, 1.6, 4.6, slot, total, mut rng)
             } else {
-                find_water_spot(t, 2.2, 6.2, slot, total, mut rng)
+                find_water_spot(t, placed, 2.2, 6.2, slot, total, mut rng)
             }
             Creature {
                 species: .Fish, state: 0u8, plate: NO_PLATE, tag: 0u8
@@ -1369,7 +1367,7 @@ priv fn spawn_creature(
             let bz = cz + std.f32.sin(ang) * rad
             Creature {
                 species: .Bee, state: 1u8, plate, tag: slot.to_u8()
-                x: bx, y: std.f32.max(1.2, t.height(bx, bz) + 0.9), z: bz
+                x: bx, y: std.f32.max(1.2, t.height(bx, bz) + 1.25), z: bz
                 tx: bx, tz: bz
                 home_x: bx, home_z: bz
                 facing: ang, phase
@@ -1399,8 +1397,8 @@ priv fn spawn_creature(
                 timer: 0.0, extra: rad, react: 0.0
             }
         }
-        .Gull => spawn_gull(slot, total, plates, t, obs, mut rng)
-        .Duck => spawn_duck(slot, total, plates, t, has_lake, mut rng)
+        .Gull => spawn_gull(slot, total, plates, t, obs, placed, mut rng)
+        .Duck => spawn_duck(slot, total, plates, t, has_lake, placed, mut rng)
         _ => {
             // Ground creatures: Turtle, Frog, Deer, Wolf, Sheep, Horse, Dog, Robot.
             let cx = plate_cx(plate.to_u64())
@@ -1409,22 +1407,14 @@ priv fn spawn_creature(
             // Bias Turtle toward front sandy beach, Wolf toward far left edge,
             // High Meadow herds onto the open sunlit east lawn beside the tarn,
             // and Old Forest deer onto the sunlit clearing above Quiet Lake.
-            let aim_x = match sp {
-                .Turtle => cx - 2.0 + slot.to_f32() * 4.0
-                .Wolf => cx - pr * 0.45
-                .Horse => if plate == content.PLATE_HIGH_MEADOW { cx + 4.8 } else if slot == 0 && plate == content.PLATE_HOME { -2.8 } else { cx }
-                .Sheep => if plate == content.PLATE_HIGH_MEADOW { cx + 4.8 } else if slot == 0 && plate == content.PLATE_HOME { 2.8 } else { cx }
-                .Dog => if slot == 0 && plate == content.PLATE_HOME { 0.8 } else { cx }
-                .Deer => if plate == content.PLATE_OLD_FOREST { cx + 3.4 } else { cx }
-                _ => cx
-            }
-            let aim_z = match sp {
-                .Turtle => cz + pr * 0.55
-                .Horse => if plate == content.PLATE_HIGH_MEADOW { cz + 0.5 } else if slot == 0 && plate == content.PLATE_HOME { 2.4 } else { cz }
-                .Sheep => if plate == content.PLATE_HIGH_MEADOW { cz + 0.5 } else if slot == 0 && plate == content.PLATE_HOME { 2.0 } else { cz }
-                .Dog => if slot == 0 && plate == content.PLATE_HOME { 2.8 } else { cz }
-                .Deer => if plate == content.PLATE_OLD_FOREST { cz + 6.5 } else { cz }
-                _ => cz
+            let (aim_x, aim_z): (f32, f32) = match sp {
+                .Turtle => (cx - 2.0 + slot.to_f32() * 4.0, cz + pr * 0.55)
+                .Wolf => (cx - pr * 0.45, cz)
+                .Horse => if plate == content.PLATE_HIGH_MEADOW { (cx + 4.8, cz + 0.5) } else if slot == 0 && plate == content.PLATE_HOME { (-2.8, 2.4) } else { (cx, cz) }
+                .Sheep => if plate == content.PLATE_HIGH_MEADOW { (cx + 4.8, cz + 0.5) } else if slot == 0 && plate == content.PLATE_HOME { (2.8, 2.0) } else { (cx, cz) }
+                .Dog => if slot == 0 && plate == content.PLATE_HOME { (0.8, 2.8) } else { (cx, cz) }
+                .Deer => if plate == content.PLATE_OLD_FOREST { (cx + 3.4, cz + 6.5) } else { (cx, cz) }
+                _ => (cx, cz)
             }
             let search_r = if (sp == .Horse || sp == .Sheep) && plate == content.PLATE_HIGH_MEADOW {
                 2.6
@@ -1435,18 +1425,8 @@ priv fn spawn_creature(
             } else {
                 pr * 0.8
             }
-            let pt = find_ground_creature_spot(t, obs, aim_x, aim_z, search_r, mut rng)
-            let speed: f32 = match sp {
-                .Turtle => 0.32
-                .Frog => 1.8
-                .Deer => 1.45
-                .Wolf => 1.35
-                .Sheep => 0.72
-                .Horse => 3.3
-                .Dog => 2.4
-                .Robot => 1.05
-                _ => 1.0
-            }
+            let pt = find_ground_creature_spot(t, obs, placed, aim_x, aim_z, search_r, slot, total, mut rng)
+            let speed = GROUND_SPEEDS[sp.index()]
             Creature {
                 species: sp, state: 0u8, plate, tag: slot.to_u8()
                 x: pt.0, y: t.height(pt.0, pt.1), z: pt.1
@@ -2031,27 +2011,40 @@ fn move_ground_step(mut c: Creature, t: Terrain, grid: HeightGrid, obs: Obstacle
     false
 }
 
-priv fn find_ground_creature_spot(t: Terrain, obs: ObstacleGrid, cx: f32, cz: f32, max_r: f32, mut rng: u32) -> (f32, f32) {
-    let empty_grid = HeightGrid.empty()
-    for attempt in 0..48u32 {
-        let ang = (attempt.to_f32() / 48.0) * std.f32.TAU + next_life_f32(mut rng) * 0.4
-        let frac = (attempt % 6).to_f32() / 5.5
-        let rad = 0.6 + frac * std.f32.max(1.5, max_r)
-        let x = cx + std.f32.cos(ang) * rad
-        let z = cz + std.f32.sin(ang) * rad
-        if is_creature_ground(t, empty_grid, obs, x, z) { return (x, z) }
+/// True when `(x, y, z)` keeps at least `sep` horizontal units from every already-placed creature at a similar height.
+pub fn clear_of_placed(placed: [Creature], x: f32, y: f32, z: f32, sep: f32) -> bool {
+    let r2 = sep * sep
+    for c in placed {
+        if std.f32.abs(c.y - y) < 1.5 && (c.x - x) * (c.x - x) + (c.z - z) * (c.z - z) < r2 { return false }
     }
-    // Fallback on Home plate dry ground.
-    for attempt in 0..32u32 {
-        let ang = (attempt.to_f32() / 32.0) * std.f32.TAU
-        let x = std.f32.cos(ang) * 4.5
-        let z = std.f32.sin(ang) * 4.5
-        if is_creature_ground(t, empty_grid, obs, x, z) { return (x, z) }
-    }
-    (4.0, 3.8)
+    true
 }
 
-priv fn find_front_water_spot(t: Terrain, plates: u32, min_shore: f32, max_shore: f32, slot: u64, total: u64, mut rng: u32) -> (f32, f32) {
+priv fn find_ground_creature_spot(t: Terrain, obs: ObstacleGrid, placed: [Creature], cx: f32, cz: f32, max_r: f32, slot: u64, total: u64, mut rng: u32) -> (f32, f32) {
+    let empty_grid = HeightGrid.empty()
+    let base = (slot.to_f32() + 0.5) / std.f32.max(1.0, total.to_f32()) * std.f32.TAU
+    let hi = std.f32.max(1.5, max_r)
+    for attempt in 0..48u32 {
+        let ang = base + (attempt.to_f32() / 48.0) * std.f32.TAU + next_life_f32(mut rng) * 0.35
+        let frac = ((attempt + slot.to_u32() * 2u32) % 6u32).to_f32() / 5.0
+        let rad = std.f32.lerp(0.65, hi, frac)
+        let x = cx + std.f32.cos(ang) * rad
+        let z = cz + std.f32.sin(ang) * rad
+        let sep: f32 = if attempt < 36 { 1.35 } else { 0.80 }
+        if is_creature_ground(t, empty_grid, obs, x, z) && clear_of_placed(placed, x, t.height(x, z), z, sep) { return (x, z) }
+    }
+    // Fallback on Home plate dry ground, still spread by slot.
+    for attempt in 0..32u32 {
+        let ang = base + (attempt.to_f32() / 32.0) * std.f32.TAU
+        let rad = 3.2 + (attempt % 4).to_f32() * 0.8
+        let x = std.f32.cos(ang) * rad
+        let z = std.f32.sin(ang) * rad
+        if is_creature_ground(t, empty_grid, obs, x, z) && clear_of_placed(placed, x, t.height(x, z), z, 0.85) { return (x, z) }
+    }
+    (4.0 + std.f32.cos(base) * 1.4, 3.8 + std.f32.sin(base) * 1.4)
+}
+
+priv fn find_front_water_spot(t: Terrain, plates: u32, placed: [Creature], min_shore: f32, max_shore: f32, slot: u64, total: u64, mut rng: u32) -> (f32, f32) {
     let has_sandy = plate_active(plates, content.PLATE_SANDY_BAY)
     let frac = (slot.to_f32() + 0.5) / std.f32.max(1.0, total.to_f32())
     // Search front semicircle (+z, 0.16*PI .. 0.84*PI), keeping clear of Sandy Bay bathers' cove.
@@ -2065,13 +2058,13 @@ priv fn find_front_water_spot(t: Terrain, plates: u32, min_shore: f32, max_shore
             let z = std.f32.sin(ang) * rad
             if has_sandy && x >= -4.8 && x <= 6.8 && z >= 30.0 && z <= 41.0 { continue }
             let sd = t.open_sea(x, z)
-            if sd >= min_shore && sd <= max_shore { return (x, z) }
+            if sd >= min_shore && sd <= max_shore && clear_of_placed(placed, x, SEA_LEVEL, z, 1.1) { return (x, z) }
         }
     }
-    find_water_spot(t, min_shore, max_shore, slot, total, mut rng)
+    find_water_spot(t, placed, min_shore, max_shore, slot, total, mut rng)
 }
 
-priv fn find_water_spot(t: Terrain, min_shore: f32, max_shore: f32, slot: u64, total: u64, mut rng: u32) -> (f32, f32) {
+priv fn find_water_spot(t: Terrain, placed: [Creature], min_shore: f32, max_shore: f32, slot: u64, total: u64, mut rng: u32) -> (f32, f32) {
     let base_ang = (slot.to_f32() / std.f32.max(1.0, total.to_f32())) * std.f32.TAU
     for attempt in 0..40u32 {
         let ang = base_ang + attempt.to_f32() * 0.25 + next_life_f32(mut rng) * 0.2
@@ -2080,10 +2073,10 @@ priv fn find_water_spot(t: Terrain, min_shore: f32, max_shore: f32, slot: u64, t
             let x = std.f32.cos(ang) * rad
             let z = std.f32.sin(ang) * rad
             let sd = t.open_sea(x, z)
-            if sd >= min_shore && sd <= max_shore { return (x, z) }
+            if sd >= min_shore && sd <= max_shore && clear_of_placed(placed, x, SEA_LEVEL, z, 1.1) { return (x, z) }
         }
     }
-    (-14.0, 22.0)
+    (-14.0 + std.f32.cos(base_ang) * 2.0, 22.0 + std.f32.sin(base_ang) * 2.0)
 }
 
 priv fn find_deep_sea_spot(t: Terrain, base_x: f32, base_z: f32, min_shore: f32, mut rng: u32) -> (f32, f32) {
