@@ -1,0 +1,168 @@
+/// Whole-island weather timing: snow showers, lying snow and melt wetness, morning mist, and
+/// drifting cloud shade. Lives in the second file (`tools/later.blood`) so a new player downloads
+/// nothing of it until `extra-*.wasm` arrives, takes zero heap memory per frame, and writes nothing
+/// into the save.
+namespace world
+
+const WEATHER_MAX_STEP_S: f32 = 0.05
+/// Seconds for lying snow to build from 0 to 1 during a snow shower.
+const SNOW_ACCUM_S: f32 = 14.0
+/// Seconds for lying snow to melt from 1 down to 0 afterwards.
+const SNOW_MELT_S: f32 = 70.0
+/// Resting snow depth in winter between showers when Seasons is found.
+const WINTER_LYING_REST: f32 = 0.6
+/// Seconds for winter snow cover to settle smoothly up to `WINTER_LYING_REST`.
+const WINTER_SETTLE_S: f32 = 20.0
+/// Maximum ground wetness produced by melting snow (rain may still reach 1.0).
+const MELT_WET_MAX: f32 = 0.5
+/// Morning mist window and peak hour on the 0..1 clock.
+const MIST_START_HOUR: f32 = 0.21
+const MIST_PEAK_HOUR: f32 = 0.26
+const MIST_END_HOUR: f32 = 0.34
+/// Daytime cloud-shadow bounds once Cloud is found.
+const SHADE_MIN: f32 = 0.55
+const SHADE_MAX: f32 = 1.0
+
+/// Runtime-only weather timing state held inside `World` (never saved, zero allocations).
+@derive(Copy)
+struct Weather {
+    started: bool = false
+    was_shower: bool = false
+    shower_is_snow: bool = false
+    shower_count: u32 = 0
+    day_index: u32 = 0
+    prev_rain_timer: f32 = 0.0
+    prev_hour: f32 = DEFAULT_HOUR
+    saved_wet_timer: f32 = 0.0
+    saved_wet: f32 = 0.0
+}
+
+/// Advances whole-island snowfall, lying snow, morning mist, and cloud shade on `w.laws.current`.
+/// Lies in the second file (`tools/later.blood`); called from one place in `World.step` when `w.has_models`.
+@inline(never)
+fn World.step_weather(mut w: World, seconds: f32) {
+    if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
+    let dt = std.f32.clamp(seconds, 0.0, WEATHER_MAX_STEP_S)
+
+    let has_snow = weather_bit(w.laws.dresses, DRESS_BIT_SNOW)
+    let has_seasons = weather_bit(w.laws.laws, LAW_BIT_SEASONS)
+    let has_time = weather_bit(w.laws.laws, LAW_BIT_TIME)
+    let has_cloud = weather_bit(w.laws.laws, LAW_BIT_CLOUD)
+    let in_winter = has_seasons && w.wild_skies.seasons_on() && w.wild_skies.season == SEASON_WINTER
+    let hour = w.laws.current.hour
+    let shower_on = w.laws.rain_timer > 0.0
+
+    if !w.weather.started {
+        w.weather.started = true
+        let already_raining = shower_on && w.laws.current.rain >= 0.25
+        w.weather.was_shower = already_raining
+        w.weather.shower_is_snow = false
+        w.weather.prev_rain_timer = if already_raining { w.laws.rain_timer } else { 0.0 }
+        w.weather.prev_hour = hour
+        w.weather.saved_wet_timer = if already_raining || !shower_on { w.laws.wet_timer } else { 0.0 }
+        w.weather.saved_wet = if already_raining || !shower_on { w.laws.current.wet } else { 0.0 }
+    }
+
+    // 1. Snowfall: every winter shower with Seasons, or every third shower with Snow alone.
+    let new_shower = shower_on && (!w.weather.was_shower || w.laws.rain_timer > w.weather.prev_rain_timer + 0.5)
+    if new_shower {
+        w.weather.shower_count += 1u32
+        w.weather.shower_is_snow = has_snow && (if has_seasons { in_winter } else { (w.weather.shower_count % 3u32) == 0u32 })
+    }
+    let ending_snow = w.weather.was_shower && w.weather.shower_is_snow && !shower_on
+    if !shower_on || !has_snow {
+        w.weather.shower_is_snow = false
+    }
+    let snowing = (shower_on && w.weather.shower_is_snow) || (ending_snow && has_snow)
+
+    if snowing {
+        // While it snows (including the final tick where rain_timer hits 0), rain stays 0 and wet does not rise.
+        w.laws.current.rain = 0.0
+        w.laws.wet_timer = std.f32.max(0.0, w.weather.saved_wet_timer - dt)
+        w.laws.current.wet = weather_glide(w.weather.saved_wet, w.laws.wet_timer / WET_LINGER_S, dt, 1.2)
+    }
+
+    let snowfall_goal: f32 = if snowing { 1.0 } else { 0.0 }
+    w.laws.current.snowfall = weather_glide(w.laws.current.snowfall, snowfall_goal, dt, 2.2)
+
+    // 2. Lying snow: grows to 1 in a snow shower, melts over ~70 s afterwards, rests at 0.6 in winter.
+    let rest: f32 = if has_snow && has_seasons && in_winter { WINTER_LYING_REST } else { 0.0 }
+    let lying = w.laws.current.lying
+    let melt_wet: f32 = 0.0
+    if snowing {
+        lying = std.f32.min(1.0, lying + dt / SNOW_ACCUM_S)
+    } else if lying > rest {
+        lying = std.f32.max(rest, lying - dt / SNOW_MELT_S)
+        melt_wet = MELT_WET_MAX * std.f32.clamp((lying - rest) / 0.15, 0.0, 1.0)
+    } else if lying < rest {
+        lying = std.f32.min(rest, lying + dt / WINTER_SETTLE_S)
+    }
+    w.laws.current.lying = lying
+
+    if !snowing && melt_wet > 0.0 {
+        let wet_goal = std.f32.max(w.laws.wet_timer / WET_LINGER_S, melt_wet)
+        w.laws.current.wet = weather_glide(w.weather.saved_wet, wet_goal, dt, 0.9)
+    }
+
+    // 3. Morning mist: Time + Cloud, hours 0.21..0.34 (strongest at 0.26), 2 of 3 mornings, never during rain/snow/festival.
+    if hour < 0.4 && w.weather.prev_hour > 0.6 {
+        w.weather.day_index += 1u32
+    }
+    let misty_morning = ((w.weather.day_index + (w.laws.seed % 2u32)) % 3u32) != 2u32
+    let mist_blocked = shower_on
+        || w.laws.current.rain > 0.05
+        || snowing
+        || w.laws.current.snowfall > 0.05
+        || w.laws.festival_timer > 0.0
+        || w.hills.new_year_timer > 0.0
+    let mist_goal: f32 = if has_time && has_cloud && misty_morning && !mist_blocked {
+        weather_mist_curve(hour)
+    } else {
+        0.0
+    }
+    w.laws.current.mist = weather_glide(w.laws.current.mist, mist_goal, dt, 1.8)
+
+    // 4. Drifting cloud shadows: Cloud found -> 0.55..1.0 slowly changing by day, 0 at night.
+    let shade_goal: f32 = if has_cloud {
+        let phase = (w.laws.seed % 628u32).to_f32() * 0.01
+        let wave = 0.5
+            + 0.32 * std.f32.sin(w.laws.time * 0.045 + phase)
+            + 0.18 * std.f32.sin(w.laws.time * 0.113 + phase * 1.7)
+        (SHADE_MIN + (SHADE_MAX - SHADE_MIN) * wave) * weather_day_factor(hour)
+    } else {
+        0.0
+    }
+    w.laws.current.shade = weather_glide(w.laws.current.shade, shade_goal, dt, 1.6)
+
+    w.weather.was_shower = shower_on
+    w.weather.prev_rain_timer = w.laws.rain_timer
+    w.weather.prev_hour = hour
+    w.weather.saved_wet_timer = w.laws.wet_timer
+    w.weather.saved_wet = w.laws.current.wet
+}
+
+priv fn weather_bit(mask: u32, bit: u8) -> bool { ((mask >> bit.to_u32()) & 1u32) != 0u32 }
+
+priv fn weather_glide(val: f32, goal: f32, dt: f32, rate: f32) -> f32 {
+    val + (goal - val) * (1.0 - std.f32.exp(-rate * dt))
+}
+
+priv fn weather_smooth(u: f32) -> f32 {
+    let t = std.f32.clamp(u, 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+priv fn weather_mist_curve(hour: f32) -> f32 {
+    if hour <= MIST_START_HOUR || hour >= MIST_END_HOUR { return 0.0 }
+    if hour <= MIST_PEAK_HOUR {
+        return weather_smooth((hour - MIST_START_HOUR) / (MIST_PEAK_HOUR - MIST_START_HOUR))
+    }
+    weather_smooth((MIST_END_HOUR - hour) / (MIST_END_HOUR - MIST_PEAK_HOUR))
+}
+
+priv fn weather_day_factor(hour: f32) -> f32 {
+    if hour <= 0.18 || hour >= 0.82 { return 0.0 }
+    if hour < 0.28 { return weather_smooth((hour - 0.18) / 0.10) }
+    if hour > 0.72 { return weather_smooth((0.82 - hour) / 0.10) }
+    1.0
+}

@@ -1,0 +1,369 @@
+/// Measures how often the same shortage repeats (twice or three times in a row) from Embers to
+/// the end of Stars across four player styles (100%, 50%, 25% guided, and random), distinguishes
+/// avoidable repeats (another answer just as near in steps would have ended the shortage) from
+/// unavoidable ones, counts zero-growth answers caused by tied shortages, and reports PLAN §4
+/// era-arrival medians. Whole numbers only; kept fast in debug mode.
+namespace game
+
+const ORDER_GAMES: u32 = 60u32
+const STARS_NEEDS: u64 = 9
+
+@overflow(wrap)
+priv fn order_rand(mut state: u32) -> u32 {
+    state = state ^ (state << 13u32)
+    state = state ^ (state >> 17u32)
+    state = state ^ (state << 5u32)
+    state
+}
+
+@overflow(wrap)
+priv fn order_seed(g: u32, mul: u32) -> u32 {
+    let v = g * mul + 12345u32
+    if v == 0u32 { 1u32 } else { v }
+}
+
+@derive(Eq)
+priv struct NeedTally {
+    answers: u32
+    still_short: u32
+    runs_2plus: u32
+    runs_3plus: u32
+    third_plus: u32
+    avoidable_1step: u32
+    avoidable_same_steps: u32
+    no_people_came: u32
+    no_people_avoidable: u32
+    steps_differs_from_best: u32
+    by_need_answers: [u32; 9]
+    by_need_repeat: [u32; 9]
+    by_need_avoidable: [u32; 9]
+    by_need_third: [u32; 9]
+    by_need_no_people: [u32; 9]
+}
+
+priv fn NeedTally.zero() -> NeedTally {
+    NeedTally {
+        answers: 0u32
+        still_short: 0u32
+        runs_2plus: 0u32
+        runs_3plus: 0u32
+        third_plus: 0u32
+        avoidable_1step: 0u32
+        avoidable_same_steps: 0u32
+        no_people_came: 0u32
+        no_people_avoidable: 0u32
+        steps_differs_from_best: 0u32
+        by_need_answers: [0u32; 9]
+        by_need_repeat: [0u32; 9]
+        by_need_avoidable: [0u32; 9]
+        by_need_third: [0u32; 9]
+        by_need_no_people: [0u32; 9]
+    }
+}
+
+/// True if another answer to `need` reachable in at most `max_steps` from `start` would end the
+/// shortage at once (`need` is no longer the scarcest need after taking that answer).
+priv fn has_ending_answer_within(start: Found, era: u8, need: u8, max_steps: u8) -> bool {
+    let answers = shortage_answers(start, era, need)
+    let ending: Vec<u8> = []
+    for a in answers {
+        if shortage_need(start.with(a), era) != .Some(need) {
+            content.add(mut ending, a)
+        }
+    }
+    if ending.is_empty() { return false }
+    if max_steps <= 1u8 {
+        let open = open_discoveries(start)
+        for a in ending {
+            if open.contains(a) { return true }
+        }
+        return false
+    }
+    !shortest_route(start, ending.view_of(), max_steps, false).is_empty()
+}
+
+/// Runs one game from Before People through the end of Stars (Embers..Stars) at `guide_pct`
+/// (100, 50, 25, or 0 for random), accumulating repeat and zero-growth statistics into `tally`.
+priv fn run_stars_need_order(guide_pct: u32, seed: u32, mut tally: NeedTally) {
+    let rng = if seed == 0u32 { 1u32 } else { seed }
+    let s = SaveData.new(seed)
+    let streak: u32 = 0u32
+    let streak_need: u8 = 255u8
+    let chase_need: u8 = 255u8
+    let chase_start = s.found
+    let chase_steps: u8 = 0u8
+    let guard: u32 = 0u32
+
+    while guard < 400u32 && s.era <= content.ERA_STARS {
+        guard += 1u32
+        if needs_raft(s.found) {
+            s.found.insert(content.ITEM_FOLK)
+        }
+        if s.era == content.ERA_BEFORE_PEOPLE && s.found.has(content.ITEM_FOLK) {
+            s.era = content.ERA_EMBERS
+            s.era_started_at = s.found.discovery_count()
+            streak = 0u32
+            streak_need = 255u8
+            chase_need = 255u8
+            chase_steps = 0u8
+        }
+        if s.era == content.ERA_STARS && is_full(s.found, s.era) {
+            break
+        }
+        if s.era >= content.ERA_EMBERS && s.era < content.ERA_STARS && s.can_turn() {
+            let was = people(s.found, s.era)
+            s = apply_turning(s).state
+            assert people(s.found, s.era) > was
+            streak = 0u32
+            streak_need = 255u8
+            chase_need = 255u8
+            chase_steps = 0u8
+            continue
+        }
+
+        let open = open_discoveries(s.found)
+        if open.is_empty() { break }
+
+        let before = s.found
+        let era = s.era
+        let need: u8 = if era >= content.ERA_EMBERS { shortage_need(before, era) ?? 255u8 } else { 255u8 }
+        let had = if need != 255u8 { supply(before, era, need) } else { 0u32 }
+        let was_people = if era >= content.ERA_EMBERS { people(before, era) } else { 0u32 }
+
+        // Check whether `shortage_steps` disagrees with `step_for_shortage` (order gap).
+        if need != 255u8 {
+            let steps = shortage_steps(before, era, false)
+            if !steps.is_empty() && step_for_shortage(before, era) is .Some(best_step) {
+                if steps[0] != best_step {
+                    tally.steps_differs_from_best += 1u32
+                }
+            }
+        }
+
+        let followed = false
+        let pick: u8 = 255u8
+        if guide_pct > 0u32 && (guide_pct >= 100u32 || (order_rand(mut rng) % 100u32) < guide_pct) {
+            if era == content.ERA_BEFORE_PEOPLE {
+                let target: [u8; 1] = [content.ITEM_FOLK]
+                if first_step_toward(before, target, false) is .Some(st) {
+                    pick = st
+                    followed = true
+                }
+            } else if step_for_shortage(before, era) is .Some(st) {
+                pick = st
+                followed = true
+            }
+        }
+        if pick == 255u8 {
+            pick = open[order_rand(mut rng).to_u64() % open.len()]
+        }
+
+        // Maintain the start of an uninterrupted guided chase toward the current shortage `need`.
+        if need == 255u8 || !followed || need != chase_need {
+            chase_need = need
+            chase_start = before
+            chase_steps = if need != 255u8 { 1u8 } else { 0u8 }
+        } else if chase_steps < 3u8 {
+            chase_steps += 1u8
+        }
+
+        s.found.insert(pick)
+
+        if era >= content.ERA_EMBERS && need != 255u8 {
+            let now_sup = supply(s.found, era, need)
+            let now_pop = people(s.found, era)
+            assert now_pop >= was_people
+            if now_sup > had {
+                let ni = need.to_u64()
+                tally.answers += 1u32
+                if ni < STARS_NEEDS { tally.by_need_answers[ni] += 1u32 }
+
+                if now_pop == was_people {
+                    tally.no_people_came += 1u32
+                    if ni < STARS_NEEDS { tally.by_need_no_people[ni] += 1u32 }
+                    // Could a 1-step answer to `need` have raised people immediately (e.g. also raising a plate)?
+                    let answers = shortage_answers(before, era, need)
+                    let could_grow = false
+                    for a in answers {
+                        if open.contains(a) && people(before.with(a), era) > was_people {
+                            could_grow = true
+                            break
+                        }
+                    }
+                    if could_grow { tally.no_people_avoidable += 1u32 }
+                }
+
+                let next_need = shortage_need(s.found, era) ?? 255u8
+                if next_need == need {
+                    if streak_need == need {
+                        streak += 1u32
+                    } else {
+                        streak_need = need
+                        streak = 1u32
+                    }
+                    tally.still_short += 1u32
+                    if ni < STARS_NEEDS { tally.by_need_repeat[ni] += 1u32 }
+                    if streak == 1u32 { tally.runs_2plus += 1u32 }
+                    if streak == 2u32 { tally.runs_3plus += 1u32 }
+                    if streak >= 2u32 {
+                        tally.third_plus += 1u32
+                        if ni < STARS_NEEDS { tally.by_need_third[ni] += 1u32 }
+                    }
+
+                    let av1 = has_ending_answer_within(before, era, need, 1u8)
+                    if av1 { tally.avoidable_1step += 1u32 }
+                    let av_same = if av1 {
+                        true
+                    } else if chase_steps > 1u8 && chase_steps <= 3u8 {
+                        let pt: [u8; 1] = [pick]
+                        let pseq = shortest_route(chase_start, pt, chase_steps, false)
+                        let d_pick = if pseq.is_empty() { 1u8 } else { pseq.len().to_u8() }
+                        has_ending_answer_within(chase_start, era, need, d_pick)
+                    } else {
+                        false
+                    }
+                    if av_same {
+                        tally.avoidable_same_steps += 1u32
+                        if ni < STARS_NEEDS { tally.by_need_avoidable[ni] += 1u32 }
+                    }
+                } else {
+                    streak = 0u32
+                    streak_need = 255u8
+                }
+                // After an answer, any next chase begins fresh from the post-answer state.
+                chase_need = 255u8
+                chase_steps = 0u8
+            }
+        }
+    }
+    assert s.era == content.ERA_STARS && is_full(s.found, s.era)
+}
+
+priv fn sort_u32(mut vals: Vec<u32>) {
+    for i in 1..vals.len() {
+        let v = vals[i]
+        let j = i
+        while j > 0 && vals[j - 1] > v {
+            let prev = vals[j - 1]
+            vals[j] = prev
+            j -= 1
+        }
+        vals[j] = v
+    }
+}
+
+priv fn median_u32(mut vals: Vec<u32>) -> u32 {
+    if vals.is_empty() { return 0u32 }
+    sort_u32(mut vals)
+    vals[vals.len() / 2]
+}
+
+test "shortage repeats and zero-growth answers from Embers to Stars across all four player styles" {
+    let pcts: [u32; 4] = [100u32, 50u32, 25u32, 0u32]
+    let salts: [u32; 4] = [2246822519u32, 1664525u32, 1013904223u32, 2654435761u32]
+    for si in 0..4u64 {
+        let pct = pcts[si]
+        let t = NeedTally.zero()
+        for g in 1..=ORDER_GAMES {
+            run_stars_need_order(pct, order_seed(g, salts[si]), mut t)
+        }
+        let needed = t.still_short - t.avoidable_same_steps
+        let _ = dbg("STYLE ${pct}% (n=${ORDER_GAMES}): answers=${t.answers} repeats=${t.still_short} (2+runs=${t.runs_2plus} 3+runs=${t.runs_3plus} 3+ans=${t.third_plus}) av1=${t.avoidable_1step} avSame=${t.avoidable_same_steps} needed=${needed} noPeople=${t.no_people_came} (av=${t.no_people_avoidable}) stepsDiff=${t.steps_differs_from_best}")
+        if pct == 100u32 {
+            for ni in 0..STARS_NEEDS {
+                if t.by_need_answers[ni] > 0u32 {
+                    let name = content.NEEDS[ni].name
+                    let _ = dbg("  NEED100 $name: ans=${t.by_need_answers[ni]} rep=${t.by_need_repeat[ni]} av=${t.by_need_avoidable[ni]} 3+=${t.by_need_third[ni]} noPop=${t.by_need_no_people[ni]}")
+                }
+            }
+            // Following `step_for_shortage` never produces a same-step avoidable repeat or 3-in-a-row run.
+            assert t.avoidable_1step == 0u32 && t.avoidable_same_steps == 0u32 && t.runs_3plus == 0u32
+        }
+        assert t.answers > 0u32
+        assert t.avoidable_1step <= t.avoidable_same_steps
+        assert t.avoidable_same_steps <= t.still_short
+        assert t.runs_3plus <= t.runs_2plus
+        assert t.no_people_avoidable <= t.no_people_came
+    }
+}
+
+test "PLAN section 4 era-arrival medians across all four player styles" {
+    let last = content.LAST_ERA
+    let pcts: [u32; 4] = [100u32, 50u32, 25u32, 0u32]
+    let salts: [u32; 4] = [2246822519u32, 1664525u32, 1013904223u32, 2654435761u32]
+    let games: u32 = 40u32
+    for si in 0..4u64 {
+        let pct = pcts[si]
+        let clay: Vec<u32> = []
+        let bells: Vec<u32> = []
+        let brass: Vec<u32> = []
+        let stars: Vec<u32> = []
+        let tides: Vec<u32> = []
+        let glass: Vec<u32> = []
+        let clouds: Vec<u32> = []
+        let moons: Vec<u32> = []
+        let suns: Vec<u32> = []
+        let last_full: Vec<u32> = []
+
+        for g in 1..=games {
+            let rng = order_seed(g, salts[si])
+            let s = SaveData.new(rng)
+            let guard: u32 = 0u32
+            while guard < 600u32 {
+                guard += 1u32
+                if needs_raft(s.found) { s.found.insert(content.ITEM_FOLK) }
+                if s.era == content.ERA_BEFORE_PEOPLE && s.found.has(content.ITEM_FOLK) {
+                    s.era = content.ERA_EMBERS
+                    s.era_started_at = s.found.discovery_count()
+                }
+                if s.era == last && is_full(s.found, s.era) {
+                    last_full.push(s.found.discovery_count())
+                    break
+                }
+                if s.can_celebrate_final_era() {
+                    s = apply_turning(s).state
+                    continue
+                }
+                if s.can_turn() {
+                    s = apply_turning(s).state
+                    let d = s.found.discovery_count()
+                    if s.era == content.ERA_CLAY { clay.push(d) }
+                    else if s.era == content.ERA_BELLS { bells.push(d) }
+                    else if s.era == content.ERA_BRASS { brass.push(d) }
+                    else if s.era == content.ERA_STARS { stars.push(d) }
+                    else if s.era == content.ERA_TIDES { tides.push(d) }
+                    else if s.era == content.ERA_GLASS { glass.push(d) }
+                    else if s.era == content.ERA_CLOUDS { clouds.push(d) }
+                    else if s.era == content.ERA_MOONS { moons.push(d) }
+                    else if s.era == content.ERA_SUNS { suns.push(d) }
+                    continue
+                }
+                let open = open_discoveries(s.found)
+                if open.is_empty() { break }
+                let pick: u8 = 255u8
+                if pct > 0u32 && (pct >= 100u32 || (order_rand(mut rng) % 100u32) < pct) {
+                    if s.era == content.ERA_BEFORE_PEOPLE {
+                        let target: [u8; 1] = [content.ITEM_FOLK]
+                        pick = first_step_toward(s.found, target, false) ?? 255u8
+                    } else if step_for_shortage(s.found, s.era) is .Some(st) {
+                        pick = st
+                    }
+                }
+                if pick == 255u8 { pick = open[order_rand(mut rng).to_u64() % open.len()] }
+                s.found.insert(pick)
+            }
+        }
+        assert last_full.len() == games.to_u64()
+        let m_clay = median_u32(mut clay)
+        let m_bells = median_u32(mut bells)
+        let m_brass = median_u32(mut brass)
+        let m_stars = median_u32(mut stars)
+        let m_tides = median_u32(mut tides)
+        let m_glass = median_u32(mut glass)
+        let m_clouds = median_u32(mut clouds)
+        let m_moons = median_u32(mut moons)
+        let m_suns = median_u32(mut suns)
+        let m_full = median_u32(mut last_full)
+        let _ = dbg("PACING ${pct}% (n=${games}, last=${last}): clay=${m_clay} bells=${m_bells} brass=${m_brass} stars=${m_stars} tides=${m_tides} glass=${m_glass} clouds=${m_clouds} moons=${m_moons} suns=${m_suns} full=${m_full}")
+    }
+}
