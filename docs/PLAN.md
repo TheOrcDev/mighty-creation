@@ -76,8 +76,8 @@ Rejected: a scrolling side list (the 2D game again), and island-only picking (yo
 | Put one back | Double-tap it in the air: only that one goes, the other stays. The first tap still acts at once: with two waiting it draws the thing back for 0.3 s before they slam, so the second comes in time. On the Ring every tap takes, so two taps there use a thing twice | Double-click it, or Backspace for the last one taken, also in the plain list |
 | Look around | One-finger drag on empty space; pinch to zoom | Drag; wheel |
 | See the whole island | Pinch right out, or double-tap the sea | Wheel out, or Home |
-| Begin a new era | Lift the glowing Keystone, then smash it down. Two taps also work | Same, with the mouse |
-| Find an item | Family stone, swipe | Type its name: the Ring spins to it, Enter picks it up |
+| Begin a new era | Lift the glowing Keystone, then smash it down. Two taps also work | Same, with the mouse. With the keyboard, Tab to its button when it is ready |
+| Find an item | Family stone, swipe | Type its name: the Ring spins to it, Enter picks it up. Or the arrow keys: left and right along the Ring, up and down for the family |
 
 Up to four things can hover at once. A dragged object rides 48 px above the finger so the finger never hides it. The camera turns 70 degrees either way, not all the way round, so the composition always works.
 
@@ -811,6 +811,8 @@ The loader passes raw pointer, wheel and key records with their times. `hand` tu
 `page` keeps the interface as text. It has five regions: names, message, settings, list mode, and a live region that screen readers announce. When a region changes, the loader replaces that region's HTML, keeps the keyboard focus on the same button, and passes clicks back as numbers. All text comes from our own tables, so nothing a player types is ever put into the page.
 
 List mode is the same game state with real `<button>` elements: families, items, the two in hand, the result and supplies. It works with no graphics at all, so it is also what players get when WebGL 2 is missing. With a keyboard, the letters of a name bring the focus to that thing's button (its spaces left out, because a space presses a button), and Enter takes it. Reduced motion, contrast and text size are read from the browser and passed to the game.
+
+**The picture can be played with a keyboard as well.** The canvas can have the focus and tells a screen reader its keys. Left and right go from thing to thing on the Ring (with Shift a screen on), up and down change the family; the thing Enter takes stands up large and glows, and its name is said once the keys rest. Letters find a name wherever the focus is, except while the settings or My combinations are open. The Keystone has a button that shows only under a keyboard, and only when it is ready. The focus never gets lost: after a find it stays on the island, after a smash, Reset and the start of a walk it goes there. What is said is a fact, once, and never names anything not found yet; `app/keys_tests.blood` plays the whole first age with keys alone and listens.
 
 ### When something goes wrong
 
