@@ -852,7 +852,7 @@ Checked on 2026-12-23 at release 0.0.19. All come from Blood's own repository, a
 
 - **Pinned:** Blood 0.0.19, Linux x86-64 archive, SHA-256 `1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8`. `workspace.blood` also names the version, so a different compiler fetches the pinned one instead of building with itself. A copy of the archive is kept on Warchief in case the download disappears.
 - **Source can never be published.** `vercel.json` in the root turns deployments off for every branch that carries it, skips the build, and, if someone starts one by hand anyway, makes the build fail with nothing to serve. The branch `site` has its own `vercel.json`, made from `web/vercel.json`, which allows its deployments.
-- **The repo is private, and Vercel only publishes commits from people in the Vercel account.** So commits on `site` keep the author of the commit they were built from. A bot author would be refused.
+- **Commits on `site` keep the author of the commit they were built from.** The repository is public since 2026-12-25; while it was private, Vercel published only commits from people in its account and refused a bot as author. Whether that still holds was not tried.
 - **Builds repeat exactly on the same Clang.** Two clean builds of the trial rules gave identical bytes on each machine we tried, but Clang 20, 22 and 23 each give different bytes. So a release is only ever built by Actions, which builds it twice and compares.
 
 **Proven on empty machines** on 2026-12-23, with the trial rules package:
@@ -999,9 +999,9 @@ Building and running the game through milestone 6 needs **no new account and no 
 | --- | --- | --- |
 | Hosting, Vercel Pro | No extra if already on Pro ($20 a month) | Includes 1 TB and 1 million requests a month. At about 500 KB and 6 files a first visit, that is about 160,000 first visits; requests run out first. The next step is $20 a month for 10 million |
 | Hosting, Vercel free plan | $0 | 100 GB, about 200,000 first visits a month by size; the site can be paused above that. Its terms allow only personal, non-commercial use |
-| Models, sounds, font | $0 | Built in code, or open licence |
+| Models, sounds, font | $0 | Built in code; the letters are the device's own font |
 | Oddities file | $0 | Written with subscriptions OrcDev already has |
-| Automatic checks | $0 expected | GitHub Actions on a private repo, within the minutes included in OrcDev's plan (not checked). The compiler download is 125 MB and is cached. Checks can also run on Warchief |
+| Automatic checks | $0 expected | GitHub Actions on a public repository. The compiler download is 125 MB and is cached. Checks can also run on Warchief |
 | Blood | $0 | MIT licence |
 | Domain name | About $10 to $20 a year | Optional; a free `vercel.app` address works |
 | Trademark check on the name | Not priced | **Do this before the public launch.** No game called Mighty Creation was found on the main stores, but nobody has searched the trademark registers |

@@ -97,8 +97,8 @@ case $cmd in
   blood) env_ready; exec blood "$@" ;;
   test) env_ready; exec blood test "$@" ;;
   publish) # dist/ becomes one new commit on the branch `site`; needs a finished `./mc check`
-    # The repository is private, and Vercel only serves commits by someone in its team, so the
-    # commit keeps the author of the source it was built from.
+    # The commit keeps the author of the source it was built from: while the repository was private,
+    # Vercel served only commits by someone in its team.
     export GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL GIT_INDEX_FILE
     GIT_AUTHOR_NAME=$(git log -1 --format=%an); GIT_AUTHOR_EMAIL=$(git log -1 --format=%ae)
     GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME; GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
