@@ -48,6 +48,8 @@ const RING_FREE: f32 = 0.038
 pub const COAST: u64 = 32
 /// How quickly it follows its goal, per second.
 const FOLLOW: f32 = 5.5
+/// After a flight it takes so long until it follows as quickly as ever, in seconds: it sets out gently.
+const SETS_OUT: f32 = 0.7
 /// Where the middle of the island sits on the screen: this far above the middle, as a share of
 /// its height, because the Ring covers the bottom.
 const RAISED: f32 = 0.085
@@ -105,8 +107,11 @@ pub struct Camera {
     whole_for: f32 = 0.0
     /// Set once the last find of all stands: the working view is the whole island then, with everything on it.
     pub sees_all: bool = false
-    /// How much of `TILT_WORLD` it has now, from 0 to 1. A flight has none of it.
-    steep: f32 = 0.0
+    /// How much of `TILT_WORLD` it has now, from 0 to 1. A flight has none of it. Below 0 it still waits: a flight may be
+    /// about to begin.
+    steep: f32 = -1.0
+    /// How far it has set out on its own again after a flight, from 0 to 1.
+    sets_out: f32 = 1.0
     /// Set while the camera flies a path of its own.
     pub gaze: Option<stage.Gaze> = .None
     /// Set while land rises: the whole island is in the picture until it stands.
@@ -163,6 +168,7 @@ pub fn Camera.take_over(mut c: Camera) {
     c.focus = last.target
     c.span = last.across
     c.turn = last.turn
+    c.sets_out = 0.0
 }
 
 /// The island has another size. Whoever had the working view keeps it, so it takes in more.
@@ -303,7 +309,7 @@ fn Camera.tilt_home(c: Camera, aspect: f32) -> f32 { if c.sees_all && aspect < 1
 /// How far down it looks with so much across.
 fn Camera.tilt_at(c: Camera, span: f32) -> f32 {
     let far = std.f32.clamp((span - SPAN_PHONE) / std.f32.max(1.0, c.span_home - SPAN_PHONE), 0.0, 1.0)
-    std.f32.lerp(TILT, TILT_WORLD, c.steep * far)
+    std.f32.lerp(TILT, TILT_WORLD, std.f32.smoothstep(0.0, 1.0, c.steep) * far)
 }
 
 fn Camera.steep_goal(c: Camera) -> f32 { if c.gaze.is_none() && c.tilt_home(c.aspect) != TILT { 1.0 } else { 0.0 } }
@@ -515,7 +521,8 @@ pub fn Camera.settle(mut c: Camera) {
     c.span = c.span_goal
     c.focus = c.focus_goal
     c.free = c.free_goal
-    c.steep = c.steep_goal()
+    c.steep = if c.sees_all { c.steep_goal() } else { -1.0 }
+    c.sets_out = 1.0
 }
 
 /// Moves over just as far as it takes to have a spot well inside the picture.
@@ -533,9 +540,11 @@ const PULL_BACK: f32 = 2.2
 const SETTLES: f32 = 2.0
 
 pub fn Camera.step(mut c: Camera, seconds: f32) {
-    let t: f32 = 1.0 - std.f32.exp(-FOLLOW * seconds)
+    c.sets_out = std.f32.min(1.0, c.sets_out + seconds / SETS_OUT)
+    let t: f32 = 1.0 - std.f32.exp(-FOLLOW * c.sets_out * seconds)
     c.turn += (c.turn_goal - c.turn) * t
-    c.steep += (c.steep_goal() - c.steep) * t
+    let goal = c.steep_goal()
+    c.steep = if !c.sees_all { -1.0 } else if c.steep > goal { std.f32.max(goal, c.steep - seconds * 2.0) } else { std.f32.min(goal, c.steep + seconds) }
     c.free += (c.free_goal - c.free) * (1.0 - std.f32.exp(-SETTLES * seconds))
     if c.showing {
         let slow: f32 = 1.0 - std.f32.exp(-PULL_BACK * seconds)

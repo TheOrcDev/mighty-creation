@@ -4,13 +4,13 @@ Contents: [1 In short](#1-in-short) · [2 The first 64 finds](#2-the-first-64-fi
 
 | Part | Finds | Pairs | Status |
 | --- | --- | --- | --- |
-| Batches 1 to 4 | 64 | 100, of them 10 to old finds | **Approved by OrcDev on 2026-12-23, all four batches, with small supplies.** Being built |
-| Batches 5 and 6 | 36 | 70 | **Approved by OrcDev on 2026-12-23, to be built after batch 4.** With small supplies |
+| Batches 1 to 4 | 64 | 100, of them 10 to old finds | **Approved by OrcDev on 2026-12-23, all four batches, with small supplies.** Built |
+| Batches 5 and 6 | 36 | 70 | **Approved by OrcDev on 2026-12-23, to be built after batch 4.** With small supplies. Built |
 | Together | 100 | 170 | |
 
 **Names, pairs and item numbers of all 100 are frozen** (140 to 239). Whoever needs a change asks the thread "100 new items" first.
 
-This adds to section 15 of `docs/PLAN.md`. `content/` is the truth for whatever is built.
+This adds to section 15 of `docs/PLAN.md`. All 100 are in the game since 2026-12-24; after them came the 15 finds of the five eras after Stars (`docs/PLAN.md`, section 4), so the counter ends at 255. `content/` is the truth for whatever is built. The clues and lines below are the first version; what players read today is in `extra/texts.blood`.
 
 ## 1. In short
 
