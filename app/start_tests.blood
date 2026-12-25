@@ -45,8 +45,39 @@ test "a new island and one that only changes its flags are shown in the same fra
     assert g.scene.shown_version() == g.land.scenery().version
 }
 
+/// Longer than this no island writes its shared meshes, in frames.
+const MESHES_WITHIN: u32 = 1500
+
+/// The frames of a test in which the whole picture is drawn. In the others everything goes on as well, only nothing
+/// that moves is drawn: a phone joins the small things of a full island anew in each frame, which is most of the time
+/// these tests would take, and no shared mesh holds any of them. A case is played once for each of its shares, and
+/// checked as a whole every time; together they draw every frame.
+@derive(Copy)
+struct Share { from: u32, until: u32 }
+
+const NO_FRAME: Share = Share { from: 0, until: 0 }
+const EVERY_FRAME: Share = Share { from: 0, until: MESHES_WITHIN + 1 }
+
+/// Frames in a share. The last one of a case has all that are left, however many.
+const SHARE: u32 = 130
+fn share(k: u32) -> Share { Share { from: k * SHARE, until: (k + 1) * SHARE } }
+fn last_share(k: u32) -> Share { Share { from: k * SHARE, until: MESHES_WITHIN + 1 } }
+
+/// `Game.frame`, but nothing that moves is in the picture.
+fn frame_of_what_stands(mut g: Game) {
+    let step = 16.6667 / 1000.0
+    g.flags = g.flags | wire.FLAG_NO_GRAPHICS
+    g.frame([], g.now_ms + 16.6667)
+    g.flags = g.flags & ~wire.FLAG_NO_GRAPHICS
+    g.scene.told(g.told)
+    g.scene.dress(g.land.people_era())
+    g.shows_scenery()
+    g.scene.out(g.land.out())
+    g.scene.draw(mut g.out, g.view, [], step * g.stone.pace())
+}
+
 /// Plays until every shared mesh is there. Answers with one number for each, made of all its corners.
-fn shared_meshes(mut g: Game) -> Vec<u32> {
+fn shared_meshes(mut g: Game, share: Share) -> Vec<u32> {
     let sums: Vec<u32> = Vec.filled(2000u64, 0u32)
     let frames: u32 = 0
     loop {
@@ -56,32 +87,38 @@ fn shared_meshes(mut g: Game) -> Vec<u32> {
             let sum = sum_with(0, g.out.words[r.at + 1..r.at + r.size])
             sums[id] = sum
         }
-        if frames > 30 && !g.scene.still_bakes() || frames > 1500 { break }
-        g.frame([], g.now_ms + 16.6667)
+        if frames > 30 && !g.scene.still_bakes() || frames > MESHES_WITHIN { break }
+        if frames >= share.from && frames < share.until { g.frame([], g.now_ms + 16.6667) } else { frame_of_what_stands(mut g) }
         frames += 1
     }
-    assert frames <= 1500
+    assert frames <= MESHES_WITHIN
     sums
 }
 
+/// The island with everything, opened on a phone.
+fn opened_full(saves: str) -> Game needs { std.test.Asserts } {
+    let g = Game.new(std.bytes.of_str(saves), wire.FLAG_TOUCH)
+    assert g.load_pack(extra.build_pack())
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: (2.0f32).to_bits(), b: (16.0f32).to_bits() }]), 1000.25)
+    g
+}
+
 /// A find that lands so many frames after a full island opened, while its last meshes are being written, leaves the
-/// same shared meshes as an island opened afterwards.
-fn lands_cleanly(item: u8, after_frames: u32) needs { std.test.Asserts } {
+/// same shared meshes as an island opened afterwards. The whole picture is drawn until it lands and in `share` of the
+/// frames after that.
+fn lands_cleanly(item: u8, after_frames: u32, share: Share) needs { std.test.Asserts } {
     let state = everything_in(content.LAST_ERA)
     state.found = state.found.without(item)
-    let size = wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: (2.0f32).to_bits(), b: (16.0f32).to_bits() }])
-    let g = Game.new(std.bytes.of_str("${game.encode_save_text(state)}\n\n"), wire.FLAG_TOUCH)
-    assert g.load_pack(extra.build_pack())
-    g.frame(size, 1000.25)
+    let g = opened_full("${game.encode_save_text(state)}\n\n")
     let _ = shared_meshes_for(mut g, after_frames)
     assert g.scene.fine_meshes().waiting > 0
     g.island.found.insert(item)
     g.land.reveal(g.island.plan(), item)
-    let after = shared_meshes(mut g)
-    let again = Game.new(std.bytes.of_str("${game.encode_save_text(g.island)}\n\n"), wire.FLAG_TOUCH)
-    assert again.load_pack(extra.build_pack())
-    again.frame(size, 1000.25)
-    let fresh = shared_meshes(mut again)
+    let after = shared_meshes(mut g, share)
+    // Opened afterwards. It is the same island after each find: see the test about it.
+    assert game.encode_save_text(g.island) == game.encode_save_text(everything_in(content.LAST_ERA))
+    let again = opened_full("${game.encode_save_text(g.island)}\n\n")
+    let fresh = shared_meshes(mut again, NO_FRAME)
     assert again.land.scenery().things == g.land.scenery().things
     let wrong: u32 = 0
     let same: u32 = 0
@@ -92,9 +129,26 @@ fn lands_cleanly(item: u8, after_frames: u32) needs { std.test.Asserts } {
     assert wrong == 0 && same > 0
 }
 
-test "a find that lands while the first shared mesh is being written spoils none" { lands_cleanly(100, 4) }
-test "a find that lands a little later spoils no shared mesh either" { lands_cleanly(170, 17) }
-test "nor does one that lands later still" { lands_cleanly(60, 30) }
+// One game in each, so that none comes near 30 seconds in the slow build while the computer is busy.
+test "a find that lands while the first shared mesh is being written spoils none, first share of the frames" { lands_cleanly(100, 4, share(0)) }
+test "a find that lands while the first shared mesh is being written spoils none, second share of the frames" { lands_cleanly(100, 4, share(1)) }
+test "a find that lands while the first shared mesh is being written spoils none, third share of the frames" { lands_cleanly(100, 4, share(2)) }
+test "a find that lands while the first shared mesh is being written spoils none, fourth share of the frames" { lands_cleanly(100, 4, share(3)) }
+test "a find that lands while the first shared mesh is being written spoils none, last share of the frames" { lands_cleanly(100, 4, last_share(4)) }
+test "a find that lands a little later spoils no shared mesh either, first share of the frames" { lands_cleanly(170, 17, share(0)) }
+test "a find that lands a little later spoils no shared mesh either, second share of the frames" { lands_cleanly(170, 17, share(1)) }
+test "a find that lands a little later spoils no shared mesh either, third share of the frames" { lands_cleanly(170, 17, share(2)) }
+test "a find that lands a little later spoils no shared mesh either, last share of the frames" { lands_cleanly(170, 17, last_share(3)) }
+test "nor does one that lands later still, first share of the frames" { lands_cleanly(60, 30, share(0)) }
+test "nor does one that lands later still, second share of the frames" { lands_cleanly(60, 30, share(1)) }
+test "nor does one that lands later still, third share of the frames" { lands_cleanly(60, 30, share(2)) }
+test "nor does one that lands later still, last share of the frames" { lands_cleanly(60, 30, last_share(3)) }
+test "a full island opened afterwards has the same shared meshes with everything that moves in the picture" {
+    let state = game.encode_save_text(everything_in(content.LAST_ERA))
+    let drawn = opened_full("$state\n\n")
+    let still = opened_full("$state\n\n")
+    assert shared_meshes(mut drawn, EVERY_FRAME) == shared_meshes(mut still, NO_FRAME)
+}
 
 /// Plays so many frames and counts the shared meshes that came in them.
 fn shared_meshes_for(mut g: Game, frames: u32) -> u32 {
