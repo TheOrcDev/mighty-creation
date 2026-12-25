@@ -76,8 +76,8 @@ Rejected: a scrolling side list (the 2D game again), and island-only picking (yo
 | Put one back | Double-tap it in the air: only that one goes, the other stays. The first tap still acts at once: with two waiting it draws the thing back for 0.3 s before they slam, so the second comes in time. On the Ring every tap takes, so two taps there use a thing twice | Double-click it, or Backspace for the last one taken, also in the plain list |
 | Look around | One-finger drag on empty space; pinch to zoom | Drag; wheel |
 | See the whole island | Pinch right out, or double-tap the sea | Wheel out, or Home |
-| Begin a new era | Lift the glowing Keystone, then smash it down. Two taps also work | Same, with the mouse |
-| Find an item | Family stone, swipe | Type its name: the Ring spins to it, Enter picks it up |
+| Begin a new era | Lift the glowing Keystone, then smash it down. Two taps also work | Same, with the mouse. With the keyboard, Tab to its button when it is ready |
+| Find an item | Family stone, swipe | Type its name: the Ring spins to it, Enter picks it up. Or the arrow keys: left and right along the Ring, up and down for the family |
 
 Up to four things can hover at once. A dragged object rides 48 px above the finger so the finger never hides it. The camera turns 70 degrees either way, not all the way round, so the composition always works.
 
@@ -812,6 +812,8 @@ The loader passes raw pointer, wheel and key records with their times. `hand` tu
 
 List mode is the same game state with real `<button>` elements: families, items, the two in hand, the result and supplies. It works with no graphics at all, so it is also what players get when WebGL 2 is missing. With a keyboard, the letters of a name bring the focus to that thing's button (its spaces left out, because a space presses a button), and Enter takes it. Reduced motion, contrast and text size are read from the browser and passed to the game.
 
+**The picture can be played with a keyboard as well.** The canvas can have the focus and tells a screen reader its keys. Left and right go from thing to thing on the Ring (with Shift a screen on), up and down change the family; the thing Enter takes stands up large and glows, and its name is said once the keys rest. Letters find a name wherever the focus is, except while the settings or My combinations are open. The Keystone has a button that shows only under a keyboard, and only when it is ready. The focus never gets lost: after a find it stays on the island, after a smash, Reset and the start of a walk it goes there. What is said is a fact, once, and never names anything not found yet; `app/keys_tests.blood` plays the whole first age with keys alone and listens.
+
 ### When something goes wrong
 
 | What | What the player sees |
@@ -949,6 +951,18 @@ When frames run long, the game reduces in this order: sharpness, shadow size, gr
 Two earlier scratch renders in JavaScript set the scale: the full island with 74 homes and towers and 240 people drew 163,000 triangles in 106 batches; the slice drew 32,000. They used about 45 models rather than all of them, so treat 250,000 triangles and 110 batches at milestone 3 as the warning line.
 
 When milestone 3 is over budget, the order of cuts is: people drawn, trees per plate, props per home. The number of people living there is never cut.
+
+### Opening a full island
+
+A full island is 47 MB of corners when all of it is written at once, and lay in memory twice (measured on 24 December 2026: 158 MB on a phone). Three rules in `draw/still.blood` keep it at 107 MB with all 255 finds (measured in Chrome and without a browser, 25 December):
+
+- **A phone's first picture brings only what it shows.** The detailed shared meshes of parts that are not close are never sent at first (`Stills.unsent`). Until one is there its part draws the simple shapes, but its triangles are counted from the start (`fine_triangles`), so that no budget changes when it comes.
+- **After the first picture a shared mesh is written in slices,** `CORNERS_A_FRAME` in each frame, also after a find. A slice goes by the order of the things: whoever sorts them anew has to begin the mesh again (`Stills.job`).
+- **A find that lands is taken over in three frames** (`Game.shows_scenery`): the island is laid out, the picture remembers the old one, and then it begins to grow.
+
+**That is still over the 96 MB above.** The first list is 30 MB on a phone and 60 MB on a laptop (179 MB in all there), and lies in memory twice: once in the game, once in the loader's outbox. Sent in two halves it would take half of that; the loader then has to keep the waiting page up until the second half has come.
+
+Laying the island out is still one frame of 40 to 50 ms on a fast computer. The branch `steady-halves` splits it in two; it costs 3,764 bytes of the first download and waits for room. `app/start_tests.blood` guards all of this.
 
 ### Second file after the start
 

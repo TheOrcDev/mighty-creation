@@ -11,6 +11,8 @@ const LINE_PER_LETTER: f32 = 0.07
 const SPEAKING_GAP: f32 = 0.9
 /// Letters that may wait to be read aloud. What comes after that is old news by then.
 const MOST_WAITING: u64 = 420
+/// No button, but the picture itself.
+const FOCUS_VIEW: u32 = 0xFFFFFFFE
 
 /// A clash is answered in less than this, in seconds. After it the list goes on in any case.
 const CLASH_HOLDS: f32 = 1.2
@@ -49,6 +51,8 @@ pub struct Page {
     line_stale: bool = false
     /// The plain list was asked for before the second file, which writes it, was here.
     list_waits: bool = false
+    /// The Keystone was told to strike with its button, and has not yet.
+    strikes_alone: bool = false
     /// The button the keyboard should move to, because the one it was on goes away.
     focus: u32 = NO_BUTTON
     /// Seconds left for sound to start; below zero when nobody is waiting.
@@ -124,6 +128,10 @@ pub fn Page.know(mut p: Page, state: game.SaveData) {
 pub fn Page.asking(mut p: Page, now: stage.Asking) {
     if p.list.is_told && now == p.list.asking { return }
     p.list.ask(now)
+    if p.corner.ready != now.ready {
+        p.corner.ready = now.ready
+        p.corner_stale = true
+    }
     p.list_stale = true
     // With a picture, the happenings are read aloud when they are seen.
     if !p.corner.list { p.list.unread = 0 }
@@ -193,6 +201,13 @@ pub fn Page.goes_to(mut p: Page, item: u8) {
 
 /// The player is using plain list mode, so nothing needs to be drawn.
 pub fn Page.is_list(p: Page) -> bool { p.corner.list }
+
+/// Whether the settings, the combinations or the plain list lie over the game: then its keys are not for
+/// the Ring.
+pub fn Page.is_covered(p: Page) -> bool { p.corner.open || p.mixes.open || p.corner.list }
+
+/// The keyboard goes to the island, away from any button.
+pub fn Page.to_game(mut p: Page) { if !p.corner.list { p.focus = FOCUS_VIEW } }
 
 /// Whether the Hint button is there, and whether it rests: another press gives nothing new yet.
 pub fn Page.helping(mut p: Page, is_there: bool, is_resting: bool) {
@@ -284,8 +299,11 @@ priv fn Page.pressed(mut p: Page, id: u32, mut asked: Vec<stage.Command>) {
         if p.corner.has_help { stage.add(mut asked, .Help) }
     } else if id == BUTTON_RESET {
         if p.corner.has_selection { stage.add(mut asked, .PutBack) }
+        p.to_game()
     } else if id == BUTTON_WALK || id == BUTTON_BACK {
         stage.add(mut asked, .Walk { on: id == BUTTON_WALK })
+        // The button goes away on the walk, and the arrow keys walk.
+        if id == BUTTON_WALK { p.to_game() }
     } else if id == BUTTON_DO {
         stage.add(mut asked, .WalkDo)
     } else if id == BUTTON_EYES {
@@ -302,6 +320,9 @@ priv fn Page.pressed(mut p: Page, id: u32, mut asked: Vec<stage.Command>) {
         if p.list.asking.ready {
             p.focus = BUTTON_FAMILY + p.list.family.to_u32()
             stage.add(mut asked, .SmashKeystone)
+            // The button goes with the smash. In the plain list it stays.
+            p.to_game()
+            p.strikes_alone = true
         }
     } else if id == BUTTON_QUIET {
         p.corner.quiet = !p.corner.quiet
@@ -383,7 +404,10 @@ pub fn Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels
         if h is .NeedAsked { .. } && p.line_unread { continue }
         if h is .Hinted { item } && has_sub(p.line, name_of(item)) { continue }
         if h is .Odd { id, .. } && has_sub(p.line, content.oddity_name(id)) { continue }
-        let words = p.list.spoken(h, p.corner.list)
+        // From its button the Keystone strikes by itself: it is in nobody's hand.
+        if h is .StoneSmashed { .. } { p.strikes_alone = false }
+        if h is .StoneLifted { .. } && p.strikes_alone { continue }
+        let words = if p.list.texts.loaded { p.list.spoken(h, p.corner.list) } else { bare_name(h) }
         p.speak(words)
         // What the player just did is said at once; the island's news waits its turn.
         if words != "" && h is .Taken { .. } | .PutBack { .. } | .Made { .. } | .Dud { .. } | .Odd { .. } { p.gap = 0.0 }
@@ -510,7 +534,7 @@ priv fn Page.write(mut p: Page, mut out: wire.Out) {
         p.say = ""
     }
     if p.focus != NO_BUTTON {
-        out.text(wire.OUT_FOCUS, [], "b${content.number(p.focus.to_u64())}")
+        out.text(wire.OUT_FOCUS, [], if p.focus == FOCUS_VIEW { "view" } else { "b${content.number(p.focus.to_u64())}" })
         p.focus = NO_BUTTON
     }
 }
