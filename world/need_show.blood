@@ -19,6 +19,8 @@ const FLOATING_SIGN_HEIGHT: f32 = 4.7
 /// Clamp bounds on the floating sign's world scale so it never vanishes or fills the whole screen.
 const FLOATING_SIGN_MIN_SCALE: f32 = 1.05
 const FLOATING_SIGN_MAX_SCALE: f32 = 3.40
+/// Where the sign rises once more when a find helped, as a part of the window's height from its top.
+const GLAD_SIGN_AT: f32 = 0.34
 /// Duration of the door-to-door celebration when a shortage is answered, in seconds (section 4).
 pub const CELEBRATION_DURATION_S: f32 = 3.0
 /// Duration of each home's golden brightening pulse as the courier passes, in seconds.
@@ -132,7 +134,14 @@ pub struct NeedShow {
     /// Last computed floating sign world position and scale (reused by `tapped` and `things`).
     pub sign_place: math.Vec3 = math.Vec3.ZERO
     pub sign_scale: f32 = 1.5
+    /// The same for the number under it, which stays small where the sign is big.
+    number_scale: f32 = 1.5
     pub sign_visible: bool = false
+    /// Where the player looks from, and how many the last shortage served before it changed.
+    eye: math.Vec3 = math.Vec3.ZERO
+    had: u32 = 0
+    /// The same for the find that is celebrated now: how many it was enough for, and how many it is.
+    helped: (u32, u32)
     /// Last discovered item id (`0..139`, or `stage.NO_ITEM`), carried on the courier's head.
     pub last_landed_item: u8 = stage.NO_ITEM
     /// Door-to-door celebration state (`active == true` for 3 s after `NeedAnswered`).
@@ -170,6 +179,7 @@ pub fn NeedShow.new() -> NeedShow {
             NeedGroup { x: 12.2, y: 1.15, z: 24.4, phase_offset: 3.1, outfit_seed: 4 }
         ]
         fleet: NeedFleet.new()
+        helped: (0, 0)
         stops: [CelebrateStop {}; 6]
         glad: [NeedGroup {}; 3]
     }
@@ -187,6 +197,7 @@ pub fn NeedShow.anchor(mut s: NeedShow, t: Terrain, obs: ObstacleGrid, stills: [
 /// Updates what the island is asking for right now. Re-anchors groups if the need or era changed.
 pub fn NeedShow.set_asking(mut s: NeedShow, asking: stage.Asking, t: Terrain, obs: ObstacleGrid, stills: [stage.Still], dark: bool) {
     let need_changed = asking.need != s.asking.need || asking.era != s.asking.era || asking.acted != s.asking.acted || asking.outgrown != s.asking.outgrown || dark != s.on_dark
+    if asking.serves != s.asking.serves || asking.need != s.asking.need { s.had = s.asking.serves }
     s.asking = asking
     if !s.anchored {
         s.anchor(t, obs, stills, dark)
@@ -392,6 +403,7 @@ priv fn NeedShow.push_scenes(s: NeedShow, t: Terrain, mut things: Vec<stage.Thin
             things[k] = th
         }
     }
+    s.push_shortage_number(mut things)
 }
 
 /// The same people while the second file is on its way: they stand together under the sign and wait.
@@ -413,6 +425,7 @@ priv fn NeedShow.push_gathered(s: NeedShow, t: Terrain, mut things: Vec<stage.Th
         push_keystone_crowd(std.num.min(KEYSTONE_CROWD_COUNT, s.asking.people.to_u64()), t, s.on_dark, s.time, s.asking.era, s.stone_lifted, s.turning, s.turning_t, s.turning_era, s.turning_land_stood, mut things)
     }
 
+    if s.celebrating { s.push_answer_number(mut things) }
     // 4. Door-to-door celebration courier carrying the new thing on its head + home glow pulses.
     if s.celebrating && s.stop_count > 0 {
         s.push_celebration(t, mut things)
@@ -550,18 +563,21 @@ priv fn NeedShow.pick_nearest_group(s: NeedShow, view: stage.View) -> u64 {
 }
 
 priv fn NeedShow.update_floating_sign(mut s: NeedShow, view: stage.View) {
-    if !s.is_acting() || s.group_count == 0 {
-        s.sign_visible = false
-        return
-    }
-    let idx = s.pick_nearest_group(view)
-    s.nearest_group = idx
-    let g = s.groups[idx]
+    let is_acting = s.is_acting() && s.group_count > 0
+    s.sign_visible = is_acting
+    s.eye = view.eye
+    // It comes back when a find helped, in the middle of the picture, wherever the player looks.
+    if !is_acting && !(s.celebrating && s.glad_count > 0) { return }
+    if is_acting { s.nearest_group = s.pick_nearest_group(view) }
+    let g = if is_acting { s.groups[s.nearest_group] } else { s.glad[std.num.min(s.nearest_group, s.glad_count - 1)] }
     let tall = s.asking.need == content.NEED_CARRYING || s.asking.need == content.NEED_CULTURE || s.asking.need == content.NEED_LEARNING
     let lift: f32 = if tall { 1.3 } else { 0.0 }
     let pos = math.Vec3 { x: g.x, y: g.y + FLOATING_SIGN_HEIGHT + lift, z: g.z }
+    if !is_acting {
+        let ray = view.ray(view.width * 0.5, view.height * GLAD_SIGN_AT)
+        pos = ray.0.add(ray.1.scale(pos.distance(view.eye) * 0.7))
+    }
     s.sign_place = pos
-    s.sign_visible = true
 
     // Measure projected height of a unit-radius (diameter 2) form at `pos`, then scale so it is
     // strictly >= 44 px tall on a phone (PLAN.md section 4: at least 40 px high).
@@ -575,6 +591,7 @@ priv fn NeedShow.update_floating_sign(mut s: NeedShow, view: stage.View) {
     }
     let need_scale = FLOATING_SIGN_TARGET_PX / px_unit
     s.sign_scale = std.f32.clamp(need_scale, FLOATING_SIGN_MIN_SCALE, FLOATING_SIGN_MAX_SCALE)
+    s.number_scale = std.f32.min(s.sign_scale, need_scale * 1.5)
 }
 
 // ---- The twelve pantomime scenes -------------------------------------------------------------------
@@ -1279,6 +1296,7 @@ priv fn NeedShow.start_celebration(mut s: NeedShow, need: u8, origin: math.Vec3,
     s.celebrating = true
     s.celebrate_t = 0.0
     s.celebrate_need = need
+    s.helped = (s.had, s.asking.answered)
     s.celebrate_form = if s.last_landed_item < content.ITEM_COUNT.to_u8() { content.shape(s.last_landed_item) } else { need_sign_form(need) }
     s.glad = s.groups
     s.glad_count = s.group_count
