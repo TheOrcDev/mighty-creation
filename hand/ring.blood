@@ -19,12 +19,18 @@ const SLOP: f32 = 8.0
 const UPWARD: f32 = 0.8
 /// A finger this far above the Ring takes the token along even after it began to spin, in CSS pixels.
 const PULLED_OUT: f32 = 60.0
+/// While everything fits there is nothing to turn, so there it takes the token along sideways too, after this part
+/// of a place.
+const SIDEWAYS: f32 = 0.45
 /// But not when it swipes past this fast, in CSS pixels a second.
 const SWIPING: f32 = 450.0
 /// A touch on a Ring that turns faster than this only stops it, in places a second.
 const CATCH_SPEED: f32 = 3.0
-/// The longest tap, in seconds.
-const LONGEST_TAP: f32 = 0.5
+/// The longest tap, in seconds. Who sees the game for the first time presses slowly and looks.
+const LONGEST_TAP: f32 = 1.5
+/// A finger that slipped less than this, in CSS pixels, and was gone again this soon, in seconds, has tapped too.
+const SLIPS: f32 = 16.0
+const SLIPS_FOR: f32 = 0.3
 
 // ---- The feel of a token -------------------------------------------------------------------
 /// The spring that holds a token in its place, and how quickly it calms down.
@@ -510,11 +516,15 @@ fn Ring.moved(mut r: Ring, i: u64, e: wire.Event, layout: RingLayout, view: stag
         r.unpress(i)
     }
     if r.fingers[i].steers { r.spinner.drag(layout.offset_at(view, e.x)) }
-    if r.fingers[i].doing == .Spinning && holds && e.y < layout.top_at(view, e.x) - PULLED_OUT
-        && std.f32.abs(r.fingers[i].speed(e.time)) < SWIPING {
-        return r.pull_out(i, layout, view)
-    }
+    if r.goes_along(i, e, layout, view) { return r.pull_out(i, layout, view) }
     .Mine
+}
+
+/// Whether the token goes along with this finger, which began to spin: up and away, or sideways where nothing turns.
+fn Ring.goes_along(r: Ring, i: u64, e: wire.Event, layout: RingLayout, view: stage.View) -> bool {
+    let f = r.fingers[i]
+    if f.doing != .Spinning || f.token == NO_TOKEN || f.caught || std.f32.abs(f.speed(e.time)) >= SWIPING { return false }
+    e.y < layout.top_at(view, e.x) - PULLED_OUT || !r.spinner.loops && std.f32.abs(e.x - f.start_x) > SIDEWAYS * layout.place
 }
 
 /// The token under this finger leaves the Ring, and a fresh one grows in its place.
@@ -528,6 +538,20 @@ fn Ring.pull_out(mut r: Ring, i: u64, layout: RingLayout, view: stage.View) -> R
     .Lift { item, place, size }
 }
 
+/// The token at this place on the screen leaves the Ring for the `item` that was dropped on it: what it is, where it
+/// was and how big. Nothing when there is none, or only another `item`.
+pub fn Ring.dropped_on(mut r: Ring, item: u8, x: f32, y: f32, view: stage.View) -> Option<(u8, math.Vec3, f32)> {
+    let layout = r.layout(view)
+    if y >= layout.stones_top || layout.on_letters(x, y, if r.has_dots() { DOTS } else { r.letters }) { return .None }
+    let token = r.token_at(layout.offset_at(view, x), layout.row_at(view, x, y))
+    if token == NO_TOKEN || r.tokens[token.to_u64()].item == item { return .None }
+    let at = token.to_u64()
+    let place = r.token_place(at, layout, view)
+    let size = r.token_size(at, layout, view)
+    r.empty(at)
+    .Some((r.tokens[at].item, place, size))
+}
+
 fn Ring.lifted_off(mut r: Ring, i: u64, e: wire.Event, layout: RingLayout, view: stage.View) -> RingAct {
     r.fingers[i].moved(e)
     if r.fingers[i].doing is .Choosing { stone } {
@@ -537,7 +561,9 @@ fn Ring.lifted_off(mut r: Ring, i: u64, e: wire.Event, layout: RingLayout, view:
     }
     let held_for = e.time.wrapping_sub(r.fingers[i].since).to_f32() / 10000.0
     let token = r.fingers[i].token
-    if r.fingers[i].doing == .Pressing && token != NO_TOKEN && !r.fingers[i].caught && held_for <= LONGEST_TAP {
+    let slip = std.f32.max(std.f32.abs(e.x - r.fingers[i].start_x), std.f32.abs(e.y - r.fingers[i].start_y))
+    let longest: f32 = if r.fingers[i].doing == .Pressing { LONGEST_TAP } else if slip < SLIPS { SLIPS_FOR } else { -1.0 }
+    if token != NO_TOKEN && !r.fingers[i].caught && held_for <= longest {
         let item = r.tokens[token.to_u64()].item
         let place = r.token_place(token.to_u64(), layout, view)
         let size = r.token_size(token.to_u64(), layout, view)
@@ -545,6 +571,8 @@ fn Ring.lifted_off(mut r: Ring, i: u64, e: wire.Event, layout: RingLayout, view:
         r.empty(token.to_u64())
         return .Take { item, place, size }
     }
+    // A quick drag that stops on another token comes along only now.
+    if r.goes_along(i, e, layout, view) { return r.pull_out(i, layout, view) }
     let speed: f32 = if r.fingers[i].doing == .Spinning { -r.fingers[i].speed(e.time) / layout.place } else { 0.0 }
     r.let_go(i, speed)
     .Mine

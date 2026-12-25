@@ -908,3 +908,106 @@ test "what was just made never clashes with the next thing taken, however soon" 
         }
     }
 }
+
+/// The names in the air now.
+fn Hand.names_in_the_air(h: Hand, v: stage.View) -> Vec<u8> {
+    let labels: Vec<stage.Label> = Vec.with_capacity(96)
+    h.labels(v, mut labels)
+    let names: Vec<u8> = []
+    for l in labels { if !l.on_ring { names.push(l.item) } }
+    names
+}
+
+test "two that melt together lose their names first, and a new find takes its name to the island and leaves it there a moment" {
+    let v = phone_view()
+    let h = waiting([0, 1], v)
+    let told: Vec<stage.Happening> = Vec.with_capacity(256)
+    assert h.names_in_the_air(v) == [0u8, 1]
+    let _ = h.taps(1, 1, 0.0, true, v, mut told)
+    let named: f32 = 0.0
+    let after: f32 = 0.0
+    let landed = false
+    let answered = false
+    for _ in 0..300 {
+        told.clear()
+        h.step(1.0 / 60.0, v, stage.Ground { height: 0.0 }, mut told)
+        for t in told {
+            if t is .Clash { .. } { h.answer(.Some(4), true); answered = true }
+            if t is .Landed { .. } { landed = true }
+        }
+        let names = h.names_in_the_air(v)
+        // Never the new name together with those it was made of.
+        if names.contains(4) {
+            assert names == [4u8]
+            named += 1.0 / 60.0
+            if landed { after += 1.0 / 60.0 }
+        }
+    }
+    assert answered && landed
+    assert named > 2.5 && named < 3.5
+    assert after > 1.2
+    assert h.names_in_the_air(v).is_empty()
+}
+
+test "a known thing takes no name to the island" {
+    let v = phone_view()
+    let h = waiting([0, 1], v)
+    let told: Vec<stage.Happening> = Vec.with_capacity(256)
+    let _ = h.taps(1, 1, 0.0, true, v, mut told)
+    for _ in 0..120 {
+        told.clear()
+        h.step(1.0 / 60.0, v, stage.Ground { height: 0.0 }, mut told)
+        for t in told { if t is .Clash { .. } { h.answer(.Some(4), false) } }
+    }
+    assert h.names_in_the_air(v).is_empty()
+}
+
+/// One finger goes from one spot to another in half a second and lifts there.
+fn Hand.drags(mut h: Hand, from: (f32, f32), to: (f32, f32), v: stage.View, mut told: Vec<stage.Happening>) -> bool { h.drags_in(30, from, to, v, mut told) }
+
+fn Hand.drags_in(mut h: Hand, frames: u32, from: (f32, f32), to: (f32, f32), v: stage.View, mut told: Vec<stage.Happening>) -> bool {
+    h.touched(finger(wire.IN_DOWN, 1, from.0, from.1, 10000), v)
+    let met = false
+    for f in 1..=frames {
+        let t = f.to_f32() / frames.to_f32()
+        h.touched(finger(wire.IN_MOVE, 1, from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t, 10000 + f * 167), v)
+        if h.run(1.0 / 60.0, v, mut told) { met = true }
+    }
+    h.touched(finger(wire.IN_UP, 1, to.0, to.1, 11000 + frames * 167), v)
+    if h.run(0.8, v, mut told) { met = true }
+    met
+}
+
+test "a token dragged along the Ring onto another one meets it, and one dropped where it came from goes home" {
+    let v = phone_view()
+    let told: Vec<stage.Happening> = Vec.with_capacity(256)
+    let h = waiting([], v)
+    let a = ring_token_screen(h, 0, v)
+    let b = ring_token_screen(h, 1, v)
+    assert h.drags(a, b, v, mut told)
+    // To the left as well, and past something that waits in the air.
+    let left = waiting([0], v)
+    assert left.drags(b, a, v, mut told)
+    // As fast as a hurried finger goes: it stands still for a tenth of a second on the other one.
+    let fast = waiting([], v)
+    assert fast.drags_in(7, a, b, v, mut told)
+    let own = waiting([], v)
+    told.clear()
+    // Up into the air and back to the same place.
+    own.touched(finger(wire.IN_DOWN, 1, a.0, a.1, 10000), v)
+    for f in 1..=20u32 {
+        own.touched(finger(wire.IN_MOVE, 1, a.0, a.1 - 200.0 * std.f32.sin(f.to_f32() / 20.0 * 3.14159), 10000 + f * 167), v)
+        assert !own.run(1.0 / 60.0, v, mut told)
+    }
+    own.touched(finger(wire.IN_UP, 1, a.0, a.1, 14000), v)
+    assert !own.run(0.5, v, mut told)
+    assert put_back(told).len() == 1 && own.active_body_count() == 0
+    // What already waits in the air still goes home, wherever on the Ring it is dropped.
+    let air = waiting([0], v)
+    told.clear()
+    let spot = math.Vec3.ZERO
+    for body in air.bodies { if body.active { spot = body.place } }
+    let s = v.on_screen(v.hand_to_world(spot)) ?? (0.0, 0.0)
+    assert !air.drags(s, b, v, mut told)
+    assert put_back(told) == [0u8]
+}
