@@ -76,6 +76,98 @@ const SMALL_WALLS: [SmallWall; 48] = [
     SmallWall { form: SUN_FORM_AMPHORA, x: 0, z: 0, wide: 51, deep: 24 }
 ]
 
+/// How far the head of a lamp reaches from its post, in units of its model, or that it is a tall post; 0 for all else.
+fn lamp_head(form: u16) -> f32 {
+    match form {
+        forms.FORM_CLOUD_LAMP => 0.20
+        forms.FORM_GLASS_LAMP => 0.36
+        forms.FORM_SUN_LANTERN_POST => 0.42
+        CLOUD_FORM_LANTERN => 0.40
+        // Tall posts: in the way like those of a tube.
+        forms.FORM_CLOUD_MAST | CLOUD_FORM_WIND_BAG | MOON_FORM_SIGNAL => HOOP_POST
+        _ => 0.0
+    }
+}
+
+/// Where the camera stands instead of at `spot` when a lamp hangs close before it, or the post of a tube or a
+/// scarecrow stands between it and `from`: to the left or to the right, wherever least is in the way and there is
+/// room. So no lamp fills the picture, and no hoop and no hat is cut open by the window round the player. Lies in the
+/// second file (`tools/later.blood`).
+@inline(never)
+fn World.steps_aside(w: World, from: math.Vec3, spot: math.Vec3) -> math.Vec3 {
+    let least = w.walls.in_the_way(from, spot)
+    if least <= 0.0 { return spot }
+    let long = std.f32.max(0.01, std.f32.hypot(from.x - spot.x, from.z - spot.z))
+    let ahead_x = (from.x - spot.x) / long
+    let ahead_z = (from.z - spot.z) / long
+    let best = spot
+    for k in 2..ASIDE_TRIES {
+        let aside = (k / 2).to_f32() * ASIDE_EVERY * (if k % 2 == 0 { 1.0 } else { -1.0 })
+        let x = spot.x + ahead_z * aside
+        let z = spot.z - ahead_x * aside
+        // Round the player, as if one had looked a little to the side.
+        let size = long / std.f32.max(0.01, std.f32.hypot(from.x - x, from.z - z))
+        let one = math.Vec3 { x: from.x + (x - from.x) * size, y: spot.y, z: from.z + (z - from.z) * size }
+        // Rather a small step than a picture that is a little freer.
+        let costs = w.walls.in_the_way(from, one) + std.f32.abs(aside) * ASIDE_COSTS
+        if costs < least && w.camera_fits(from, one, EAVES) {
+            least = costs
+            best = one
+        }
+    }
+    best
+}
+
+/// How much lamps and posts are in the way of a camera at `spot`, in units of width: 0 when they are not.
+fn ObstacleGrid.in_the_way(g: ObstacleGrid, from: math.Vec3, spot: math.Vec3) -> f32 {
+    let long = std.f32.max(0.01, std.f32.hypot(from.x - spot.x, from.z - spot.z))
+    let ahead_x = (from.x - spot.x) / long
+    let ahead_z = (from.z - spot.z) / long
+    let all: f32 = 0.0
+    let cells = obs_cell_bounds((spot.x + from.x) * 0.5, (spot.z + from.z) * 0.5, LAMP_FAR)
+    for row in cells.2..=cells.3 {
+        for column in cells.0..=cells.1 {
+            let span = g.cells[row * OBS_COLS + column]
+            for k in span.start.to_u64()..(span.start + span.len).to_u64() {
+                let o = g.list[g.refs[k].to_u64()]
+                if o.lamp == 0.0 { continue }
+                let dx = o.x - spot.x
+                let dz = o.z - spot.z
+                // Each one counts in the cell where it stands.
+                let own = obs_cell_of(o.x, o.z)
+                let here = (if own.0 < cells.0 { cells.0 } else if own.0 > cells.1 { cells.1 } else { own.0 }, if own.1 < cells.2 { cells.2 } else if own.1 > cells.3 { cells.3 } else { own.1 })
+                if here.0 != column || here.1 != row { continue }
+                let far = dx * ahead_x + dz * ahead_z
+                let part = far / long
+                if far <= -0.1 || part >= POST_LAST { continue }
+                let is_post = o.lamp == HOOP_POST || o.lamp == SCARECROW
+                let ends = if is_post { 1.0 - std.f32.smoothstep(POST_FIRST, POST_LAST, part) } else { 1.0 - std.f32.smoothstep(LAMP_NEAR, LAMP_FAR, far) }
+                let room = o.lamp + (if is_post { std.f32.max(POST_LEAST, POST_ROOM * part) } else { LAMP_ROOM * std.f32.max(0.0, far) })
+                all += std.f32.max(0.0, room - std.f32.abs(dx * ahead_z - dz * ahead_x)) * std.f32.smoothstep(-0.1, 0.1, far) * ends
+            }
+        }
+    }
+    all
+}
+/// The camera tries places so far apart, in units, so many to both sides together, and what a step of one unit has to
+/// be worth.
+const ASIDE_EVERY: f32 = 0.15
+const ASIDE_TRIES: u32 = 20
+const ASIDE_COSTS: f32 = 0.08
+/// Nearer than the first a lamp is all in the way, farther than the second not at all, in units; and how much room
+/// beside it the camera wants for each unit it is away.
+const LAMP_NEAR: f32 = 0.85
+const LAMP_FAR: f32 = 1.25
+const LAMP_ROOM: f32 = 0.45
+/// A post is one by this reach, and so is a scarecrow with its hat. From the first to the second part of the way to
+/// the player it matters less and less, and beside the player it wants the room of their window (`WINDOW_WIDE` in `draw/scene.blood`).
+const HOOP_POST: f32 = 0.14
+const SCARECROW: f32 = 0.31
+const POST_FIRST: f32 = 0.6
+const POST_LAST: f32 = 0.82
+const POST_ROOM: f32 = 0.80
+const POST_LEAST: f32 = 0.28
+
 /// Adds the pieces of one small thing, turned as it stands.
 fn add_small_walls(s: stage.Still, mut all: Vec<Obstacle>) {
     let t = s.thing
@@ -86,7 +178,7 @@ fn add_small_walls(s: stage.Still, mut all: Vec<Obstacle>) {
     for w in SMALL_WALLS {
         if w.form != t.form { continue }
         let mid = t.turn.mul_vec3(math.Vec3 { x: w.x.to_f32() * size, y: 0.0, z: w.z.to_f32() * size })
-        let one = Obstacle { x: t.place.x + mid.x, z: t.place.z + mid.z, radius: w.wide.to_f32() * size, plate: s.plate }
+        let one = Obstacle { x: t.place.x + mid.x, z: t.place.z + mid.z, radius: w.wide.to_f32() * size, plate: s.plate, lamp: lamp_head(t.form) * t.wide }
         if w.deep > 0 {
             one.half_x = one.radius
             one.half_z = w.deep.to_f32() * size
@@ -127,13 +219,20 @@ fn Outline.close_doors(mut o: Outline) {
     }
 }
 
-/// Adds them to the walls. Call it last: what the old island has beside one of them stays.
+/// Adds them to the walls, and the scarecrows of the old fields. Call it last: what the old island has beside one of
+/// them stays.
 @inline(never)
 fn World.add_late_walls(mut w: World, mut all: Vec<Obstacle>) {
+    let has_new_lands = w.height_grid.beyond.floors.len() > 0
     for i in 0..w.scenery_data.things.len() {
         let s = w.scenery_data.things[i]
         let t = s.thing
-        if t.form == forms.FORM_GLASS_DOME {
+        if t.form == FORM_FIELD_PLOT {
+            let at = t.place.add(t.turn.mul_vec3(math.Vec3 { x: -0.22 * t.wide, y: 0.0, z: -0.30 * t.wide }))
+            stage.add(mut all, Obstacle { x: at.x, z: at.z, radius: POST, plate: s.plate, lamp: SCARECROW })
+        } else if !has_new_lands {
+            continue
+        } else if t.form == forms.FORM_GLASS_DOME {
             for k in 0..DOME_PIECES {
                 let a = k.to_f32() * std.f32.TAU / DOME_PIECES.to_f32()
                 let at = math.Vec3 { x: std.f32.sin(a) * DOME_OUT, y: 0.0, z: std.f32.cos(a) * DOME_OUT }
