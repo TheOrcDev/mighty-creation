@@ -229,4 +229,4 @@ Numbers for new models: `forms/buildings.blood` 320 to 359 (homes, city), `forms
 
 ## Upgrading Blood
 
-Only thread A, only between milestones. Change `toolchain` in `workspace.blood` and the version, address and checksum in `tools/versions.env`; read the release's `UPGRADE.md`; run `./mc blood pkg update` and `./mc check`; compare sizes and pictures. If the splitter stops at something new, teach it in `tools/split.blood`, or set `MOVES_CODE` to `false` first. If a test in `faults/` now fails, the fault is fixed: remove it there and here.
+Only thread A, only between milestones. Change `toolchain` in `workspace.blood` and the version, address and checksum in `tools/versions.env`; read the release's `UPGRADE.md`; run `./mc blood pkg update` and `./mc check`; compare sizes and pictures; bring `web/third-party-notices.txt` in line with the release's `LICENSE` and `THIRD-PARTY-NOTICES.md`, for the parts that are compiled in. If the splitter stops at something new, teach it in `tools/split.blood`, or set `MOVES_CODE` to `false` first. If a test in `faults/` now fails, the fault is fixed: remove it there and here.

@@ -117,7 +117,7 @@ Tests and checks fail when one of these is broken.
 | First download, compressed | 512,000 bytes | the same |
 | The whole game, compressed | 850,000 bytes | the same |
 
-On 25 December 2026 our check counted 506,271 bytes for the first download and 837,171 for the whole game. It
+On 25 December 2026 our check counted 507,344 bytes for the first download and 838,061 for the whole game. It
 packs the files itself; a web server may pack them a little better or worse. What a new player does not need at
 once comes in two more files after the start.
 
@@ -129,4 +129,6 @@ builds nothing; `main` itself is never served. A build can also be published by 
 
 ## Licence
 
-[MIT](LICENSE). It covers everything here: code, models, sounds and logo. Blood has its own licence, also MIT.
+[MIT](LICENSE). It covers everything here: code, models, sounds and logo.
+Parts of Blood's library are compiled into the game. They keep their own licences: see
+[web/third-party-notices.txt](web/third-party-notices.txt), which is also published with the game.
