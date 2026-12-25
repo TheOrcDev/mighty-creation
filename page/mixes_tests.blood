@@ -210,3 +210,150 @@ test "pictures are made only while the settings are open, and written once" {
     d.page.know(d.state)
     assert d.page.picture_due().is_none()
 }
+
+test "family jump chips move focus to their section without rewriting the list, and never show empty families" {
+    let d = desk_with(played([(0, 1), (3, 0)]))?
+    d.press(BUTTON_MIXES)?
+    let html = d.mixes()
+    // Mud is Stone (1), Steam is Water (0): only those two families appear in the jump bar.
+    assert html.contains("id=\"b${BUTTON_MIXES_JUMP}\"")
+    assert html.contains("id=\"b${BUTTON_MIXES_JUMP + 1}\"")
+    assert !html.contains("id=\"b${BUTTON_MIXES_JUMP + 2}\"")
+    assert !html.contains("Town") && !html.contains("Oddities")
+    d.press(BUTTON_MIXES_JUMP + 1)?
+    assert d.focus == "b${SECTION_MIXES + 1}"
+    assert html.contains("id=\"b${SECTION_MIXES + 1}\"")
+    assert html.contains("role=\"group\" aria-label=\"Jump to\"")
+    // Switching tabs after jumping moves focus back to the chosen tab instead of a same-numbered section.
+    d.press(BUTTON_MIXES_NOTHING)?
+    assert d.focus == "b$BUTTON_MIXES_NOTHING"
+    d.press(BUTTON_MIXES_MADE)?
+    assert d.focus == "b$BUTTON_MIXES_MADE"
+}
+
+test "all ways to make the same find stay together in mixes" {
+    let s = game.SaveData.new(5)
+    for r in content.RECIPES {
+        if !content.is_open_recipe(r) { continue }
+        s = game.apply_clash(s, r.first, r.second).state
+    }
+    let d = desk_with(s)?
+    let all = d.page.list.mixes()
+    assert all.len() > 200
+    let done = game.Found.empty()
+    let prev: u64 = 9999
+    for m in all {
+        if m.made >= PICTURE_ODDITY { continue }
+        if m.made != prev {
+            if prev < 256 { let _ = done.insert(prev.to_u8()) }
+            assert !done.has(m.made.to_u8())
+            prev = m.made
+        }
+    }
+}
+
+test "pick one thing stays folded on open and opens an A-Z picker with letter jumps" {
+    let s = game.SaveData.new(5)
+    for r in content.RECIPES {
+        if !content.is_open_recipe(r) { continue }
+        s = game.apply_clash(s, r.first, r.second).state
+    }
+    let d = desk_with(s)?
+    d.press(BUTTON_MIXES)?
+    let open_html = d.mixes()
+    assert !open_html.contains("class=\"picks\"")
+    assert open_html.contains("id=\"b$BUTTON_MIXES_PICK\"")
+    d.press(BUTTON_MIXES_PICK)?
+    let pick_html = d.mixes()
+    assert pick_html.contains("class=\"picks\"")
+    // Jump to W (Water = 22).
+    d.press(BUTTON_MIXES_JUMP + 22)?
+    assert d.focus == "b${SECTION_MIXES + 22}"
+    assert pick_html.contains("id=\"b${SECTION_MIXES + 22}\"")
+    // Picking Water closes the picker and shows Water's mixes.
+    d.press(BUTTON_MIX + ROW_PICK * 1024 + content.ITEM_WATER.to_u32())?
+    assert !d.mixes().contains("class=\"picks\"")
+    assert d.focus == "b$BUTTON_MIXES_ALL"
+    assert d.read().contains("|What you made with it|")
+    let _ = dbg("252-find open HTML: ${open_html.len()} B, picker HTML: ${pick_html.len()} B")
+}
+
+test "made nothing handles hundreds of pairs cleanly by letter with jumps and clickable items" {
+    let s = game.SaveData.new(5)
+    for r in content.RECIPES {
+        if !content.is_open_recipe(r) { continue }
+        s = game.apply_clash(s, r.first, r.second).state
+    }
+    let duds_added: u32 = 0
+    for a in 0..content.ITEM_COUNT {
+        for b in a..content.ITEM_COUNT {
+            if duds_added >= 400 { break }
+            let ia = a.to_u8()
+            let ib = b.to_u8()
+            if s.tried.has(ia, ib) || game.resolve(ia, ib).is_some() || game.resolve_oddity(ia, ib).is_some() { continue }
+            let _ = s.tried.mark(ia, ib)
+            duds_added += 1
+        }
+        if duds_added >= 400 { break }
+    }
+    assert duds_added == 400
+    let d = desk_with(s)?
+    d.press(BUTTON_MIXES)?
+    d.press(BUTTON_MIXES_NOTHING)?
+    let html = d.mixes()
+    assert html.contains("class=\"jump\"")
+    assert html.contains("class=\"nothing\"")
+    // Every button and section id stays unique even with 400 dud pairs.
+    let seen: Vec<str> = []
+    for part in html.split("id=\"b") { if !part.starts_with("<div") { seen.push(part.split("\"")[0].clone()) } }
+    seen.sort()
+    for i in 1..seen.len() { assert seen[i] != seen[i - 1] }
+    // Clicking Water in Made nothing filters to Water, and Show everything returns to that button.
+    let water_btn = BUTTON_MIX + ROW_NOTHING * 1024 + content.ITEM_WATER.to_u32()
+    assert html.contains("id=\"b$water_btn\"")
+    d.press(water_btn)?
+    assert d.focus == "b$BUTTON_MIXES_ALL"
+    assert !d.mixes().contains("class=\"jump\"")
+    d.press(BUTTON_MIXES_ALL)?
+    assert d.focus == "b$water_btn"
+    let _ = dbg("400-dud Made nothing HTML: ${html.len()} B")
+}
+
+test "before the second file arrives My combinations opens with a waiting note, fills by itself when it arrives, and closes cleanly before or after" {
+    let d = desk_with(played([(0, 1), (3, 0)]))?
+    d.page.list.texts.loaded = false
+    d.press(BUTTON_MIXES)?
+    assert d.focus == "b$BUTTON_MIXES_CLOSE"
+    assert d.read().contains("My combinations")
+    assert d.read().contains("on their way")
+    assert !d.mixes().contains("Made something")
+    // Escape works before the second file arrives, and arriving later keeps it closed.
+    d.page.touched(wire.Event { kind: wire.IN_KEY, id: wire.KEY_ESCAPE }, mut d.asked)
+    d.frame([])?
+    assert d.mixes() == "" && d.focus == "b$BUTTON_MIXES"
+    d.page.list.texts.loaded = true
+    d.frame([])?
+    assert d.mixes() == ""
+
+    // Opening while unloaded, then the second file arrives: fills by itself without a second tap.
+    d.page.list.texts.loaded = false
+    d.press(BUTTON_MIXES)?
+    assert d.read().contains("on their way") && d.focus == "b$BUTTON_MIXES_CLOSE"
+    d.page.list.texts.loaded = true
+    d.frame([])?
+    assert d.focus == "b$BUTTON_MIXES_CLOSE"
+    assert d.read().contains(line("Water", "Earth", "Mud"))
+    assert d.read().contains(line("Fire", "Water", "Steam"))
+    // Escape still closes it cleanly after auto-fill.
+    d.page.touched(wire.Event { kind: wire.IN_KEY, id: wire.KEY_ESCAPE }, mut d.asked)
+    d.frame([])?
+    assert d.mixes() == "" && d.focus == "b$BUTTON_MIXES"
+}
+
+test "a jump goes to a small mark at the head of its section, never to the whole of it" {
+    let d = desk_with(played([(0, 1), (3, 0)]))?
+    d.press(BUTTON_MIXES)?
+    let html = d.mixes()
+    assert html.contains("<section><span class=\"mark\" id=\"b$SECTION_MIXES\" tabindex=\"-1\"></span><h3")
+    assert !html.contains("<section id=")
+}

@@ -7,15 +7,28 @@
 namespace page
 
 pub const BUTTON_MIXES: u32 = 344
-const BUTTON_MIXES_CLOSE: u32 = 345
+pub const BUTTON_MIXES_CLOSE: u32 = 345
 const BUTTON_MIXES_MADE: u32 = 346
-const BUTTON_MIXES_NOTHING: u32 = 347
+pub const BUTTON_MIXES_NOTHING: u32 = 347
 const BUTTON_MIXES_ALL: u32 = 348
+pub const BUTTON_MIXES_PICK: u32 = 351
+/// Quick jump chips (360..386) and their section anchors (400..426).
+const BUTTON_MIXES_JUMP: u32 = 360
+const SECTION_MIXES: u32 = 400
 /// A thing in the list: this, 1024 times its row, 256 times its place in the row, and the item.
 const BUTTON_MIX: u32 = 0x1000000
-/// Rows for things named by themselves: under "Pick one thing", and with no known way.
+/// Rows for things named by themselves: under "Pick one thing", in "Made nothing", and with no known way.
 const ROW_PICK: u32 = 4095
 const ROW_BEFORE: u32 = 4094
+const ROW_NOTHING: u32 = 4093
+
+const AZ: [str; 27] = [
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M"
+    "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z", "#"
+]
+const MIXES_WAITS: str = "Your combinations are on their way and open here by themselves. If they take long, check your connection."
+/// Flush progressive icon CSS after this many new pictures while the sheet is open.
+const PICTURE_BATCH: u32 = 24
 
 /// Pictures of Oddities have this and the Oddity's number, those of items the item's.
 pub const PICTURE_ODDITY: u64 = 256
@@ -32,57 +45,83 @@ struct Mixes {
     open: bool = false
     /// The second tab.
     nothing: bool = false
+    /// The A-Z item picker is open.
+    picking: bool = false
     /// Only what has to do with this item, and the button that asked for it.
     about: u8 = stage.NO_ITEM
     asked_from: u32 = 0
+    /// Opened before the second file arrived, so it fills by itself once it is here.
+    waits: bool = false
     stale: bool = false
-    /// The pictures made so far; "" where there is none. They are written once all are there.
+    /// The pictures made so far; "" where there is none. Written in batches while open, and once all are there.
     pictures: Vec<str>
     pictures_new: bool = false
+    pictures_pending: u32 = 0
 }
 
 // ---- What was made ---------------------------------------------------------------------------
 
-fn List.has_both(l: List, a: u8, b: u8) -> bool { l.found.has(a) && l.found.has(b) }
-
-/// Whether the player made something this way, as far as anybody can know. `ways` is how many there are.
-fn List.did(l: List, a: u8, b: u8, ways: u32) -> bool { l.has_both(a, b) && (ways == 1 || l.tried.has(a, b)) }
-
-/// How many ways there are to an item. The elements were always there, and the first people may have
-/// come on their raft, so for those the only way is no proof: they count as many.
-fn ways_to(item: u8) -> u32 {
-    if content.is_element(item) || item == content.ITEM_FOLK { return 99 }
-    let n: u32 = 0
-    for r in content.RECIPES { if content.is_open_recipe(r) && r.result == item { n += 1 } }
-    n
-}
+/// Whether the player made something this way, as far as anybody can know. `only` means there is one way.
+fn List.did(l: List, a: u8, b: u8, only: bool) -> bool { l.found.has(a) && l.found.has(b) && (only || l.tried.has(a, b)) }
 
 /// Every mix the player made: by family, and the Oddities last, newest first.
 fn List.mixes(l: List) -> Vec<Mix> {
-    let all: Vec<Mix> = []
-    for family in FAMILIES {
-        for item in 0..content.ITEM_COUNT {
-            let made = item.to_u8()
-            if !l.found.has(made) || content.ITEMS[item].family != family { continue }
-            let ways = ways_to(made)
-            for r in content.RECIPES { if content.is_open_recipe(r) && r.result == made && l.did(r.first, r.second, ways) { stage.add(mut all, Mix { a: r.first, b: r.second, made: item }) } }
+    let one = game.Found.empty()
+    let many = game.Found.empty()
+    for r in content.RECIPES {
+        if !content.is_open_recipe(r) { continue }
+        if one.has(r.result) { let _ = many.insert(r.result) } else { let _ = one.insert(r.result) }
+    }
+    // Elements were always there, and the first people may have come on their raft.
+    for i in 0..content.ELEMENT_COUNT { let _ = many.insert(i.to_u8()) }
+    let _ = many.insert(content.ITEM_FOLK)
+    let counts: [u16; 256] = [0; 256]
+    let raw: Vec<Mix> = []
+    for r in content.RECIPES {
+        if content.is_open_recipe(r) && l.found.has(r.result) && l.did(r.first, r.second, !many.has(r.result)) {
+            stage.add(mut raw, Mix { a: r.first, b: r.second, made: r.result.to_u64() })
+            counts[r.result.to_u64()] += 1
         }
+    }
+    let starts: [u16; 256] = [0; 256]
+    let total: u16 = 0
+    for fam in 0..content.FAMILY_COUNT {
+        for i in 0..content.item_count() {
+            if content.family(i.to_u8()).to_u64() != fam { continue }
+            starts[i] = total
+            total += counts[i]
+        }
+    }
+    let all: Vec<Mix> = []
+    for _ in 0..total.to_u64() { stage.add(mut all, Mix { a: 0, b: 0, made: 0 }) }
+    for m in raw {
+        let slot = starts[m.made].to_u64()
+        all[slot] = m
+        starts[m.made] += 1
     }
     for back in 1..=l.oddities.len() {
         let id = l.oddities[l.oddities.len() - back]
         for p in content.ODDITY_PAIRS {
-            if p.oddity == id && l.did(p.first, p.second, 0) && game.resolve(p.first, p.second).is_none() { stage.add(mut all, Mix { a: p.first, b: p.second, made: PICTURE_ODDITY + id.to_u64() }) }
+            if p.oddity == id && l.did(p.first, p.second, false) && game.resolve(p.first, p.second).is_none() {
+                stage.add(mut all, Mix { a: p.first, b: p.second, made: PICTURE_ODDITY + id.to_u64() })
+            }
         }
     }
     all
 }
 
-/// Found, but nobody wrote down how.
-fn List.made_before(l: List, all: [Mix], item: u8) -> bool {
-    if content.is_element(item) || item == content.ITEM_FOLK { return false }
-    for m in all { if m.made == item.to_u64() { return false } }
-    true
+fn clear_pair(mut t: game.TriedPairs, a: u8, b: u8) {
+    let .Some(idx) = game.canonical_pair_index(a, b) else { return }
+    let byte = idx / 8
+    if byte < t.bytes.len() { t.bytes[byte] = t.bytes[byte] & ((1u8 << (idx % 8).to_u8()) ^ 0xFFu8) }
 }
+
+fn letter_slot(item: u8) -> u32 {
+    let c = name_of(item).byte(0)
+    if c >= 97u8 && c <= 122u8 { (c - 97u8).to_u32() } else if c >= 65u8 && c <= 90u8 { (c - 65u8).to_u32() } else { 26u32 }
+}
+
+fn is_before(has_mix: game.Found, item: u8) -> bool { !content.is_element(item) && item != content.ITEM_FOLK && !has_mix.has(item) }
 
 // ---- Pictures --------------------------------------------------------------------------------
 
@@ -104,6 +143,7 @@ pub fn Page.draw_picture(mut p: Page, which: u64, corners: [wire.Vertex]) {
     while p.mixes.pictures.len() <= which { p.mixes.pictures.push("") }
     p.mixes.pictures[which] = picture(corners)
     p.mixes.pictures_new = true
+    p.mixes.pictures_pending += 1
 }
 
 // ---- Buttons ---------------------------------------------------------------------------------
@@ -112,6 +152,8 @@ fn Page.open_mixes(mut p: Page, open: bool) {
     if p.mixes.open == open { return }
     p.mixes.open = open
     p.mixes.nothing = false
+    p.mixes.picking = false
+    p.mixes.waits = false
     p.mixes.about = stage.NO_ITEM
     p.mixes.stale = true
     p.focus = if open { BUTTON_MIXES_CLOSE } else { BUTTON_MIXES }
@@ -123,23 +165,38 @@ fn Page.mixes_pressed(mut p: Page, id: u32) -> bool {
         if p.corner.open && !p.visit.on { p.open_mixes(true) }
         return true
     }
-    if id > BUTTON_MIXES && id <= BUTTON_MIXES_ALL || id >= BUTTON_MIX {
+    if id >= BUTTON_MIXES_JUMP && id < SECTION_MIXES {
+        if p.mixes.open { p.focus = SECTION_MIXES + (id - BUTTON_MIXES_JUMP) }
+        return true
+    }
+    if id >= BUTTON_MIXES_CLOSE && id <= BUTTON_MIXES_ALL || id == BUTTON_MIXES_PICK || id >= BUTTON_MIX {
         if !p.mixes.open { return true }
         p.mixes.stale = true
         if id == BUTTON_MIXES_CLOSE {
             p.open_mixes(false)
         } else if id == BUTTON_MIXES_ALL {
-            // Back to where the player was in the long list. What can be picked is folded away again.
             p.mixes.about = stage.NO_ITEM
+            p.mixes.picking = false
             p.focus = p.mixes.asked_from
+        } else if id == BUTTON_MIXES_PICK {
+            p.mixes.picking = !p.mixes.picking
+            p.mixes.about = stage.NO_ITEM
+            p.focus = BUTTON_MIXES_PICK
         } else if id >= BUTTON_MIX {
             let item = (id & 255).to_u8()
             if !p.list.found.has(item) { return true }
-            if p.mixes.about == stage.NO_ITEM { p.mixes.asked_from = if id >= BUTTON_MIX + ROW_PICK * 1024 { BUTTON_MIXES_MADE } else { id } }
+            if p.mixes.about == stage.NO_ITEM {
+                p.mixes.asked_from = if id >= BUTTON_MIX + ROW_PICK * 1024 {
+                    if p.mixes.nothing { BUTTON_MIXES_NOTHING } else { BUTTON_MIXES_MADE }
+                } else { id }
+            }
             p.mixes.about = item
+            p.mixes.picking = false
             p.focus = BUTTON_MIXES_ALL
         } else {
             p.mixes.nothing = id == BUTTON_MIXES_NOTHING
+            p.mixes.picking = false
+            p.focus = id
         }
         return true
     }
@@ -149,12 +206,22 @@ fn Page.mixes_pressed(mut p: Page, id: u32) -> bool {
 // ---- Writing it ------------------------------------------------------------------------------
 
 fn Page.write_mixes(mut p: Page, mut out: wire.Out) {
-    if p.mixes.pictures_new && p.mixes.open && p.picture_due().is_none() {
+    if p.mixes.waits && p.list.texts.loaded {
+        p.mixes.waits = false
+        if p.mixes.open {
+            p.mixes.stale = true
+            p.focus = BUTTON_MIXES_CLOSE
+        }
+    }
+    if p.mixes.pictures_new && p.mixes.open && (p.picture_due().is_none() || p.mixes.pictures_pending >= PICTURE_BATCH) {
         p.mixes.pictures_new = false
+        p.mixes.pictures_pending = 0
         p.html = "<style>"
         for i in 0..p.mixes.pictures.len() {
             if p.mixes.pictures[i] == "" { continue }
-            add(mut p.html, "i.p${content.number(i)}{background-image:")
+            add(mut p.html, "i.p")
+            content.push_number(mut p.html, i)
+            add(mut p.html, "{background-image:")
             add(mut p.html, p.mixes.pictures[i])
             add(mut p.html, "}")
         }
@@ -164,53 +231,134 @@ fn Page.write_mixes(mut p: Page, mut out: wire.Out) {
     if !p.mixes.stale { return }
     p.mixes.stale = false
     p.html = ""
-    if p.mixes.open { p.mixes.write(p.list, mut p.html) }
+    if p.mixes.open {
+        // What writes the full sheet lies in the second file (`tools/later.blood`).
+        if p.list.texts.loaded {
+            p.mixes.write(p.list, mut p.html)
+        } else {
+            p.mixes.waits = true
+            add(mut p.html, "<div class=\"mixes\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"mixes\"><div class=\"sheet\"><div class=\"top\"><h2 id=\"mixes\">My combinations</h2>")
+            button(mut p.html, BUTTON_MIXES_CLOSE, "quiet", .Plain, "Close")
+            add(mut p.html, "</div><p>")
+            words(mut p.html, MIXES_WAITS)
+            add(mut p.html, "</p></div></div>")
+        }
+    }
     out.text(wire.OUT_REGION, [wire.REGION_MIXES], p.html)
 }
 
+const OF: [str; 10] = ["of0", "of1", "of2", "of3", "of4", "of5", "of6", "of7", "of8", "of9"]
+
+/// Writes the full "My combinations" sheet. Lies in the second file (`tools/later.blood`):
+/// only `Page.write_mixes` calls it, behind `p.list.texts.loaded`.
+@inline(never)
 fn Mixes.write(m: Mixes, l: List, mut html: str) {
-    let all = l.mixes()
+    let is_all = m.about == stage.NO_ITEM
+    let picking = m.picking && is_all && l.found.discovery_count() > 0
+    let items = game.all_items_ordered(l.found)
+    let all: Vec<Mix> = if !m.nothing && !picking { l.mixes() } else { [] }
+    let has_mix = game.Found.empty()
+    let jump_mask: u32 = 0
+    for mx in all {
+        if mx.made < PICTURE_ODDITY {
+            let _ = has_mix.insert(mx.made.to_u8())
+            jump_mask = jump_mask | (1u32 << content.family(mx.made.to_u8()).to_u32())
+        } else {
+            jump_mask = jump_mask | (1u32 << 10u32)
+        }
+    }
+    if !m.nothing && !picking && is_all {
+        for item in items { if is_before(has_mix, item) { jump_mask = jump_mask | (1u32 << 11u32); break } }
+    }
+    let duds = game.TriedPairs { bytes: [] }
+    let has_dud = game.Found.empty()
+    if picking {
+        for item in items { jump_mask = jump_mask | (1u32 << letter_slot(item)) }
+    } else if m.nothing {
+        duds = game.TriedPairs.from_bytes(l.tried.bytes)
+        for r in content.RECIPES { if content.is_open_recipe(r) { clear_pair(mut duds, r.first, r.second) } }
+        for p in content.ODDITY_PAIRS { clear_pair(mut duds, p.first, p.second) }
+        for a in items {
+            if !is_all && a != m.about { continue }
+            for b in items {
+                if duds.has(a, b) {
+                    let _ = has_dud.insert(a)
+                    if is_all { jump_mask = jump_mask | (1u32 << letter_slot(a)) }
+                    break
+                }
+            }
+        }
+    }
+
     add(mut html, "<div class=\"mixes\" role=\"dialog\" aria-modal=\"true\" aria-labelledby=\"mixes\"><div class=\"sheet\"><div class=\"top\"><h2 id=\"mixes\">My combinations</h2>")
     button(mut html, BUTTON_MIXES_CLOSE, "quiet", .Plain, "Close")
+    if is_all && jump_mask != 0u32 && (jump_mask & (jump_mask - 1u32)) != 0u32 {
+        add(mut html, "<div class=\"jump\" role=\"group\" aria-label=\"Jump to\">")
+        let is_letters = picking || m.nothing
+        let lim: u32 = if is_letters { 27 } else { 12 }
+        for k in 0..lim {
+            if (jump_mask & (1u32 << k)) == 0u32 { continue }
+            let cls = if !is_letters && k < 10 { OF[k.to_u64()] } else { "" }
+            let label = if is_letters { AZ[k.to_u64()] } else if k < 10 { stone_name(k.to_u8()) } else if k == 10 { "Oddities" } else { "Earlier" }
+            button(mut html, BUTTON_MIXES_JUMP + k, cls, .Plain, label)
+        }
+        add(mut html, "</div>")
+    }
     add(mut html, "</div><div class=\"tabs\">")
-    button(mut html, BUTTON_MIXES_MADE, "", if m.nothing { .Plain } else { .Chosen }, "Made something")
-    button(mut html, BUTTON_MIXES_NOTHING, "", if m.nothing { .Chosen } else { .Plain }, "Made nothing")
+    button(mut html, BUTTON_MIXES_MADE, "", if !m.nothing && !picking { .Chosen } else { .Plain }, "Made something")
+    button(mut html, BUTTON_MIXES_NOTHING, "", if m.nothing && !picking { .Chosen } else { .Plain }, "Made nothing")
+    if is_all && l.found.discovery_count() > 0 {
+        button(mut html, BUTTON_MIXES_PICK, if picking { "" } else { "quiet" }, if picking { .Chosen } else { .Plain }, "Pick one thing")
+    }
     add(mut html, "</div>")
-    if m.about != stage.NO_ITEM {
+    if !is_all {
         add(mut html, "<div class=\"about\">")
         shown(mut html, m.about.to_u64())
         button(mut html, BUTTON_MIXES_ALL, "", .Plain, "Show everything")
         add(mut html, "</div>")
-    } else if l.found.discovery_count() > 0 {
-        add(mut html, "<details><summary>Pick one thing</summary><ul class=\"picks\">")
-        for item in game.all_items_ordered(l.found) { pick(mut html, ROW_PICK, item) }
-        add(mut html, "</ul></details>")
     }
-    if m.nothing { l.write_nothing(m.about, mut html) } else { l.write_mixes(all, m.about, mut html) }
+    if picking {
+        let cur: u32 = 99
+        for item in items {
+            let slot = letter_slot(item)
+            if slot != cur {
+                if cur != 99 { add(mut html, "</ul></section>") }
+                section(mut html, slot, "", AZ[slot.to_u64()], "picks")
+                cur = slot
+            }
+            pick(mut html, ROW_PICK, item)
+        }
+        if cur != 99 { add(mut html, "</ul></section>") }
+    } else if m.nothing {
+        write_nothing(duds, items, has_dud, m.about, mut html)
+    } else {
+        write_mixes(all, items, has_mix, m.about, mut html)
+    }
     add(mut html, "</div></div>")
 }
 
-fn List.write_mixes(l: List, all: [Mix], about: u8, mut html: str) {
+fn write_mixes(all: [Mix], items: [u8], has_mix: game.Found, about: u8, mut html: str) {
     let is_all = about == stage.NO_ITEM
-    // Once for everything, or what made the item and then what it helped to make.
-    let heading: str = ""
+    let cur: u32 = 99
     let parts: u32 = if is_all { 1 } else { 2 }
     for uses in 0..parts {
         for row in 0..all.len() {
             let m = all[row]
             let makes = m.made == about.to_u64()
             if !is_all && (if uses == 0 { !makes } else { makes || m.a != about && m.b != about }) { continue }
-            let now = if !is_all {
-                if uses == 0 { "How you made it" } else { "What you made with it" }
-            } else if m.made >= PICTURE_ODDITY {
-                "Oddities"
-            } else {
-                content.family_name(content.family(m.made.to_u8()))
-            }
-            if now != heading {
-                if heading != "" { add(mut html, "</ul>") }
-                title(mut html, now)
-                heading = now.clone()
+            let slot: u32 = if !is_all { uses } else if m.made >= PICTURE_ODDITY { 10 } else { content.family(m.made.to_u8()).to_u32() }
+            if slot != cur {
+                if cur != 99 { add(mut html, "</ul></section>") }
+                let cls = if is_all && slot < 10 { OF[slot.to_u64()] } else { "" }
+                let head = if !is_all {
+                    if uses == 0 { "How you made it" } else { "What you made with it" }
+                } else if slot == 10 {
+                    "Oddities"
+                } else {
+                    content.family_name(slot.to_u8())
+                }
+                section(mut html, slot, cls, head, "")
+                cur = slot
             }
             add(mut html, "<li>")
             thing(mut html, row.to_u32() * 4, m.a)
@@ -221,57 +369,88 @@ fn List.write_mixes(l: List, all: [Mix], about: u8, mut html: str) {
             add(mut html, "</li>")
         }
     }
-    if heading != "" { add(mut html, "</ul>") }
-    let is_any = heading != ""
+    if cur != 99 { add(mut html, "</ul></section>") }
+    let is_any = cur != 99
     let is_begun = false
-    for item in game.all_items_ordered(l.found) {
-        if !is_all && item != about || !l.made_before(all, item) { continue }
+    for item in items {
+        if !is_all && item != about || !is_before(has_mix, item) { continue }
         if !is_begun {
-            title(mut html, "Made before this list began")
+            section(mut html, 11, "", "Made before this list began", "")
             is_begun = true
         }
         pick(mut html, ROW_BEFORE, item)
     }
-    if is_begun { add(mut html, "</ul>") }
+    if is_begun { add(mut html, "</ul></section>") }
     if !is_any && !is_begun { add(mut html, if is_all { "<p>Nothing yet. Smash two things together, and what they make is kept here.</p>" } else { "<p>Nothing made with it yet.</p>" }) }
 }
 
-/// Every thing with all it was tried with in vain, so one look tells what not to do again.
-fn List.write_nothing(l: List, about: u8, mut html: str) {
-    let items = game.all_items_ordered(l.found)
-    add(mut html, "<ul class=\"nothing\">")
+/// Every thing with all it was tried with in vain, grouped by letter so hundreds of pairs stay scannable.
+fn write_nothing(duds: game.TriedPairs, items: [u8], has_dud: game.Found, about: u8, mut html: str) {
+    let is_all = about == stage.NO_ITEM
+    let cur: u32 = 99
     let is_any = false
     for a in items {
-        if about != stage.NO_ITEM && a != about { continue }
+        if !is_all && a != about || !has_dud.has(a) { continue }
+        if is_all {
+            let slot = letter_slot(a)
+            if slot != cur {
+                if cur != 99 { add(mut html, "</ul></section>") }
+                section(mut html, slot, "", AZ[slot.to_u64()], "nothing")
+                cur = slot
+            }
+        } else if !is_any {
+            add(mut html, "<ul class=\"nothing\">")
+        }
+        add(mut html, "<li>")
+        begin_button(mut html, BUTTON_MIX + ROW_NOTHING * 1024 + a.to_u32(), "", .Plain)
+        add(mut html, "<i class=\"p")
+        content.push_number(mut html, a.to_u64())
+        add(mut html, "\"></i><b>")
+        words(mut html, name_of(a))
+        add(mut html, "</b>")
+        end_button(mut html)
+        add(mut html, "<span> with ")
         let is_first = true
         for b in items {
-            if !l.tried.is_known_dud(a, b) { continue }
-            add(mut html, if is_first { "<li><b>" } else { ", " })
-            if is_first {
-                words(mut html, name_of(a))
-                add(mut html, "</b> with ")
-            }
+            if !duds.has(a, b) { continue }
+            if !is_first { add(mut html, ", ") }
             words(mut html, if a == b { "another" } else { name_of(b) })
             is_first = false
         }
-        if !is_first {
-            add(mut html, "</li>")
-            is_any = true
-        }
+        add(mut html, "</span></li>")
+        is_any = true
     }
-    add(mut html, "</ul>")
+    if is_all && cur != 99 { add(mut html, "</ul></section>") } else if !is_all && is_any { add(mut html, "</ul>") }
     if !is_any { add(mut html, "<p>No pair you tried made nothing.</p>") }
 }
 
-fn title(mut html: str, text: str) {
-    add(mut html, "<h3>")
+/// A heading that stays in sight over its list. A jump goes to the small mark before it: a browser puts
+/// what it focuses in the middle of the screen, and a whole section is much taller than that.
+fn section(mut html: str, slot: u32, class: str, text: str, list_class: str) {
+    add(mut html, "<section><span class=\"mark\" id=\"b")
+    content.push_number(mut html, (SECTION_MIXES + slot).to_u64())
+    add(mut html, "\" tabindex=\"-1\"></span><h3")
+    if class != "" {
+        add(mut html, " class=\"")
+        add(mut html, class)
+        add(mut html, "\"")
+    }
+    add(mut html, ">")
     words(mut html, text)
-    add(mut html, "</h3><ul>")
+    add(mut html, "</h3><ul")
+    if list_class != "" {
+        add(mut html, " class=\"")
+        add(mut html, list_class)
+        add(mut html, "\"")
+    }
+    add(mut html, ">")
 }
 
 /// The picture of a thing and its name.
 fn shown(mut html: str, which: u64) {
-    add(mut html, "<span><i class=\"p${content.number(which)}\"></i>")
+    add(mut html, "<span><i class=\"p")
+    content.push_number(mut html, which)
+    add(mut html, "\"></i>")
     words(mut html, if which >= PICTURE_ODDITY { content.oddity_name((which - PICTURE_ODDITY).to_u16()) } else { name_of(which.to_u8()) })
     add(mut html, "</span>")
 }
