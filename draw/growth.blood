@@ -91,6 +91,9 @@ pub struct Growth {
     pub way: stage.Arrival = .Heaves
     corners: Vec<Known>
     triangles: Vec<Known>
+    /// Whether those two hold the island remembered, and whether all ground of the next one is as it was.
+    cornered: bool = false
+    same_ground: bool = false
     /// Where there was dry land: one entry for each square unit.
     dry: Vec<bool>
     /// The surfaces that were there, each by its plate.
@@ -193,17 +196,13 @@ fn dry_square(x: f32, z: f32) -> u64 {
 /// The surfaces of an island: its lands and, last, its pools.
 priv fn surfaces(s: stage.Scenery) -> u64 { s.lands.len() + 1 }
 
-/// Remembers the island as it is on the screen this very moment, growing or not.
+/// Remembers the island as it is on the screen this very moment, growing or not. Every corner of it only while it still
+/// grows: most finds change no ground, and nobody asks for the corners then (`looks_at`).
 pub fn Growth.remember(mut g: Growth, shown: stage.Scenery) {
-    let total = shown.pools.len()
-    for land in shown.lands { total += land.corners.len() }
-    make_room(mut g.corners, total)
-    make_room(mut g.triangles, total / 3)
+    g.cornered = false
+    g.same_ground = false
     if g.dry.len() == 0 { g.dry = Vec.filled(DRY_ACROSS * DRY_ACROSS, false) } else { for d in mut g.dry { d = false } }
-    for i in 0..shown.lands.len() {
-        if g.is_plain(i) { g.remember_surface(shown.lands[i].plain, i, false) } else { g.remember_surface(shown.lands[i].corners, i, false) }
-    }
-    g.remember_surface(shown.pools, shown.lands.len(), true)
+    g.remember_lands(shown, true)
     g.stood.clear()
     for i in 0..shown.lands.len() {
         let land = shown.lands[i]
@@ -212,6 +211,34 @@ pub fn Growth.remember(mut g: Growth, shown: stage.Scenery) {
         stage.add(mut g.stood, Stood { plate: land.plate, sum: if g.is_done(i) { sum_of(land.corners) } else { 0 } })
     }
     stage.add(mut g.stood, Stood { plate: POOLS, sum: if g.is_done(shown.lands.len()) { sum_of(shown.pools) } else { 0 } })
+    if g.busy() { g.remember_corners(shown) }
+}
+
+/// The corners of all of it, by where they are.
+priv fn Growth.remember_corners(mut g: Growth, shown: stage.Scenery) {
+    let total = shown.pools.len()
+    for land in shown.lands { total += land.corners.len() }
+    make_room(mut g.corners, total)
+    make_room(mut g.triangles, total / 3)
+    g.remember_lands(shown, false)
+    g.remember_surface(shown.pools, shown.lands.len(), true, false)
+    g.cornered = true
+}
+
+priv fn Growth.remember_lands(mut g: Growth, shown: stage.Scenery, only_dry: bool) {
+    for i in 0..shown.lands.len() {
+        if g.is_plain(i) { g.remember_surface(shown.lands[i].plain, i, false, only_dry) } else { g.remember_surface(shown.lands[i].corners, i, false, only_dry) }
+    }
+}
+
+/// Sees whether any ground of the next island differs from the one remembered, and then remembers its corners as well,
+/// while `shown` is still there. Call it before `begin`. Answers whether all ground is as it was.
+pub fn Growth.looks_at(mut g: Growth, shown: stage.Scenery, next: stage.Scenery) -> bool {
+    let same = shown.lands.len() == next.lands.len() && g.is_as_it_was(next.pools, POOLS)
+    for land in next.lands { same = same && g.is_as_it_was(land.corners, land.plate) }
+    if !same && !g.cornered { g.remember_corners(shown) }
+    g.same_ground = same
+    same
 }
 
 priv fn Growth.is_on_its_way(g: Growth, land: stage.Land) -> bool {
@@ -247,15 +274,18 @@ priv fn Growth.is_as_it_was(g: Growth, corners: Vec<wire.Vertex>, plate: u8) -> 
     false
 }
 
-priv fn Growth.remember_surface(mut g: Growth, corners: Vec<wire.Vertex>, surface: u64, pool: bool) {
+priv fn Growth.remember_surface(mut g: Growth, corners: Vec<wire.Vertex>, surface: u64, pool: bool, only_dry: bool) {
     for t in 0..corners.len() / 3 {
         let now = g.triangle(corners, surface, t)
+        if only_dry {
+            for c in now { if c.y > 0.0 { g.dry[dry_square(c.x, c.z)] = true } }
+            g.dry_ground(now)
+            continue
+        }
         for c in now {
             put(mut g.corners, Known { key: corner_key(c, pool), y: c.y })
-            if !pool && c.y > 0.0 { g.dry[dry_square(c.x, c.z)] = true }
         }
         put(mut g.triangles, Known { key: triangle_key(now[0], now[1], now[2]), color: [now[0].r, now[0].g, now[0].b, now[0].glow] })
-        if !pool { g.dry_ground(now) }
     }
 }
 
@@ -330,7 +360,7 @@ pub fn Growth.begin(mut g: Growth, next: stage.Scenery, old: Vec<stage.Still>, g
 
 /// Works out one surface. If nothing about it changes, it stays out of the way.
 priv fn Growth.compare(mut g: Growth, corners: Vec<wire.Vertex>, plate: u8, pool: bool) {
-    if g.is_as_it_was(corners, plate) {
+    if g.same_ground || g.is_as_it_was(corners, plate) {
         stage.add(mut g.spans, (1.0e6, 0.0))
         stage.add(mut g.first, .None)
         return
