@@ -952,11 +952,13 @@ When milestone 3 is over budget, the order of cuts is: people drawn, trees per p
 
 ### Opening a full island
 
-A full island is 47 MB of corners when all of it is written at once, and lay in memory twice (measured on 24 December 2026: 158 MB on a phone). Three rules in `draw/still.blood` keep it at about 85 MB:
+A full island is 47 MB of corners when all of it is written at once, and lay in memory twice (measured on 24 December 2026: 158 MB on a phone). Three rules in `draw/still.blood` keep it at 107 MB with all 255 finds (measured in Chrome and without a browser, 25 December):
 
 - **A phone's first picture brings only what it shows.** The detailed shared meshes of parts that are not close are never sent at first (`Stills.unsent`). Until one is there its part draws the simple shapes, but its triangles are counted from the start (`fine_triangles`), so that no budget changes when it comes.
 - **After the first picture a shared mesh is written in slices,** `CORNERS_A_FRAME` in each frame, also after a find. A slice goes by the order of the things: whoever sorts them anew has to begin the mesh again (`Stills.job`).
 - **A find that lands is taken over in three frames** (`Game.shows_scenery`): the island is laid out, the picture remembers the old one, and then it begins to grow.
+
+**That is still over the 96 MB above.** The first list is 30 MB on a phone and 60 MB on a laptop (179 MB in all there), and lies in memory twice: once in the game, once in the loader's outbox. Sent in two halves it would take half of that; the loader then has to keep the waiting page up until the second half has come.
 
 Laying the island out is still one frame of 40 to 50 ms on a fast computer. The branch `steady-halves` splits it in two; it costs 3,764 bytes of the first download and waits for room. `app/start_tests.blood` guards all of this.
 
