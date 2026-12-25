@@ -12,6 +12,21 @@ const GOES_WHOLE: f32 = 1.2
 const PERSON_HALF: f32 = 0.55
 const PERSON_ROOM: f32 = 0.2
 
+/// A phone in the street draws nobody and nothing small that moves and is farther away than this, in units: a neighbour
+/// is 11 dots tall there, and nearly all of them are behind houses. What is larger is seen so many times its size away.
+const DOTS_FROM: f32 = 36.0
+const DOTS_SIZE: f32 = 60.0
+/// In a crowd it draws about so many of them, the nearest: fewer while the whole picture is too much for a phone, and
+/// one more in each frame once there is room again. With the shadow, each takes so many triangles.
+pub const CROWD_MOST: u32 = 40
+const CROWD_LEAST: u32 = 14
+const CROWD_AGAIN: u32 = 10_000
+const ONE_OF_THEM: u32 = 440
+/// One in so many of them has the finer body.
+const CROWD_FINE: u32 = 3
+/// Whoever is nearer than this has one in any case, in units, squared.
+const FINE_LEAST: f32 = 16.0
+
 /// How far a form reaches to the side, and from where to where it is tall, in its own units.
 @derive(Copy)
 struct Girth { wide: f32 = 0.0, low: f32 = 0.0, high: f32 = 0.0 }
@@ -21,14 +36,41 @@ struct Girth { wide: f32 = 0.0, low: f32 = 0.0, high: f32 = 0.0 }
 fn Scene.clear_the_way(mut s: Scene, view: stage.View) {
     let .Some(place) = s.player else { return }
     let player = place.add(math.Vec3 { x: 0.0, y: -s.player_low, z: 0.0 })
+    let small = s.flags & wire.FLAG_TOUCH != 0
+    let seen_to = if small { s.crowd_reaches(view) } else { 0.0 }
     let kept: u64 = 0
     for i in 0..s.all.len() {
         let t = s.all[i]
-        if !t.in_hand && in_the_way(t, s.girth_of(t.form), view, player) { continue }
+        if !t.in_hand {
+            let g = s.girth_of(t.form)
+            if small && (is_a_dot(t, g, view) || is_person(t.form) && t.place.distance_sq(view.eye) > seen_to * seen_to) || in_the_way(t, g, view, player) { continue }
+        }
         s.all[kept] = t
         kept += 1
     }
     s.all.truncate(kept)
+}
+
+/// How far away the last of the nearest `CROWD_MOST` people is, in whole units. Also brings the line nearer from which
+/// on people have their finer bodies.
+fn Scene.crowd_reaches(mut s: Scene, view: stage.View) -> f32 {
+    let takes = s.rest + s.houses
+    let most = PICTURE_MOST.to_u32()
+    if takes > most { s.crowd = std.num.max(CROWD_LEAST + 1, s.crowd - std.num.min(s.crowd, (takes - most) / ONE_OF_THEM)) - 1 } else if takes + CROWD_AGAIN < most && s.crowd < CROWD_MOST { s.crowd += 1 }
+    let fine = s.crowd / CROWD_FINE
+    let rings: [u32; 36] = [0; 36]
+    for t in s.all {
+        if t.in_hand || !is_person(t.form) { continue }
+        let away = t.place.distance(view.eye)
+        if away < DOTS_FROM { rings[away.to_u64()] += 1 }
+    }
+    let all: u32 = 0
+    for k in 0..36u64 {
+        if all <= fine && all + rings[k] > fine { s.face_dist_sq = std.f32.min(s.face_dist_sq, std.f32.max(FINE_LEAST, (k * k).to_f32())) }
+        all += rings[k]
+        if all > s.crowd { return k.to_f32() }
+    }
+    DOTS_FROM
 }
 
 /// Each form is measured once, the first time it is seen on foot.
@@ -48,11 +90,20 @@ fn Scene.girth_of(mut s: Scene, form: u16) -> Girth {
     s.girths[at]
 }
 
+/// Whether it is so small and so far away that a phone in the street leaves it out. What shines is seen from afar.
+fn is_a_dot(t: stage.Thing, g: Girth, view: stage.View) -> bool {
+    let size = std.f32.max(g.wide * 2.0 * t.wide, (g.high - g.low) * t.tall)
+    let from = std.f32.max(DOTS_FROM, DOTS_SIZE * size)
+    size < GOES_WHOLE * 2.0 && t.glow == 0 && t.place.distance_sq(view.eye) > from * from
+}
+
 /// Whether it is nearer than the player and in their window. `player` is the middle of the window.
 fn in_the_way(t: stage.Thing, g: Girth, view: stage.View, player: math.Vec3) -> bool {
     let wide = g.wide * t.wide
     let half = (g.high - g.low) * 0.5 * t.tall
     if wide > GOES_WHOLE || half > GOES_WHOLE { return false }
+    // What they ride on stays under them.
+    if std.f32.hypot(t.place.x - player.x, t.place.z - player.z) < wide && player.y > t.place.y + g.high * 0.5 * t.tall { return false }
     let far = -player.sub(view.eye).dot(view.toward)
     let from = t.place.add(t.turn.mul_vec3(math.Vec3 { x: 0.0, y: (g.high + g.low) * 0.5 * t.tall, z: 0.0 })).sub(view.eye)
     let ahead = -from.dot(view.toward)

@@ -64,10 +64,10 @@ const SMALL_WALLS: [SmallWall; 48] = [
     SmallWall { form: forms.FORM_SUN_ARCH_GATE, x: -60, z: 0, wide: 22, deep: 12 }
     SmallWall { form: forms.FORM_SUN_ARCH_GATE, x: 60, z: 0, wide: 22, deep: 12 }
     SmallWall { form: forms.FORM_SUN_LANTERN_POST, x: 0, z: 0, wide: 9, deep: 0 }
-    SmallWall { form: forms.FORM_FISH_LINE, x: 0, z: 0, wide: 90, deep: 7 }
-    SmallWall { form: forms.FORM_TOWN_WASHLINE, x: 0, z: 0, wide: 98, deep: 7 }
+    SmallWall { form: forms.FORM_FISH_LINE, x: 0, z: 0, wide: 70, deep: 7 }
+    SmallWall { form: forms.FORM_TOWN_WASHLINE, x: 0, z: 0, wide: 70, deep: 7 }
     SmallWall { form: forms.FORM_SUNDIAL, x: 0, z: 0, wide: 56, deep: 0 }
-    SmallWall { form: forms.FORM_TRIPOD_SCOPE, x: 0, z: 0, wide: 26, deep: 0 }
+    SmallWall { form: forms.FORM_TRIPOD_SCOPE, x: 0, z: 0, wide: 18, deep: 0 }
     SmallWall { form: SUN_FORM_OLIVE, x: 0, z: 2, wide: 13, deep: 0 }
     SmallWall { form: SUN_FORM_PERGOLA, x: -74, z: -54, wide: 8, deep: 0 }
     SmallWall { form: SUN_FORM_PERGOLA, x: -74, z: 54, wide: 8, deep: 0 }
@@ -95,22 +95,26 @@ fn lamp_head(form: u16) -> f32 {
 /// the window round the player. Lies in the second file (`tools/later.blood`).
 @inline(never)
 fn World.steps_aside(w: World, from: math.Vec3, spot: math.Vec3) -> math.Vec3 {
-    let least = w.walls.in_the_way(from, spot) + w.walls.in_a_crown(spot)
+    let least = w.walls.in_the_way(from, spot) + w.walls.in_crowns(from, spot)
     if least <= 0.0 { return spot }
     let long = std.f32.max(0.01, std.f32.hypot(from.x - spot.x, from.z - spot.z))
     let ahead_x = (from.x - spot.x) / long
     let ahead_z = (from.z - spot.z) / long
     let best = spot
-    for k in 2..ASIDE_TRIES {
-        let aside = (k / 2).to_f32() * ASIDE_EVERY * (if k % 2 == 0 { 1.0 } else { -1.0 })
+    for n in 0..(ASIDE_TRIES - 1) * 3 {
+        // First as far behind as it is, and then nearer and nearer.
+        let k = 2 + n % (ASIDE_TRIES - 1)
+        let nearer = (n / (ASIDE_TRIES - 1)).to_f32()
+        let part = 1.0 - ASIDE_NEARER * nearer
+        let aside = (k / 2).to_f32() * ASIDE_EVERY * (if k % 2 == 0 { 1.0 } else { -1.0 }) * part
         let x = spot.x + ahead_z * aside
         let z = spot.z - ahead_x * aside
         // Round the player, as if one had looked a little to the side.
-        let size = long / std.f32.max(0.01, std.f32.hypot(from.x - x, from.z - z))
+        let size = long * part / std.f32.max(0.01, std.f32.hypot(from.x - x, from.z - z))
         let one = math.Vec3 { x: from.x + (x - from.x) * size, y: spot.y, z: from.z + (z - from.z) * size }
         // Rather a small step than a picture that is a little freer.
-        let costs = w.walls.in_the_way(from, one) + w.walls.in_a_crown(one) + std.f32.abs(aside) * ASIDE_COSTS
-        if costs < least && w.camera_fits(from, one, EAVES) {
+        let costs = w.walls.in_the_way(from, one) + w.walls.in_crowns(from, one) + std.f32.abs(aside) * ASIDE_COSTS + nearer * NEARER_COSTS
+        if costs < least && w.camera_fits(from, one, CAMERA_LIKES) {
             least = costs
             best = one
         }
@@ -151,26 +155,33 @@ fn ObstacleGrid.in_the_way(g: ObstacleGrid, from: math.Vec3, spot: math.Vec3) ->
     }
     all
 }
-/// How deep a camera at `spot` stands in the crown of a tree, or between the lamps of a traffic light, in units: 0 when
-/// it is well outside.
-fn ObstacleGrid.in_a_crown(g: ObstacleGrid, spot: math.Vec3) -> f32 {
+/// The same for crowns: round the camera, and on the way to the player.
+fn ObstacleGrid.in_crowns(g: ObstacleGrid, from: math.Vec3, spot: math.Vec3) -> f32 { g.in_a_crown(spot, CROWN_ROOM) + g.in_a_crown(spot.lerp(from, 0.3), CROWN_BEFORE) + g.in_a_crown(spot.lerp(from, 0.55), 0.0) }
+
+/// How deep a spot lies in the crown of a tree, under the roof of a shelter or between the lamps of a traffic light, in
+/// units: 0 when it is so far outside.
+fn ObstacleGrid.in_a_crown(g: ObstacleGrid, spot: math.Vec3, room: f32) -> f32 {
     let c = obs_cell_of(spot.x, spot.z)
     let span = g.cells[c.1 * OBS_COLS + c.0]
     let all: f32 = 0.0
     for k in span.start.to_u64()..(span.start + span.len).to_u64() {
         let o = g.list[g.refs[k].to_u64()]
-        if o.crown > 0.0 { all += std.f32.max(0.0, o.crown + CROWN_ROOM - std.f32.hypot(o.x - spot.x, o.z - spot.z)) }
+        if o.crown > 0.0 { all += std.f32.max(0.0, o.crown + room - std.f32.hypot(o.x - spot.x, o.z - spot.z)) }
     }
     all
 }
 /// Leaves so close to the camera still fill much of the picture, in units.
 const CROWN_ROOM: f32 = 0.4
+const CROWN_BEFORE: f32 = 0.15
 
 /// The camera tries places so far apart, in units, so many to both sides together, and what a step of one unit has to
 /// be worth.
 const ASIDE_EVERY: f32 = 0.15
 const ASIDE_TRIES: u32 = 20
 const ASIDE_COSTS: f32 = 0.08
+/// The same for coming nearer than it is, and this part of the way is left then.
+const NEARER_COSTS: f32 = 0.25
+const ASIDE_NEARER: f32 = 0.22
 /// Nearer than the first a lamp is all in the way, farther than the second not at all, in units; and how much room
 /// beside it the camera wants for each unit it is away.
 const LAMP_NEAR: f32 = 0.85
@@ -182,8 +193,8 @@ const HOOP_POST: f32 = 0.14
 const SCARECROW: f32 = 0.31
 const POST_FIRST: f32 = 0.6
 const POST_LAST: f32 = 0.82
-const POST_ROOM: f32 = 0.80
-const POST_LEAST: f32 = 0.28
+const POST_ROOM: f32 = 0.62 * stage.PERSON_TALL
+const POST_LEAST: f32 = 0.25 * stage.PERSON_TALL
 
 /// Adds the pieces of one small thing, turned as it stands.
 fn add_small_walls(s: stage.Still, mut all: Vec<Obstacle>) {
@@ -231,6 +242,7 @@ fn Outline.close_doors(mut o: Outline) {
             for i in 0..wide {
                 let at = (k + i) % WAYS
                 if o.reach[at] < side * 0.5 { o.reach[at] = side }
+                o.hangs[at] = std.f32.max(o.hangs[at], o.reach[at])
             }
         }
     }

@@ -5,39 +5,60 @@ namespace world
 
 /// Walls are measured this high over the ground, in units: over the steps and under the awnings.
 const WALLS_AT: f32 = 0.5
+/// The camera flies between these two, and stays out of all that hangs there: eaves, awnings, signs, a bell.
+const HANGS_FROM: f32 = 0.5
+const HANGS_TO: f32 = 0.95
+/// And so far over `WALLS_AT` a find is cut for it.
+const HANGS_AT: [f32; 4] = [0.0, 0.15, 0.3, 0.45]
 /// How thick a trunk, a lamp post and a bench are, as a circle, in units.
 const TRUNK: f32 = 0.11
-/// How far a crown reaches, for a camera that would rather not stand in one.
-const CROWN: f32 = 0.62
-/// The same for the lamps of a traffic light, and for the roof of a telephone box.
-const LAMPS: f32 = 0.45
+/// How far the lamps of a traffic light and the roof of a telephone box reach, for a camera that would rather not stand
+/// in them; and the roof of a shelter. The crowns of trees are measured.
+const LAMPS: f32 = 0.25
+const SHELTER_ROOF: f32 = 0.6
 const POST: f32 = 0.06
-const BENCH: f32 = 0.24
-const PHONE_BOX: f32 = 0.25
-const LETTER_BOX: f32 = 0.21
+const BENCH: f32 = 0.18
+const PHONE_BOX: f32 = 0.21
+const LETTER_BOX: f32 = 0.15
 /// A circle belongs to the house whose middle is this near.
 const SAME_HOUSE: f32 = 0.75
 
-/// The walls of a house form around its middle: `(least x, most x, least z, most z)`.
+/// The walls of a house form around its middle, and what hangs over them at the height of the camera.
 @derive(Copy)
-struct HouseWalls { form: u16, x0: f32, x1: f32, z0: f32, z1: f32 }
+struct HouseWalls { form: u16, walls: Sides, hangs: Sides }
+@derive(Copy)
+struct Sides { x0: f32 = 1.0e6, x1: f32 = -1.0e6, z0: f32 = 1.0e6, z1: f32 = -1.0e6 }
+
+fn Sides.reach(mut s: Sides, x: f32, z: f32) {
+    s.x0 = std.f32.min(s.x0, x)
+    s.x1 = std.f32.max(s.x1, x)
+    s.z0 = std.f32.min(s.z0, z)
+    s.z1 = std.f32.max(s.z1, z)
+}
+
+/// The farthest it reaches from the middle, to any side.
+fn Sides.most(s: Sides) -> f32 { std.f32.max(0.0, std.f32.max(std.f32.max(-s.x0, s.x1), std.f32.max(-s.z0, s.z1))) }
+
+/// Adds the line in which a cut at this height meets the model.
+fn Sides.cut(mut s: Sides, m: forms.Mesh, high: f32) {
+    for k in 0..m.corners.len() {
+        let a = m.corners[k]
+        let b = m.corners[if k % 3 == 2 { k - 2 } else { k + 1 }]
+        if (a.y < high) == (b.y < high) { continue }
+        let t = (high - a.y) / (b.y - a.y)
+        s.reach(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t)
+    }
+}
 
 /// Cuts a model at the height of a hip and takes what is there.
 fn measure_walls(form: u16, mut m: forms.Mesh) -> HouseWalls {
     let _ = m.build(form, .Far)
-    let w = HouseWalls { form, x0: 1.0e6, x1: -1.0e6, z0: 1.0e6, z1: -1.0e6 }
-    for k in 0..m.corners.len() {
-        let a = m.corners[k]
-        let b = m.corners[if k % 3 == 2 { k - 2 } else { k + 1 }]
-        if (a.y < WALLS_AT) == (b.y < WALLS_AT) { continue }
-        let t = (WALLS_AT - a.y) / (b.y - a.y)
-        let x = a.x + (b.x - a.x) * t
-        let z = a.z + (b.z - a.z) * t
-        w.x0 = std.f32.min(w.x0, x)
-        w.x1 = std.f32.max(w.x1, x)
-        w.z0 = std.f32.min(w.z0, z)
-        w.z1 = std.f32.max(w.z1, z)
-    }
+    let w = HouseWalls { form, walls: Sides {}, hangs: Sides {} }
+    w.walls.cut(m, WALLS_AT)
+    w.hangs = w.walls
+    w.hangs.cut(m, HANGS_FROM)
+    w.hangs.cut(m, HANGS_TO)
+    for c in m.corners { if c.y > HANGS_FROM && c.y < HANGS_TO { w.hangs.reach(c.x, c.z) } }
     w
 }
 
@@ -52,6 +73,9 @@ struct Outline {
     tall: f32
     most: f32 = 0.0
     reach: [f32; 24] = [0.0; 24]
+    /// The same for the camera, up to its own height.
+    hangs_most: f32 = 0.0
+    hangs: [f32; 24] = [0.0; 24]
 }
 const WAYS: u64 = 24
 /// Parts of a wall are looked at this closely, in units.
@@ -64,7 +88,18 @@ fn outline_way(x: f32, z: f32) -> f32 { std.f32.rem_euclid(std.f32.atan2(x, z) /
 fn measure_outline(t: stage.Thing, lift: f32, mut m: forms.Mesh) -> Outline {
     let _ = m.build(t.form, .Near)
     let o = Outline { form: t.form, x: t.place.x, z: t.place.z, tall: t.tall }
-    let at = (WALLS_AT - lift) / t.tall
+    for h in HANGS_AT {
+        o.cut(t, (WALLS_AT + h - lift) / t.tall, m)
+        if h == 0.0 {
+            o.reach = o.hangs
+            o.most = o.hangs_most
+        }
+    }
+    o
+}
+
+/// Adds the lines in which a cut at this height, in units of the model, meets it.
+fn Outline.cut(mut o: Outline, t: stage.Thing, at: f32, m: forms.Mesh) {
     for k in 0..m.corners.len() / 3 {
         // The line in which the cut meets this triangle.
         let ends: [math.Vec3; 2] = [math.Vec3.ZERO; 2]
@@ -83,11 +118,10 @@ fn measure_outline(t: stage.Thing, lift: f32, mut m: forms.Mesh) -> Outline {
             let p = ends[0].lerp(ends[1], i.to_f32() / steps.to_f32())
             let far = std.f32.hypot(p.x, p.z)
             let which = (outline_way(p.x, p.z) + 0.5).to_u64() % WAYS
-            o.reach[which] = std.f32.max(o.reach[which], far)
-            o.most = std.f32.max(o.most, far)
+            o.hangs[which] = std.f32.max(o.hangs[which], far)
+            o.hangs_most = std.f32.max(o.hangs_most, far)
         }
     }
-    o
 }
 
 /// Which entry has this house, and whether it had to be measured now.
@@ -112,24 +146,28 @@ fn build_walls(still: Vec<stage.Still>, round: Vec<Obstacle>, t0: Terrain, finds
         let t = s.thing
         let radius = if forms.is_tree(t.form) { TRUNK * t.wide } else if t.form == FORM_LAMP || t.form == forms.FORM_CORNER_LIGHTS { POST } else if t.form == forms.FORM_BENCH { BENCH } else if t.form == forms.FORM_PHONE_BOX { PHONE_BOX } else if t.form == forms.FORM_CORNER_LETTER_BOX { LETTER_BOX } else { tide_thick(t.form) * t.wide }
         // The post of a traffic light is thin, but its lamps hang just where the camera is.
-        let crown = if forms.is_tree(t.form) { CROWN * t.wide } else if t.form == forms.FORM_CORNER_LIGHTS || t.form == forms.FORM_PHONE_BOX { LAMPS } else { 0.0 }
-        if radius > 0.0 { stage.add(mut all, Obstacle { x: t.place.x, z: t.place.z, radius, plate: s.plate, crown }) }
+        let crown = if forms.is_tree(t.form) { known[know_house(t.form, mut known, mut mesh).0].hangs.most() * t.wide } else if t.form == forms.FORM_CORNER_LIGHTS || t.form == forms.FORM_PHONE_BOX { LAMPS } else { 0.0 }
+        if radius > 0.0 { stage.add(mut all, Obstacle { x: t.place.x, z: t.place.z, radius, plate: s.plate, crown, lamp: if forms.is_tree(t.form) { HOOP_POST } else { 0.0 } }) }
         if t.form == forms.FORM_BUS_SHELTER || t.form == forms.FORM_CORNER_BINS {
             // Its bench and its back, the front is open. Or three bins side by side.
             let bins = t.form == forms.FORM_CORNER_BINS
             for k in 0..3 {
-                let at = t.turn.mul_vec3(math.Vec3 { x: k.to_f32() * 0.4 - 0.4, y: 0.0, z: if bins { 0.0 } else { -0.08 } })
-                stage.add(mut all, Obstacle { x: t.place.x + at.x, z: t.place.z + at.z, radius: if bins { 0.17 } else { 0.08 }, plate: s.plate })
+                let at = t.turn.mul_vec3(math.Vec3 { x: (k.to_f32() - 1.0) * (if bins { 0.26 } else { 0.4 }), y: 0.0, z: if bins { 0.0 } else { -0.08 } })
+                stage.add(mut all, Obstacle { x: t.place.x + at.x, z: t.place.z + at.z, radius: if bins { 0.12 } else { 0.08 }, plate: s.plate, crown: if !bins && k == 1 { SHELTER_ROOF } else { 0.0 } })
             }
         }
         if !forms.is_house(t.form) { continue }
-        let w = known[know_house(t.form, mut known, mut mesh).0]
+        let house = known[know_house(t.form, mut known, mut mesh).0]
+        let w = house.walls
         if w.x1 <= w.x0 { continue }
         let ahead = t.turn.mul_vec3(math.Vec3.Z)
         let half_x = (w.x1 - w.x0) * 0.5 * t.wide
         let half_z = (w.z1 - w.z0) * 0.5 * t.wide
         let mid = t.turn.mul_vec3(math.Vec3 { x: (w.x0 + w.x1) * 0.5 * t.wide, y: 0.0, z: (w.z0 + w.z1) * 0.5 * t.wide })
-        stage.add(mut all, Obstacle { x: t.place.x + mid.x, z: t.place.z + mid.z, radius: std.f32.hypot(half_x, half_z), plate: s.plate, half_x, half_z, sin: ahead.x, cos: ahead.z })
+        stage.add(mut all, Obstacle { x: t.place.x + mid.x, z: t.place.z + mid.z, radius: std.f32.hypot(half_x, half_z), plate: s.plate, half_x, half_z, sin: ahead.x, cos: ahead.z
+            hangs_x: (house.hangs.x1 - house.hangs.x0) * 0.5 * t.wide, hangs_z: (house.hangs.z1 - house.hangs.z0) * 0.5 * t.wide
+            hangs_side: (house.hangs.x0 + house.hangs.x1 - w.x0 - w.x1) * 0.5 * t.wide, hangs_front: (house.hangs.z0 + house.hangs.z1 - w.z0 - w.z1) * 0.5 * t.wide
+        })
     }
     let houses = all.len()
     for o in round {
@@ -159,11 +197,25 @@ fn build_walls(still: Vec<stage.Still>, round: Vec<Obstacle>, t0: Terrain, finds
     all
 }
 
-/// How deep a spot is inside an obstacle and the way out of it: `(x, z)` to add, or `.None` outside.
-fn ObstacleGrid.way_out(g: ObstacleGrid, o: Obstacle, x: f32, z: f32, room: f32) -> Option<(f32, f32)> {
+/// The house as the camera finds it, with all that hangs at its height.
+fn Obstacle.for_camera(o: Obstacle) -> Obstacle {
+    if o.hangs_x == 0.0 { return o }
+    let out = o
+    out.x += o.hangs_side * o.cos + o.hangs_front * o.sin
+    out.z += o.hangs_front * o.cos - o.hangs_side * o.sin
+    out.half_x = o.hangs_x
+    out.half_z = o.hangs_z
+    out.radius = std.f32.hypot(o.hangs_x, o.hangs_z)
+    out
+}
+
+/// How deep a spot is inside an obstacle and the way out of it: `(x, z)` to add, or `.None` outside. For the camera
+/// a wall is as wide as all that hangs from it.
+fn ObstacleGrid.way_out(g: ObstacleGrid, one: Obstacle, x: f32, z: f32, room: f32, camera: bool) -> Option<(f32, f32)> {
+    let o = if camera { one.for_camera() } else { one }
     let dx = x - o.x
     let dz = z - o.z
-    let reach = o.radius + room
+    let reach = (if camera && o.outline != NO_OUTLINE { g.outlines[o.outline.to_u64()].hangs_most } else { o.radius }) + room
     let far = dx * dx + dz * dz
     if far >= reach * reach { return .None }
     if o.half_x == 0.0 {
@@ -171,7 +223,10 @@ fn ObstacleGrid.way_out(g: ObstacleGrid, o: Obstacle, x: f32, z: f32, room: f32)
         if o.outline != NO_OUTLINE {
             let at = outline_way(dx, dz)
             let k = at.to_u64() % WAYS
-            let edge = std.f32.lerp(g.outlines[o.outline.to_u64()].reach[k], g.outlines[o.outline.to_u64()].reach[(k + 1) % WAYS], at - std.f32.floor(at))
+            let next = (k + 1) % WAYS
+            let which = o.outline.to_u64()
+            let ends = if camera { (g.outlines[which].hangs[k], g.outlines[which].hangs[next]) } else { (g.outlines[which].reach[k], g.outlines[which].reach[next]) }
+            let edge = std.f32.lerp(ends.0, ends.1, at - std.f32.floor(at))
             // An open side, as under a gate.
             if edge < 0.05 || d >= edge + room { return .None }
             reach = edge + room
@@ -194,13 +249,13 @@ fn ObstacleGrid.way_out(g: ObstacleGrid, o: Obstacle, x: f32, z: f32, room: f32)
 }
 
 /// Whether something stands here, with this much room around the spot. `least` leaves out what is thinner:
-/// a camera sees past a bench or a lamp.
-fn ObstacleGrid.stands(g: ObstacleGrid, x: f32, z: f32, room: f32, least: f32) -> bool {
+/// a camera sees past a bench or a lamp. `hangs` counts what hangs at its height as well.
+fn ObstacleGrid.stands(g: ObstacleGrid, x: f32, z: f32, room: f32, least: f32, hangs: bool) -> bool {
     let c = obs_cell_of(x, z)
     let span = g.cells[c.1 * OBS_COLS + c.0]
     for k in span.start.to_u64()..(span.start + span.len).to_u64() {
         let o = g.list[g.refs[k].to_u64()]
-        if o.radius >= least && g.way_out(o, x, z, room).is_some() { return true }
+        if o.radius >= least && g.way_out(o, x, z, room, hangs).is_some() { return true }
     }
     false
 }
@@ -212,12 +267,12 @@ fn ObstacleGrid.fills(g: ObstacleGrid, x: f32, z: f32) -> bool {
     for k in span.start.to_u64()..(span.start + span.len).to_u64() {
         let o = g.list[g.refs[k].to_u64()]
         if o.crown > 0.0 && std.f32.hypot(x - o.x, z - o.z) < o.crown { return true }
-        if o.radius >= CAMERA_SEES_PAST && g.way_out(o, x, z, 0.05).is_some() { return true }
+        if o.radius >= CAMERA_SEES_PAST && g.way_out(o, x, z, 0.05, true).is_some() { return true }
     }
     false
 }
 
-/// The nearest spot outside of everything, or nearly. `least` leaves out what is thinner.
+/// The nearest spot outside of everything, or nearly. `least` leaves out what is thinner; only the camera has one.
 fn ObstacleGrid.steps_out(g: ObstacleGrid, x: f32, z: f32, room: f32, least: f32) -> (f32, f32) {
     let at = (x, z)
     for _ in 0..3 {
@@ -225,7 +280,7 @@ fn ObstacleGrid.steps_out(g: ObstacleGrid, x: f32, z: f32, room: f32, least: f32
         let span = g.cells[c.1 * OBS_COLS + c.0]
         for k in span.start.to_u64()..(span.start + span.len).to_u64() {
             let o = g.list[g.refs[k].to_u64()]
-            if o.radius >= least && g.way_out(o, at.0, at.1, room + 0.004) is .Some(out) { at = (at.0 + out.0, at.1 + out.1) }
+            if o.radius >= least && g.way_out(o, at.0, at.1, room + 0.004, least > 0.0) is .Some(out) { at = (at.0 + out.0, at.1 + out.1) }
         }
     }
     at
@@ -259,7 +314,7 @@ pub fn World.walk_prepares(mut w: World) {
     while w.prepared < until {
         let t = w.scenery_data.things[w.prepared].thing
         w.prepared += 1
-        if forms.is_house(t.form) {
+        if forms.is_house(t.form) || forms.is_tree(t.form) {
             if know_house(t.form, mut w.house_walls, mut w.wall_mesh).1 { return }
             continue
         }
