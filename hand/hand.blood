@@ -336,25 +336,28 @@ pub fn Hand.touched(mut h: Hand, e: wire.Event, view: stage.View) {
             let bi = bi_i.to_u64()
             if bi < h.bodies.len() && h.bodies[bi].active {
                 let item = h.bodies[bi].item
-                h.bodies[bi].finger_slot = -1
                 // Use the finger's raw spot (not lifted) when checking if released over the Ring.
                 let over_ring = h.ring.covers(e.x, e.y, view)
                 let onto: Option<(u8, math.Vec3, f32)> = if over_ring && h.off_ring == bi_i { h.ring.dropped_on(item, e.x, e.y, view) } else { .None }
                 h.off_ring = -1
+                // While the finger still holds this one, so that it stays.
+                if onto.is_some() { h.another_comes() }
+                h.bodies[bi].finger_slot = -1
                 if onto is .Some(other) {
                     // Dragged from the Ring onto something else on it: the two are to meet.
                     h.bodies[bi].let_go(math.Vec3 { x: 0.0, y: RISES_TO_MEET, z: 0.0 }, false)
                     h.queue_happening(stage.Happening.LetGo { item, place: view.hand_to_world(h.bodies[bi].place) })
-                    h.take_from(other.0, other.1, other.2, view)
+                    h.take_to(.Some(bi), other.0, other.1, other.2, view)
                 } else if was_tap && h.tapped.again && h.tapped.body == bi {
                     h.tapped = Tapped {}
-                    h.give_back(bi, math.Vec3 { x: 0.0, y: HOPS_HOME, z: 0.0 })
+                    h.goes_home(bi)
                 } else if was_tap {
                     h.tapped = Tapped { body: bi, x: e.x, y: e.y, time: e.time }
                     // It draws back a little and then goes for the other one. What is known to do nothing only hops.
                     if h.find_partner(bi) is .Some(other) {
                         let away = h.bodies[bi].place.sub(h.bodies[other].place).normalize_or_zero()
                         h.bodies[bi].let_go(away.scale(DRAWS_BACK), true)
+                        h.sends(bi, other)
                         h.bodies[bi].clash_cooldown = DRAWS_BACK_FOR
                     } else {
                         h.bodies[bi].let_go(math.Vec3 { x: 0.0, y: 0.8, z: 0.0 }, false)
@@ -424,12 +427,11 @@ pub fn Hand.looked(h: Hand) -> stage.Look { h.look }
 /// Takes an item into hand (from a key, plain list mode, or quick-clash tap). With one already
 /// hovering, launches the new one toward it so they clash.
 pub fn Hand.take(mut h: Hand, item: u8) {
-    // What was just made sets off for the island now, so the two never meet.
-    for l in mut h.landings { if l.phase == LandingPhase.Waiting { l.timer = 0.0 } }
+    h.another_comes()
     // That it is in hand is said now, so not its name once more.
     h.ring.pointed_for = -1.0
     let lim_x = std.f32.max(0.25, h.craft_half_x - 0.45)
-    let partner = h.find_any_crafting_body()
+    let partner = h.find_waiting()
     if partner.is_some() {
         let .Some(pi) = partner else { return }
         let p_pos = h.bodies[pi].place
@@ -441,7 +443,7 @@ pub fn Hand.take(mut h: Hand, item: u8) {
         let spawned = h.spawn_crafting_body(item, start, toward, BodyMode.Hovering)
         if spawned.is_some() {
             let .Some(bi) = spawned else { return }
-            h.bodies[bi].magnet_seeking = true
+            h.sends(bi, pi)
             h.queue_happening(stage.Happening.Taken { item, place: start })
             h.sync_ring_know()
         }
@@ -531,6 +533,7 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
             let world_mid = view.hand_to_world(mid)
             let ia = h.clash.index_a
             let ib = h.clash.index_b
+            let passed = h.bodies[ia].passed
             if ia < h.bodies.len() { h.bodies[ia].active = false }
             if ib < h.bodies.len() { h.bodies[ib].active = false }
             let pop_vy: f32 = if h.clash.first { 1.35 } else { 1.1 }
@@ -544,6 +547,8 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
                 h.bodies[bi].spin = math.Vec3 { x: 0.6, y: 3.6, z: 0.3 }
                 h.bodies[bi].clash_cooldown = DUD_COOLDOWN_SECONDS
                 queue_landing(mut h.landings, bi, made_item, h.clash.first, h.clash.aim_spot, h.clash.has_aim)
+                // The next thing is here already, and is not to meet it either.
+                if passed { h.clears_landings() }
             }
             if h.clash.first && !h.reduced_motion {
                 h.shake_amount = std.f32.max(h.shake_amount, CLASH_POP_SHAKE)
@@ -574,6 +579,9 @@ pub fn Hand.step(mut h: Hand, seconds: f32, view: stage.View, ground: stage.Grou
             }
             stage.tell(mut told, stage.Happening.Odd { id: oid, a: item_a, b: item_b, first: h.clash.first, place: world_mid })
             h.clash.active = false
+            h.bodies[ia].odd_with = ib
+            h.bodies[ib].odd_with = ia
+            h.sends_passed_home(ia, ib)
             h.sync_ring_know()
         }
     }
@@ -703,6 +711,7 @@ pub fn Hand.answer(mut h: Hand, made: Option<u8>, first: bool) {
         }
         h.clash.active = false
         h.queue_happening(stage.Happening.Dud { a: item_a, b: item_b, place: h.clash_world_place })
+        h.sends_passed_home(ia, ib)
         h.sync_ring_know()
     }
 }
@@ -884,8 +893,60 @@ pub fn Hand.put_back_all(mut h: Hand, view: stage.View) {
 pub fn Hand.put_back_latest(mut h: Hand) {
     let last: Option<u64> = if h.is_puttable_body(h.latest) { .Some(h.latest) } else { h.find_any_crafting_body() }
     let .Some(bi) = last else { return }
-    h.give_back(bi, math.Vec3 { x: 0.0, y: HOPS_HOME, z: 0.0 })
+    h.goes_home(bi)
     h.sync_ring_know()
+}
+
+/// It hops up and flies home, as after a double tap.
+priv fn Hand.goes_home(mut h: Hand, bi: u64) { h.give_back(bi, math.Vec3 { x: 0.0, y: HOPS_HOME, z: 0.0 }) }
+
+/// These two are done with each other. When the player has gone on to the next thing already, they fly home.
+priv fn Hand.sends_passed_home(mut h: Hand, ia: u64, ib: u64) {
+    if !h.bodies[ia].passed || !h.bodies[ib].passed { return }
+    h.goes_home(ia)
+    h.goes_home(ib)
+}
+
+/// Another thing is about to come, however it was picked. Two that are known to make nothing with each other, or just
+/// made an Oddity, fly home first, so that it meets neither of them (OrcDev, 2026-12-25). What a finger holds stays.
+priv fn Hand.another_comes(mut h: Hand) {
+    // What was just made sets off for the island now, so the two never meet.
+    h.clears_landings()
+    let goes: u64 = 0
+    let first: u64 = NO_BODY
+    let count: u64 = 0
+    for i in 0..h.bodies.len() {
+        if h.clash.active && (i == h.clash.index_a || i == h.clash.index_b) || promised(h.bodies, i) != NO_BODY { h.bodies[i].passed = true }
+        if !h.is_puttable_body(i) { continue }
+        for j in 0..i {
+            if h.is_puttable_body(j) && (h.known_tried.is_known_dud(h.bodies[i].item, h.bodies[j].item) || made_oddity(h.bodies, i, j)) {
+                // What a finger holds stays, and does not count as making room.
+                if h.bodies[i].finger_slot < 0 { goes = goes | 1u64 << i.to_u32() }
+                if h.bodies[j].finger_slot < 0 { goes = goes | 1u64 << j.to_u32() }
+            }
+        }
+        count += 1
+        if first == NO_BODY && h.bodies[i].finger_slot < 0 { first = i }
+    }
+    // The air is full: the first of them makes room.
+    if goes == 0 && count >= MAX_HOVERING && first != NO_BODY { goes = 1u64 << first.to_u32() }
+    for i in 0..h.bodies.len() {
+        if goes >> i.to_u32() & 1 != 0 { h.goes_home(i) }
+    }
+}
+
+/// These two are to meet, and nobody else meets them before.
+priv fn Hand.sends(mut h: Hand, bi: u64, other: u64) {
+    h.bodies[bi].magnet_seeking = true
+    h.bodies[bi].meets = other
+    h.bodies[other].meets = bi
+    h.bodies[bi].passed = false
+    h.bodies[other].passed = false
+}
+
+/// What was just made sets off for the island now.
+priv fn Hand.clears_landings(mut h: Hand) {
+    for l in mut h.landings { if l.phase == LandingPhase.Waiting { l.timer = 0.0 } }
 }
 
 /// This one flies home to the Ring, and begins with this speed.
@@ -893,6 +954,8 @@ priv fn Hand.give_back(mut h: Hand, bi: u64, speed: math.Vec3) {
     let item = h.bodies[bi].item
     let place = h.bodies[bi].place
     let size = h.bodies[bi].scale
+    // The next thing may lie in the same place of the list, and was not tapped.
+    if h.tapped.body == bi { h.tapped = Tapped {} }
     h.detach_body_finger(bi)
     h.bodies[bi].active = false
     h.ring.back(item, place, speed, size)
@@ -916,6 +979,7 @@ priv fn Hand.start_lift_from_ring(mut h: Hand, e: wire.Event, view: stage.View, 
     let .Some(slot) = h.tracker.on_event(e) else { return }
     let lifted = lifted_pixels(e.x, e.y, h.tracker.fingers[slot].touch)
     let target = clamp_to_hand_view(view.on_plane(lifted.0, lifted.1), view)
+    h.another_comes()
     let spawned = h.spawn_crafting_body(item, place, math.Vec3.ZERO, BodyMode.Held)
     if spawned.is_some() {
         let .Some(bi) = spawned else { return }
@@ -939,6 +1003,7 @@ pub fn Hand.lift(mut h: Hand, finger: u32, item: u8, size: f32, view: stage.View
     let lifted = lifted_pixels(h.tracker.fingers[slot].x, h.tracker.fingers[slot].y, h.tracker.fingers[slot].touch)
     let target = clamp_to_hand_view(view.on_plane(lifted.0, lifted.1), view)
     let from = math.Vec3 { x: target.x, y: target.y - LIFTS_BY, z: 0.0 }
+    h.another_comes()
     let .Some(bi) = h.spawn_crafting_body(item, from, math.Vec3.ZERO, BodyMode.Held) else { return }
     h.bodies[bi].scale = std.f32.clamp(size, 0.2, 1.5)
     h.attach_finger_to_body(slot, bi, target)
@@ -948,7 +1013,12 @@ pub fn Hand.lift(mut h: Hand, finger: u32, item: u8, size: f32, view: stage.View
 /// Spawns a tapped Ring token at `place` (at `size`), either launching it into a hovering partner
 /// for a quick clash or floating it up into the crafting area.
 priv fn Hand.take_from(mut h: Hand, item: u8, place: math.Vec3, size: f32, view: stage.View) {
-    let partner = h.find_any_crafting_body()
+    h.another_comes()
+    let partner = h.find_waiting()
+    h.take_to(partner, item, place, size, view)
+}
+
+priv fn Hand.take_to(mut h: Hand, partner: Option<u64>, item: u8, place: math.Vec3, size: f32, view: stage.View) {
     if partner.is_some() {
         let .Some(pi) = partner else { return }
         let p_pos = h.bodies[pi].place
@@ -957,7 +1027,7 @@ priv fn Hand.take_from(mut h: Hand, item: u8, place: math.Vec3, size: f32, view:
         if spawned.is_some() {
             let .Some(bi) = spawned else { return }
             h.bodies[bi].scale = std.f32.clamp(size, 0.2, 1.5)
-            h.bodies[bi].magnet_seeking = true
+            h.sends(bi, pi)
             h.queue_happening(stage.Happening.Taken { item, place: view.hand_to_world(place) })
         }
     } else {
@@ -996,23 +1066,7 @@ priv fn Hand.find_free_body_slot(h: Hand) -> Option<u64> {
 }
 
 priv fn Hand.spawn_crafting_body(mut h: Hand, item: u8, place: math.Vec3, velocity: math.Vec3, mode: BodyMode) -> Option<u64> {
-    // Keep at most MAX_HOVERING crafting bodies alive by recycling the oldest ungrabbed one if full.
-    let crafting_count: u64 = 0
-    let oldest_ungrabbed: Option<u64> = .None
-    for i in 0..h.bodies.len() {
-        if h.bodies[i].active && h.bodies[i].mode != BodyMode.Free {
-            crafting_count += 1
-            if h.bodies[i].finger_slot < 0 && oldest_ungrabbed.is_none() {
-                oldest_ungrabbed = .Some(i)
-            }
-        }
-    }
-    let slot = if crafting_count >= MAX_HOVERING && oldest_ungrabbed.is_some() {
-        oldest_ungrabbed
-    } else {
-        h.find_free_body_slot()
-    }
-    let .Some(idx) = slot else { return .None }
+    let .Some(idx) = h.find_free_body_slot() else { return .None }
     let shape = Shape.for_item(item)
     init_body(mut h.bodies, idx, item, shape, mode, place, velocity, 1.2)
     h.latest = idx
@@ -1039,7 +1093,10 @@ priv fn Hand.attach_finger_to_body(mut h: Hand, slot: u64, bi: u64, target: math
     h.tracker.fingers[slot].grabbed_body = bi.to_i32()
     h.bodies[bi].finger_slot = slot.to_i32()
     h.bodies[bi].held_at(target)
+    // Whoever takes hold of one on its way calls it off. Taken hold of, the other one still waits for it.
+    if h.bodies[bi].magnet_seeking { h.bodies[bi].meets = NO_BODY }
     h.bodies[bi].magnet_seeking = false
+    h.bodies[bi].passed = false
     h.bodies[bi].squash_speed -= 2.2
     h.sync_ring_know()
 }
@@ -1232,10 +1289,18 @@ priv fn Hand.find_any_crafting_body(h: Hand) -> Option<u64> {
     .None
 }
 
+/// The first thing in the air that nothing is on its way to.
+priv fn Hand.find_waiting(h: Hand) -> Option<u64> {
+    for i in 0..h.bodies.len() {
+        if h.is_puttable_body(i) && promised(h.bodies, i) == NO_BODY { return .Some(i) }
+    }
+    .None
+}
+
 /// Another thing in the air that this one may still make something with.
 priv fn Hand.find_partner(h: Hand, bi: u64) -> Option<u64> {
     for i in 0..h.bodies.len() {
-        if i != bi && h.is_puttable_body(i) && !h.known_tried.is_known_dud(h.bodies[bi].item, h.bodies[i].item) { return .Some(i) }
+        if i != bi && h.is_puttable_body(i) && may_meet(h.bodies, bi, i) && !h.known_tried.is_known_dud(h.bodies[bi].item, h.bodies[i].item) { return .Some(i) }
     }
     .None
 }

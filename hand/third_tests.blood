@@ -1,0 +1,485 @@
+/// Two things that make nothing, or made an Oddity, hang in the air, and the player picks a third: the two fly home, and the third waits
+/// alone (OrcDev, 2026-12-25). However it is picked, and however fast.
+namespace hand
+
+fn laptop_view() -> stage.View {
+    stage.View.looking(math.Vec3 { x: 0.0, y: 8.5, z: 14.0 }, math.Vec3 { x: 0.0, y: 1.0, z: 0.0 }, 0.7, 8.0, 1440.0, 900.0)
+}
+
+/// A finger on an empty island's Ring. It answers every clash as the rules do.
+struct Picker { h: Hand, v: stage.View, told: Vec<stage.Happening>, time: u32, grabbed: [i32; 256] }
+
+const FIRE: u8 = content.ITEM_FIRE
+const WATER: u8 = content.ITEM_WATER
+const EARTH: u8 = content.ITEM_EARTH
+const AIR: u8 = content.ITEM_AIR
+
+fn Picker.new(v: stage.View, items: [u8]) -> Picker {
+    let h = Hand.new(43)
+    h.set_ring(0, items)
+    let p = Picker { h, v: v.clone(), told: Vec.with_capacity(512), time: 10000, grabbed: [0; 256] }
+    p.plays(1.0)
+    p
+}
+
+fn Picker.plays(mut p: Picker, seconds: f32) {
+    for _ in 0..std.f32.round(seconds * 60.0).to_u32() {
+        let from = p.told.len()
+        p.h.step(1.0 / 60.0, p.v, stage.Ground { height: 0.0 }, mut p.told)
+        p.time += 167
+        for i in from..p.told.len() {
+            if p.told[i] is .Clash { a, b, .. } {
+                if game.resolve(a, b) is .Some(made) {
+                    p.h.answer(.Some(made), true)
+                } else if game.resolve_oddity(a, b) is .Some(id) {
+                    p.h.answer_oddity(id, true)
+                } else {
+                    p.h.answer(.None, false)
+                }
+            }
+        }
+    }
+}
+
+fn Picker.sends_event(mut p: Picker, kind: u32, at: (f32, f32)) {
+    let before = p.h.pending_told.len()
+    p.h.touched(finger(kind, 5, at.0, at.1, p.time), p.v)
+    if kind != wire.IN_DOWN { return }
+    // A finger that comes down on something in the air is told as `Taken` too, though nothing left the Ring.
+    for i in before..p.h.pending_told.len() { if p.h.pending_told[i] is .Taken { item, .. } { p.grabbed[item.to_u64()] += 1 } }
+}
+
+fn Picker.on_ring(p: Picker, item: u8) -> (f32, f32) { p.v.on_screen(p.v.hand_to_world(p.h.ring.place_of(item, p.v))) ?? (0.0, 0.0) }
+
+fn Picker.taps(mut p: Picker, at: (f32, f32)) {
+    p.sends_event(wire.IN_DOWN, at)
+    p.plays(0.05)
+    p.sends_event(wire.IN_UP, at)
+}
+
+/// Slowly up and out of the Ring, and the finger stays down in the middle of the screen.
+fn Picker.pulls(mut p: Picker, item: u8) {
+    let from = p.on_ring(item)
+    p.sends_event(wire.IN_DOWN, from)
+    for n in 1..=20u32 {
+        p.sends_event(wire.IN_MOVE, (from.0, from.1 - n.to_f32() * 15.0))
+        p.plays(1.0 / 60.0)
+    }
+}
+
+/// How somebody picks: with a tap on the Ring, a drag out of it, a key or a button of the plain list, or from the island.
+@derive(Copy, Eq)
+enum Way { Tap, Drag, Key, Island }
+
+const WAYS: [Way; 4] = [.Tap, .Drag, .Key, .Island]
+
+fn Picker.picks(mut p: Picker, way: Way, item: u8) {
+    match way {
+        .Tap => p.taps(p.on_ring(item))
+        .Key => p.h.take(item)
+        .Drag => {
+            p.pulls(item)
+            // It is let go where the finger rests, without a throw.
+            p.plays(0.2)
+            let from = p.on_ring(item)
+            p.sends_event(wire.IN_MOVE, (from.0, from.1 - 301.0))
+            p.plays(0.2)
+            p.sends_event(wire.IN_UP, (from.0, from.1 - 301.0))
+        }
+        .Island => {
+            let at = (p.v.width * 0.5, p.v.height * 0.2)
+            p.sends_event(wire.IN_DOWN, at)
+            p.h.lift(5, item, 0.45, p.v)
+            p.plays(0.3)
+            p.sends_event(wire.IN_UP, at)
+        }
+    }
+}
+
+fn Picker.in_the_air(p: Picker) -> Vec<u8> {
+    let items: Vec<u8> = []
+    p.h.selected(mut items)
+    items.sort()
+    items
+}
+
+fn ordered(a: u8, b: u8) -> (u8, u8) { if a < b { (a, b) } else { (b, a) } }
+
+fn Picker.clashes(p: Picker) -> Vec<(u8, u8)> {
+    let pairs: Vec<(u8, u8)> = []
+    for t in p.told { if t is .Clash { a, b, .. } { pairs.push(ordered(a, b)) } }
+    pairs
+}
+
+fn Picker.taken(p: Picker) -> Vec<u8> {
+    let items: Vec<u8> = []
+    for t in p.told { if t is .Taken { item, .. } { items.push(item) } }
+    items
+}
+
+fn sorted(move items: Vec<u8>) -> Vec<u8> {
+    items.sort()
+    items
+}
+
+/// Something that makes nothing with `item`, and no Oddity either.
+fn misfit(item: u8) -> u8 {
+    for i in 4..60u8 { if game.resolve(item, i).is_none() && game.resolve_oddity(item, i).is_none() { return i } }
+    255
+}
+
+/// Two that made nothing wait in the air, a moment later.
+fn missed(v: stage.View) -> (Picker, u8) {
+    let other = misfit(FIRE)
+    assert other != 255
+    let p = Picker.new(v, [FIRE, WATER, EARTH, AIR, other])
+    p.picks(.Tap, FIRE)
+    p.plays(0.6)
+    p.picks(.Tap, other)
+    p.plays(1.5)
+    assert p.clashes().len() == 1
+    // Until something else is picked both stay.
+    assert put_back(p.told).is_empty()
+    assert p.in_the_air() == sorted([FIRE, other])
+    p.told.clear()
+    (move p, other)
+}
+
+test "a third thing sends two that made nothing home and waits alone, however it is picked" {
+    for v in [phone_view(), laptop_view()] {
+        for way in WAYS {
+            let (p, other) = missed(v)
+            p.picks(way, WATER)
+            p.plays(1.0 / 60.0)
+            assert p.taken()[0] == WATER
+            assert p.in_the_air() == [WATER]
+            p.plays(2.0)
+            assert sorted(put_back(p.told)) == sorted([FIRE, other])
+            assert p.clashes().is_empty()
+            assert p.in_the_air() == [WATER]
+            assert p.h.active_body_count() == 1
+            // The next one meets it, and nothing else.
+            p.picks(.Tap, EARTH)
+            p.plays(0.5)
+            assert p.clashes() == [ordered(WATER, EARTH)]
+        }
+    }
+}
+
+test "the two fly home as after a double tap, and are there within half a second" {
+    let (p, _) = missed(phone_view())
+    let before: Vec<f32> = []
+    for b in p.h.bodies { if b.active { before.push(b.place.y) } }
+    p.h.take(WATER)
+    let flying: u64 = 0
+    for f in p.h.ring.returning { if f.active { flying += 1; assert f.speed == math.Vec3 { x: 0.0, y: HOPS_HOME, z: 0.0 } } }
+    assert flying == 2
+    p.plays(0.5)
+    for f in p.h.ring.returning { assert !f.active }
+}
+
+test "what a finger holds stays, and the third thing meets it" {
+    let (p, other) = missed(phone_view())
+    let place = math.Vec3.ZERO
+    for b in p.h.bodies { if b.active && b.item == FIRE { place = b.place } }
+    let s = p.v.on_screen(p.v.hand_to_world(place)) ?? (0.0, 0.0)
+    p.sends_event(wire.IN_DOWN, s)
+    p.plays(0.4)
+    p.told.clear()
+    p.h.take(WATER)
+    assert put_back(p.told).is_empty()
+    p.plays(0.5)
+    assert put_back(p.told) == [other]
+    assert p.clashes() == [ordered(FIRE, WATER)]
+}
+
+test "one of the two that was left alone still waits for a partner" {
+    let (p, other) = missed(phone_view())
+    p.h.put_back_latest()
+    p.plays(0.3)
+    p.told.clear()
+    p.picks(.Tap, WATER)
+    p.plays(0.6)
+    assert put_back(p.told).is_empty()
+    assert p.clashes() == [ordered(FIRE, WATER)]
+    assert other != WATER
+}
+
+test "a third and a fourth tap while the two still fly home meet each other" {
+    for gap in [0.02f32, 0.06, 0.1, 0.2] {
+        let (p, other) = missed(phone_view())
+        p.picks(.Tap, WATER)
+        p.plays(gap)
+        p.picks(.Tap, EARTH)
+        p.plays(0.5)
+        assert sorted(put_back(p.told)) == sorted([FIRE, other])
+        assert p.clashes() == [ordered(WATER, EARTH)]
+        p.plays(3.0)
+        assert p.h.active_body_count() == 0
+    }
+}
+
+test "a tap on one that is flying home takes nothing and loses nothing" {
+    for wait in [1u32, 3, 6, 9, 14] {
+        for whom in 0..2u64 {
+            let (p, other) = missed(phone_view())
+            p.h.take(WATER)
+            for _ in 0..wait { p.plays(1.0 / 60.0) }
+            let f = p.h.ring.returning[whom]
+            let s = p.v.on_screen(p.v.hand_to_world(f.place)) ?? (0.0, 0.0)
+            let over_ring = p.h.ring.covers(s.0, s.1, p.v)
+            p.taps(s)
+            p.plays(1.5)
+            assert sorted(put_back(p.told)) == sorted([FIRE, other])
+            // Above the Ring there is nothing left to tap. On the Ring it is a tap on what lies there.
+            if !over_ring {
+                assert p.in_the_air() == [WATER]
+                for t in p.taken() { assert t == WATER }
+            }
+        }
+    }
+}
+
+test "a third tap while the two still fly at each other, or in the moment they meet, waits its turn" {
+    let other = misfit(FIRE)
+    for wait in 0..40u32 {
+        for way in [Way.Tap, .Key] {
+            let p = Picker.new(phone_view(), [FIRE, WATER, EARTH, AIR, other])
+            p.picks(way, FIRE)
+            p.plays(0.4)
+            p.picks(way, other)
+            for _ in 0..wait { p.plays(1.0 / 60.0) }
+            p.picks(way, WATER)
+            p.plays(2.5)
+            // Left alone for a while the two may touch once more.
+            assert !p.clashes().is_empty()
+            for c in p.clashes() { assert c == ordered(FIRE, other) }
+            assert sorted(put_back(p.told)) == sorted([FIRE, other])
+            assert p.in_the_air() == [WATER]
+        }
+    }
+}
+
+test "a third tap in the moment of a clash that makes something meets neither the two nor what they make" {
+    for wait in 0..70u32 {
+        let p = Picker.new(phone_view(), [FIRE, WATER, EARTH, AIR])
+        p.picks(.Tap, WATER)
+        p.plays(0.4)
+        p.picks(.Tap, EARTH)
+        for _ in 0..wait { p.plays(1.0 / 60.0) }
+        p.picks(.Tap, FIRE)
+        p.plays(3.0)
+        assert p.clashes() == [ordered(WATER, EARTH)]
+        assert put_back(p.told).is_empty()
+        assert p.in_the_air() == [FIRE]
+        let landed: u32 = 0
+        for t in p.told { if t is .Landed { .. } { landed += 1 } }
+        assert landed == 1
+    }
+}
+
+test "two that are known to make nothing go home for a third even before they meet" {
+    let other = misfit(FIRE)
+    let p = Picker.new(phone_view(), [FIRE, WATER, EARTH, AIR, other])
+    let tried = game.TriedPairs.empty()
+    let _ = tried.mark(FIRE, other)
+    p.h.know(game.Found.all_core(), tried)
+    p.h.take(FIRE)
+    p.plays(0.3)
+    p.h.take(other)
+    p.h.take(WATER)
+    p.plays(1.5)
+    assert p.clashes().is_empty()
+    assert p.in_the_air() == [WATER]
+}
+
+/// Two found things that make an Oddity with each other.
+fn odd_pair() -> (u8, u8) {
+    for a in 4..60u8 { for b in 4..a { if game.resolve(a, b).is_none() && game.resolve_oddity(a, b).is_some() { return (b, a) } } }
+    (255, 255)
+}
+
+test "two that made an Oddity stay until a third thing is picked, then fly home, however it is picked" {
+    let two = odd_pair()
+    assert two.0 != 255
+    for way in WAYS {
+        let p = Picker.new(phone_view(), [FIRE, WATER, EARTH, two.0, two.1])
+        p.h.take(two.0)
+        p.plays(0.4)
+        p.h.take(two.1)
+        p.plays(2.0)
+        assert p.in_the_air() == sorted([two.0, two.1])
+        assert put_back(p.told).is_empty()
+        p.told.clear()
+        p.picks(way, WATER)
+        p.plays(2.0)
+        assert sorted(put_back(p.told)) == sorted([two.0, two.1])
+        assert p.clashes().is_empty()
+        assert p.in_the_air() == [WATER]
+        p.picks(.Tap, EARTH)
+        p.plays(0.5)
+        assert p.clashes() == [ordered(WATER, EARTH)]
+    }
+}
+
+test "a third picked while two make an Oddity waits beside them, and the Oddity still comes, once" {
+    let two = odd_pair()
+    for wait in 0..45u32 {
+        let p = Picker.new(phone_view(), [FIRE, WATER, EARTH, two.0, two.1])
+        p.h.take(two.0)
+        p.plays(0.4)
+        p.h.take(two.1)
+        for _ in 0..wait { p.plays(1.0 / 60.0) }
+        p.picks(.Tap, WATER)
+        p.plays(2.5)
+        let odd: u32 = 0
+        for t in p.told { if t is .Odd { .. } { odd += 1 } }
+        assert odd == 1
+        assert sorted(put_back(p.told)) == sorted([two.0, two.1])
+        assert p.in_the_air() == [WATER]
+    }
+}
+
+test "two that would make an Oddity but never met stay: nothing gives them away" {
+    let two = odd_pair()
+    let p = Picker.new(phone_view(), [FIRE, WATER, EARTH, two.0, two.1])
+    p.h.rest(two.0, math.Vec3 { x: -1.2, y: 0.9, z: 0.0 })
+    p.h.rest(two.1, math.Vec3 { x: 1.2, y: 0.9, z: 0.0 })
+    p.plays(0.2)
+    p.h.take(WATER)
+    p.plays(0.1)
+    assert put_back(p.told).is_empty()
+}
+
+test "one of an Oddity's two that was left alone still waits for a partner" {
+    let two = odd_pair()
+    let p = Picker.new(phone_view(), [FIRE, WATER, EARTH, two.0, two.1])
+    p.h.take(two.0)
+    p.plays(0.4)
+    p.h.take(two.1)
+    p.plays(2.0)
+    p.h.put_back_latest()
+    p.plays(0.3)
+    p.told.clear()
+    // The next one lies in the same place of the list as the one that went.
+    p.h.take(WATER)
+    p.plays(0.6)
+    p.h.take(EARTH)
+    assert !put_back(p.told).contains(two.1)
+    assert p.clashes()[0] == ordered(two.0, WATER)
+}
+
+test "dragged along the Ring onto another one the two meet, whatever else waits" {
+    let other = misfit(FIRE)
+    let v = phone_view()
+    let p = Picker.new(v, [FIRE, WATER, EARTH, AIR, other])
+    let tried = game.TriedPairs.empty()
+    let _ = tried.mark(FIRE, other)
+    p.h.know(game.Found.all_core(), tried)
+    p.picks(.Tap, FIRE)
+    p.plays(0.6)
+    p.told.clear()
+    // The one that waits makes nothing with the one that is dragged: it goes, the dragged one stays.
+    let _ = p.h.drags(p.on_ring(other), p.on_ring(WATER), v, mut p.told)
+    p.plays(0.1)
+    assert put_back(p.told) == [FIRE]
+    assert p.taken() == [other, WATER]
+}
+
+@overflow(wrap)
+fn next(mut n: u32) -> u32 {
+    n = n * 1664525 + 1013904223
+    n >> 8
+}
+
+test "however wildly somebody picks, every thing is met, home or in the air, once" {
+    for seed in 1..=60u32 {
+        let v = if seed % 2 == 0 { phone_view() } else { laptop_view() }
+        let items: [u8] = [FIRE, WATER, EARTH, AIR, 4, 5, 6, misfit(FIRE)]
+        let p = Picker.new(v, items)
+        let n = seed
+        for _ in 0..30u32 {
+            let item = items[(next(mut n) % 8).to_u64()]
+            match next(mut n) % 10 {
+                0 => p.h.put_back_latest()
+                1 => p.h.put_back_all(v)
+                2 | 3 | 4 => p.h.take(item)
+                5 => p.picks(.Drag, item)
+                6 => p.taps((v.width * (0.2 + 0.6 * (next(mut n) % 100).to_f32() / 100.0), v.height * 0.45))
+                _ => p.taps(p.on_ring(item))
+            }
+            for _ in 0..next(mut n) % 24 { p.plays(1.0 / 60.0) }
+            assert p.in_the_air().len() <= MAX_HOVERING
+        }
+        p.plays(3.0)
+        p.h.put_back_all(v)
+        p.plays(1.0)
+        let left: [i32; 256] = [0; 256]
+        for t in p.told {
+            match t {
+                .Taken { item, .. } => { left[item.to_u64()] += 1 }
+                _ => {}
+            }
+        }
+        let gone: [i32; 256] = [0; 256]
+        let made: u32 = 0
+        let fits: u32 = 0
+        for t in p.told {
+            match t {
+                .PutBack { item } => { gone[item.to_u64()] += 1 }
+                .Clash { a, b, .. } if game.resolve(a, b).is_some() => {
+                    gone[a.to_u64()] += 1
+                    gone[b.to_u64()] += 1
+                    fits += 1
+                }
+                .Made { .. } => { made += 1 }
+                _ => {}
+            }
+        }
+        assert made == fits
+        assert p.h.active_body_count() == 0
+        for i in 0..8u64 { assert gone[items[i].to_u64()] == left[items[i].to_u64()] - p.grabbed[items[i].to_u64()] }
+    }
+}
+
+test "one whose partner was put back goes for nobody else, also not for what comes to the same place of the list" {
+    let v = phone_view()
+    let p = Picker.new(v, [FIRE, WATER, EARTH, AIR])
+    p.h.rest(FIRE, math.Vec3 { x: -1.0, y: 0.9, z: 0.0 })
+    p.h.rest(WATER, math.Vec3 { x: 1.4, y: 0.9, z: 0.0 })
+    p.plays(0.1)
+    p.h.latest = 0
+    p.h.put_back_latest()
+    p.h.take(EARTH)
+    assert promised(p.h.bodies, 0) == 1
+    p.h.latest = 1
+    p.h.put_back_latest()
+    p.told.clear()
+    // It lies where Water lay in the list, far from Earth on the screen.
+    p.h.bodies[0].place = math.Vec3 { x: -1.6, y: 0.9, z: 0.0 }
+    p.h.bodies[0].velocity = math.Vec3.ZERO
+    p.h.rest(AIR, math.Vec3 { x: 1.6, y: 0.9, z: 0.0 })
+    assert p.h.bodies[1].active && p.h.bodies[1].item == AIR
+    p.plays(1.0)
+    assert p.clashes().is_empty()
+}
+
+test "with two in the fingers that make nothing, the air still holds no more than four" {
+    let v = phone_view()
+    let other = misfit(FIRE)
+    let p = Picker.new(v, [FIRE, WATER, EARTH, AIR, other])
+    let tried = game.TriedPairs.empty()
+    let _ = tried.mark(FIRE, other)
+    p.h.know(game.Found.all_core(), tried)
+    let ends = [(100.0f32, 250.0f32), (290.0, 250.0)]
+    for i in 0..2u32 {
+        p.h.touched(finger(wire.IN_DOWN, 5 + i, ends[i.to_u64()].0, ends[i.to_u64()].1, p.time), v)
+        p.h.lift(5 + i, if i == 0 { FIRE } else { other }, 1.0, v)
+    }
+    p.h.rest(WATER, math.Vec3 { x: -1.2, y: -0.4, z: 0.0 })
+    p.h.rest(EARTH, math.Vec3 { x: 1.2, y: -0.4, z: 0.0 })
+    assert p.in_the_air().len() == 4
+    p.h.take(AIR)
+    assert p.in_the_air().len() == 4
+    assert p.in_the_air().contains(FIRE) && p.in_the_air().contains(other)
+}

@@ -101,7 +101,7 @@ If you make several quickly, the landings queue and play at double speed.
 | What happened | What the player sees |
 | --- | --- |
 | Already known | Under 0.5 s: a small copy pops, and its original on the island hops and glows. No name banner |
-| Makes nothing | The objects bounce apart with a dull knock and a dust puff, shake their heads for a moment (not with reduced motion), and stay in the air. From then on, holding one dims the other, so no one repeats a dud |
+| Makes nothing | The objects bounce apart with a dull knock and a dust puff, shake their heads for a moment (not with reduced motion), and stay in the air. From then on, holding one dims the other, so no one repeats a dud. As soon as a third thing is picked, in whatever way, the two fly home as after a double tap and the third waits alone (OrcDev, 2026-12-25). Two that made an Oddity do the same. One that a finger holds stays. Whoever picks a third while two are still on their way to each other, or in the moment they meet, gets it beside them: nobody else meets those two, and it waits for the one after it |
 | Waiting on live AI (milestone 7 only) | The two circle each other in a swirl. You can keep playing; the answer drops in when it is ready. After 6 s it becomes a normal bounce and the pair is not marked as a dud |
 
 ## 3. The island
