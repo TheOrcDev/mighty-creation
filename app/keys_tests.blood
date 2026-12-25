@@ -1,0 +1,172 @@
+/// The first age played with a keyboard alone, from the four elements to the Turning into Clay: in the
+/// picture with names, arrows and Enter, in the plain list with names and the button that has the focus.
+namespace app
+
+/// What a keyboard player's browser would have the focus on, "" for nothing yet.
+struct Typist { g: Game, focus: str, said: str }
+
+fn Typist.plays(mut t: Typist, frames: u32) fails { std.Malformed } {
+    for _ in 0..frames {
+        t.g.frame([], t.g.now_ms + 50.0)
+        t.hears()?
+    }
+}
+
+fn Typist.hears(mut t: Typist) fails { std.Malformed } {
+    for r in wire.records(t.g.out.words) {
+        if r.op == wire.OUT_FOCUS { t.focus = wire.text_of(t.g.out.words, r, 0)? }
+        if r.op == wire.OUT_REGION && t.g.out.words[r.at] == wire.REGION_SPOKEN {
+            t.said.push(wire.text_of(t.g.out.words, r, 1)?)
+            t.said.push("|")
+        }
+    }
+}
+
+fn Typist.press(mut t: Typist, id: u32) fails { std.Malformed } {
+    // On a button of the page the browser presses it; everywhere else the game hears the key.
+    let event = if id == wire.KEY_ENTER && t.focus.starts_with("b") {
+        wire.Event { kind: wire.IN_CLICK, id: number_in(t.focus) }
+    } else {
+        wire.Event { kind: wire.IN_KEY, id }
+    }
+    t.g.frame(wire.encode_events([event]), t.g.now_ms + 50.0)
+    t.hears()?
+}
+
+fn number_in(id: str) -> u32 {
+    let raw: [u8] = id
+    let n: u32 = 0
+    for i in 1..raw.len() { n = n * 10 + (raw[i] - '0').to_u32() }
+    n
+}
+
+fn Typist.takes(mut t: Typist, item: u8, arrows: bool) fails { std.Malformed } {
+    if arrows {
+        // From thing to thing, as somebody does who types no names.
+        for _ in 0..600u32 {
+            if t.g.hand.ring.pointed == item { break }
+            t.press(wire.KEY_RIGHT)?
+        }
+    } else {
+        let raw: [u8] = content.name(item)
+        for letter in raw { if letter != ' ' { t.press(letter.to_u32())? } }
+    }
+    t.press(wire.KEY_ENTER)?
+}
+
+/// Plays until the Keystone hums, turns the age, and answers how many finds that took.
+fn plays_the_first_age(list: bool, arrows: bool) -> u32 fails { std.Malformed } {
+    let t = Typist { g: started(""), focus: "", said: "" }
+    assert t.g.load_pack(extra.build_pack())
+    if list { t.g.frame(wire.encode_events([wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_LIST }]), t.g.now_ms + 50.0) }
+    t.plays(120)?
+    for _ in 0..90u32 {
+        if t.g.asks.asking().ready { break }
+        let found = t.g.island.found
+        let goal = game.step_for_shortage(found, t.g.island.era) ?? 255
+        let recipe = game.first_open_recipe_for(found, goal)
+        for i in 4..content.item_count() { if recipe.is_none() && !found.has(i.to_u8()) { recipe = game.first_open_recipe_for(found, i.to_u8()) } }
+        let .Some(r) = recipe else { assert false; return 0 }
+        t.takes(r.first, arrows)?
+        t.plays(8)?
+        t.takes(r.second, arrows)?
+        t.plays(60)?
+        assert t.g.island.found.has(r.result)
+        // The find is said once, and nothing that is not found yet is named.
+        assert t.said.split("New: ${content.name(r.result)}.").len() == 2
+        assert !names_a_secret(t.said, t.g.island.found)
+        t.said = ""
+        // Never more is left in the air than was taken, and the keyboard is somewhere.
+        assert t.g.hand.active_body_count() == 0
+        assert t.focus == if list { "b${content.number(r.second.to_u64())}" } else { "view" }
+    }
+    assert t.g.asks.asking().ready
+    let finds = t.g.island.found.count()
+    t.said = ""
+    t.focus = "b${content.number(page.BUTTON_SMASH.to_u64())}"
+    t.press(wire.KEY_ENTER)?
+    t.plays(500)?
+    assert t.g.island.era == content.ERA_CLAY
+    // After the Turning the keyboard is where one plays on, and the new era was told, once.
+    if !list { assert t.focus == "view" }
+    assert t.said.contains("Clay era")
+    assert t.said.split("Clay era").len() == 2
+    // It struck by itself, so nobody is told to do it.
+    assert !t.said.contains("in your hand") && t.said.split("The Keystone strikes").len() == 2
+    t.takes(content.ITEM_WATER, arrows)?
+    t.plays(4)?
+    assert t.g.hand.active_body_count() == 1
+
+    finds
+}
+
+test "the first age can be played with a keyboard alone, by names, up to the Turning and on" { assert plays_the_first_age(false, false)? >= 25 }
+
+test "the first age can be played with the arrow keys and Enter alone" { assert plays_the_first_age(false, true)? >= 25 }
+
+test "the first age can be played with a keyboard alone in the plain list" { assert plays_the_first_age(true, false)? >= 25 }
+
+/// Whether a text names something nobody has found: its name with a capital letter inside a sentence.
+fn names_a_secret(said: str, found: game.Found) -> bool {
+    let raw: [u8] = said
+    for i in 0..content.item_count() {
+        if found.has(i.to_u8()) { continue }
+        let name: [u8] = content.name(i.to_u8())
+        for from in 2..raw.len() {
+            if from + name.len() > raw.len() || raw[from - 1] != ' ' || raw[from - 2] == '.' || raw[from - 2] == ':' || raw[from - 2] == '!' { continue }
+            let same = true
+            for k in 0..name.len() { if raw[from + k] != name[k] { same = false } }
+            let next = if from + name.len() < raw.len() { raw[from + name.len()] } else { ' ' }
+            if same && (next < 'a' || next > 'z') { return true }
+        }
+    }
+    false
+}
+
+test "the check for secrets finds one" {
+    let found = game.Found.initial()
+    assert names_a_secret("Try the Volcano now.", found)
+    assert !names_a_secret("New: Volcano. It smokes with Fire.", found)
+}
+
+test "by keyboard a dud and a thing made again are said once, briefly, without advice" {
+    let t = Typist { g: started(""), focus: "", said: "" }
+    // Before the second file is here at least the names are said.
+    t.plays(120)?
+    t.takes(content.ITEM_AIR, false)?
+    t.plays(20)?
+    assert t.said.contains("Air")
+    t.press(wire.KEY_BACKSPACE)?
+    t.plays(20)?
+    assert t.g.load_pack(extra.build_pack())
+    for _ in 0..2u32 {
+        t.said = ""
+        t.takes(content.ITEM_WATER, false)?
+        t.plays(8)?
+        t.takes(content.ITEM_EARTH, false)?
+        t.plays(60)?
+    }
+    assert t.said.contains("Mud again.")
+    // What was typed and taken at once is not named a second time.
+    assert !t.said.contains("|Earth.") && !t.said.starts_with("Earth.")
+    assert !t.said.contains("New:")
+    // Something that makes nothing with Mud.
+    let other: u8 = 255
+    for i in 0..5u8 { if game.resolve(content.ITEM_MUD, i).is_none() && game.resolve_oddity(content.ITEM_MUD, i).is_none() && t.g.island.found.has(i) { other = i } }
+    assert other != 255
+    t.said = ""
+    t.takes(content.ITEM_MUD, false)?
+    t.plays(8)?
+    t.takes(other, false)?
+    t.plays(40)?
+    assert t.said.split("make nothing").len() == 2
+    assert !t.said.contains("Try") && !names_a_secret(t.said, t.g.island.found)
+    // Both still wait: Backspace puts them back one by one, and each is said.
+    t.said = ""
+    t.press(wire.KEY_BACKSPACE)?
+    t.plays(30)?
+    t.press(wire.KEY_BACKSPACE)?
+    t.plays(30)?
+    assert t.said.split("put back").len() == 3
+    assert t.g.hand.active_body_count() == 0
+}
