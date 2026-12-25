@@ -62,14 +62,9 @@ priv fn oy_add(mut busy: Vec<Obstacle>, x: f32, z: f32, radius: f32) {
     stage.add(mut busy, Obstacle { x, z, radius, plate: 0 })
 }
 
-priv fn oy_hits_circle(p: Patch, cx: f32, cz: f32, r: f32) -> bool {
-    let s = std.f32.sin(p.yaw)
-    let c = std.f32.cos(p.yaw)
-    let dx = cx - p.x
-    let dz = cz - p.z
-    let ex = std.f32.max(0.0, std.f32.abs(dx * c - dz * s) - p.wide)
-    let ez = std.f32.max(0.0, std.f32.abs(dx * s + dz * c) - p.deep)
-    ex * ex + ez * ez < r * r
+priv fn oy_home_half(a: HomeAnchor) -> (f32, f32) {
+    let hw = if a.id.to_u64() < content.HOME_SLOTS.len() { content.HOME_SLOTS[a.id.to_u64()].wide_centi.to_f32() / 200.0 } else { 0.85 }
+    (hw, std.f32.max(forms.home_fit(a.form).door_wall, 0.72))
 }
 
 @inline(never)
@@ -93,13 +88,6 @@ priv fn oy_seg_dist2(px: f32, pz: f32, ax: f32, az: f32, bx: f32, bz: f32) -> f3
     (px - cx) * (px - cx) + (pz - cz) * (pz - cz)
 }
 
-priv fn oy_street_ends(i: u64) -> (f32, f32, f32, f32) {
-    let s = content.STREETS[i]
-    let a = content.CORNERS[s.from.to_u64()]
-    let b = content.CORNERS[s.to.to_u64()]
-    (a.x_centi.to_f32() / 100.0, a.z_centi.to_f32() / 100.0, b.x_centi.to_f32() / 100.0, b.z_centi.to_f32() / 100.0)
-}
-
 struct OyState {
     busy: Vec<Obstacle>
     per_plate: [u8; 32]
@@ -110,11 +98,9 @@ struct OyState {
 
 fn OyState.new(home_anchors: [HomeAnchor], still: Vec<stage.Still>, rich: bool) -> OyState {
     let busy: Vec<Obstacle> = Vec.with_capacity<Obstacle>(still.len() + 256)
-    let active_lo: u64 = 0u64
-    let active_hi: u64 = 0u64
+    let active: [bool; 128] = [false; 128]
     for a in home_anchors {
-        if a.id < 64u8 { active_lo = active_lo | (1u64 << a.id.to_u64()) }
-        else if a.id < 128u8 { active_hi = active_hi | (1u64 << (a.id - 64u8).to_u64()) }
+        if a.id < 128u8 { active[a.id.to_u64()] = true }
         let fit = forms.home_fit(a.form)
         let s = std.f32.sin(a.yaw)
         let c = std.f32.cos(a.yaw)
@@ -122,10 +108,9 @@ fn OyState.new(home_anchors: [HomeAnchor], still: Vec<stage.Still>, rich: bool) 
         oy_add(mut busy, a.x + fit.door * c + df * s, a.z - fit.door * s + df * c, OLD_YARD_DOOR_CLEAR)
     }
     for i in 0..content.HOME_SLOTS.len() {
-        let on = if i < 64 { ((active_lo >> i) & 1u64) != 0u64 } else if i < 128 { ((active_hi >> (i - 64)) & 1u64) != 0u64 } else { false }
-        if on { continue }
+        if i < 128 && active[i] { continue }
         let hs = content.HOME_SLOTS[i]
-        oy_add(mut busy, hs.x_centi.to_f32() / 100.0, hs.z_centi.to_f32() / 100.0, hs.radius_centi.to_f32() / 100.0 + 0.10)
+        stage.add(mut busy, taken_by(hs.x_centi, hs.z_centi, hs.radius_centi.to_f32() + 10.0))
     }
     for l in content.LOTS {
         if l.kind == .Garden { continue }
@@ -134,7 +119,7 @@ fn OyState.new(home_anchors: [HomeAnchor], still: Vec<stage.Still>, rich: bool) 
         oy_add(mut busy, l.x_centi.to_f32() / 100.0 + df * std.f32.sin(yaw), l.z_centi.to_f32() / 100.0 + df * std.f32.cos(yaw), OLD_YARD_DOOR_CLEAR)
     }
     for sp in content.SITE_SPOTS {
-        oy_add(mut busy, sp.x_centi.to_f32() / 100.0, sp.z_centi.to_f32() / 100.0, sp.radius_centi.to_f32() / 100.0 + 0.14)
+        stage.add(mut busy, taken_by(sp.x_centi, sp.z_centi, sp.radius_centi.to_f32() + 14.0))
     }
     for k in 0..HALTS.len() {
         let hp = halt_patch(k)
@@ -162,27 +147,24 @@ fn OyState.try_place(mut g: OyState, p: Patch, form: u16, size: f32, t: Terrain,
     let reach = p.wide + p.deep
     for o in g.busy {
         if std.f32.abs(p.x - o.x) >= o.radius + reach || std.f32.abs(p.z - o.z) >= o.radius + reach { continue }
-        if oy_hits_circle(p, o.x, o.z, o.radius) { return false }
+        if p.touches(o, 1.0e6, 0.0) { return false }
     }
 
     let high: f32 = -99.0
     let low: f32 = 99.0
     for i in 0..9u32 {
         let q = p.at(((i % 3).to_f32() - 1.0) * p.wide, ((i / 3).to_f32() - 1.0) * p.deep)
-        if !hgrid.walkable_ground(q.0, q.1) || t.nearest_plate(q.0, q.1) != p.plate { return false }
-        if content.from_rails(q.0, q.1) < HALF_RAILS + 0.35 { return false }
+        if !hgrid.walkable_ground(q.0, q.1) || t.nearest_plate(q.0, q.1) != p.plate || content.from_rails(q.0, q.1) < HALF_RAILS + 0.35 { return false }
         let gk = t.ground_at(q.0, q.1)
         if gk == .Pond || gk == .Path || gk == .WetSand || gk == .Beach || gk == .Water { return false }
         let y = hgrid.height(q.0, q.1)
-        if y > high { high = y }
-        if y < low { low = y }
+        high = std.f32.max(high, y)
+        low = std.f32.min(low, y)
         if high - low > OLD_YARD_MAX_FALL { return false }
 
         for si in 0..content.STREETS.len() {
-            let e = oy_street_ends(si)
+            let e = street_ends(si.to_u16())
             let need = half_street(content.STREETS[si].kind) + OLD_YARD_STREET_CLEAR
-            if (q.0 < e.0 - need && q.0 < e.2 - need) || (q.0 > e.0 + need && q.0 > e.2 + need) { continue }
-            if (q.1 < e.1 - need && q.1 < e.3 - need) || (q.1 > e.1 + need && q.1 > e.3 + need) { continue }
             if oy_seg_dist2(q.0, q.1, e.0, e.1, e.2, e.3) < need * need { return false }
         }
         for c in content.CORNERS {
@@ -197,9 +179,8 @@ fn OyState.try_place(mut g: OyState, p: Patch, form: u16, size: f32, t: Terrain,
             }
         }
         for a in home_anchors {
-            let hw = (if a.id.to_u64() < content.HOME_SLOTS.len() { content.HOME_SLOTS[a.id.to_u64()].wide_centi.to_f32() / 200.0 } else { 0.85 }) + OLD_YARD_WALL_CLEAR
-            let hd = std.f32.max(forms.home_fit(a.form).door_wall, 0.72) + OLD_YARD_WALL_CLEAR
-            if oy_hits_box(q.0, q.1, a.x, a.z, a.yaw, hw, hd) { return false }
+            let hh = oy_home_half(a)
+            if oy_hits_box(q.0, q.1, a.x, a.z, a.yaw, hh.0 + OLD_YARD_WALL_CLEAR, hh.1 + OLD_YARD_WALL_CLEAR) { return false }
         }
     }
 
@@ -285,9 +266,8 @@ fn push_old_yards(t: Terrain, hgrid: HeightGrid, plan: game.Plan, roads: RoadNet
     }
     for a in home_anchors {
         if !is_old_quarter(a.plate) { continue }
-        let hw = if a.id.to_u64() < content.HOME_SLOTS.len() { content.HOME_SLOTS[a.id.to_u64()].wide_centi.to_f32() / 200.0 } else { 0.85 }
-        let hd = std.f32.max(forms.home_fit(a.form).door_wall, 0.72)
-        g.place_around(a.plate, a.x, a.z, a.yaw, hw, hd, hash_u32(0x4F4C4401, a.id.to_u32()), 1u8, t, hgrid, home_anchors, mut still)
+        let hh = oy_home_half(a)
+        g.place_around(a.plate, a.x, a.z, a.yaw, hh.0, hh.1, hash_u32(0x4F4C4401, a.id.to_u32()), 1u8, t, hgrid, home_anchors, mut still)
     }
     for h in town {
         if !is_old_quarter(h.plate) || h.kind == .Garden { continue }
