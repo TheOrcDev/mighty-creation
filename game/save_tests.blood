@@ -19,7 +19,8 @@ test "save round-trip preserves state, tried pairs, oddities, settings, and isla
     st.tried.mark(content.ITEM_MUD, content.ITEM_MUD)
     st.tried.mark(content.ITEM_LAKE, content.ITEM_STONE)
     st.tried.mark(content.ITEM_PARK, content.ITEM_PARK)
-    st.oddities = [7u16, 128u16, 599u16]
+    st.oddities = [7u16, 28u16, 39u16]
+    st.unknown = [128u16, 599u16]
     st.settings = Settings {
         quiet_people: true
         reduced_motion: false
@@ -91,7 +92,7 @@ test "island link encodes compactly and round-trips with and without oddities" {
     assert r2 is .Ok(_)
 
     // With oddities included
-    st.oddities = [1u16, 42u16, 300u16, 599u16]
+    st.oddities = [1u16, 12u16, 30u16, 39u16]
     let tok_odd = encode_link(st)
     let r3 = decode_link(tok_odd)
     assert r3 is .Ok(_)
@@ -432,4 +433,91 @@ test "a save with an order that was cut off gives way to the older slot" {
         let .Ok(load) = load_best_slot_text(std.bytes.of_str(encode_save_text(older)), raw[0..cut]) else { assert false; return }
         assert load.used_backup && load.state == older
     }
+}
+
+/// What a later build adds to the list of Oddities: meals and favourites of the kitchen, groups of meals
+/// from a link, missions, more Oddities than there are now, and the last number there is. Some come twice.
+const FROM_LATER: [u16; 14] = [0x5003, 0x52A9, 0x57FF, 0x5800, 0x5FFF, 0x6000, 0x6F81, 0x7001, 0x703F, 0x7FFF, 0x5003, 40, 599, 0xFFFF]
+
+/// The bytes a later build writes: the list at `list_at` gets `FROM_LATER` behind what is in it. Made by
+/// hand and not with `push_log`, so a fault there cannot hide.
+fn as_from_later(raw: [u8], list_at: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..raw.len() - 4 { out.push(raw[i]) }
+    let count = read_u16_le(raw, list_at) + FROM_LATER.len().to_u16()
+    out[list_at] = (count & 255).to_u8()
+    out[list_at + 1] = (count >> 8).to_u8()
+    for n in FROM_LATER { out.push((n & 255).to_u8()); out.push((n >> 8).to_u8()) }
+    let sum = crc32(out, out.len())
+    push_u32_le(mut out, sum)
+    out
+}
+
+fn island_with_all_kinds() -> SaveData {
+    let s = SaveData.new(77u32)
+    for item in [content.ITEM_LAKE, content.ITEM_MUD] { s.found.insert(item); s.order.push(item) }
+    s.oddities = [7u16, 0, 39]
+    let _ = s.tried.mark(content.ITEM_EARTH, content.ITEM_WATER)
+    s
+}
+
+test "a save with numbers of a later build opens, keeps them apart, and is written again byte for byte" {
+    let plain = island_with_all_kinds()
+    let raw = encode_save(plain)
+    // Three Oddities and two finds are the end of it, before the sum.
+    let later = as_from_later(raw, raw.len() - 4 - 5 * 2 - 2)
+    let .Ok(s) = decode_save(later) else { assert false; return }
+    assert s.unknown == FROM_LATER
+    assert s.oddities == plain.oddities && s.order == plain.order && s.found == plain.found
+    assert encode_save(s) == later
+    let .Ok(from_text) = decode_save_text(encode_save_text(s)) else { assert false; return }
+    assert from_text == s
+    // Without them the island is written as it always was.
+    s.unknown = []
+    assert encode_save(s) == raw
+}
+
+test "a link with numbers of a later build opens, keeps them apart, and is written again letter for letter" {
+    let plain = island_with_all_kinds()
+    let .Ok(raw) = base64url_decode(std.bytes.of_str(encode_link(plain))) else { assert false; return }
+    let link = base64url_encode(as_from_later(raw, raw.len() - 4 - 3 * 2 - 2))
+    let .Ok(s) = decode_link(link) else { assert false; return }
+    assert s.unknown == FROM_LATER && s.oddities == plain.oddities && s.found == plain.found
+    assert encode_link(s) == link
+    // Also when the island has no Oddity of its own, and when it then lies in a save.
+    s.oddities = []
+    let .Ok(bare) = decode_link(encode_link(s)) else { assert false; return }
+    assert bare.unknown == FROM_LATER && bare.oddities.is_empty()
+    let .Ok(kept) = decode_save(encode_save(bare)) else { assert false; return }
+    assert kept.unknown == FROM_LATER
+}
+
+test "numbers of a later build stay through play, a Turning and the other slot, and a new island has none" {
+    let s = SaveData.new(77u32)
+    s.unknown = FROM_LATER.to_vec()
+    s = apply_clash(s, content.ITEM_EARTH, content.ITEM_FIRE).state
+    let p = content.ODDITY_PAIRS[0]
+    s = apply_clash(s, p.first, p.second).state
+    s = apply_clash(s, content.ITEM_EARTH, content.ITEM_EARTH).state
+    s.found = Found.all_core()
+    s.era = content.ERA_CLAY
+    let turned = apply_turning(s)
+    assert turned.turned
+    assert turned.state.oddities == [p.oddity]
+    let .Ok(load) = load_best_slot(encode_save(turned.state), []) else { assert false; return }
+    assert load.state.unknown == FROM_LATER && load.state.oddities == [p.oddity]
+    assert SaveData.new_replacing(5, load.state.generation).unknown.is_empty()
+}
+
+test "a list that is too long loses numbers of a later build, never an Oddity or a find" {
+    let s = SaveData.new(77u32)
+    for id in 0..content.ODDITY_COUNT { s.oddities.push(id.to_u16()) }
+    for i in 4..content.ITEM_COUNT { s.order.push(i.to_u8()) }
+    for i in 0..MAX_ODDITIES_IN_SAVE { s.unknown.push(0x7000 + i.to_u16()) }
+    let raw = encode_save(s)
+    assert raw.len() < MAX_SAVE_BYTES
+    let .Ok(back) = decode_save(raw) else { assert false; return }
+    assert back.oddities == s.oddities && back.order == s.order
+    assert back.unknown.len() == MAX_ODDITIES_IN_SAVE - s.oddities.len() - s.order.len()
+    assert decode_link(encode_link(s)) is .Ok(_)
 }
