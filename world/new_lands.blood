@@ -9,13 +9,52 @@ fn new_paint(plate: u8, middle: math.Vec3, slope: f32, luck: f32, shore: f32) ->
     last_paint(plate, middle, slope, luck, shore)
 }
 
-/// The mesh of one new plate, from the floors that belong to it.
-fn build_new_land(plate: u8, up: u64, floors: Vec<Floor>) -> stage.Land {
+/// The mesh of one new plate, from the floors that belong to it. `from_afar` are the same floors to be built plainly,
+/// or none: then the land has no plain shape. Only the third file draws one.
+fn build_new_land(plate: u8, up: u64, floors: Vec<Floor>, from_afar: Vec<Floor>) -> stage.Land {
     let out: Vec<wire.Vertex> = Vec.with_capacity<wire.Vertex>(6000)
     let plain: Vec<wire.Vertex> = []
+    push_new_land(mut out, plate, up, floors, false)
+    if from_afar.len() > 0 {
+        push_new_land(mut plain, plate, up, from_afar, true)
+        if plate < PLATE_TREE_GROVE { leave_out_thin(mut plain) }
+    }
+    let low = math.Vec3 { x: 1.0e6, y: 1.0e6, z: 1.0e6 }
+    let high = low.neg()
+    for v in out {
+        low = math.Vec3 { x: std.f32.min(low.x, v.x), y: std.f32.min(low.y, v.y), z: std.f32.min(low.z, v.z) }
+        high = math.Vec3 { x: std.f32.max(high.x, v.x), y: std.f32.max(high.y, v.y), z: std.f32.max(high.z, v.z) }
+    }
+    let middle = low.add(high).scale(0.5)
+    stage.Land { plate, middle, reach: high.distance(middle), corners: move out, plain: move plain }
+}
+
+/// What is thinner than this is less than a dot from afar, in units.
+const THIN: f32 = 0.13
+
+/// Takes every triangle out that nobody sees from afar: edges, kerbs and the sides of low things.
+fn leave_out_thin(mut corners: Vec<wire.Vertex>) {
+    let kept: u64 = 0
+    for t in 0..corners.len() / 3 {
+        let points: [math.Vec3; 3] = [math.Vec3.ZERO; 3]
+        for i in 0..3u64 { points[i] = math.Vec3 { x: corners[t * 3 + i].x, y: corners[t * 3 + i].y, z: corners[t * 3 + i].z } }
+        let long = std.f32.max(points[0].distance(points[1]), std.f32.max(points[1].distance(points[2]), points[2].distance(points[0])))
+        if points[1].sub(points[0]).cross(points[2].sub(points[0])).length() < THIN * long { continue }
+        for i in 0..3u64 {
+            let c = corners[t * 3 + i]
+            corners[kept + i] = c
+        }
+        kept += 3
+    }
+    corners.truncate(kept)
+}
+
+/// Everything of a plate that belongs to its ground.
+fn push_new_land(mut out: Vec<wire.Vertex>, plate: u8, up: u64, floors: Vec<Floor>, far: bool) {
     let strip: Vec<Floor> = Vec.with_capacity<Floor>(16)
     for f in floors {
-        if f.plate != plate { continue }
+        // From afar the ring has hills of its own.
+        if f.plate != plate || (far && plate >= PLATE_TREE_GROVE) { continue }
         let is_disc = f.ax == f.bx && f.az == f.bz
         if plate >= FIRST_LAST_PLATE && last_ground(mut out, f) { continue }
         if f.earth && is_disc {
@@ -32,22 +71,14 @@ fn build_new_land(plate: u8, up: u64, floors: Vec<Floor>) -> stage.Land {
         } else if f.stone {
             push_stairs(mut out, f)
         } else if is_disc {
-            push_quay(mut out, f.ax, f.az, QUAY_IN, f.ra, f.ay)
+            push_quay(mut out, f, QUAY_IN)
         } else {
             push_planks(mut out, f, f.arch != 0.0)
         }
     }
     if plate == PLATE_GLASS_HILL { push_channels(mut out) }
-    if plate >= FIRST_LAST_PLATE { last_town(mut out, mut plain, plate, up, floors) }
+    if plate >= FIRST_LAST_PLATE { last_town(mut out, plate, up, floors, far) }
     if strip.len() > 0 { push_strip(mut out, strip) }
-    let low = math.Vec3 { x: 1.0e6, y: 1.0e6, z: 1.0e6 }
-    let high = low.neg()
-    for v in out {
-        low = math.Vec3 { x: std.f32.min(low.x, v.x), y: std.f32.min(low.y, v.y), z: std.f32.min(low.z, v.z) }
-        high = math.Vec3 { x: std.f32.max(high.x, v.x), y: std.f32.max(high.y, v.y), z: std.f32.max(high.z, v.z) }
-    }
-    let middle = low.add(high).scale(0.5)
-    stage.Land { plate, middle, reach: high.distance(middle), corners: move out, plain: move plain }
 }
 
 /// The first plate beyond the old island, and how many there are so far.
@@ -71,8 +102,11 @@ fn World.build_new_lands(mut w: World, t: Terrain, up: u64, mask: HomeNeedMask, 
         tides_floors(up, t.height(SHORE_END.0, SHORE_END.1), mut floors)
         glass_floors(up, t.height(GLASS_BRIDGE.0.0, GLASS_BRIDGE.0.1), mut floors)
         if has_last { last_floors(up, t, mut floors) }
+        // The same floors once more, for the plain shapes that the third file draws from afar.
+        let from_afar: Vec<Floor> = if has_last { floors.clone() } else { [] }
+        for f in mut from_afar { f.far = true }
         for p in FIRST_NEW..FIRST_NEW + NEW_PLATES {
-            if stands(up, p) { lands.push(build_new_land(p, up, floors)) }
+            if stands(up, p) { lands.push(build_new_land(p, up, floors, from_afar)) }
         }
         w.height_grid.beyond = Beyond.of(move floors)
         let points: Vec<WalkPoint> = Vec.with_capacity<WalkPoint>(64)

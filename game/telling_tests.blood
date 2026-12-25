@@ -36,8 +36,9 @@ test "a shortage first says what is missing, and once something was found it own
         let era = content.LAST_ERA
         let found = Found.initial()
         let fresh = shortage_words(found, era, n, need.alone)
-        assert fresh == need.line && fresh.contains("omething") && fresh.ends_with("would help.")
-        assert fresh.len() <= 80
+        let all = content.ERAS[era.to_u64()].full_at
+        assert fresh.contains("\u{a0}of\u{a0}$all.\n") && fresh.contains("omething") && fresh.ends_with("would help.")
+        assert fresh.len() <= 110
         let said: Vec<str> = [fresh.clone()]
         let has: u32 = 0
         for serve in content.SERVES {
@@ -45,11 +46,14 @@ test "a shortage first says what is missing, and once something was found it own
             // Nothing that is still to find is ever named; what was found is.
             found.insert(serve.item)
             has += 1
+            // Once everybody has enough nothing is short.
+            if supply(found, era, n) >= all { break }
             let now = shortage_words(found, era, n, supply(found, era, n))
             assert now != said[said.len() - 1]
-            assert now.contains("not enough") && now.ends_with("?")
+            // It says that what was found counts, and how far that goes.
+            assert now.contains("Your ") && now.contains("help") && now.ends_with("?")
             assert now.contains("${supply(found, era, n)}")
-            assert now.len() <= 86
+            assert now.len() <= 135
             for other in content.SERVES {
                 if other.need == n && content.is_valid_item(other.item) && !found.has(other.item) { assert !holds(now, content.name(other.item)) }
                 if other.need == n && content.is_valid_item(other.item) { assert !holds(fresh, content.name(other.item)) }
@@ -61,12 +65,12 @@ test "a shortage first says what is missing, and once something was found it own
     }
 }
 
-test "seventy-seven people with a Well and Pottery hear that those two are not enough any more" {
+test "seventy-seven people with a Well and Pottery hear that both count, and how many still wait" {
     let found = Found.initial()
     for item in [content.ITEM_WELL, content.ITEM_POTTERY] { found.insert(item) }
     let serves = supply(found, content.ERA_BELLS, content.NEED_WATER)
     assert serves == 77
-    assert shortage_words(found, content.ERA_CLAY, content.NEED_WATER, serves) == "Well and Pottery are not enough now: water for\u{a0}77. What else brings water?"
+    assert shortage_words(found, content.ERA_BELLS, content.NEED_WATER, serves) == "Water for\u{a0}77\u{a0}of\u{a0}120.\nYour Well and Pottery help, but\u{a0}43 still wait offshore. What else brings water?"
 }
 
 test "whatever answers a need says how many more it is enough for" {
@@ -74,15 +78,14 @@ test "whatever answers a need says how many more it is enough for" {
     for item in [content.ITEM_WELL, content.ITEM_POTTERY] { found.insert(item) }
     let after = found
     after.insert(content.ITEM_RIVER)
-    let more = supply(after, content.ERA_BELLS, content.NEED_WATER) - supply(found, content.ERA_BELLS, content.NEED_WATER)
-    assert answer_words(found, after, content.ERA_BELLS, content.NEED_WATER, more) == "The River brings water for\u{a0}23 more: 100\u{a0}of\u{a0}120."
+    assert answer_words(found, after, content.ERA_BELLS, content.NEED_WATER) == "Water for\u{a0}100\u{a0}of\u{a0}120.\nThe River brings water for\u{a0}23 more."
     for serve in content.SERVES {
         let era = std.num.max(content.NEEDS[serve.need.to_u64()].from_era, serve.from_era)
         if era > content.LAST_ERA { continue }
         let one = Found.initial()
         one.insert(serve.item)
-        let line = answer_words(Found.initial(), one, era, serve.need, serve.people)
-        assert holds(line, content.name(serve.item)) && line.contains("${serve.people} more") && line.len() <= 70
+        let line = answer_words(Found.initial(), one, era, serve.need)
+        assert holds(line, content.name(serve.item)) && line.contains("${supply(one, era, serve.need) - supply(Found.initial(), era, serve.need)} more") && line.len() <= 110
     }
 }
 
@@ -137,4 +140,44 @@ test "of two answers equally near, the one that is enough is told" {
             if first_open_recipe_for(have, other).is_some() { assert supply(have.with(other), era, need) <= serves }
         }
     }
+}
+
+test "when everybody has enough the headline says so, and a find for something less short is not passed over" {
+    let found = Found.initial().with(content.ITEM_FOLK).with(content.ITEM_FARM)
+    // Beds are short now. A Hearth brings warmth, which not everybody has either.
+    let after = found.with(content.ITEM_HEARTH)
+    assert shortage_need(found, content.ERA_EMBERS) == .Some(content.NEED_HOMES)
+    assert also_helped(found, after, content.ERA_EMBERS) == .Some(content.NEED_WARMTH)
+    assert answer_words(found, after, content.ERA_EMBERS, content.NEED_WARMTH) == "Warmth for\u{a0}all\u{a0}15!\nThe Hearth brings warmth for\u{a0}16 more. Next they need more beds."
+    // A need that has not begun keeps quiet, and so does more of what everybody has.
+    assert also_helped(found, found.with(content.ITEM_SOAP), content.ERA_EMBERS) is .None
+    assert also_helped(after, after.with(content.ITEM_COAL), content.ERA_EMBERS) is .None
+    assert also_helped(after, after.with(content.ITEM_MUD), content.ERA_EMBERS) is .None
+}
+
+test "a find that helps what is short only from a later age on says so, and is not passed over" {
+    let found = Found.initial().with(content.ITEM_FOLK).with(content.ITEM_FARM).with(content.ITEM_HOUSE).with(content.ITEM_HEARTH)
+    assert shortage_need(found, content.ERA_CLAY) == .Some(content.NEED_WATER)
+    let after = found.with(content.ITEM_RAIN)
+    assert also_helped(found, after, content.ERA_CLAY) == .Some(content.NEED_WATER)
+    assert answer_words(found, after, content.ERA_CLAY, content.NEED_WATER) == "Water for\u{a0}25\u{a0}of\u{a0}60.\nThe Rain brings water in a later age."
+    // Only what is asked for now: a Cave would be beds, a Kite fun, and nobody has asked for those.
+    assert also_helped(found, found.with(content.ITEM_CAVE), content.ERA_CLAY) is .None
+    assert also_helped(found, found.with(content.ITEM_KITE), content.ERA_CLAY) is .None
+}
+
+test "new land with a homestead on it says that it brings beds, and one Bus brings while two Pirates bring" {
+    let found = Found.initial().with(content.ITEM_FOLK).with(content.ITEM_FARM).with(content.ITEM_HOUSE).with(content.ITEM_HEARTH)
+    let told: u32 = 0
+    for i in 4..content.ITEM_COUNT.to_u8() {
+        if found.has(i) { continue }
+        let after = found.with(i)
+        let more = supply(after, content.ERA_CLAY, content.NEED_HOMES) > supply(found, content.ERA_CLAY, content.NEED_HOMES)
+        let words = answer_words(found, after, content.ERA_CLAY, content.NEED_HOMES)
+        if more { assert words.contains(" beds for\u{a0}") }
+        if words.contains("New land brings beds for\u{a0}4 more.") { told += 1 }
+    }
+    assert told > 0
+    for one in [content.ITEM_BUS, content.ITEM_LENS, content.ITEM_MOSS, content.ITEM_CIRCUS, content.ITEM_CACTUS, content.ITEM_OASIS, content.ITEM_WELL] { assert ending(content.name(one)) == "s" }
+    for many in [content.ITEM_HERBS, content.ITEM_FIREWORKS, content.ITEM_FRIENDS, content.ITEM_SEASONS, content.ITEM_PIRATES] { assert ending(content.name(many)) == "" }
 }

@@ -1,0 +1,144 @@
+/// The view from the rides through the lands of the new ages (`world/far_rides.blood`): a calm camera that floats
+/// behind them, stays level, never turns fast, and leans toward the sight the ride goes round.
+namespace app
+
+/// Getting in is a hop: so long, in seconds, and so high, in units.
+const HOPS_IN: f32 = 0.85
+const HOPS_HIGH: f32 = 0.7
+/// After the player looked round, the view waits so long before it comes back by itself, in seconds.
+const RIDE_RESTS: f32 = 3.5
+/// While they have just got in, it turns to where the ride will go, in seconds.
+const RIDE_REST_FIRST: f32 = 2.4
+/// It never turns faster than this, in radians a second, also for players who asked for less motion; how eagerly it
+/// turns, and how softly it begins, per second.
+const RIDE_SWINGS: f32 = 0.5
+const RIDE_SWINGS_CALM: f32 = 0.2
+const RIDE_EAGER: f32 = 0.7
+const RIDE_BEGINS: f32 = 1.8
+/// An arrow key turns it so fast, in radians a second.
+const RIDE_KEYS: f32 = 1.1
+/// How quickly the camera floats to its place, per second.
+const RIDE_FLOATS: f32 = 2.6
+/// What it looks at over the seat, in units, and how far over that it aims, in radians: the ride stays in the lower
+/// part of the picture, and the island gets the rest.
+const RIDE_OVER: f32 = 0.55
+const RIDE_AIMS: f32 = 0.13
+/// It turns toward the sight at most so far, and lets go of it when that falls behind, in radians.
+const SIGHT_MOST: f32 = 1.3
+const SIGHT_FADES: (f32, f32) = (1.7, 2.7)
+const SIGHT_FADES_HIGH: (f32, f32) = (2.6, 3.1)
+/// So many spots on the way to the camera are looked at, how much may reach over that line, and the nearest it comes, in
+/// units.
+const RIDE_SPOTS: u32 = 10
+const RIDE_HIDES: f32 = 0.1
+const RIDE_NEAREST: f32 = 1.9
+/// And how quickly, per second.
+const RIDE_COMES: f32 = 1.0
+/// It looks so far ahead for a deck below it, in seconds, and may come so much nearer to that than on foot, in units.
+const RIDE_SEES: f32 = 0.5
+const RIDE_SKIMS: f32 = 0.2
+/// On a tall screen it is so many times farther behind.
+const RIDE_TALL: f32 = 1.25
+/// The eyes of somebody who sits up there, over the seat, and those behind a window.
+const RIDE_EYES: f32 = 0.72
+const RIDE_WINDOW: f32 = 0.3
+/// From what flies a phone draws the island as from the sky; how quickly that changes, per second.
+const RIDE_SKY_COMES: f32 = 1.5
+/// From the bridge on the moon to the cabin is farther than this, in units: that is no hop, the picture changes at once.
+const RIDE_FAR: f32 = 6.0
+/// Far from where it wants to look it comes this much nearer: houses stand beside a stop, and that is where it swings round.
+const RIDE_NEARER: f32 = 0.45
+
+/// Where they sit now, and the camera. Lies in the second file (`tools/later.blood`).
+@inline(never)
+fn Game.ride_camera(mut g: Game, seconds: f32) -> stage.Street {
+    let seat = g.land.far.seat
+    let since = g.land.far.since
+    let calm = g.is_calm()
+    let stood = math.Vec3 { x: g.walking.x, y: g.walking.y, z: g.walking.z }
+    let jumps = stood.distance(seat.place) > RIDE_FAR
+    let part = if calm || jumps { 1.0 } else { std.f32.smoothstep(0.0, HOPS_IN, since) }
+    let place = stood.lerp(seat.place, part)
+    place.y += HOPS_HIGH * std.f32.sin(part * std.f32.PI)
+    let before = if g.scene.camera.street is .Some(c) { c } else { stage.Street { eye: place, yaw: g.walking.yaw, lens: STREET_LENS, far: 6.0 } }
+    // The camera stays where it was, and comes along from there.
+    if since == 0.0 { g.walking.camera = before.eye.sub(place); g.walking.turns = 0.0 }
+    g.walking.ride_place = place
+    g.walking.ride_yaw = seat.yaw
+    g.walking.ride_stands = seat.stands
+    // No hole is cut into the ride to show them.
+    g.scene.player = .None
+
+    let inside = g.land.far.rider == world.FAR_LIFT
+    let aside = stage.turn_between(seat.yaw, std.f32.atan2(seat.sight_x - place.x, seat.sight_z - place.z))
+    let fades = if seat.flies { SIGHT_FADES_HIGH } else { SIGHT_FADES }
+    let lets = 1.0 - std.f32.smoothstep(fades.0, fades.1, std.f32.abs(aside))
+    // The arrow keys look round as well, and a tap on the ground sends nobody off later.
+    g.walking.goal = .None
+    let k = g.walking.keys
+    if k != 0 {
+        let round = (if k & LEFT != 0 { 1.0f32 } else { 0.0 }) - (if k & RIGHT != 0 { 1.0f32 } else { 0.0 })
+        let up = (if k & UP != 0 { 1.0f32 } else { 0.0 }) - (if k & DOWN != 0 { 1.0f32 } else { 0.0 })
+        g.walking.yaw += round * RIDE_KEYS * seconds
+        g.walking.pitch = std.f32.clamp(g.walking.pitch + up * RIDE_KEYS * 0.5 * seconds, PITCH_LOWEST, PITCH_HIGHEST)
+        g.walking.looked = 0.0
+    }
+    // While it stands and turns round, the view stays.
+    let turns = g.land.far.moves > 0.0 || since < RIDE_REST_FIRST
+    let goal = if !turns { g.walking.yaw } else { seat.yaw + std.f32.clamp(aside, -SIGHT_MOST, SIGHT_MOST) * lets * seat.leans }
+    let by_itself = g.walking.looked > RIDE_RESTS && g.walking.look.is_none()
+    let most = if calm { RIDE_SWINGS_CALM } else { RIDE_SWINGS }
+    let wants = if by_itself { std.f32.clamp(stage.turn_between(g.walking.yaw, goal) * RIDE_EAGER, -most, most) } else { 0.0 }
+    g.walking.turns += (wants - g.walking.turns) * (1.0 - std.f32.exp(-RIDE_BEGINS * seconds))
+    g.walking.yaw += g.walking.turns * seconds
+    if by_itself && (inside || !g.walking.looks) { g.walking.pitch += (seat.tips - g.walking.pitch) * (1.0 - std.f32.exp(-RIDE_EAGER * seconds)) }
+
+    // Through their own eyes, for a picture or out of a window.
+    let look = stage.Street { eye: place.add(math.Vec3 { x: 0.0, y: RIDE_OVER, z: 0.0 }), yaw: g.walking.yaw, pitch: g.walking.pitch, lens: STREET_LENS, far: 6.0 }
+    if g.walking.looks && !inside {
+        look.eye.y = place.y + RIDE_EYES
+        look.lens = EYES_LENS
+        look.low = before.low
+        return look
+    }
+    let floats = 1.0 - std.f32.exp(-RIDE_FLOATS * seconds)
+    if inside {
+        let window = math.Vec3 { x: 0.0, y: RIDE_WINDOW, z: 0.0 }
+        g.walking.camera = if jumps && since < 0.2 { window } else { g.walking.camera.lerp(window, floats) }
+        look.eye = place.add(g.walking.camera)
+    } else {
+        let middle = look.eye
+        let behind = seat.behind * std.f32.lerp(RIDE_TALL, 1.0, std.f32.smoothstep(0.55, 1.3, g.width / g.height)) * (1.0 - RIDE_NEARER * std.f32.smoothstep(0.4, 1.4, std.f32.abs(stage.turn_between(g.walking.yaw, goal))))
+        // It comes nearer where a bridge or a bank would stand between it and them.
+        let far = behind
+        for k in 3..=RIDE_SPOTS {
+            let d = behind * k.to_f32() / RIDE_SPOTS.to_f32()
+            let p = middle.sub(look.ahead().scale(d))
+            if g.land.camera_floor(p.x, p.z) > p.y + RIDE_HIDES {
+                far = std.f32.max(RIDE_NEAREST, d - behind / RIDE_SPOTS.to_f32())
+                break
+            }
+        }
+        g.walking.ride_far = if since == 0.0 { far } else { g.walking.ride_far + (far - g.walking.ride_far) * (1.0 - std.f32.exp(-RIDE_COMES * seconds)) }
+        let eye = middle.sub(look.ahead().scale(g.walking.ride_far))
+        let was = g.walking.camera
+        g.walking.camera = g.walking.camera.lerp(eye.sub(place), floats)
+        look.eye = place.add(g.walking.camera)
+        // Over a deck it rises softly: it knows of it a little before it is there, and jumps only out of the ground.
+        let floor = g.land.camera_floor(look.eye.x, look.eye.z)
+        let ahead = g.walking.camera.sub(was).scale(RIDE_SEES / std.f32.max(0.001, seconds))
+        let soon = std.f32.max(floor, g.land.camera_floor(look.eye.x + ahead.x, look.eye.z + ahead.z))
+        if look.eye.y < soon { look.eye.y += (soon - look.eye.y) * floats * 2.0 }
+        look.eye.y = std.f32.max(look.eye.y, floor - RIDE_SKIMS)
+        g.walking.camera.y = look.eye.y - place.y
+        let to = middle.sub(look.eye)
+        look.yaw = std.f32.atan2(to.x, to.z)
+        look.pitch = std.f32.atan2(to.y, std.f32.max(0.01, std.f32.hypot(to.x, to.z))) + RIDE_AIMS
+        look.far = std.f32.max(0.3, to.length())
+    }
+    // Up there nobody sees a flower: a phone draws the island as from the sky, and has its room there.
+    // From the train it is a street, but one from which a phone sees the whole city: it leaves out details as from the sky.
+    let low: f32 = if g.land.far.rider == world.FAR_BOAT || g.flags & wire.FLAG_TOUCH == 0 { 1.0 } else if g.land.far.rider == world.FAR_RAIL { 0.85 } else { 0.2 }
+    look.low = before.low + std.f32.clamp(low - before.low, -RIDE_SKY_COMES * seconds, RIDE_SKY_COMES * seconds)
+    look
+}

@@ -69,6 +69,12 @@ const LEAVES: f32 = 5.0
 pub const OUT_OF_SIGHT: f32 = 3.0
 /// All shows its first letters once it holds this many.
 const LETTERS_FROM: u64 = 24
+/// Recent has a row of dots in their place once it holds this many: those of what is in
+/// sight are lit, and a finger that slides over them goes from the first finds to the newest.
+const DOTS_FROM: u64 = 40
+const DOTS: u32 = 21
+/// How big the lit dot is.
+const LIT_DOT: f32 = 2.0
 /// Letters: how strong those are that are not in the middle, how big the one is that is, and how
 /// big and how far above a finger it stands.
 const QUIET_LETTER: f32 = 0.72
@@ -119,7 +125,7 @@ priv struct Token {
     size_speed: f32 = 0.0
     /// Seconds until it may grow.
     wait: f32 = 0.0
-    /// 0 awake, 1 lying down asleep. And 0 ordinary, 1 dimmed. Both change softly.
+    /// 0 still useful, 1 used up. And 0 ordinary, 1 dimmed. Both change softly.
     sleep: f32 = 0.0
     dim: f32 = 0.0
     pressed: bool = false
@@ -276,7 +282,9 @@ fn Ring.places(r: Ring) -> u32 {
 
 fn Ring.fits_across(r: Ring) -> u32 { if r.rows > 1 { r.fit_small } else { r.fit } }
 
-pub fn Ring.layout(r: Ring, view: stage.View) -> RingLayout { RingLayout.looking(view, RingLook { rows: r.rows, has_letters: r.letters > 0, stones: r.stones, sunk: r.sunk }) }
+pub fn Ring.layout(r: Ring, view: stage.View) -> RingLayout { RingLayout.looking(view, RingLook { rows: r.rows, has_letters: r.letters > 0 || r.has_dots(), stones: r.stones, sunk: r.sunk }) }
+
+fn Ring.has_dots(r: Ring) -> bool { r.family == FAMILY_RECENT && r.spinner.loops && r.tokens.len() >= DOTS_FROM }
 
 /// Notes where each first letter begins. A few things are found faster by eye.
 fn Ring.find_letters(mut r: Ring) {
@@ -297,6 +305,11 @@ fn first_letter(item: u8) -> u8 { content.ITEMS[item.to_u64()].name.byte(0) }
 /// Turns the Ring to what is under a finger on the letters. Within a letter it goes through all
 /// that begins with it.
 fn Ring.leaf(mut r: Ring, x: f32, layout: RingLayout) {
+    if r.has_dots() {
+        // The first dot is the first place, the last one the newest thing. After that comes the empty place.
+        let along = std.f32.clamp((layout.along_letters(x, DOTS) - 0.5) / (DOTS - 1).to_f32(), 0.0, 1.0)
+        return r.spinner.leaf(std.f32.round(along * (r.spinner.count - 2).to_f32()).to_u32())
+    }
     if r.letters == 0 { return }
     let along = layout.along_letters(x, r.letters)
     let letter = along.to_u32()
@@ -322,7 +335,7 @@ fn Ring.offset(r: Ring, token: u64) -> f32 { r.spinner.offset_of(token.to_u32() 
 
 /// Tells the Ring what the player knows and holds. Call it when any of that changes.
 ///
-/// An item that can make nothing new lies down to rest, until all discoveries are made. While
+/// An item that can make nothing new rests, a little smaller and quite still, until all discoveries are made. While
 /// something is held, what is known to do nothing with it is dimmed, and families that still have
 /// a partner for it glimmer. Which partner is not shown. The stone of a family with nothing in it
 /// stays darker, with a question mark.
@@ -618,13 +631,15 @@ pub fn Ring.back(mut r: Ring, item: u8, place: math.Vec3, speed: math.Vec3, size
 }
 
 // ---- What rests, what is a dud, what glimmers -----------------------------------------------
-/// How fast a token lies down or dims, per second.
+/// How fast a token goes to rest or dims, per second.
 const DOZE: f32 = 7.0
-/// How far a resting token tips over, in radians, and how far it sinks, as a part of its size.
-const ASLEEP_TIP: f32 = 1.25
-const ASLEEP_SINK: f32 = 0.22
+/// What is used up stands upright and lit like the rest, so that it is known at a glance (OrcDev,
+/// 2026-12-24). It is only this much smaller, sits this much lower so that it still stands on the
+/// stone, both as a part of its size, and never hops by itself.
+const ASLEEP_SMALLER: f32 = 0.18
+const ASLEEP_SINK: f32 = 0.1
 /// How much of its colour a resting and a dimmed token loses.
-const ASLEEP_SHADE: f32 = 0.35
+const ASLEEP_SHADE: f32 = 0.08
 const DIM_SHADE: f32 = 0.62
 /// The brightest glimmer, of 255, and its beat in radians a second.
 const GLIMMER: f32 = 200.0
@@ -685,6 +700,12 @@ pub fn Ring.drop_in(mut r: Ring, after: f32) {
 pub fn Ring.hide(mut r: Ring) {
     r.sunk = OUT_OF_SIGHT
     r.sinks_to = OUT_OF_SIGHT
+}
+
+/// Whether a token hops to point at itself now.
+pub fn Ring.is_pointing(r: Ring) -> bool {
+    for t in r.tokens { if t.hop > 0.0 && t.hop_high >= HINT_HIGH { return true } }
+    false
 }
 
 /// The item on a token, counted from the left end of a short row.
@@ -935,13 +956,15 @@ pub fn Ring.things(r: Ring, view: stage.View, mut things: Vec<stage.Thing>) {
         if std.f32.abs(offset) > layout.reach() || size < 0.01 || !r.in_sight(i, layout, view) { continue }
         let t = r.tokens[i]
         let place = r.token_place(i, layout, view)
+        let look = look_of(t.item)
+        size *= look.1 * (1.0 - ASLEEP_SMALLER * t.sleep)
         let light = (255.0 * (1.0 - std.f32.max(t.sleep * ASLEEP_SHADE, t.dim * DIM_SHADE))).to_u8()
         let stretch = hop_of(t).1
         let pointed: u8 = if t.hop > 0.0 && t.hop_high >= HINT_HIGH { 120 } else { 0 }
         stage.show(mut things, stage.Thing {
             form: content.shape(t.item)
             place: view.hand_to_world(math.Vec3 { x: place.x, y: place.y - size * ASLEEP_SINK * t.sleep, z: place.z })
-            turn: facing.mul(layout.turn(offset + t.slip, 0.4)).mul(math.Quat.from_rotation_z(-t.slip * TIP - t.sleep * ASLEEP_TIP))
+            turn: facing.mul(layout.turn(offset + t.slip, 0.4)).mul(math.Quat.from_rotation_z(-t.slip * TIP)).mul(math.Quat.from_rotation_x(look.0))
             wide: size / std.f32.sqrt(stretch), tall: size * stretch
             r: light, g: light, b: light
             glow: std.num.max(pointed, if t.dim < 0.5 && t.sleep < 0.5 { r.glimmer(content.family(t.item)) } else { 0 })
@@ -1018,6 +1041,20 @@ pub fn Ring.labels(r: Ring, view: stage.View, mut labels: Vec<stage.Label>) {
     let middle = r.middle_token()
     let leafing = r.fingers[0].doing == .Leafing || r.fingers[1].doing == .Leafing
     let here: u8 = if leafing { r.letter_touched } else if middle != NO_TOKEN { first_letter(r.tokens[middle.to_u64()].item) } else { 0 }
+    if r.has_dots() {
+        // Like a scroll bar: lit is what is in sight, and always at least the nearest dot.
+        let apart = (r.spinner.count - 2).to_f32() / (DOTS - 1).to_f32()
+        let sight = std.f32.max(r.fits_across().to_f32(), apart) * 0.5 + 0.01
+        for i in 0..DOTS {
+            let lit = std.f32.abs(r.spinner.offset_of(std.f32.round(i.to_f32() * apart).to_u32())) <= sight
+            let spot = layout.letter(i, DOTS)
+            stage.add(mut labels, stage.Label {
+                item: 0, letter: stage.DOT, x: spot.0, y: spot.1, room: 80.0, on_ring: true
+                opacity: (if lit { 1.0 } else { QUIET_LETTER }) * awake
+                size: if lit { LIT_DOT } else { 1.0 }
+            })
+        }
+    }
     for i in 0..r.letters {
         let spot = layout.letter(i, r.letters)
         let letter = r.letter_is[i.to_u64()]
