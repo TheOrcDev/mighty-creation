@@ -67,63 +67,61 @@ const BELL_FAST: f32 = 6.6
 const WHEEL_TURNS: f32 = 1.1
 /// So far behind the front of the lights that go on a home still flares, in units.
 const FLARES_FOR: f32 = 9.0
-/// One puff of steam from a roof in Brass, in seconds, the share of the homes that have one, and what it looks like.
-const PUFF_TAKES: f32 = 1.5
-const PUFFS_FROM: f32 = 0.55
-const PUFF: [u8; 3] = [168, 176, 196]
+/// In Brass a roof puffs steam and sparks so often, in seconds, and it takes the first of so many homes that is in view.
+const PUFF_EVERY: f32 = 0.1
+const PUFF_TRIES: u32 = 14
 const EMBER: [u8; 3] = [255, 146, 52]
 
-/// What only Bells and Brass have, over the roofs of the town: in Bells each home flares up as the lights reach it, in
-/// Brass steam and sparks rise. All of it follows from the clock. Answers how many sprites that took.
-fn Scene.over_roofs(s: Scene, mut out: wire.Out, view: stage.View) -> u32 {
+/// The lights that go on in Bells: each home flares up as they reach it. Answers how many sprites that took.
+fn Scene.flares(s: Scene, mut out: wire.Out) -> u32 {
+    if s.great.eras != content.ERA_BELLS || s.great.lit <= 0.0 { return 0 }
     let n: u32 = 0
-    let t = s.great.feast - stage.FEAST_OWN
-    let bells = s.great.eras == content.ERA_BELLS
-    if t < 0.0 || !bells && s.great.eras != content.ERA_BRASS { return 0 }
     // From far away they are larger, or a phone would show dots.
     let big = std.f32.clamp(s.camera.now().across / 40.0, 0.8, 2.6)
-    let ends = 1.0 - rises(s.great.feast, stage.FEAST_LAST + 1.0, stage.BEAT_RETURN)
     for i in 0..s.kept.things.len() {
         let home = s.kept.things[i].thing
         let window = window_height(home.form)
         if window == 0.0 || s.growth.unsettled(i) { continue }
+        let behind = (s.great.lit - home.place.distance(s.great.place)) / FLARES_FOR
+        if behind <= 0.0 || behind >= 1.0 { continue }
         let roof = home.place.add(math.Vec3 { x: 0.0, y: home.tall * (window + 0.5), z: 0.0 })
-        if bells {
-            let behind = (s.great.lit - home.place.distance(s.great.place)) / FLARES_FOR
-            if behind <= 0.0 || behind >= 1.0 { continue }
-            let strong = (1.0 - behind) * ends
-            still_sprite(mut out, .Glow, roof, 2.6 * big * (0.5 + behind), RAY, (150.0 * strong).to_u8())
-            still_sprite(mut out, .Flash, roof, 1.1 * big, WHITE, (220.0 * strong).to_u8())
-            n += 2
-            continue
-        }
-        let own = chance((home.place.x * 4.0).to_i32(), (home.place.z * 4.0).to_i32(), 57)
-        if own < PUFFS_FROM { continue }
-        let u = t / PUFF_TAKES - (own - PUFFS_FROM) * 2.0
-        if u <= 0.0 { continue }
-        u = std.f32.fract(u)
-        let fades = (1.0 - u) * std.f32.min(1.0, u * 6.0) * ends
-        for k in 0..2u32 {
-            let up = u - 0.14 * k.to_f32()
-            if up > 0.0 { still_sprite(mut out, .Glow, roof.add(math.Vec3 { x: s.wind * up, y: up * 2.6 * big, z: 0.0 }), (0.4 + 1.0 * up) * big, PUFF, (105.0 * fades).to_u8()) } else { continue }
-            n += 1
-        }
-        // Three sparks fly out of it in an arc.
-        for k in 0..3u32 {
-            let a = own * 40.0 + k.to_f32() * 2.1
-            let off = math.Vec3 { x: std.f32.cos(a) * u * 1.7, y: 3.6 * u - 3.9 * u * u, z: std.f32.sin(a) * u * 1.7 }
-            still_sprite(mut out, .Flash, roof.add(off.scale(big)), 0.26 * big, EMBER, (255.0 * fades).to_u8())
-            n += 1
-        }
+        still_sprite(mut out, .Glow, roof, 2.6 * big * (0.5 + behind), RAY, (150.0 * (1.0 - behind)).to_u8())
+        still_sprite(mut out, .Flash, roof, 1.1 * big, WHITE, (220.0 * (1.0 - behind)).to_u8())
+        n += 2
     }
     n
 }
 
-/// The rockets of a feast: two waves round the whole coast, the second between the places of the first.
+/// One roof of Brass that is in view puffs steam, and sparks fly out of it.
+fn Scene.puffs(mut s: Scene) {
+    let most = s.kept.things.len()
+    if most == 0 { return }
+    let across = s.camera.now().across
+    let big = std.f32.clamp(across / 40.0, 0.9, 2.6)
+    for _ in 0..PUFF_TRIES {
+        let i = (s.sprites.chance() * (most - 1).to_f32()).to_u64()
+        let home = s.kept.things[i].thing
+        let window = window_height(home.form)
+        if window == 0.0 || s.growth.unsettled(i) || home.place.distance(s.camera.aim()) > across * 0.55 { continue }
+        let roof = home.place.add(math.Vec3 { x: 0.0, y: home.tall * (window + 0.5), z: 0.0 })
+        for k in 0..3u32 {
+            let way = math.Vec3 { x: s.wind * 0.5 + (s.sprites.chance() - 0.5) * 0.8, y: 3.4 * big, z: 0.0 }
+            s.sprites.add(Sprite { look: .Dust, place: roof, speed: way, fall: -0.6, age: -0.13 * k.to_f32(), life: 1.5, size: 0.3 * big, grown: (1.0 + 0.2 * k.to_f32()) * big, color: STEAM, strength: 0.8, in_hand: false })
+        }
+        for _ in 0..5u32 {
+            let way = s.sprites.any_way()
+            s.sprites.add(Sprite { look: .Spark, place: roof, speed: math.Vec3 { x: way.x * 3.0, y: 5.0 + 2.5 * way.y, z: way.z * 3.0 }.scale(big), fall: 9.0 * big, life: 0.9, size: 0.24 * big, grown: 0.08 * big, color: EMBER, in_hand: false })
+        }
+        return
+    }
+}
+
+/// The rockets of a feast, and the steam of Brass: two waves round the whole coast, the second between the places of the first.
 fn Scene.feast_rockets(mut s: Scene, seconds: f32) {
     let t = s.great.feast
     // The Keystone's clock never goes in longer steps than these, for each time it is hurried.
     let was = t - std.f32.min(seconds, 0.05 * s.growth.pace)
+    if s.great.eras == content.ERA_BRASS && was >= stage.FEAST_OWN && t < stage.BEAT_CRUMBLE && std.f32.floor(t / PUFF_EVERY) != std.f32.floor(was / PUFF_EVERY) { s.puffs() }
     // They open when the camera is far away again, so they are as large as the whole island asks for.
     let big = std.f32.clamp(s.camera.island.x / 26.0, 1.2, 6.0)
     for (at, between) in [(stage.FEAST_ROCKETS, 0.5f32), (stage.FEAST_LAST, 0.0)] {
@@ -177,7 +175,7 @@ fn sign_spot(i: u64, n: u64, wide: f32, high: f32) -> (f32, f32, f32) {
 fn Scene.great_lights(s: Scene, mut out: wire.Out, view: stage.View) -> u32 {
     if s.great.feast >= 0.0 {
         let spot = if view.width > view.height { FEAST_WIDE } else { FEAST_TALL }
-        return s.over_roofs(mut out, view) + s.great_sign(mut out, view, s.great.eras.to_u64() - 1, spot, stage.FEAST_SIGN, stage.FEAST_BURST, s.great.feast)
+        return s.flares(mut out) + s.great_sign(mut out, view, s.great.eras.to_u64() - 1, spot, stage.FEAST_SIGN, stage.FEAST_BURST, s.great.feast)
     }
     let t = s.great.time
     let n = s.great_beam(mut out, view, t)
