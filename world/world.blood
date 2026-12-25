@@ -134,6 +134,11 @@ pub struct World {
     has_models: bool = false
     /// And the third is, with the lands and models of Clouds and the ages after it.
     has_third: bool = false
+    /// The code of the people lies in the second file, and that is not here yet: until it comes nobody lives on the
+    /// island (`world/town_people.blood`). `app` says so when the game starts, and `load_pack` ends it.
+    pub people_wait: bool = false
+    /// So many seconds the island has been in the picture without them.
+    people_waited: f32 = 0.0
     /// Builds everything once more, although nothing was found: the second file has just come.
     anew: bool = false
     wall_mesh: forms.Mesh
@@ -441,38 +446,12 @@ pub fn World.step(mut w: World, seconds: f32) {
     if w.kind == .Living {
         w.laws.step(dt)
         if w.has_models { w.step_weather(dt) }
-        let sky = w.laws.sky()
         // On a ride `visitor` stays where they got in, and nobody stands there.
         w.crowd.crossings.visitor = if w.railway.rider_on || w.motion.balloon_rider || w.traffic.rider != NO_CAR || w.far.rider != 0 { .None } else { w.visitor }
-        // With no wonders in the sky, everybody stops now and then and looks up.
-        if w.crowd.walkers.len() > 0 && w.needs.hush() == 0.0 {
-            w.crowd.step_living(w.height_grid, w.obstacles, sky, has_bit(w.plan.laws, LAW_TIME), dt)
-            w.crowd.allow_pastimes()
-            // First the parade, and where it ends the party.
-            if w.has_models {
-                w.crowd.step_party(w.height_grid, w.obstacles, if w.laws.parade_due || w.crowd.parade.is_on() { 0.0 } else { w.laws.festival_timer }, dt)
-            }
-            if w.needs.is_acting() {
-                for i in 0..w.needs.group_count {
-                    w.crowd.make_way(w.height_grid, w.obstacles, w.needs.groups[i].x, w.needs.groups[i].z, SCENE_CLEARING, dt)
-                    w.crowd.keep_pastimes_from(w.needs.groups[i].x, w.needs.groups[i].z, SCENE_CLEARING)
-                }
-            }
-            if w.risen is .Some(plate) {
-                w.risen_in -= dt
-                if w.risen_in <= 0.0 {
-                    w.risen = .None
-                    w.crowd.run_to(w.height_grid, w.obstacles, plate)
-                }
-            }
-            w.crowd.step_run(dt)
-            w.step_tales(sky.hour, has_bit(w.plan.laws, LAW_TIME), dt)
-            w.crowd.meet(w.height_grid, w.obstacles, dt)
-            if w.has_models { w.step_company(dt) }
-            if w.new_world.is_watching() {
-                w.crowd.watch_spot(NEW_WORLD_X, NEW_WORLD_Z)
-            }
-        }
+    }
+    if w.people_wait { w.people_waited += dt } else if w.has_people() { w.step_people(dt) }
+    if w.kind == .Living {
+        let sky = w.laws.sky()
         w.life.see_boats(w.terrain, w.fleet, w.harbour, w.on_water)
         w.life.step(w.terrain, w.height_grid, w.obstacles, w.crowd.walkers, sky, dt)
         // Without the second file the party begins without a parade, as where there is no street.
@@ -498,8 +477,6 @@ pub fn World.step(mut w: World, seconds: f32) {
         w.traffic.step(sky, dt, w.crowd.walkers, w.crowd.at_kerb, mut w.crowd.crossings)
         w.oddities.step(dt, w.terrain)
         if w.oddities.dirty { w.refresh_oddity_stills() }
-    } else if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
-        w.crowd.step(w.height_grid, w.obstacles, dt)
     }
 }
 
@@ -595,7 +572,7 @@ pub fn World.tap_spot(mut w: World, place: math.Vec3) -> bool {
     if w.laws.tap_clock(place) { return true }
     if w.motion.tap_bell(place) { return true }
     if w.wild_skies.tap(place) { return true }
-    if w.crowd.tap_pastime(place) { return true }
+    if !w.people_wait && w.crowd.tap_pastime(place) { return true }
     if w.free_time.tap(place) { return true }
     if w.on_water.tap(place) { return true }
     if w.sea_life.tap(place) { return true }
@@ -629,7 +606,7 @@ pub fn World.on_clash(mut w: World, speed: f32) {
 /// wave (some waving their hats with a jaunty tilt) before resuming normal life.
 /// Adds zero new forms, zero extra draw calls, and zero per-frame allocations.
 pub fn World.welcome(mut w: World, toward: math.Vec3) {
-    if w.dark { return }
+    if w.dark || w.people_wait { return }
     w.crowd.welcome(w.terrain, w.obstacles, toward)
 }
 
@@ -684,7 +661,7 @@ pub fn World.step_asking(mut w: World, seconds: f32, view: stage.View, mut told:
         let far = (1.0 - ray.0.y) / ray.1.y
         w.crowd.fun.look = .Some((ray.0.x + ray.1.x * far, ray.0.z + ray.1.z * far))
         // Somebody acts out a wish most of the time, so that is no reason to stand still. A held breath and a Turning are.
-        if w.kind == .Living && !w.needs.turning && w.needs.hush() == 0.0 { w.crowd.step_looked_at(w.height_grid, w.obstacles, view, w.pegs().walkers, seconds) }
+        if w.kind == .Living && !w.people_wait && !w.needs.turning && w.needs.hush() == 0.0 { w.crowd.step_looked_at(w.height_grid, w.obstacles, view, w.pegs().walkers, seconds) }
     }
     if w.crowd.met is .Some(spot) {
         w.crowd.met = .None
@@ -718,6 +695,7 @@ pub fn World.load_pack(mut w: World, pack: [u8]) -> bool {
     let waited = !w.has_models || holds == content.HOLDS_THIRD && !w.has_third && (w.plan.plates & later_land() != 0 || is_of_last_ages(w.plan))
     if w.wall_mesh.pack.load(pack) {
         w.has_models = true
+        w.people_wait = false
         w.has_third = w.has_third || holds != content.HOLDS_SECOND
         w.last_finds.waits = !w.has_third
     }
@@ -808,11 +786,9 @@ pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
     dress_everyone(mut things, first, w.crowd.era)
 
     if !w.dark {
+        if !w.people_wait && w.has_people() { w.push_people(mut things) }
         if w.kind == .Living {
             let pegs = w.pegs()
-            if pegs.walkers > 0 && w.crowd.walkers.len() > 0 {
-                w.crowd.push_things_limited(w.height_grid, pegs.walkers, w.needs.hush(), w.needs.joy(), mut things)
-            }
             let sky = w.laws.sky()
             w.life.push_things(w.terrain, w.height_grid, mut things)
             w.harbour.push_things(w.terrain, sky, w.crowd.era, pegs.harbour, mut things)
@@ -836,8 +812,6 @@ pub fn World.things(w: World, mut things: Vec<stage.Thing>) {
             w.new_world.push_things(w.terrain, mut things)
             w.oddities.push_things(mut things)
             w.push_tales(mut things)
-        } else if w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 {
-            w.crowd.push_things(w.height_grid, mut things)
         }
         if w.has_models { w.on_the_paving(first, mut things) }
     }
@@ -1082,51 +1056,14 @@ priv fn World.goes_on_laying(mut w: World) {
     let tree_count = layout.tree_count
     let prop_count = layout.prop_count
 
-    // 4. Update walkers strictly from `plan.people` so what walks on the grass never contradicts
-    // the population shown on the Charm. On `apply()` build deterministically from scratch; on
-    // `reveal()` sync smoothly without teleporting and send nearby folk to visit the new spot.
-    let capped_people = std.num.min(plan.people, w.people_cap)
+    // 4. As many people as `plan.people` says, so what walks on the grass never contradicts the population shown on the Charm.
+    let capped_people = if w.people_wait { 0 } else { std.num.min(plan.people, w.people_cap) }
     // Only the homes are dressed another way: everybody goes on with what they do.
     let same_people = same_land && w.plan == plan && w.crowd.walkers.len() == capped_people.to_u64()
     let fresh = false
-    if same_people {
-    } else if capped_people > 0 {
-        if grown is .Some(g) && w.crowd.walkers.len() > 0 && plan.seed == w.plan.seed {
-            w.crowd.sync_living(
-                terrain,
-                w.height_grid,
-                layout.obstacles,
-                layout.home_spots,
-                layout.visit_spots,
-                plan.seed,
-                capped_people,
-                has_bit(plan.lives, LIFE_FAMILY),
-                .Some(g.place),
-            )
-        } else {
-            fresh = true
-            w.crowd = Crowd.new_living(
-                terrain,
-                w.height_grid,
-                layout.obstacles,
-                layout.home_spots,
-                layout.visit_spots,
-                plan.seed,
-                capped_people,
-                has_bit(plan.lives, LIFE_FAMILY),
-            )
-        }
-    } else {
-        w.crowd = Crowd.empty()
-    }
+    if capped_people > 0 { fresh = w.settle_people(plan, grown, terrain, roads, layout, capped_people, same_people) } else if !same_people { w.crowd = Crowd.empty() }
     if fresh || w.crowd.walkers.len() == 0 { w.company.is_new = true }
     w.crowd.era = era_of_land(plan.plates)
-    if w.crowd.walkers.len() > 0 {
-        w.crowd.know_streets(plan.old_plates(), w.height_grid, layout.obstacles, layout.town, plan.sites)
-        w.crowd.know_gatherings(plan, terrain, w.height_grid, layout.obstacles, layout.town)
-        w.crowd.know_halts(halts_now(plan, roads), if w.people_cap <= PHONE_PEOPLE_CAP { 9 } else { 18 })
-        w.crowd.know_pastimes(plan, terrain, w.height_grid, layout.obstacles, fresh)
-    }
     w.crowd.places = [false; 3]
     for site in plan.sites {
         if site == 7u8 { w.crowd.places[0] = true } else if site == 17u8 { w.crowd.places[1] = true } else if site == 34u8 { w.crowd.places[2] = true }
