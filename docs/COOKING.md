@@ -168,8 +168,8 @@ W is the model of the counter, P the pieces of the thing, C a second cut. On the
 | 26 Cocoa | open pod | P dark beans | P | P | W -> P |
 | 27 Ice | three cubes | W, melts | W, melts | W, melts | W -> P crushed |
 | 28 Ham | with bone | P slices | P | W | W -> P |
-| 29 Sausage | three links | W | P coins | W | W -> P |
-| 30 Roast | tied roll | W | P slices | W | W -> P |
+| 29 Sausage | three links | P coins | P | P | W -> P |
+| 30 Roast | tied roll | P slices | P | P | W -> P |
 | 31 Pineapple | with crown | P rings | P | P | W -> P |
 | 32 Strawberry | strawberry | P halves | P | P | W -> P |
 | 33 Dragon fruit | with half a one | P slices | P | P | W -> P |
