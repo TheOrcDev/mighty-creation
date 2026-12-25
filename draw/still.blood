@@ -113,6 +113,13 @@ fn Scene.fit_flowers(mut s: Scene, mut out: wire.Out) {
 priv fn part_of_plate(plate: u8) -> u64 { if plate.to_u64() < PART_OF.len() { PART_OF[plate.to_u64()].to_u64() } else { 0 } }
 
 const NOT_THERE: u64 = 0xFFFFFFFF
+/// So many corners are written in one frame, those of forms built for it included: a few milliseconds on a phone.
+const CORNERS_A_FRAME: u64 = 8000
+/// Room for the simple shapes of all forms of a full island, in corners.
+const SIMPLE_CORNERS: u64 = 160000
+const ALL_AT_ONCE: u64 = 0xFFFFFFFFFFFF
+/// The bits of the detailed meshes in `waits`.
+const DETAILED: u64 = (1 << 12) - 1
 
 /// Everything `draw` works out about the still things of one island.
 pub struct Stills {
@@ -140,6 +147,19 @@ pub struct Stills {
     waits: u64 = 0
     /// Bake all that waits at once: for a new island.
     hurry: bool = false
+    /// Parts whose detailed mesh was never sent, one bit each. A phone opens an island without those it does not
+    /// look at closely: they are half of all corners. Such a part shows its simple shapes until then.
+    unsent: u64 = 0
+    /// The shared mesh that is being written, by its bit in `waits`, or NOT_THERE; which place in `order` comes
+    /// next, and its triangles and corners so far. It is sent when it is whole.
+    job: u64 = NOT_THERE
+    job_next: u64 = 0
+    job_triangles: u32 = 0
+    paper: Vec<u32>
+    /// While an island opens, the simple shapes built so far, one after the other, and where each form's begin and
+    /// end: every part wants them four times. Empty at all other times.
+    simple: Vec<wire.Vertex>
+    simple_at: Vec<(u32, u32)>
     /// Which things those were on the island before, by key.
     apart: Vec<u32>
     /// Things that stand still but are in no shared mesh yet. They keep a place in a batch until then.
@@ -167,7 +187,7 @@ pub struct Stills {
 }
 
 pub fn Stills.new() -> Stills {
-    Stills { home_of: [], order: [], first: Vec.filled((FORMS + 1).to_u64(), 0u32), few: Vec.filled(FORMS.to_u64(), false), newly_few: Vec.filled(FORMS.to_u64(), false), apart: [], loose: [], shares: Vec.filled((FORMS * 2).to_u64(), false), weights: Vec.filled(FORMS.to_u64(), 0u32), stirs: Vec.filled(FORMS.to_u64(), false) }
+    Stills { paper: [], simple: [], simple_at: [], home_of: [], order: [], first: Vec.filled((FORMS + 1).to_u64(), 0u32), few: Vec.filled(FORMS.to_u64(), false), newly_few: Vec.filled(FORMS.to_u64(), false), apart: [], loose: [], shares: Vec.filled((FORMS * 2).to_u64(), false), weights: Vec.filled(FORMS.to_u64(), 0u32), stirs: Vec.filled(FORMS.to_u64(), false) }
 }
 
 /// Leaves the usual places of these things empty until they are not listed any more. Call it once a frame.
@@ -198,10 +218,23 @@ fn Scene.find_gone(mut s: Scene) {
     }
 }
 
+/// A changed island comes with the next frame: remembers the one on the screen now. Laying out, remembering and
+/// beginning to grow took 40 ms together on a fast laptop, in the frame in which a find lands.
+pub fn Scene.gets_ready(mut s: Scene) {
+    if s.kept.lands.len() == 0 { return }
+    s.growth.remember(s.kept)
+    s.remembered = true
+}
+
+/// Which version of the island is on the screen. For tests.
+pub fn Scene.shown_version(s: Scene) -> u32 { s.kept.version }
+
 /// Keeps the island that stands still. Costs nothing while its version is the one kept.
 pub fn Scene.scenery(mut s: Scene, scenery: stage.Scenery) {
     if scenery.version == s.kept.version && s.kept.lands.len() > 0 { return }
     assert scenery.lands.len() <= LANDS.to_u64()
+    let was_remembered = s.remembered
+    s.remembered = false
     s.stills.apart.clear()
     for i in 0..s.stills.loose.len() {
         if s.stills.few[known(s.kept.things[i].thing.form).to_u64()] && (s.stills.loose[i] || s.growth.unsettled(i)) { stage.add(mut s.stills.apart, thing_key(s.kept.things[i].thing)) }
@@ -215,7 +248,7 @@ pub fn Scene.scenery(mut s: Scene, scenery: stage.Scenery) {
             g.way = s.homes_way
             s.homes_after = 0.0
         }
-        s.growth.remember(s.kept)
+        if !was_remembered { s.growth.remember(s.kept) }
         let old = s.growth.shown(s.kept.things)
         s.kept = scenery.clone()
         s.growth.begin(s.kept, old, g, s.calm(), s.plain_rise())
@@ -380,6 +413,8 @@ fn Scene.find_coast(mut s: Scene) {
 
 /// Sorts the things by form, and finds the forms with only a few.
 fn Scene.sort_things(mut s: Scene) {
+    // A shared mesh that is half written goes by the old order: it begins again.
+    s.stills.job = NOT_THERE
     s.stills.loose.clear()
     s.stills.home_of.clear()
     s.stills.order.clear()
@@ -847,6 +882,7 @@ fn Scene.plan_baking(mut s: Scene, mut out: wire.Out) {
     for part in 0..PARTS {
         if wants[part] == s.stills.baked[part] { continue }
         s.stills.baked[part] = wants[part]
+        if s.stills.job != NOT_THERE && s.stills.job % PARTS == part { s.stills.job = NOT_THERE }
         // The plain ones too, which stay as they were until then: without them the whole old town came back in full
         // for a moment after each find, and that is more than a phone can take.
         for kind in 0..(if plainly { BAKED_SORTS } else { PLAIN }) { s.stills.waits = s.stills.waits | (1u64 << (part + kind * PARTS).to_u32()) }
@@ -858,28 +894,117 @@ fn Scene.plan_baking(mut s: Scene, mut out: wire.Out) {
             for kind in FOR_SHADOWS..BAKED_SORTS { s.stills.waits = s.stills.waits | (1u64 << (part + kind * PARTS).to_u32()) }
         }
     }
-    while s.stills.hurry && s.stills.waits != 0 { s.bake_next(mut out) }
+    if s.stills.hurry {
+        s.stills.job = NOT_THERE
+        s.stills.unsent = if s.flags & wire.FLAG_TOUCH != 0 { s.stills.waits & DETAILED } else { 0 }
+    }
+    // What was never sent goes on waiting, but whoever counts triangles counts it.
+    // The one being written keeps its turn.
+    let going = if s.stills.job == NOT_THERE { 0 } else { 1u64 << s.stills.job.to_u32() }
+    s.stills.waits = s.stills.waits & ~s.stills.unsent | going
+    for part in 0..PARTS { if s.is_unsent(part) { s.stills.baked_triangles[part] = s.fine_triangles(part) } }
+    if !s.stills.hurry { return }
+    // Room for all of it at once: a list that doubles its way up to twenty megabytes leaves as much behind.
+    let all: u64 = 0
+    for part in 0..PARTS { all += s.fine_triangles(part).to_u64() }
+    out.words.reserve(all * 3 * wire.VERTEX_WORDS.to_u64() * (if s.flags & wire.FLAG_TOUCH != 0 { 1 } else { 2 }))
+    s.stills.simple = Vec.with_capacity<wire.Vertex>(SIMPLE_CORNERS)
+    s.stills.simple_at = Vec.filled(FORMS.to_u64(), (0u32, 0u32))
+    while s.stills.waits != 0 { s.bake_next(mut out, ALL_AT_ONCE) }
+    s.stills.simple = []
+    s.stills.simple_at = []
+    let close = s.close_parts()
+    for part in 0..PARTS { if close[part] && s.is_unsent(part) { s.stills.waits = s.stills.waits | (1u64 << part.to_u32()) } }
+    while s.stills.waits != 0 { s.bake_next(mut out, ALL_AT_ONCE) }
     s.stills.hurry = false
 }
 
-/// Bakes one of the meshes that wait. After the last one nothing is loose any more.
-fn Scene.bake_next(mut s: Scene, mut out: wire.Out) {
+fn Scene.is_unsent(s: Scene, part: u64) -> bool { (s.stills.unsent >> part.to_u32()) & 1 == 1 }
+
+/// For tests: whether this is a mesh that many things of one part share, and whether one of them still waits.
+pub fn is_shared_mesh(id: u32) -> bool {
+    for first in [MESH_BAKED, MESH_BAKED_FAR, MESH_BAKED_SHADE, MESH_BAKED_PLAIN, MESH_BAKED_SMALL] { if id >= first && id < first + PARTS.to_u32() { return true } }
+    false
+}
+pub fn Scene.still_bakes(s: Scene) -> bool { s.stills.waits != 0 || s.stills.unsent != 0 || s.things_due || s.growth.busy() }
+
+/// For tests: how many detailed meshes were never sent, and how many triangles each has or will have.
+@derive(Copy)
+pub struct FineMeshes { pub waiting: u32, pub triangles: [u32; 12] }
+
+pub fn Scene.fine_meshes(s: Scene) -> FineMeshes {
+    let f = FineMeshes { waiting: 0, triangles: [0; 12] }
+    for part in 0..PARTS {
+        if s.is_unsent(part) { f.waiting += 1 }
+        f.triangles[part] = s.stills.baked_triangles[part]
+    }
+    f
+}
+
+/// How many triangles the detailed mesh of a part has or will have.
+fn Scene.fine_triangles(s: Scene, part: u64) -> u32 {
+    let sum: u32 = 0
+    for k in 0..s.stills.order.len() {
+        let i = s.stills.order[k].to_u64()
+        if s.is_baked(i) && part_of_plate(s.kept.things[i].plate) == part { sum += s.stills.weights[known(s.kept.things[i].thing.form).to_u64()] }
+    }
+    sum
+}
+
+/// Goes on with what waits. When nothing does, the detailed meshes that were never sent come one after the other,
+/// first where the player looks.
+fn Scene.bake_on(mut s: Scene, mut out: wire.Out) {
+    if s.stills.waits == 0 && s.stills.unsent != 0 {
+        let close = s.close_parts()
+        let next: u64 = PARTS
+        for part in 0..PARTS { if s.is_unsent(part) && (next == PARTS || close[part] && !close[next]) { next = part } }
+        s.stills.waits = 1u64 << next.to_u32()
+    }
+    s.bake_next(mut out, CORNERS_A_FRAME)
+}
+
+/// Writes so many corners of one of the meshes that wait. After the last one nothing is loose any more.
+fn Scene.bake_next(mut s: Scene, mut out: wire.Out, corners: u64) {
     if s.stills.waits == 0 { return }
-    // The far ones first: they are smaller, and the shadows need them.
-    let at = PARTS * BAKED_SORTS - 1
-    while (s.stills.waits >> at.to_u32()) & 1 == 0 { at -= 1 }
-    s.stills.waits = s.stills.waits ^ (1u64 << at.to_u32())
+    let is_new = s.stills.job == NOT_THERE
+    if is_new {
+        // The far ones first: they are smaller, and the shadows need them.
+        let first = PARTS * BAKED_SORTS - 1
+        while (s.stills.waits >> first.to_u32()) & 1 == 0 { first -= 1 }
+        s.stills.job = first
+        s.stills.job_next = 0
+        s.stills.job_triangles = 0
+    }
+    let at = s.stills.job
     let part = at % PARTS
     let kind = at / PARTS
-    s.stills.baked_triangles[at] = 0
     // 1 is a part with nothing in it.
     if s.stills.baked[part] != 1 {
         let mesh = [MESH_BAKED, MESH_BAKED_FAR, MESH_BAKED_SHADE, MESH_BAKED_PLAIN, MESH_BAKED_SMALL][kind] + part.to_u32()
-        out.begin_mesh(mesh)
-        s.stills.baked_triangles[at] = s.bake_part(mut out, part, kind)
-        out.end()
+        if corners == ALL_AT_ONCE {
+            out.begin_mesh(mesh)
+            s.bake_part(mut out, part, kind, corners)
+            out.end()
+        } else {
+            // The unfinished mesh takes the place of the frame's list while it is written on.
+            std.mem.swap(mut out.words, mut s.stills.paper)
+            if is_new {
+                out.words.clear()
+                out.begin_mesh(mesh)
+            }
+            s.bake_part(mut out, part, kind, corners)
+            let is_whole = s.stills.job_next >= s.stills.order.len()
+            if is_whole { out.words[0] = wire.OUT_MESH | ((out.words.len() - 1).to_u32() << 8) }
+            std.mem.swap(mut out.words, mut s.stills.paper)
+            if !is_whole { return }
+            std.Vec.append_copy(mut out.words, s.stills.paper)
+        }
         once(mut out, [BATCH_BAKED, BATCH_BAKED_FAR, BATCH_BAKED_SHADE, BATCH_BAKED_PLAIN, BATCH_BAKED_SMALL][kind] + part.to_u32(), mesh, 1.0)
     }
+    s.stills.job = NOT_THERE
+    s.stills.baked_triangles[at] = s.stills.job_triangles
+    s.stills.waits = s.stills.waits & ~(1u64 << at.to_u32())
+    s.stills.unsent = s.stills.unsent & ~(1u64 << at.to_u32())
     if kind == FOR_SHADOWS || kind == SMALL_SHADOWS { s.shadow_fresh = false }
     if s.stills.waits != 0 { return }
     for l in mut s.stills.loose {
@@ -890,17 +1015,20 @@ fn Scene.bake_next(mut s: Scene, mut out: wire.Out) {
 
 fn Scene.is_baked(s: Scene, i: u64) -> bool { s.stills.few[known(s.kept.things[i].thing.form).to_u64()] && !s.growth.unsettled(i) && !s.is_out(i) }
 
-/// Writes the corners of one part and answers how many triangles they are.
-fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, kind: u64) -> u32 {
+/// Writes corners of one part from where the job stands, about so many, and moves it on.
+fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, kind: u64, corners: u64) {
     let detail: forms.Detail = if kind == 0 { .Near } else { .Far }
     let shade = kind == FOR_SHADOWS || kind == SMALL_SHADOWS
     let phone = s.flags & wire.FLAG_TOUCH != 0
     let apart = shade && phone && s.has_new_ages()
     let triangles: u32 = 0
+    let spent: u64 = 0
+    let next = s.stills.job_next
     let built: u16 = 65535
     let size: f32 = PLAIN_LEAST
-    for k in 0..s.stills.order.len() {
-        let i = s.stills.order[k].to_u64()
+    while next < s.stills.order.len() && spent < corners {
+        let i = s.stills.order[next].to_u64()
+        next += 1
         if !s.is_baked(i) || part_of_plate(s.kept.things[i].plate) != part { continue }
         // What homes hang out is too small to see from afar, and throws no shadow.
         if detail == .Far && s.kept.things[i].fine { continue }
@@ -908,12 +1036,13 @@ fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, kind: u64) -> u32
         if shade && !t.shadow { continue }
         // Things come sorted by form, so each mesh is built once.
         if built != t.form {
-            let _ = s.mesh.build(t.form, detail)
+            if detail == .Far { s.build_simple(t.form) } else { let _ = s.mesh.build(t.form, detail) }
             if kind == PLAIN { size = s.make_plain(t.form) } else if apart { size = size_of(s.mesh, t.form) }
             if shade && phone && is_home(t.form) { simplify(mut s.mesh) }
             if shade && phone && forms.is_tree(t.form) { simplify_tree(mut s.mesh) }
             if detail == .Far { leave_out_undersides(mut s.mesh) }
             built = t.form
+            spent += s.mesh.corners.len()
         }
         if kind == PLAIN && size * t.wide < PLAIN_LEAST { continue }
         if apart && (size * t.wide < SMALL_SHADOW) != (kind == SMALL_SHADOWS) { continue }
@@ -923,8 +1052,26 @@ fn Scene.bake_part(mut s: Scene, mut out: wire.Out, part: u64, kind: u64) -> u32
             bake_thing(mut out, s.mesh, t)
             triangles += s.mesh.triangles().to_u32()
         }
+        spent += s.mesh.corners.len()
     }
-    triangles
+    s.stills.job_next = next
+    s.stills.job_triangles += triangles
+}
+
+/// Puts a form's simple shape into `mesh`. While an island opens it is built only once.
+fn Scene.build_simple(mut s: Scene, form: u16) {
+    let at = known(form).to_u64()
+    if at < s.stills.simple_at.len() && s.stills.simple_at[at].1 > 0 {
+        s.mesh.clear()
+        for i in s.stills.simple_at[at].0.to_u64()..s.stills.simple_at[at].1.to_u64() { s.mesh.corners.push(s.stills.simple[i]) }
+        return
+    }
+    let _ = s.mesh.build(form, .Far)
+    // One more must fit: what does not is built each time.
+    if at >= s.stills.simple_at.len() || form.to_u32() >= FORMS || s.stills.simple.len() + s.mesh.corners.len() > SIMPLE_CORNERS { return }
+    let from = s.stills.simple.len().to_u32()
+    for c in s.mesh.corners { s.stills.simple.push(c) }
+    s.stills.simple_at[at] = (from, s.stills.simple.len().to_u32())
 }
 
 /// Every house of the first five ages, and what is lived in after them.
@@ -1087,7 +1234,7 @@ fn Scene.draw_baked(mut s: Scene, mut out: wire.Out, view: stage.View, seen: u64
     s.houses = 0
     for part in 0..PARTS {
         if !visible[part] { continue }
-        let kind: u64 = if close[part] && !s.rough_now[part] { 0 } else if plain[part] && s.stills.baked_triangles[part + PARTS * PLAIN] > 0 { PLAIN } else { 1 }
+        let kind: u64 = if close[part] && !s.rough_now[part] && !s.is_unsent(part) { 0 } else if plain[part] && s.stills.baked_triangles[part + PARTS * PLAIN] > 0 { PLAIN } else { 1 }
         let n = s.stills.baked_triangles[part + PARTS * kind]
         s.houses += n
         if n > 0 { s.one(mut out, s.solid(), [BATCH_BAKED, BATCH_BAKED_FAR, BATCH_BAKED_SHADE, BATCH_BAKED_PLAIN][kind] + part.to_u32(), n) }
