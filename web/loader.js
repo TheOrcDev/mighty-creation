@@ -1,5 +1,4 @@
-// Starts the Blood program, forwards browser events and replays its outbox.
-// Contract: wire/ops.blood.
+// Starts the Blood program, forwards events, replays its outbox: wire/ops.blood.
 
 /* wire:begin (written by ./mc pack, do not edit) */
 const W = { OUT_MESH: 1, OUT_MESH_FREE: 2, OUT_BATCH: 3, OUT_BATCH_FREE: 4, OUT_PROGRAM: 5, OUT_UNIFORMS: 6, OUT_PASS: 7, OUT_STATE: 8, OUT_DRAW: 9, OUT_SHARPNESS: 10, PASS_SCREEN: 0, PASS_CLEAR_COLOR: 1, PASS_CLEAR_DEPTH: 2, DRAW_DEPTH_TEST: 1, DRAW_DEPTH_WRITE: 2, DRAW_BLEND: 4, DRAW_ADD: 8, DRAW_CULL: 16, OUT_SAMPLE: 20, OUT_PLAY: 21, OUT_STOP: 22, OUT_LOUDNESS: 23, OUT_REGION: 40, OUT_LABEL_TEXT: 41, OUT_LABEL_AT: 42, OUT_FOCUS: 43, OUT_COPY: 44, OUT_PICTURE: 45, OUT_VIBRATE: 46, OUT_CANVAS: 47, OUT_SAVE: 60, OUT_FORGET: 61, OUT_REPORT: 62, OUT_LOSE_GRAPHICS: 63, EVENT_WORDS: 8, IN_DOWN: 1, IN_MOVE: 2, IN_CANCEL: 4, IN_WHEEL: 5, IN_KEY: 6, IN_CLICK: 7, IN_SIZE: 8, IN_HIDDEN: 9, IN_SHOWN: 10, IN_GRAPHICS_LOST: 11, IN_FLAGS: 12, IN_SOUND_READY: 13, IN_SAVE_FAILED: 14, IN_TIMING: 16, IN_EDGES: 17, IN_KEY_OFF: 18, KEY_ENTER: 0x110001, FLAG_REDUCED_MOTION: 1, FLAG_HIGH_CONTRAST: 2, FLAG_NO_GRAPHICS: 4, FLAG_TOUCH: 8, FLAG_SELF_TEST: 16, FLAG_BENCH: 32, FLAG_RECOVERED: 64, FLAG_NAMES_TEST: 128, VERTEX_WORDS: 4, INSTANCE_WORDS: 8, UNIFORM_FLOATS: 128, };
@@ -27,7 +26,7 @@ let words, floats, bytes, stopped = false;
 // -- What happened
 const INBOX_EVENTS = 256;
 const waiting = [];
-const recent = []; // for the crash report
+const recent = []; // for a report
 const box = new DataView(new ArrayBuffer(4));
 const bits = (f) => (box.setFloat32(0, f), box.getUint32(0));
 
@@ -90,9 +89,10 @@ function listen() {
     wakeSound();
     const at = document.activeElement;
     const onPage = at && at !== document.body && at !== view;
-    if (e.isComposing || (onPage && !/^(Esc|Backs)/.test(e.key))) return; // buttons keep their keys
+    if (e.isComposing || (onPage && /^(Enter|Tab|Arrow|Home| )/.test(e.key))) return; // buttons keep their keys
     const id = number(e.key);
     if (id) tell(W.IN_KEY, id, 0, 0, e.shiftKey | (e.ctrlKey || e.metaKey) << 1 | e.altKey << 2);
+    if (onPage && !stopped) frame(clock()); // before Enter
   });
   addEventListener('keyup', (e) => number(e.key) && tell(W.IN_KEY_OFF, number(e.key)));
   addEventListener('blur', () => tell(W.IN_KEY_OFF));
@@ -102,7 +102,7 @@ function listen() {
     const id = e.target.closest?.('[data-id]')?.dataset.id;
     if (!id || stopped) return;
     tell(W.IN_CLICK, id);
-    frame(clock()); // copying and sharing only work inside a click
+    frame(clock()); // copying only works inside a click
   });
   addEventListener('resize', measure);
   new ResizeObserver(measure).observe($('labels'));
@@ -511,7 +511,7 @@ function frame(now) {
     let size = game.mc_frame(state, inbox, told.length * W.EVENT_WORDS, now, outbox, room) >>> 0;
     if (size > room) {
       game.blood_free(outbox, room * 4);
-      outbox = lend((room = Math.ceil(size * 1.5)) * 4);
+      outbox = lend((room = size) * 4);
       size = game.mc_take(state, outbox, room) >>> 0;
     }
     const between = clock();
@@ -586,7 +586,7 @@ const add = () => (coming ??= (async () => { // things and code for later
     const first = (saved() || location.hash) && add();
     const answer = await gameReq;
     if (!answer.ok) throw Error('download ' + answer.status);
-    program = await WebAssembly.compile(await answer.arrayBuffer());
+    program = await WebAssembly.compileStreaming(answer);
     await Promise.race([first, pause(2e4)]);
     graphics();
     on('webglcontextlost', (e) => { e.preventDefault(); revive(); });
