@@ -88,8 +88,18 @@ priv fn oy_seg_dist2(px: f32, pz: f32, ax: f32, az: f32, bx: f32, bz: f32) -> f3
     (px - cx) * (px - cx) + (pz - cz) * (pz - cz)
 }
 
+@derive(Copy)
+struct OyStreet {
+    ends: (f32, f32, f32, f32)
+    need: f32
+    low: (f32, f32)
+    high: (f32, f32)
+}
+
 struct OyState {
     busy: Vec<Obstacle>
+    /// Every street with the room that stays free beside it, and the box outside of which it is not in the way.
+    streets: Vec<OyStreet>
     per_plate: [u8; 32]
     total: u32
     max_per_plate: u8
@@ -133,8 +143,15 @@ fn OyState.new(home_anchors: [HomeAnchor], still: Vec<stage.Still>, rich: bool) 
         if f == FORM_TUFT || (f >= FORM_FLOWER_0 && f <= FORM_FLOWER_2) || is_house_form(f) { continue }
         oy_add(mut busy, st.thing.place.x, st.thing.place.z, if f >= forms.FORM_DRIVEWAY && f <= forms.FORM_KIOSK { 0.56 } else { 0.24 })
     }
+    let streets: Vec<OyStreet> = Vec.with_capacity<OyStreet>(content.STREETS.len())
+    for si in 0..content.STREETS.len() {
+        let e = street_ends(si.to_u16())
+        let need = half_street(content.STREETS[si].kind) + OLD_YARD_STREET_CLEAR
+        streets.push(OyStreet { ends: e, need, low: (std.f32.min(e.0, e.2) - need, std.f32.min(e.1, e.3) - need), high: (std.f32.max(e.0, e.2) + need, std.f32.max(e.1, e.3) + need) })
+    }
     OyState {
         busy: move busy
+        streets: move streets
         per_plate: [0u8; 32]
         total: 0u32
         max_per_plate: if rich { OLD_YARD_LAPTOP_PER_QUARTER } else { OLD_YARD_PHONE_PER_QUARTER }
@@ -162,11 +179,9 @@ fn OyState.try_place(mut g: OyState, p: Patch, form: u16, size: f32, t: Terrain,
         low = std.f32.min(low, y)
         if high - low > OLD_YARD_MAX_FALL { return false }
 
-        for si in 0..content.STREETS.len() {
-            let e = street_ends(si.to_u16())
-            let need = half_street(content.STREETS[si].kind) + OLD_YARD_STREET_CLEAR
-            if q.0 < std.f32.min(e.0, e.2) - need || q.0 > std.f32.max(e.0, e.2) + need || q.1 < std.f32.min(e.1, e.3) - need || q.1 > std.f32.max(e.1, e.3) + need { continue }
-            if oy_seg_dist2(q.0, q.1, e.0, e.1, e.2, e.3) < need * need { return false }
+        for o in g.streets {
+            if q.0 < o.low.0 || q.0 > o.high.0 || q.1 < o.low.1 || q.1 > o.high.1 { continue }
+            if oy_seg_dist2(q.0, q.1, o.ends.0, o.ends.1, o.ends.2, o.ends.3) < o.need * o.need { return false }
         }
         for c in content.CORNERS {
             let dx = q.0 - c.x_centi.to_f32() / 100.0
