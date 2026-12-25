@@ -1,0 +1,195 @@
+/// Whether the birds of the island fly as birds do.
+namespace world
+
+/// How high everything that stands on the island reaches, in squares of half a unit.
+struct Tops {
+    high: Vec<f32>
+}
+const TOPS_WIDE: u64 = 400
+
+fn tops_of(w: World) -> Tops {
+    let high: Vec<f32> = Vec.with_capacity<f32>(TOPS_WIDE * TOPS_WIDE)
+    for _ in 0..TOPS_WIDE * TOPS_WIDE { high.push(-9.0) }
+    let tops = Tops { high: move high }
+    let mesh = forms.Mesh.new()
+    mesh.pack.load(extra.build_pack())
+    for form in 0..800u16 {
+        let built = false
+        for s in w.scenery_data.things {
+            let t = s.thing
+            if t.form != form { continue }
+            if !built { let _ = mesh.build(form, .Near); built = true }
+            let k: u64 = 0
+            while k + 2 < mesh.corners.len() {
+                let a = stands_out_at(t, mesh.corners[k])
+                let b = stands_out_at(t, mesh.corners[k + 1])
+                let c = stands_out_at(t, mesh.corners[k + 2])
+                for i in 0..5u32 {
+                    for j in 0..(5 - i) {
+                        let u = i.to_f32() / 4.0
+                        let v = j.to_f32() / 4.0
+                        let n = 1.0 - u - v
+                        tops.put(a.x * u + b.x * v + c.x * n, a.y * u + b.y * v + c.y * n, a.z * u + b.z * v + c.z * n)
+                    }
+                }
+                k += 3
+            }
+        }
+    }
+    tops
+}
+
+fn Tops.cell(_t: Tops, x: f32, z: f32) -> u64 {
+    let c = std.f32.clamp((x + 100.0) * 2.0, 0.0, 399.0).to_u64()
+    let r = std.f32.clamp((z + 120.0) * 2.0, 0.0, 399.0).to_u64()
+    r * TOPS_WIDE + c
+}
+fn Tops.put(mut t: Tops, x: f32, y: f32, z: f32) {
+    let k = t.cell(x, z)
+    if y > t.high[k] { t.high[k] = y }
+}
+fn Tops.at(t: Tops, x: f32, z: f32) -> f32 { t.high[t.cell(x, z)] }
+
+fn found_up_to(n: u8) -> game.Plan {
+    let f = game.Found.initial()
+    for i in 4..n { f = f.with(i) }
+    game.plan(f, content.ERA_BEFORE_PEOPLE, 7)
+}
+
+/// What was seen of the birds of the roofs and of the gulls in one minute: the bird that turned most sharply and the
+/// fastest one, how much of their time they were in the air, and how much of that they were inside of something.
+struct BirdsSeen {
+    sharpest: f32 = 0.0
+    fastest: f32 = 0.0
+    sideways: u32 = 0
+    air: f32 = 0.0
+    inside: f32 = 0.0
+}
+
+/// Watches them for a minute after so much time of playing.
+fn a_minute(plan: game.Plan, cap: u32, played: f32) -> BirdsSeen {
+    let w = World.living(7, cap)
+    let _ = w.load_pack(extra.build_pack())
+    w.apply(plan)
+    let tops = tops_of(w)
+    let dt: f32 = 1.0 / 30.0
+    for _ in 0..60 { w.step(dt) }
+    w.life.time += played
+    w.laws.time += played
+    let seen = BirdsSeen {}
+    let all: f32 = 0.0
+    let air: f32 = 0.0
+    let before = w.life.creatures.clone()
+    for _ in 0..1800 {
+        w.step(dt)
+        for i in 0..w.life.creatures.len() {
+            let c = w.life.creatures[i]
+            let o = before[i]
+            before[i] = c
+            if c.species != .Bird && c.species != .Gull { continue }
+            all += 1.0
+            seen.fastest = std.f32.max(seen.fastest, std.f32.hypot(std.f32.hypot(c.x - o.x, c.z - o.z), c.y - o.y) / dt)
+            if (c.state != 1 && c.state != BIRD_LANDS) || o.state != c.state { continue }
+            air += 1.0
+            if c.y < tops.at(c.x, c.z) - 0.4 { seen.inside += 1.0 }
+            seen.sharpest = std.f32.max(seen.sharpest, std.f32.abs(turned_to(o.facing, std.f32.sin(c.facing), std.f32.cos(c.facing))) / dt)
+            if std.f32.abs(turned_to(c.facing, c.x - o.x, c.z - o.z)) > 0.1 { seen.sideways += 1 }
+        }
+    }
+    seen.air = air / all
+    seen.inside /= std.f32.max(1.0, air)
+    dbg("in the air ${seen.air}, inside of things ${seen.inside}, turns at most ${seen.sharpest}, at most ${seen.fastest} a second")
+    seen
+}
+
+/// Birds rest most of the time, turn gently, never dash, look where they go, and touch things only where they sit.
+fn fly_well(seen: BirdsSeen) -> bool {
+    seen.air > 0.08 && seen.air < 0.45 && seen.sharpest < 1.6 && seen.fastest < 4.2 && seen.sideways == 0 && seen.inside < 0.02
+}
+
+test "birds fly calmly over a young island, however long somebody has played" {
+    assert fly_well(a_minute(found_up_to(60), 120, 0.0))
+    assert fly_well(a_minute(found_up_to(60), 120, 2400.0))
+}
+
+test "birds fly calmly over a full island, however long somebody has played" {
+    assert fly_well(a_minute(game.plan(game.Found.all_core(), content.ERA_STARS, 7), 240, 2400.0))
+}
+
+/// How many birds and gulls are not sitting.
+fn awake(lw: LifeWorld) -> u32 {
+    let n: u32 = 0
+    for c in lw.creatures { if (c.species == .Bird || c.species == .Gull) && c.state != 0 { n += 1 } }
+    n
+}
+
+test "a noise makes all birds fly once, and at night or for somebody who wants less movement they stay where they are" {
+    let w = World.living(7, 240)
+    w.apply(game.plan(game.Found.all_core(), content.ERA_STARS, 7))
+    let t = w.terrain
+    let day = stage.Sky { sun: 1.0, hour: 0.45 }
+    let night = stage.Sky { sun: 0.0, hour: 0.9 }
+    let lw = LifeWorld.new(7, LAPTOP_CREATURE_CAP)
+    lw.apply(w.plan, t, w.obstacles)
+    lw.find_perches(w.home_anchors, w.scenery_data.things, w.scenery_data.heart)
+    // Each has a perch of its own.
+    for i in 0..lw.creatures.len() {
+        for j in 0..i {
+            let a = lw.creatures[i]
+            let b = lw.creatures[j]
+            assert a.species != .Bird || b.species != .Bird || std.f32.hypot(a.x - b.x, a.z - b.z) > 1.0
+        }
+    }
+    assert awake(lw) == 0
+    lw.on_loud_clash(12.0)
+    assert awake(lw) >= 7
+    // They come home, each to its place, and do not mind the next noise.
+    for _ in 0..900 { lw.step(t, w.height_grid, w.obstacles, [], night, 0.05) }
+    assert awake(lw) == 0
+    for c in lw.creatures { if c.species == .Bird { assert std.f32.hypot(c.x - c.home_x, c.z - c.home_z) < 0.1 && std.f32.abs(c.y - c.roost) < 0.1 } }
+    lw.flock.used_to = 0.0
+    lw.on_loud_clash(12.0)
+    for _ in 0..1200 { lw.step(t, w.height_grid, w.obstacles, [], night, 0.05); assert awake(lw) == 0 }
+    lw.calm = true
+    for _ in 0..1200 { lw.step(t, w.height_grid, w.obstacles, [], day, 0.05); assert awake(lw) == 0 }
+    lw.calm = false
+    let most: u32 = 0
+    for _ in 0..1200 {
+        lw.step(t, w.height_grid, w.obstacles, [], day, 0.05)
+        most = std.num.max(most, awake(lw))
+    }
+    assert most > 0 && most < 10
+}
+
+test "flamingos rise from their pool at dusk and come back into it, without a jump and with their noses ahead" {
+    let w = World.living(7, 240)
+    w.apply(game.plan(game.Found.all_core(), content.ERA_STARS, 7))
+    let m = w.more_life
+    let was: Vec<stage.Thing> = []
+    let flew = false
+    let farthest: f32 = 0.0
+    for step in 0..1500 {
+        let sky = stage.Sky { sun: 1.0, hour: if step > 100 && step < 900 { 0.75 } else { 0.5 } }
+        m.step(sky, 1.0 / 30.0)
+        let things: Vec<stage.Thing> = []
+        m.push_things(w.height_grid, false, mut things)
+        let now: Vec<stage.Thing> = []
+        for t in things { if t.form == forms.FORM_FLAMINGO_ONE || t.form == forms.FORM_FLAMINGO_FLYING { now.push(t) } }
+        for i in 0..was.len() {
+            let gone = now[i].place.sub(was[i].place)
+            farthest = std.f32.max(farthest, gone.length())
+            let along = std.f32.hypot(gone.x, gone.z)
+            if now[i].form != forms.FORM_FLAMINGO_FLYING { continue }
+            flew = true
+            if along * 30.0 < 1.2 || now[i].place.y < m.flam_y + 1.2 { continue }
+            let nose = now[i].turn.mul_vec3(math.Vec3 { x: 0.0, y: 0.0, z: 1.0 })
+            let ahead = (nose.x * gone.x + nose.z * gone.z) / along
+            if ahead <= 0.85 { let _ = dbg("$step bird $i ahead $ahead air ${m.flam_air} was ${m.flam_was} high ${now[i].place.y - m.flam_y}") }
+            assert ahead > 0.85
+        }
+        was = move now
+    }
+    assert flew && farthest < 0.2
+    for t in was { assert t.form == forms.FORM_FLAMINGO_ONE }
+    let _ = dbg("a flamingo goes at most ${farthest * 30.0} a second")
+}

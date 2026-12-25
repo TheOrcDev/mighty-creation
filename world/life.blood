@@ -185,7 +185,7 @@ const PHONE_COUNTS: [u8; 17] = [
     2 // Pond Ducks (lake & ponds)
 ]
 
-/// One living creature on the island (52 bytes, Copy, flat in a pre-sized Vec).
+/// One living creature on the island (Copy, flat in a pre-sized Vec).
 @derive(Copy, Eq)
 pub struct Creature {
     pub species: Species
@@ -214,6 +214,12 @@ pub struct Creature {
     pub extra: f32 = 0.0
     /// Tap/surprise reaction timer (>0 while reacting, counts down to 0).
     pub react: f32 = 0.0
+    /// Of birds and ducks: how fast they turn (radians a second), go and climb (units a second) now.
+    bend: f32 = 0.0
+    pace: f32 = 0.0
+    rise: f32 = 0.0
+    /// How high the perch of a bird of the flock is, or NOWHERE while it has none.
+    roost: f32 = 0.0
 }
 
 /// All island creatures, their pre-measured foot heights, and plate settle timers.
@@ -249,18 +255,15 @@ pub struct LifeWorld {
     cat_roof: math.Vec3
     /// Cozy ground anchor beside the Hearth fire for Cat at night (x, y, z).
     cat_hearth: math.Vec3
-    /// Central perch anchor near the middle of the island for the very first Bird (x, y, z).
-    center_perch: math.Vec3
-    /// Highest perch anchor for the rest of the Bird flock (x, y, z) — Statue head or roof/hill.
-    bird_perch: math.Vec3
     /// Dunes cactus nest perch for a second Bird once Cactus is found.
     cactus_perch: math.Vec3
     /// Optional chase target for Dog (when player taps or a discovery lands).
     dog_target: math.Vec3
     dog_chase_timer: f32
-    /// Coordinated Bird flock cycle (alternates settling together and rising in formation).
-    flock_timer: f32
-    flock_flying: bool
+    /// The birds of the roofs.
+    flock: Flock = Flock {}
+    /// Whether the player wants less movement: then no bird takes off by itself.
+    pub calm: bool = false
     /// Elapsed clock in seconds.
     pub time: f32
     rng: u32
@@ -328,13 +331,9 @@ pub fn LifeWorld.new(seed: u32, cap: u32) -> LifeWorld {
         has_hearth: false
         cat_roof: math.Vec3 { x: 6.57, y: 2.75, z: 0.0 }
         cat_hearth: math.Vec3 { x: 4.52, y: 1.0, z: -2.64 }
-        center_perch: math.Vec3 { x: -2.0, y: 3.2, z: 1.5 }
-        bird_perch: math.Vec3 { x: 0.0, y: 3.6, z: -2.0 }
         cactus_perch: math.Vec3 { x: 32.5, y: 2.2, z: -9.0 }
         dog_target: math.Vec3.ZERO
         dog_chase_timer: 0.0
-        flock_timer: 8.5
-        flock_flying: true
         time: 0.0
         rng: init_rng
     }
@@ -370,8 +369,7 @@ pub fn LifeWorld.reveal(mut lw: LifeWorld, plan: game.Plan, t: Terrain, obs: Obs
             let d = std.f32.hypot(c.x - place.x, c.z - place.z)
             if d < 6.5 {
                 if c.species == .Bird && c.state == 0u8 {
-                    c.state = 1u8
-                    c.react = 1.2
+                    lw.startles(mut c, 1.2)
                 } else if c.species == .Sheep || c.species == .Frog {
                     c.react = 0.9
                 }
@@ -405,17 +403,15 @@ pub fn LifeWorld.chase_debris(mut lw: LifeWorld, place: math.Vec3) {
     lw.dog_chase_timer = 5.5
 }
 
-/// Rare world moment: when a clash is loud, perched birds burst out of trees and rooftops
-/// into a startled sky scatter! Never blocks crafting or hides needs.
+/// Rare world moment: when a clash is loud the birds take off from trees and roofs. After the first they are used to it
+/// for a while, or they would never sit down while somebody crafts.
 pub fn LifeWorld.on_loud_clash(mut lw: LifeWorld, speed: f32) {
-    if !std.f32.is_finite(speed) || speed < LOUD_CLASH_SPEED { return }
+    if !std.f32.is_finite(speed) || speed < LOUD_CLASH_SPEED || lw.flock.used_to > 0.0 || lw.flock.stays { return }
+    lw.flock.used_to = USED_TO_NOISE
     for i in 0..lw.creatures.len() {
         let c = lw.creatures[i]
         if c.species == .Bird {
-            c.state = 1u8
-            c.timer = 7.5 + next_life_f32(mut lw.rng) * 4.5
-            c.react = 2.0
-            c.y = std.f32.max(c.y, 2.4)
+            lw.startles(mut c, 2.0)
             lw.creatures[i] = c
         }
     }
@@ -457,23 +453,14 @@ pub fn LifeWorld.tap(mut lw: LifeWorld, place: math.Vec3) -> bool {
             hit = true
             match c.species {
                 .Bird => {
-                    // Birds scatter upward together at once!
-                    c.state = 1u8
-                    c.timer = 8.0 + next_life_f32(mut lw.rng) * 5.0
-                    c.react = 1.6
-                    c.y = std.f32.max(c.y, 2.2)
-                    lw.flock_flying = true
-                    lw.flock_timer = 11.0
+                    lw.startles(mut c, 1.6)
                 }
                 .Gull => {
-                    // Coastal gull bursts up into a wide wheeling thermal!
-                    c.state = 1u8
-                    c.timer = 9.0 + next_life_f32(mut lw.rng) * 6.0
+                    // It takes off by itself with the next step.
                     c.react = 1.4
-                    c.y = std.f32.max(c.y, 1.8)
                 }
                 .Duck => {
-                    // Pond duck quacks and paddles in a playful circle!
+                    // It swims away.
                     c.state = 2u8
                     c.timer = 2.6
                     c.react = 1.4
@@ -543,12 +530,6 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
     if lw.dog_chase_timer > 0.0 {
         lw.dog_chase_timer = std.f32.max(0.0, lw.dog_chase_timer - dt)
     }
-    lw.flock_timer -= dt
-    if lw.flock_timer <= 0.0 {
-        lw.flock_flying = !lw.flock_flying
-        lw.flock_timer = if lw.flock_flying { 11.0 + next_life_f32(mut lw.rng) * 6.0 } else { 8.0 + next_life_f32(mut lw.rng) * 5.0 }
-    }
-
     // Compute Sheep flock centre and Horse position once for cross-species interactions (zero alloc).
     let sheep_cx: f32 = 0.0
     let sheep_cz: f32 = 0.0
@@ -580,6 +561,8 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
     }
 
     let is_night_or_dusk = sky.hour >= 0.74 || sky.hour <= 0.22
+    lw.flock.stays = is_night_or_dusk || lw.calm
+    lw.step_flock(dt)
     let is_moonrise = sky.moon > 0.3 && (sky.hour >= 0.72 || sky.hour <= 0.20)
 
     for i in 0..lw.creatures.len() {
@@ -595,8 +578,8 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
 
         match c.species {
             .Bird => {
-                let perch = if c.tag == 0u8 { lw.center_perch } else if c.tag == 1u8 && lw.has_cactus { lw.cactus_perch } else { lw.bird_perch }
-                step_bird_flock(mut c, perch, lw.flock_flying, walkers, lw.time, dt, sky.wind, mut lw.rng)
+                let above = sample_ground_y(t, grid, c.x + std.f32.sin(c.facing) * 2.0, c.z + std.f32.cos(c.facing) * 2.0) + BIRD_OVER_HILLS
+                step_bird(mut c, std.f32.max(lw.flock.high, above), lw.flock.stays, dt)
             }
             .Fish => step_fish_jumping(mut c, t, lw.has_lake, walkers, dt, mut lw.rng)
             .Turtle => step_turtle(mut c, t, grid, obs, dt, mut lw.rng)
@@ -638,7 +621,7 @@ pub fn LifeWorld.step(mut lw: LifeWorld, t: Terrain, grid: HeightGrid, obs: Obst
             .Cat => step_cat(mut c, lw.cat_roof, lw.cat_hearth, lw.has_hearth && is_night_or_dusk, dt)
             .Robot => step_robot(mut c, t, grid, obs, dt, mut lw.rng)
             .Dove => step_dove(mut c, lw.time, dt)
-            .Gull => step_gull(mut c, t, sky.wind, lw.time, walkers, dt, mut lw.rng)
+            .Gull => step_gull(mut c, t, obs, lw.flock.stays, walkers, dt, mut lw.rng)
             .Duck => step_duck(mut c, t, lw.era <= content.ERA_CLAY, walkers, dt, mut lw.rng)
         }
         lw.creatures[i] = c
@@ -680,12 +663,12 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
                     tall = base_scale * (1.0 + bob)
                     wide = base_scale * (1.0 - bob * 0.5)
                 } else {
-                    // Circling/scattering: brisk wingbeat squash + bank into turn.
-                    let flap = std.f32.sin(c.phase * 14.0)
-                    tall = base_scale * (1.0 + flap * 0.16)
-                    wide = base_scale * (1.0 - flap * 0.08)
-                    roll = 0.24
-                    pitch = if c.react > 0.6 { 0.35 } else { flap * 0.08 }
+                    // A few beats, a long glide, and it leans into its turn.
+                    let flap = c.beats(13.0)
+                    tall = base_scale * (1.0 + flap * 0.13)
+                    wide = base_scale * (1.0 - flap * 0.06)
+                    roll = -c.bend * BIRD_LEANS
+                    pitch = c.rise * BIRD_NOSE_UP
                 }
             }
             .Fish => {
@@ -923,18 +906,16 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
             }
             .Gull => {
                 if c.state == 0u8 {
-                    // Perched on sandy beach / harbour rock: gentle look-around bob.
+                    form = forms.FORM_GULL_SITS
                     let bob = std.f32.sin(c.phase * 2.4) * 0.04
                     tall = base_scale * (1.0 + bob)
                     wide = base_scale * (1.0 - bob * 0.4)
                 } else {
-                    // Wheeling coastal glide alternating with crisp wingbeats!
-                    let flap = std.f32.sin(c.phase * 9.5)
-                    let gliding = std.f32.sin(c.phase * 0.8 + c.tag.to_f32()) > 0.1
-                    tall = base_scale * (1.0 + (if gliding { 0.02 } else { flap * 0.16 }))
-                    wide = base_scale * (1.06 - (if gliding { 0.0 } else { flap * 0.06 }))
-                    roll = 0.28 + (if gliding { 0.08 } else { 0.0 })
-                    pitch = if c.react > 0.5 { 0.28 } else { flap * 0.06 }
+                    let flap = c.beats(8.0)
+                    tall = base_scale * (1.0 + flap * 0.16)
+                    wide = base_scale * (1.06 - flap * 0.06)
+                    roll = -c.bend * BIRD_LEANS
+                    pitch = c.rise * BIRD_NOSE_UP
                 }
             }
             .Duck => {
@@ -949,10 +930,8 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
                     pitch = -0.68 + std.f32.sin(c.phase * 5.0) * 0.08
                     y = water_y - 0.08 + bob * 0.5
                 } else if c.state == 2u8 {
-                    // Startled quack-paddle circle with playful splash hops!
-                    let hop = std.f32.abs(std.f32.sin(c.phase * 10.0)) * 0.12
-                    roll = std.f32.sin(c.phase * 10.0) * 0.14
-                    y = water_y - 0.04 + hop
+                    roll = std.f32.sin(c.phase * 6.0) * 0.1
+                    y = water_y - 0.04 + bob
                 } else {
                     roll = std.f32.sin(c.phase * 3.0) * 0.07
                     y = water_y - 0.04 + bob
@@ -963,7 +942,8 @@ pub fn LifeWorld.push_things(lw: LifeWorld, t: Terrain, grid: HeightGrid, mut th
 
         let px = c.x
         let pz = c.z
-        let faces = c.facing
+        // A bird that sits looks about.
+        let faces = if c.state == 0u8 && (c.species == .Bird || c.species == .Gull) { c.facing + c.bend } else { c.facing }
         if lw.friends && c.species == .Dog {
             dog_faces = c.facing
             back = .Some(math.Vec3 { x: c.x - std.f32.sin(c.facing) * 0.06, y: y + foot * tall * DOG_BACK, z: c.z - std.f32.cos(c.facing) * 0.06 })
@@ -1075,7 +1055,7 @@ priv fn LifeWorld.rebuild_from_plan(mut lw: LifeWorld, plan: game.Plan, t: Terra
         if n == 0 { continue }
         let sp = species_from_index(si)
         for k in 0..n {
-            let born = spawn_creature(sp, k, n, plan.old_plates(), lw.peace, t, obs, lw.has_lake, lw.cat_roof, lw.center_perch, lw.bird_perch, lw.creatures, mut rng)
+            let born = spawn_creature(sp, k, n, plan.old_plates(), lw.peace, t, obs, lw.has_lake, lw.cat_roof, lw.creatures, mut rng)
             stage.add(mut lw.creatures, born)
         }
     }
@@ -1083,11 +1063,9 @@ priv fn LifeWorld.rebuild_from_plan(mut lw: LifeWorld, plan: game.Plan, t: Terra
 }
 
 priv fn LifeWorld.update_landmarks(mut lw: LifeWorld, plan: game.Plan, t: Terrain) {
-    // Warmest central roof for Cat, plus highest bird perch overall and central perch for Bird #0.
-    let found_cat_home = false
+    // Warmest central roof for the cat.
     let best_cat_d2: f32 = 1.0e9
-    let best = math.Vec3 { x: -3.8, y: t.height(-3.8, -4.2) + 0.35, z: -4.2 }
-    let mid = math.Vec3 { x: 0.0, y: -1.0e6, z: 0.0 }
+    lw.cat_roof = math.Vec3 { x: 2.6, y: t.height(2.6, -1.2) + 0.08, z: -1.2 }
     for hid_u8 in plan.homes {
         let hid = hid_u8.to_u64()
         if hid >= content.HOME_SLOT_COUNT { continue }
@@ -1095,65 +1073,22 @@ priv fn LifeWorld.update_landmarks(mut lw: LifeWorld, plan: game.Plan, t: Terrai
         let hx = slot.x_centi.to_f32() / 100.0
         let hz = slot.z_centi.to_f32() / 100.0
         let d2 = hx * hx + hz * hz
-        let gh = t.height(hx, hz)
-        if d2 < best_cat_d2 {
-            best_cat_d2 = d2
-            let cat_h: f32 = match slot.kind {
-                .FirstHouse => 1.66
-                .TimberHouse | .TownHome => 2.55
-                .ClayHut => 1.65
-                .BrickHome => 2.45
-                _ => 1.55
-            }
-            lw.cat_roof = math.Vec3 { x: hx, y: gh + cat_h, z: hz }
-            found_cat_home = true
+        if d2 >= best_cat_d2 { continue }
+        best_cat_d2 = d2
+        let cat_h: f32 = match slot.kind {
+            .FirstHouse => 1.66
+            .TimberHouse | .TownHome => 2.55
+            .ClayHut => 1.65
+            .BrickHome => 2.45
+            _ => 1.55
         }
-        if lowered(hid_u8) == 1.0 {
-            let roof_h: f32 = match slot.kind {
-                .CityTower | .Skyscraper | .StarTower => 6.4
-                .TimberHouse | .TownHome => 2.55
-                .BrickHome => 2.45
-                _ => 1.7
-            }
-            let top_y = gh + roof_h + 0.22
-            if top_y > best.y { best = math.Vec3 { x: hx, y: top_y, z: hz } }
-            if d2 <= 156.0 && top_y > mid.y { mid = math.Vec3 { x: hx, y: top_y, z: hz } }
-        }
-    }
-    if !found_cat_home {
-        lw.cat_roof = math.Vec3 { x: 2.6, y: t.height(2.6, -1.2) + 0.08, z: -1.2 }
-    }
-    if mid.y < lw.cat_roof.y + 0.25 {
-        mid = math.Vec3 { x: lw.cat_roof.x + 0.55, y: lw.cat_roof.y + 0.25, z: lw.cat_roof.z + 0.35 }
+        lw.cat_roof = math.Vec3 { x: hx, y: t.height(hx, hz) + cat_h, z: hz }
     }
 
     // Warm hearth sleeping spot for Cat at night (just beside SITE_SPOTS[7] Hearth fire ring).
     let hearth_x = content.SITE_SPOTS[7].x_centi.to_f32() / 100.0 - 1.25
     let hearth_z = content.SITE_SPOTS[7].z_centi.to_f32() / 100.0 + 0.65
     lw.cat_hearth = math.Vec3 { x: hearth_x, y: t.height(hearth_x, hearth_z) + 0.04, z: hearth_z }
-
-    for sid in plan.sites {
-        let idx = sid.to_u64()
-        if idx < content.SITE_SPOTS.len() {
-            let sp = content.SITE_SPOTS[idx]
-            let sx = sp.x_centi.to_f32() / 100.0
-            let sz = sp.z_centi.to_f32() / 100.0
-            let extra_h: f32 = match sid {
-                48u8 => 2.2   // Statue head
-                18u8 => 4.2   // Lighthouse lantern
-                11u8 => 3.2   // Observatory dome
-                34u8 => 3.6   // Bell tower
-                _ => 0.0
-            }
-            if extra_h > 0.0 {
-                let top_y = t.height(sx, sz) + extra_h
-                if top_y > best.y { best = math.Vec3 { x: sx, y: top_y, z: sz } }
-                if sx * sx + sz * sz <= 156.0 && top_y > mid.y { mid = math.Vec3 { x: sx, y: top_y, z: sz } }
-            }
-        }
-    }
-    lw.bird_perch = best
-    lw.center_perch = mid
 
     // Dunes cactus nest perch (PLAN.md section 15: "one wears a bird's nest once birds exist").
     let cx = plate_cx(content.PLATE_DUNES.to_u64()) + 1.6
@@ -1231,8 +1166,6 @@ priv fn spawn_creature(
     obs: ObstacleGrid,
     has_lake: bool,
     cat_roof: math.Vec3,
-    center_perch: math.Vec3,
-    bird_perch: math.Vec3,
     placed: [Creature],
     mut rng: u32,
 ) -> Creature {
@@ -1246,19 +1179,16 @@ priv fn spawn_creature(
         .Gull => return spawn_gull(slot, total, plates, t, obs, placed, mut rng)
         .Duck => return spawn_duck(slot, total, plates, t, has_lake, placed, mut rng)
         .Bird => {
-            let p_ref = if slot == 0 { center_perch } else { bird_perch }
-            let ang = frac * std.f32.TAU
-            let rad = if slot == 0 { 4.2 } else { 5.5 + (slot % 3).to_f32() * 2.2 }
-            c.state = if slot == 0 { 0u8 } else { 1u8 }
+            // `World` shows it its own roof or tree with `find_perches`; until then they sit side by side.
             c.plate = NO_PLATE
-            c.x = if slot == 0 { p_ref.x } else { p_ref.x + std.f32.cos(ang) * rad }
-            c.y = if slot == 0 { p_ref.y } else { 6.2 + (slot % 3).to_f32() * 1.1 }
-            c.z = if slot == 0 { p_ref.z } else { p_ref.z + std.f32.sin(ang) * rad }
-            c.tx = p_ref.x; c.tz = p_ref.z
-            c.home_x = p_ref.x; c.home_z = p_ref.z
-            c.facing = ang
-            c.timer = 4.0 + next_life_f32(mut rng) * 7.0
-            c.extra = rad
+            c.x = cat_roof.x + (slot.to_f32() - 2.0) * 0.34
+            c.y = cat_roof.y + 0.25
+            c.z = cat_roof.z + (if slot % 2 == 0 { 0.22 } else { -0.22 })
+            c.home_x = c.x
+            c.home_z = c.z
+            c.roost = NOWHERE
+            c.facing = frac * std.f32.TAU
+            c.timer = next_life_f32(mut rng)
         }
         .Fish => {
             // Distribute pond fish across active terrain ponds (front half of Home Lake first)
