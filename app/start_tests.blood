@@ -1,0 +1,107 @@
+/// Opening a full island quickly: a phone gets what its first picture shows, and the rest in small pieces.
+namespace app
+
+/// A list this long, in words, was 47 MB before 2026-12-25 and lay in memory twice.
+const FIRST_LIST_MOST: u64 = 8000000
+/// Frames in which the rest has to be there.
+const REST_WITHIN: u32 = 600
+
+test "a phone opens a full island without the fine shapes it does not show, and gets them a little at a time" {
+    let g = Game.new(std.bytes.of_str("${game.encode_save_text(everything_in(content.LAST_ERA))}\n\n"), wire.FLAG_TOUCH)
+    assert g.load_pack(extra.build_pack())
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: (2.0f32).to_bits(), b: (16.0f32).to_bits() }]), 1000.25)
+    assert g.out.words.len() < FIRST_LIST_MOST
+    let counted = g.scene.fine_meshes()
+    assert counted.waiting > 0
+    let frames: u32 = 0
+    while g.scene.fine_meshes().waiting > 0 && frames < REST_WITHIN {
+        g.frame([], g.now_ms + 16.6667)
+        frames += 1
+        // Whoever counted on these triangles before they came counted right.
+        assert g.scene.fine_meshes().triangles == counted.triangles
+    }
+    assert frames < REST_WITHIN
+}
+
+test "a find that lands changes the picture two frames later, and only once" {
+    let g = started("${game.encode_save_text(everything_in(content.ERA_STARS))}\n\n")
+    let _ = play(mut g, 60)?
+    let shown = g.scene.shown_version()
+    assert shown == g.land.scenery().version
+    let plan = g.island.plan()
+    g.land.reveal(plan, 100)
+    let laid_out = g.land.scenery().version
+    assert laid_out != shown
+    for wait in [true, true, false] {
+        g.frame([], g.now_ms + 16.6667)
+        assert (g.scene.shown_version() == shown) == wait
+    }
+    let _ = play(mut g, 30)?
+    assert g.scene.shown_version() == laid_out && g.land.scenery().version == laid_out
+}
+
+test "a new island and one that only changes its flags are shown in the same frame" {
+    let g = started("${game.encode_save_text(everything_in(content.ERA_STARS))}\n\n")
+    assert g.scene.shown_version() == g.land.scenery().version
+}
+
+/// Plays until every shared mesh is there. Answers with one number for each, made of all its corners.
+fn shared_meshes(mut g: Game) -> Vec<u32> {
+    let sums: Vec<u32> = Vec.filled(2000u64, 0u32)
+    let frames: u32 = 0
+    loop {
+        for r in wire.records(g.out.words) {
+            if r.op != wire.OUT_MESH || !draw.is_shared_mesh(g.out.words[r.at]) { continue }
+            let id = g.out.words[r.at].to_u64()
+            let sum = sum_with(0, g.out.words[r.at + 1..r.at + r.size])
+            sums[id] = sum
+        }
+        if frames > 30 && !g.scene.still_bakes() || frames > 1500 { break }
+        g.frame([], g.now_ms + 16.6667)
+        frames += 1
+    }
+    assert frames <= 1500
+    sums
+}
+
+/// A find that lands so many frames after a full island opened, while its last meshes are being written, leaves the
+/// same shared meshes as an island opened afterwards.
+fn lands_cleanly(item: u8, after_frames: u32) needs { std.test.Asserts } {
+    let state = everything_in(content.LAST_ERA)
+    state.found = state.found.without(item)
+    let size = wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: (2.0f32).to_bits(), b: (16.0f32).to_bits() }])
+    let g = Game.new(std.bytes.of_str("${game.encode_save_text(state)}\n\n"), wire.FLAG_TOUCH)
+    assert g.load_pack(extra.build_pack())
+    g.frame(size, 1000.25)
+    let _ = shared_meshes_for(mut g, after_frames)
+    assert g.scene.fine_meshes().waiting > 0
+    g.island.found.insert(item)
+    g.land.reveal(g.island.plan(), item)
+    let after = shared_meshes(mut g)
+    let again = Game.new(std.bytes.of_str("${game.encode_save_text(g.island)}\n\n"), wire.FLAG_TOUCH)
+    assert again.load_pack(extra.build_pack())
+    again.frame(size, 1000.25)
+    let fresh = shared_meshes(mut again)
+    assert again.land.scenery().things == g.land.scenery().things
+    let wrong: u32 = 0
+    let same: u32 = 0
+    for id in 0..after.len() {
+        if after[id] == 0 { continue }
+        if fresh[id] == after[id] { same += 1 } else { wrong += 1 }
+    }
+    assert wrong == 0 && same > 0
+}
+
+test "a find that lands while the first shared mesh is being written spoils none" { lands_cleanly(100, 4) }
+test "a find that lands a little later spoils no shared mesh either" { lands_cleanly(170, 17) }
+test "nor does one that lands later still" { lands_cleanly(60, 30) }
+
+/// Plays so many frames and counts the shared meshes that came in them.
+fn shared_meshes_for(mut g: Game, frames: u32) -> u32 {
+    let n: u32 = 0
+    for _ in 0..frames {
+        g.frame([], g.now_ms + 16.6667)
+        for r in wire.records(g.out.words) { if r.op == wire.OUT_MESH && draw.is_shared_mesh(g.out.words[r.at]) { n += 1 } }
+    }
+    n
+}
