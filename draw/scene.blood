@@ -140,7 +140,8 @@ pub struct Scene {
     counts: Vec<u32>
     /// Moving kinds that share one mesh this frame, and how many triangles that has.
     light: Vec<bool>
-    /// The moving things of which none is near the walker: on a phone or tablet they show their simple models.
+    /// The moving things of which none is near the walker: on a phone or tablet they show their simple models. So do
+    /// all on a laptop that looks from very far away.
     afar: Vec<bool>
     /// How large each form is that somebody on foot has met (`in_the_way.blood`).
     girths: Vec<Girth>
@@ -394,7 +395,7 @@ pub fn Scene.draw(mut s: Scene, mut out: wire.Out, view: stage.View, things: [st
     let blooms = s.lands_with_flowers(view)
     if seen != s.seen || distant != s.distant || blooms != s.blooms || s.things_due {
         s.blooms = blooms
-        if distant != s.distant && s.may_rest_small() { s.shadow_fresh = false }
+        if distant != s.distant { s.shadow_fresh = false }
         s.seen = seen
         s.distant = distant
         s.send_still_things(mut out, LAYER_STILL, true)
@@ -940,8 +941,10 @@ priv fn is_ring_token(t: stage.Thing, view: stage.View) -> bool {
 fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
     for layer in LAYER_WORLD..=LAYER_HAND_CLEAR { s.clear_layer(layer) }
     let simple = s.on_street() && s.may_rest_small()
-    for a in mut s.afar { a = simple }
-    if simple { for t in s.all { if !t.in_hand && t.place.distance(view.eye) < FINE_WITHIN * std.f32.max(1.0, t.wide) { s.afar[known(t.form).to_u64()] = false } } }
+    let all_simple = simple || s.shows_simple()
+    for a in mut s.afar { a = all_simple }
+    // On a laptop whatever throws a shadow stays as fine as it is, above all the last find: it cannot share a mesh anyway.
+    if all_simple { for t in s.all { if !t.in_hand && (if simple { t.place.distance(view.eye) < FINE_WITHIN * std.f32.max(1.0, t.wide) } else { t.shadow || t.form == forms.FORM_LITTLE_SUN }) { s.afar[known(t.form).to_u64()] = false } } }
     for p in 0..PERSON_SLOTS.to_u64() { s.near_people[p] = 0 }
     for i in 0..s.all.len() {
         let form = known(s.all[i].form)
@@ -985,7 +988,7 @@ fn Scene.gather(mut s: Scene, mut out: wire.Out, view: stage.View) {
 
 /// A laptop takes the Ring apart only where the picture then needs no more draw calls than this, and forgets a fuller
 /// picture this slowly, in calls a frame: the shadows are not drawn in each.
-const LAPTOP_CALLS: f32 = 186.0
+const LAPTOP_CALLS: f32 = 168.0
 const FORGETS_CALLS: f32 = 0.25
 
 /// Whether a laptop joins the Ring now. Once joined for a flight or for new land it stays so until nothing grows, all
@@ -1126,11 +1129,14 @@ priv fn bake_hand_thing(mut out: wire.Out, m: forms.Mesh, t: stage.Thing, view: 
 
 /// So many kinds of moving things have a draw call of their own on a phone. Of the others the lightest
 /// share a mesh that is made anew each frame, so more kinds of carts and lanterns cost no calls.
-const OWN_KINDS: u32 = 24
+const OWN_KINDS: u32 = 18
 /// The same on a larger screen, which may draw 200 times in a frame.
-const OWN_KINDS_LAPTOP: u32 = 38
+const OWN_KINDS_LAPTOP: u32 = 30
 /// The most triangles that mesh may have: it is sent again each frame.
 const LIGHT_MOST: u32 = 9000
+/// A corner in a mesh lies at most 128 units from the middle of the world. A kind of which one is farther out than
+/// this, such as gulls over the open sea, stays by itself.
+const LIGHT_REACH: f32 = 124.0
 
 fn Scene.send_light(mut s: Scene, mut out: wire.Out) {
     s.light_triangles = 0
@@ -1148,12 +1154,12 @@ fn Scene.send_light(mut s: Scene, mut out: wire.Out) {
         }
     }
     if kinds <= own { return }
-    // What throws a shadow is drawn into the shadow map from its own batch.
+    // What throws a shadow is drawn into the shadow map from its own batch. And no corner may lie too far out.
     for t in s.all {
         if layer_of(t) == LAYER_WORLD && !has_limbs(t.form) { s.light[known(t.form).to_u64()] = true }
     }
     for t in s.all {
-        if layer_of(t) == LAYER_WORLD && t.shadow { s.light[known(t.form).to_u64()] = false }
+        if layer_of(t) == LAYER_WORLD && (t.shadow || std.f32.max(std.f32.abs(t.place.x), std.f32.abs(t.place.z)) > LIGHT_REACH) { s.light[known(t.form).to_u64()] = false }
     }
     let open = false
     // One draw call more than it saves would be none saved.
@@ -1264,7 +1270,7 @@ fn Scene.draw_layer(mut s: Scene, mut out: wire.Out, layer: u32, program: u32) {
         let n = s.counts[at]
         if n == 0 { continue }
         let triangles = s.shapes[s.mesh_in(layer, f.to_u16()).to_u64()].triangles * n
-        if layer == LAYER_STILL_SHADOW && is_flower(f.to_u16()) && (s.rests_small_shadows() || s.leaves_shade(triangles)) { continue }
+        if layer == LAYER_STILL_SHADOW && is_flower(f.to_u16()) && (s.distant || s.rests_small_shadows() || s.leaves_shade(triangles)) { continue }
         s.one(mut out, program, at.to_u32(), triangles)
     }
 }
