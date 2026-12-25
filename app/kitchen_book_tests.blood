@@ -1,0 +1,77 @@
+/// The cookbook in the whole game.
+namespace app
+
+fn in_kitchen() -> Game {
+    let g = at_home()
+    g.kitchen_here = true
+    g.carry_out(.Cook { on: true })
+    for _ in 0..200 { g.frame([], g.now_ms + 16.0) }
+    g
+}
+
+/// The last text of a region of the page in this frame, or "".
+fn Game.wrote(g: Game, part: u32) -> str fails { std.Malformed } {
+    let text = ""
+    for r in wire.records(g.out.words) { if r.op == wire.OUT_REGION && g.out.words[r.at] == part { text = wire.text_of(g.out.words, r, 1)? } }
+    text
+}
+
+fn Game.sends(mut g: Game, kind: u32, id: u32) { g.frame(wire.encode_events([wire.Event { kind, id }]), g.now_ms + 16.0) }
+
+test "a meal from the book is cooked again: B, a tap, and it comes out of the same place" {
+    let g = in_kitchen()
+    assert g.cooks() && g.keeps_meal(.Meal { meal: stage.MEAL_FRIED_EGG, way: 0 })
+    g.sends(wire.IN_KEY, 98)
+    let text = g.wrote(wire.REGION_MIXES)?
+    assert text.contains("Fried egg") && text.contains("Egg in the pan") && !text.contains("Omelette")
+    let from = text.find("<li><button type=\"button\" id=\"b") ?? 0
+    let id: u32 = 0
+    let raw: [u8] = text
+    let at = from + 31
+    while raw[at] >= 48 && raw[at] <= 57 {
+        id = id * 10 + (raw[at] - 48).to_u32()
+        at += 1
+    }
+    g.sends(wire.IN_CLICK, id)
+    assert !g.page.is_covered()
+    let ready = false
+    for _ in 0..600 {
+        g.frame([], g.now_ms + 16.0)
+        if g.wrote(wire.REGION_LINE)?.contains("Fried egg") { ready = true }
+    }
+    assert ready && game.meal_count(g.island) == 1
+}
+
+test "every meal, by every way it can be made, has a line in the book, and no way names what is not on the counter" {
+    let g = in_kitchen()
+    for r in kitchen.MEAL_RECIPES {
+        let d = g.dish_of(game.meal_entry(r.meal, r.way, false))
+        assert d.meal == r.meal && d.place == r.place && !d.star
+        for t in d.things { assert t == stage.NOTHING || g.cook.room[0].cooking.shelf.has(t) }
+    }
+    for made in 0..4u8 { assert g.dish_of(game.meal_entry(game.MADE_MEAL_BASE + made, 0, true)).things[0] != stage.NOTHING }
+}
+
+test "a second way to a known meal stands in the book beside the first, and is no new meal" {
+    let g = in_kitchen()
+    // Two ways of one meal that the counter has all things for.
+    let found: Vec<page.Dish> = []
+    for r in kitchen.MEAL_RECIPES {
+        let d = g.dish_of(game.meal_entry(r.meal, r.way, false))
+        if d.things[0] == stage.NOTHING || !found.is_empty() && found[0].meal != d.meal { continue }
+        if found.is_empty() {
+            let more: u32 = 0
+            for o in kitchen.MEAL_RECIPES { if o.meal == r.meal && g.dish_of(game.meal_entry(o.meal, o.way, false)).things[0] != stage.NOTHING { more += 1 } }
+            if more < 2 { continue }
+        }
+        if found.len() < 2 {
+            found.push(d)
+            game.cook(mut g.island, r.meal, r.way, false)
+        }
+    }
+    assert found.len() == 2 && game.meal_count(g.island) == 1
+    for _ in 0..3 { g.frame([], g.now_ms + 16.0) }
+    g.sends(wire.IN_KEY, 98)
+    let text = g.wrote(wire.REGION_MIXES)?
+    assert text.split("<li>").len() == 2 && text.split(" again: ").len() == 2
+}

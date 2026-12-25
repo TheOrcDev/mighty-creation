@@ -1,0 +1,120 @@
+/// The yellow bulb in the kitchen, as on the island (`wishes/help.blood`): one press says how a meal looks that can be made
+/// now and was never cooked, a second one, after a try or some time, names one thing that goes into it. Never the place, never
+/// the second thing. Then it rests.
+namespace kitchen
+
+const THINK_FIRST: f32 = 20.0
+const REST_AFTER: f32 = 60.0
+
+@derive(Copy, Eq)
+enum ClueNow {
+    Ready
+    Given
+    Resting
+}
+
+/// What a press says: how `meal` looks, and one `thing` that goes into it, or `stage.NOTHING`.
+@derive(Copy, Eq)
+pub struct Hint {
+    pub meal: u8
+    pub thing: u8
+}
+
+@derive(Copy, Eq)
+pub struct Clue {
+    now: ClueNow = .Ready
+    meal: u8 = stage.NOTHING
+    thing: u8 = stage.NOTHING
+    since: f32 = 0.0
+    tried: bool = false
+    /// Something can be made that was never cooked.
+    pub is_there: bool = false
+}
+
+pub fn Clue.is_resting(c: Clue) -> bool { c.now == .Resting }
+
+/// Hears what is on the counter and what was cooked: when the player comes in, and after every new meal or thing.
+pub fn Clue.know(mut c: Clue, island: game.SaveData, shelf: Shelf) {
+    if c.meal != stage.NOTHING && game.has_meal(island, c.meal) {
+        c.now = .Ready
+        c.meal = stage.NOTHING
+    }
+    c.is_there = wanted(island, shelf, stage.NOTHING).is_some()
+}
+
+pub fn Clue.press(mut c: Clue, island: game.SaveData, shelf: Shelf) -> Option<Hint> {
+    if c.now == .Ready {
+        let .Some(next) = wanted(island, shelf, c.meal) else { return .None }
+        c.meal = next.meal
+        c.thing = next.thing
+        c.now = .Given
+        c.since = 0.0
+        c.tried = false
+    } else if c.now == .Given && (c.tried || c.since >= THINK_FIRST) {
+        c.now = .Resting
+        c.since = 0.0
+    }
+    // Pressed too soon, or while it rests, the same words can be heard once more.
+    .Some(Hint { meal: c.meal, thing: if c.now == .Resting { c.thing } else { stage.NOTHING } })
+}
+
+pub fn Clue.step(mut c: Clue, seconds: f32, told: [stage.Cooked]) {
+    for t in told {
+        match t {
+            .Begins { .. } => { c.tried = true }
+            _ => {}
+        }
+    }
+    c.since += std.f32.max(0.0, seconds)
+    if c.now == .Resting && c.since >= REST_AFTER { c.now = .Ready }
+}
+
+/// The simplest meals first, among them any, but not `last` again when there is another.
+fn wanted(island: game.SaveData, shelf: Shelf, last: u8) -> Option<Hint> {
+    let seed = island.seed ^ game.meal_count(island) * 7919
+    let best: Option<Hint> = .None
+    let best_score: u32 = 0
+    for i in 0..MEAL_RECIPES.len() {
+        let r = MEAL_RECIPES[i]
+        let many: u32 = 0
+        let is_here = true
+        let thing = stage.NOTHING
+        for t in [r.a, r.b, r.c] {
+            if t == stage.NOTHING { continue }
+            many += 1
+            if !shelf.has(t) { is_here = false }
+            // What was made here is told last: the island's own things say more.
+            if thing == stage.NOTHING || t.to_u64() < ISLAND_THING_COUNT { thing = t }
+        }
+        if !is_here || !is_served(r.meal) || game.has_meal(island, r.meal) { continue }
+        let score = 1 + (3 - many) * 1000 + mixed(seed ^ r.meal.to_u32()) % 1000 + (if r.meal == last { 0 } else { 10000 })
+        if score > best_score {
+            best_score = score
+            best = .Some(Hint { meal: r.meal, thing })
+        }
+    }
+    if best is .Some(b) { if b.meal != last { return best } }
+    // The meals of "any two or three of a kind".
+    for i in 0..KIND_RULES.len() {
+        let k = KIND_RULES[i]
+        if !is_served(k.meal) || k.meal == last || game.has_meal(island, k.meal) { continue }
+        let many: u32 = 0
+        let thing = stage.NOTHING
+        for t in 0..stage.THING_COUNT {
+            if THING_KIND[t] != k.kind || !shelf.has(t.to_u8()) { continue }
+            many += 1
+            thing = t.to_u8()
+        }
+        if many >= 2 { return .Some(Hint { meal: k.meal, thing }) }
+    }
+    best
+}
+
+/// In the first step some meals of these things had no place to be made in.
+fn is_served(meal: u8) -> bool { OPEN_STEP > 1 || is_step1_meal(meal) }
+
+@overflow(wrap)
+fn mixed(x: u32) -> u32 {
+    let y = (x ^ (x >> 15)) * 0x2C1B3C6D
+    (y ^ (y >> 12)) * 0x297A2D39 >> 7
+}

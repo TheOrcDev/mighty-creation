@@ -20,6 +20,8 @@ const ROOM_SUN_COLOR: math.Vec3 = math.Vec3 { x: 1.20, y: 0.96, z: 0.65 }
 const ROOM_SKY: math.Vec3 = math.Vec3 { x: 0.68, y: 0.62, z: 0.56 }
 const ROOM_GROUND: math.Vec3 = math.Vec3 { x: 0.52, y: 0.41, z: 0.31 }
 const ROOM_WINDOW: math.Vec3 = math.Vec3 { x: 0.38, y: 0.42, z: 0.46 }
+const OVEN_FIRE: u16 = 3199
+const ROOM_CAT: u16 = 3201
 const ROOM_FIRE: math.Vec3 = math.Vec3 { x: 2.2, y: 0.95, z: 0.26 }
 
 /// What `draw` knows of the kitchen.
@@ -33,6 +35,10 @@ pub struct Inside {
     steam: u32 = 0
     /// The triangles of each form, 0 while it is not on the chip.
     forms: Vec<u32> = []
+    /// The same for the meshes that throw their shadows, where those are others (`room_cheap.blood`).
+    shades: Vec<u32> = []
+    shell_shade: u32 = 0
+    food_shade: u32 = 0
     counts: Vec<u32> = []
     /// The room was in the last picture, and not the island.
     seen: bool = false
@@ -48,6 +54,10 @@ struct Stove {
     /// It cooks for so many seconds more, and is golden for so many.
     cooks: f32 = 0.0
     golden: f32 = 0.0
+    /// Seconds since it began.
+    since: f32 = 0.0
+    /// The colour of what fell in last, for the chips on the board.
+    tint: [u8; 3] = CHIPS_PALE
     /// 0 to 1, following both.
     heat: f32 = 0.0
     glow: f32 = 0.0
@@ -57,10 +67,11 @@ struct Stove {
 fn Inside.forget(mut i: Inside) {
     i.sent = 0
     for n in mut i.forms { n = 0 }
+    for n in mut i.shades { n = 0 }
 }
 
 /// The kinds that are there as soon as one comes in, so they are sent on the way.
-const SENT_FIRST: [u16; 13] = [3181, 3182, 3183, 3184, 3185, 3195, 3196, 3197, 3198, 3187, 3186, 3002, 3192]
+const SENT_FIRST: [u16; 15] = [3181, 3182, 3183, 3199, 3202, 3184, 3185, 3195, 3196, 3197, 3198, 3187, 3186, 3002, 3192]
 
 /// Sends the next piece of the kitchen, at most one in each frame, while the island is still in the picture.
 @inline(never)
@@ -74,6 +85,7 @@ pub fn Scene.prepares_room(mut s: Scene, mut out: wire.Out, tall: bool) {
 fn Scene.room_shell(mut s: Scene, mut out: wire.Out, tall: bool, all: bool) -> bool {
     if s.inside.forms.len() == 0 {
         s.inside.forms = Vec.filled(ROOM_FORMS, 0u32)
+        s.inside.shades = Vec.filled(ROOM_FORMS, 0u32)
         s.inside.counts = Vec.filled(ROOM_FORMS, 0u32)
     }
     if s.inside.tall != tall {
@@ -89,16 +101,28 @@ fn Scene.room_shell(mut s: Scene, mut out: wire.Out, tall: bool, all: bool) -> b
         s.mesh.ball(math.Vec3.ONE, 1)
         s.mesh.send(mut out, MESH_STEAM)
         s.inside.steam = s.mesh.triangles().to_u32()
+        s.mesh.clear()
+        s.mesh.pen.at = math.Vec3 { x: 0.0, y: FOOD_SHADE_AT, z: 0.0 }
+        s.mesh.ball(FOOD_SHADE_SIZE, 1)
+        s.mesh.send(mut out, MESH_FOOD_SHADE)
+        s.inside.food_shade = s.mesh.triangles().to_u32()
         s.inside.sent = 1
         if !all { return true }
         sent = true
     }
     if s.inside.sent == 1 {
         s.mesh.kitchen_shell(tall)
+        keep_sunny(mut s.mesh.corners)
+        s.mesh.send(mut out, MESH_SHELL_SHADE)
+        s.inside.shell_shade = s.mesh.triangles().to_u32()
+        once(mut out, BATCH_ROOM + MESH_SHELL_SHADE, MESH_SHELL_SHADE, 1.0)
+        s.mesh.kitchen_shell(tall)
+        keep_seen(mut s.mesh.corners, FROM_ROOM)
         s.mesh.send(mut out, MESH_SHELL)
         s.inside.shell = s.mesh.triangles().to_u32()
         once(mut out, BATCH_ROOM + MESH_SHELL, MESH_SHELL, 1.0)
         s.mesh.kitchen_sides(tall)
+        keep_seen(mut s.mesh.corners, FROM_ROOM)
         s.mesh.send(mut out, MESH_SIDES)
         s.inside.sides = s.mesh.triangles().to_u32()
         once(mut out, BATCH_ROOM + MESH_SIDES, MESH_SIDES, 1.0)
@@ -108,6 +132,7 @@ fn Scene.room_shell(mut s: Scene, mut out: wire.Out, tall: bool, all: bool) -> b
     }
     if s.inside.sent == 2 {
         s.mesh.kitchen_outside(tall)
+        keep_seen(mut s.mesh.corners, FROM_ROOM)
         s.mesh.send(mut out, MESH_OUTSIDE)
         s.inside.outside = s.mesh.triangles().to_u32()
         out.begin_batch(BATCH_ROOM + MESH_OUTSIDE, MESH_OUTSIDE)
@@ -124,14 +149,22 @@ fn Scene.need_in_room(mut s: Scene, mut out: wire.Out, form: u16) -> bool {
     let at = (form - stage.FORM_FOOD).to_u64()
     if s.inside.forms[at] > 0 { return false }
     s.mesh.clear()
-    if !s.mesh.kitchen(form, .Near) || s.mesh.triangles() == 0 {
+    // The cat is the island's own.
+    if form == ROOM_CAT { let _ = s.mesh.build(content.ITEM_CAT.to_u16(), .Near) } else { let _ = s.mesh.kitchen(form, .Near) }
+    if s.mesh.triangles() == 0 {
         // Nothing is ever missing altogether: a small stone stands in for it.
         s.mesh.clear()
         s.mesh.part(forms.Part { piece: .Box, size: [90, 60, 90], paint: .Pave }, .Near)
     }
     s.mesh.shade_foot()
+    if eye_room(form) is .Some(eye) { keep_seen(mut s.mesh.corners, eye) }
     s.mesh.send(mut out, form.to_u32())
     s.inside.forms[at] = s.mesh.triangles().to_u32()
+    if has_shade(form) {
+        s.builds_shade(form)
+        s.mesh.send(mut out, (form + SHADE).to_u32())
+        s.inside.shades[at] = s.mesh.triangles().to_u32()
+    }
     true
 }
 
@@ -161,6 +194,7 @@ fn shine_of(form: u16) -> u8 {
         3191 | 3192 | 3193 | 3194 | 3198 => 130
         3185 => 70
         3196 => 160
+        3202 => 60
         3183 | 3184 | 3187 | 3195 => 0
         _ => if form < stage.FORM_KITCHEN { 46 } else { 0 }
     }
@@ -183,24 +217,19 @@ pub fn Scene.draw_room(mut s: Scene, mut out: wire.Out, view: stage.View, things
     for t in things {
         if !is_of_room(t) { continue }
         let _ = s.need_in_room(mut out, t.form)
+        // Steam stands over the pot from the start.
+        if t.form == stage.FORM_POT { s.inside.stoves[1].at = math.Vec3 { x: t.place.x, y: 0.9, z: t.place.z } }
         s.inside.counts[(t.form - stage.FORM_FOOD).to_u64()] += 1
     }
     for i in 0..ROOM_FORMS {
         if s.inside.counts[i] == 0 { continue }
         let form = stage.FORM_FOOD + i.to_u16()
-        out.begin_batch(BATCH_ROOM + form.to_u32(), form.to_u32())
-        for t in things {
-            if t.form != form { continue }
-            out.instance(wire.Instance {
-                x: t.place.x, y: t.place.y, z: t.place.z
-                qx: t.turn.x, qy: t.turn.y, qz: t.turn.z, qw: t.turn.w
-                wide: t.wide, tall: t.tall, r: t.r, g: t.g, b: t.b, alpha: t.alpha
-                phase: shine_of(form), glow: t.glow
-            })
-        }
-        out.end()
+        let grows: f32 = if form == OVEN_FIRE { s.fire_burns() } else { 1.0 }
+        batch_of_room(mut out, things, form, form, grows)
+        if s.inside.shades[i] > 0 { batch_of_room(mut out, things, form, form + SHADE, grows) }
     }
     let puffs = s.send_steam(mut out)
+    let resting = food_shades(mut out, things)
     for group in 0..2u32 {
         out.begin_batch(BATCH_SPRITES + group, MESH_SPRITE)
         s.sprite_counts[group.to_u64()] = s.sprites.write(mut out, group)
@@ -212,9 +241,11 @@ pub fn Scene.draw_room(mut s: Scene, mut out: wire.Out, view: stage.View, things
     // The island's own shadow map is drawn anew when one comes out.
     s.shadow_fresh = false
     out.pass(wire.PASS_SHADOW, s.shadow_size(), wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
-    out.state(wire.DRAW_SOLID)
-    s.one(mut out, PROGRAM_SHADOW, BATCH_ROOM + MESH_SHELL, s.inside.shell)
-    for i in 0..ROOM_FORMS { if s.inside.counts[i] > 0 && casts_in_room(things, stage.FORM_FOOD + i.to_u16()) { s.draw_of_room(mut out, PROGRAM_SHADOW, i) } }
+    // Both sides, for crates and pot are open.
+    out.state(wire.DRAW_SOLID & ~wire.DRAW_CULL)
+    s.one(mut out, PROGRAM_SHADOW, BATCH_ROOM + MESH_SHELL_SHADE, s.inside.shell_shade)
+    if resting > 0 { s.one(mut out, PROGRAM_SHADOW, BATCH_ROOM + MESH_FOOD_SHADE, s.inside.food_shade * resting) }
+    for i in 0..ROOM_FORMS { if s.inside.counts[i] > 0 && casts_in_room(things, stage.FORM_FOOD + i.to_u16()) { s.shade_of_room(mut out, i) } }
 
     out.pass(wire.PASS_SCREEN, 0, wire.PASS_CLEAR_COLOR | wire.PASS_CLEAR_DEPTH, 0.55, 0.80, 0.96)
     out.state(wire.DRAW_SOLID)
@@ -227,6 +258,27 @@ pub fn Scene.draw_room(mut s: Scene, mut out: wire.Out, view: stage.View, things
         s.one(mut out, PROGRAM_ROOM, BATCH_ROOM + MESH_STEAM, s.inside.steam * puffs)
     }
     s.draw_sprites(mut out, 0)
+}
+
+/// All things of this form in one batch, drawn with this mesh.
+fn batch_of_room(mut out: wire.Out, things: [stage.Thing], form: u16, mesh: u16, grows: f32) {
+    out.begin_batch(BATCH_ROOM + mesh.to_u32(), mesh.to_u32())
+    for t in things {
+        if t.form != form { continue }
+        out.instance(wire.Instance {
+            x: t.place.x, y: t.place.y, z: t.place.z
+            qx: t.turn.x, qy: t.turn.y, qz: t.turn.z, qw: t.turn.w
+            wide: t.wide, tall: t.tall * grows, r: t.r, g: t.g, b: t.b, alpha: t.alpha
+            phase: shine_of(form), glow: t.glow
+        })
+    }
+    out.end()
+}
+
+/// The shadow of all things of a form: its own mesh for that, or the model.
+fn Scene.shade_of_room(mut s: Scene, mut out: wire.Out, i: u64) {
+    if s.inside.shades[i] == 0 { return s.draw_of_room(mut out, PROGRAM_SHADOW, i) }
+    s.one(mut out, PROGRAM_SHADOW, BATCH_ROOM + (stage.FORM_FOOD + SHADE).to_u32() + i.to_u32(), s.inside.shades[i] * s.inside.counts[i])
 }
 
 fn Scene.draw_of_room(mut s: Scene, mut out: wire.Out, program: u32, i: u64) { s.one(mut out, program, BATCH_ROOM + stage.FORM_FOOD.to_u32() + i.to_u32(), s.inside.forms[i] * s.inside.counts[i]) }
@@ -246,9 +298,6 @@ fn Scene.room_uniforms(s: Scene, mut out: wire.Out, view: stage.View, reach: f32
     let sun = ROOM_SUN.normalize_or_zero()
     let t = s.inside.time
     let light = sun_camera(sun, ROOM_MIDDLE, reach)
-    let calm = s.flags & wire.FLAG_REDUCED_MOTION != 0
-    // The flames never burn quite alike.
-    let flicker: f32 = if calm { 1.0 } else { 1.0 + 0.10 * std.f32.sin(t * 11.0) + 0.07 * std.f32.sin(t * 17.3 + 1.0) }
     out.begin(wire.OUT_UNIFORMS)
     matrix(mut out, view.camera)
     matrix(mut out, light)
@@ -262,7 +311,7 @@ fn Scene.room_uniforms(s: Scene, mut out: wire.Out, view: stage.View, reach: f32
     row(mut out, view.eye, t)
     row(mut out, sun, 0.0)
     row(mut out, if s.inside.tall { math.Vec3 { x: 4.15, y: -4.35, z: -3.0 } } else { math.Vec3 { x: 7.9, y: -1.95, z: -3.0 } }, 0.0)
-    row(mut out, if s.inside.tall { math.Vec3 { x: -1.78, y: 0.45, z: 2.2 } } else { math.Vec3 { x: 5.3, y: 0.5, z: 0.35 } }, flicker * (0.5 + 0.8 * s.inside.stoves[2].heat))
+    row(mut out, fire_at(s.inside.tall), s.fire_burns() * (0.65 + 0.7 * s.inside.stoves[2].heat))
     row(mut out, ROOM_FIRE, 0.0)
     row(mut out, ROOM_WINDOW, 0.0)
     row(mut out, ROOM_SKY, s.cover)
@@ -304,9 +353,13 @@ fn Scene.hears_cooking(mut s: Scene, c: stage.Cooked) {
             s.inside.stoves[i].at = at
             s.inside.stoves[i].cooks = seconds
             s.inside.stoves[i].golden = 0.0
-            s.hot_air(at, 5, 0.9, HAZE_FALLS)
+            s.inside.stoves[i].since = 0.0
+            if place != .Board { s.hot_air(at, 5, 0.9, HAZE_FALLS) }
         }
-        .FellIn { speed, at, .. } => s.hot_air(at, 3, 0.5 + 0.03 * std.f32.min(speed, 20.0), HAZE_FALLS)
+        .FellIn { thing, place, speed, at } => {
+            s.inside.stoves[place.index().to_u64()].tint = chips_of(thing)
+            s.hot_air(at, 3, 0.5 + 0.03 * std.f32.min(speed, 20.0), HAZE_FALLS)
+        }
         .Missed { at, .. } => s.hot_air(at, 5, 0.7, HAZE)
         .Golden { place, seconds, at } => {
             let i = place.index().to_u64()
@@ -360,42 +413,145 @@ fn Scene.stoves_go_on(mut s: Scene, seconds: f32) {
         let o = s.inside.stoves[i]
         o.cooks = std.f32.max(0.0, o.cooks - seconds)
         o.golden = std.f32.max(0.0, o.golden - seconds)
+        let before = o.since
+        o.since = std.f32.min(o.since + seconds, 60.0)
         o.heat += ((if o.cooks > 0.0 || o.golden > 0.0 { 1.0 } else { 0.0 }) - o.heat) * near
         o.glow += ((if o.golden > 0.0 { 1.0 } else { 0.0 }) - o.glow) * std.f32.min(1.0, near * 1.6)
         s.inside.stoves[i] = o
         if o.golden > 0.0 && s.sprites.chance() < seconds * 16.0 { s.twinkles(o.at.add(math.Vec3 { x: 0.0, y: 0.3, z: 0.0 }), 1, 1.8) }
-        if o.heat > 0.3 && s.sprites.chance() < seconds * 4.0 { s.hot_air(o.at, 1, 0.35, HAZE) }
+        if i == BOARD {
+            // Each knock of the knife raises a little flour.
+            for k in KNOCKS { if o.cooks > 0.0 && before < k && o.since >= k { s.hot_air(o.at, 5, 0.55, 0.3) } }
+        } else if o.heat > 0.3 && s.sprites.chance() < seconds * 4.0 {
+            s.hot_air(o.at, 1, 0.35, HAZE)
+        }
     }
+}
+
+const BOARD: u64 = 3
+/// The knife comes down so many seconds after the start: the times of `kitchen/places.blood`.
+const KNOCKS: [f32; 3] = [0.45, 0.95, 1.45]
+/// So many chips fly at each knock, and so long, in seconds.
+const CHIPS: u32 = 5
+const CHIPS_FLY: f32 = 0.32
+const CHIPS_PALE: [u8; 3] = [250, 238, 208]
+
+/// The colour of what the knife leaves on the board.
+fn chips_of(thing: u8) -> [u8; 3] {
+    match thing {
+        stage.THING_TOMATO | stage.THING_APPLE | stage.THING_BERRIES | stage.THING_HAM => [226, 74, 58]
+        stage.THING_CARROT | stage.THING_PUMPKIN | stage.THING_SHRIMP => [242, 142, 52]
+        stage.THING_HERBS | stage.THING_BEANS | stage.THING_SEAWEED => [112, 178, 64]
+        stage.THING_CHEESE | stage.THING_LEMON | stage.THING_HONEY | stage.THING_CORN => [250, 206, 72]
+        stage.THING_COCOA | stage.THING_MUSHROOM => [140, 92, 62]
+        _ => CHIPS_PALE
+    }
+}
+
+/// Chips hop off the board at each knock and lie on it as long as there is something to do. With reduced motion they lie
+/// there at once. Answers how many.
+fn Scene.send_chips(s: Scene, mut out: wire.Out, calm: bool) -> u32 {
+    let o = s.inside.stoves[BOARD]
+    if o.heat < 0.05 { return 0 }
+    let n: u32 = 0
+    for i in 0..CHIPS * 3 {
+        let since = (o.since - KNOCKS[(i / CHIPS).to_u64()]) / CHIPS_FLY
+        if since < 0.0 { continue }
+        let part = if calm { 1.0 } else { std.f32.min(1.0, since) }
+        let own = std.f32.fract(i.to_f32() * 0.618)
+        let way = i.to_f32() * 2.4
+        // Round what lies in the middle, farther to the sides than to front and back.
+        let size = (0.10 + 0.07 * own) * std.f32.min(1.0, o.heat * 1.5)
+        let turn = math.Quat.from_rotation_y(way * 3.0 + part * 4.0)
+        out.instance(wire.Instance {
+            x: o.at.x + std.f32.cos(way) * (0.35 + (0.60 + 0.35 * own) * part), y: o.at.y + 0.04 + 3.0 * (0.5 + own) * part * (1.0 - part), z: o.at.z + std.f32.sin(way) * (0.25 + (0.30 + 0.20 * own) * part)
+            qx: turn.x, qy: turn.y, qz: turn.z, qw: turn.w
+            wide: size, tall: size * 0.6, r: o.tint[0], g: o.tint[1], b: o.tint[2]
+        })
+        n += 1
+    }
+    n
 }
 
 /// Clouds with faces, as the sky has them, that rise out of what cooks and grow and melt away. They follow the clock alone,
 /// so nothing is kept of them. Answers how many.
-const STEAM_PUFFS: u32 = 7
+const STEAM_PUFFS: u32 = 8
+/// The pot says that it is hot, also at rest: so often, in seconds, one or two small puffs rise from it. They live so long,
+/// the second starts so much later, and they rise so far that they are gone below the window. The first is a part of `CLOCK_ROUND`.
+const WISP_EVERY: f32 = CLOCK_ROUND / 80.0
+const WISP_LASTS: f32 = 2.6
+const WISP_LATER: f32 = 0.8
+const WISP_RISES: f32 = 1.0
+/// The balls of a puff: where, and how large, as parts of its size.
+const WISP_BALLS: [[f32; 4]; 3] = [[0.0, 0.08, 0.0, 0.85], [-0.48, -0.08, 0.05, 0.58], [0.46, -0.04, 0.05, 0.66]]
+/// From the food in the oven to the inside of its chimney's top.
+const OVER_CHIMNEY: math.Vec3 = math.Vec3 { x: 0.0, y: 2.1, z: -0.65 }
 fn Scene.send_steam(s: Scene, mut out: wire.Out) -> u32 {
-    let n: u32 = 0
-    if s.flags & wire.FLAG_REDUCED_MOTION != 0 { return 0 }
-    for i in 0..4u64 {
+    let calm = s.flags & wire.FLAG_REDUCED_MOTION != 0
+    out.begin_batch(BATCH_ROOM + MESH_STEAM, MESH_STEAM)
+    let n = s.send_chips(mut out, calm)
+    for i in 0..(if calm { 0u64 } else { BOARD }) {
         let o = s.inside.stoves[i]
+        if i == stage.Place.Pot.index().to_u64() { n += s.send_wisp(mut out, o) }
         if o.heat < 0.05 { continue }
+        // The oven smokes from its chimney; on a phone it has none.
+        let pipe = i == 2 && !s.inside.tall
+        let from = if pipe { o.at.add(OVER_CHIMNEY) } else { o.at }
+        let spread: f32 = if pipe { 0.3 } else { 1.0 }
         for k in 0..STEAM_PUFFS {
             let own = k.to_f32() * 0.618 + i.to_f32() * 0.27
-            let t = std.f32.fract(s.inside.time * 0.42 + k.to_f32() / STEAM_PUFFS.to_f32())
+            let t = std.f32.fract(s.inside.time * 0.4 + k.to_f32() / STEAM_PUFFS.to_f32())
             let sway = std.f32.sin(own * 20.0 + t * 3.0)
-            let size = o.heat * (0.26 + 0.6 * t) * (0.75 + 0.5 * std.f32.fract(own * 7.3)) * std.f32.min(1.0, t * 8.0) * std.f32.min(1.0, (1.0 - t) * 3.0)
-            if size < 0.02 { continue }
-            if n == 0 { out.begin_batch(BATCH_ROOM + MESH_STEAM, MESH_STEAM) }
+            let size = o.heat * (0.32 + 0.8 * t) * (0.7 + 0.6 * std.f32.fract(own * 7.3)) * std.f32.min(1.0, t * 8.0) * std.f32.min(1.0, (1.0 - t) * 3.5)
             let turn = math.Quat.from_rotation_y(own * 9.0 + t).mul(math.Quat.from_rotation_x(own * 5.0 + t * 0.8))
             out.instance(wire.Instance {
-                x: o.at.x + 0.4 * std.f32.sin(own * 6.283) + 0.25 * sway * t, y: o.at.y + 0.5 + 3.1 * t, z: o.at.z + 0.35 * std.f32.cos(own * 6.283)
+                x: from.x + 0.5 * spread * std.f32.sin(own * 6.283) + 0.35 * sway * t, y: from.y + 0.5 + 3.4 * t, z: from.z + 0.4 * spread * std.f32.cos(own * 6.283)
                 qx: turn.x, qy: turn.y, qz: turn.z, qw: turn.w
                 wide: size, tall: size, alpha: (250.0 * std.f32.min(1.0, (1.0 - t) * 2.6)).to_u8(), glow: 70
             })
             n += 1
         }
     }
-    if n > 0 { out.end() }
+    out.end()
     n
 }
+
+/// The thin wisp over a pot in which nothing cooks. Full steam takes its place. Answers how many balls.
+fn Scene.send_wisp(s: Scene, mut out: wire.Out, pot: Stove) -> u32 {
+    let n: u32 = 0
+    let since = std.f32.rem_euclid(s.inside.time, WISP_EVERY)
+    // Every other time it is one puff only.
+    let count: u32 = if std.f32.rem_euclid(s.inside.time, WISP_EVERY * 2.0) < WISP_EVERY { 2 } else { 1 }
+    for k in 0..count {
+        let t = (since - k.to_f32() * WISP_LATER) / WISP_LASTS
+        if t <= 0.0 || t >= 1.0 { continue }
+        let side: f32 = if k == 0 { -0.22 } else { 0.26 }
+        let size = (1.0 - pot.heat) * (0.46 + 0.34 * t) * std.f32.min(1.0, t * 5.0) * std.f32.min(1.0, (1.0 - t) * 2.5)
+        let x = pot.at.x + side + 0.12 * std.f32.sin(t * 5.0 + side * 9.0)
+        let y = pot.at.y + 0.5 + WISP_RISES * t
+        // Like the small clouds in the sky: a round one between two smaller ones.
+        for b in WISP_BALLS {
+            let turn = math.Quat.from_rotation_y(b[0] * 5.0 + side * 9.0 + t).mul(math.Quat.from_rotation_x(b[0] * 3.0 + side))
+            out.instance(wire.Instance {
+                x: x + b[0] * size, y: y + b[1] * size, z: pot.at.z + b[2] * size
+                qx: turn.x, qy: turn.y, qz: turn.z, qw: turn.w
+                wide: b[3] * size, tall: b[3] * size, alpha: (200.0 * std.f32.min(1.0, (1.0 - t) * 2.0)).to_u8(), glow: 70
+            })
+            n += 1
+        }
+    }
+    n
+}
+
+/// How high the oven's fire burns now, and how bright: never quite alike, and more while something bakes.
+fn Scene.fire_burns(s: Scene) -> f32 {
+    let t = s.inside.time
+    let calm = s.flags & wire.FLAG_REDUCED_MOTION != 0
+    (0.85 + 0.35 * s.inside.stoves[2].heat) * (if calm { 1.0 } else { 1.0 + 0.05 * std.f32.sin(t * 5.0) + 0.03 * std.f32.sin(t * 8.3 + 1.0) })
+}
+
+/// Where the oven's fire gives its light from: before the flames, in the mouth.
+fn fire_at(tall: bool) -> math.Vec3 { if tall { math.Vec3 { x: -1.78, y: 0.5, z: -2.3 } } else { math.Vec3 { x: 5.3, y: 0.5, z: 0.35 } } }
 
 // ---- The way there ------------------------------------------------------------------------------
 

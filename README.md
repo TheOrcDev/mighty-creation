@@ -96,7 +96,7 @@ minutes, even on a strong computer.
 | `asks/`, `wishes/` | What the island asks for, and the Hint button |
 | `turning/` | How a new era begins |
 | `missions/` | The Festival: what people wish for, and its big evening |
-| `kitchen/` | The kitchen: what stands on the counter, throwing it into a pan or a pot, and what becomes of it |
+| `kitchen/` | The kitchen: what stands on the counter, throwing it into pan, pot or oven or onto the board, and what becomes of it |
 | `sound/`, `page/` | Sounds and music. Names, settings and the plain list |
 | `stage/`, `wire/` | Words the folders share, and the contract with the loader |
 | `app/` | Joins all of it, and tests the whole game |

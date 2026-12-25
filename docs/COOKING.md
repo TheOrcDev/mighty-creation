@@ -39,9 +39,16 @@ This file holds recipes. Never show it to players, and never copy a recipe into 
 | 3:30 | The book top right moves once. Five meals are in it, with picture and recipe |
 | 4:30 | The arrow top left. Outside, somebody carries your omelette to a table, two sit down and eat, and a big fried egg turns on the sign above the kitchen |
 
+**Calm comes first**
+
+- The house is simply there. Nobody has to go in, and an island says **once for good** that it has a kitchen, not on every visit.
+- **The counter begins with 8 things, also on an island that has found everything.** Each new meal brings one more crate, until all the island has is there. A test plays the whole way: there is always something new to cook, and never more than one new crate for a meal.
+- In the kitchen nothing opens by itself, and nothing asks for anything. The bulb and the book wait until they are tapped.
+- There is always the same one way out: the arrow top left, or Esc.
+
 **What draws you back**
 
-- **After ten minutes:** a new find brings a new ingredient. A small crate stands at the kitchen door and hops once. It is a fact ("There is flour in the kitchen."), never advice.
+- **After ten minutes:** a new find brings a new ingredient. It stands on the counter when one comes in, or after the next new meals when there are eight and more. Nothing calls anybody to the kitchen.
 - **After an hour:** the later finds bring the world: rice, cocoa, spice, chili, olives, coconuts. Whole families of meals open at once.
 - **In the late ages:** each of the five ages after Stars has one ingredient of its own: pineapple (Atoll), strawberry (Biodome), dragon fruit (Sky Island), melon (Moon Garden), and a star fruit in the last. They are real fruits that suit their land.
 - **A favourite now and then:** somebody at the kitchen door would like a dish **that is already in your book**. Cook it again and it stands on that home's window sill for good. Whoever does not want to, walks past; nobody is sad and nothing runs out. At most one asks at a time, and never while the island is short of something.
@@ -110,8 +117,8 @@ The kitchen helps little, on purpose:
 
 | | Phone, 390 x 844 | Laptop, 1440 x 900 |
 | --- | --- | --- |
-| Places | Two rows: pan and pot, below them board and oven, each at least 120 px wide | Side by side: board, pan, pot, oven |
-| Counter | Two rows of 6 small boxes, as in the sketch; slides sideways when there are more than 12; four small signs: All, Garden, Farm and sea, Larder | Two rows of 6 boxes, as in the sketch, up to two rows of 10 |
+| Places | Two rows: oven and pot, below them pan and board, each at least 120 px wide | Side by side: board, pan, pot, oven |
+| Counter | Two rows of 6 small boxes, as in the sketch; slides sideways when there are more than 12, and then has four small signs that sort it: All, Garden, Farm and sea, Larder | Two rows of 6 boxes, as in the sketch, up to two rows of 12 without sliding |
 | The book | The sheet of "My combinations", one column | The same, two or three columns |
 
 - **The book is the sheet we already have** ("My combinations", `page/mixes.blood`), dressed as an open book with cream pages. It takes still pictures of our own models on the player's own device, so there are no picture files, and a screen reader can already read it.
@@ -157,7 +164,7 @@ The save has a list with two bytes for each entry, "Oddities, oldest first". Sin
 - **Reading comes before writing:** a version that keeps every number it does not know apart from the Oddities, and writes it back unchanged, is published one bundle before the first meal can be cooked. It is one step for both plans, built by the thread of the missions; the kitchen uses it. It is built: `SaveData.unknown`, commit `f6614aaf`. Finds come first in the list, then everything newer. A link written by such a version carries all numbers as they are, so our reader takes all three kinds from a save and from a link alike. Tests to add: real saves and links with meals, opened by the build before; and one of each kind added to `game/old_saves_tests.blood`.
 - Mixes that failed are not saved.
 - **Old islands** open with a kitchen in the same moment, and the counter has everything their finds give. A finished island starts with all 36.
-- What is on the counter is never saved: it follows from the finds. Cheese, dough, pasta and bread are there once they were made (Bread also when the island has found it).
+- What is on the counter is never saved: it follows from the finds and from how many meals were cooked. Cheese, dough, pasta and bread are there once they were made (Bread also when the island has found it).
 
 ## 8. Technology
 
@@ -181,9 +188,9 @@ The save has a list with two bytes for each entry, "Oddities, oldest first". Sin
 - **Limits:** the kitchen file at most **100,000 bytes**, checked on every push, and it does not count into the whole-game limit, because only somebody who cooks loads it. The whole game without the kitchen and the missions keeps the limit that is on `main` (870,000 once the new people are in). The first download stays at 512,000.
 - **The first file must grow by less than 3,000 bytes** (4,656 are free): the door, the question for the file, the meals in the save. The building itself is a model of the second file.
 
-**Drawing.** In the kitchen the island is not drawn, so the room has the whole budget to itself. Estimate: 45 to 65 draw calls and 25,000 to 40,000 triangles with shadows, on a phone too (limit 120 and 350,000). Each different ingredient in sight costs two calls, so at most 20 are in sight at once. Outside, meals on tables stand still and are baked with the island: no calls, at most 6,000 triangles. The whole-island view on phones is near its limit, so there they are not drawn at all, only the sign.
+**Drawing.** In the kitchen the island is not drawn, so the room has the whole budget to itself. Counted at the worst, with 24 crates, the signs, the cat, steam and four full plates: 64 draw calls and 43,700 triangles on a laptop and on a phone on its side, 58 and 39,300 on a phone upright, shadows included (limit 120 and 350,000). Faces that never look at the eye are not sent, and shadows come from simple shapes; `app/kitchen_worst_tests.blood` holds it. Outside, meals on tables stand still and are baked with the island: no calls, at most 6,000 triangles. The whole-island view on phones is near its limit, so there they are not drawn at all, only the sign.
 
-**To be measured before we promise it:** the size of the file after step 1; what the first file grows by; the flight from the island into the room on a slow phone (no frame above 33 ms); memory while both are held (75 MB on a phone today, limit 96); a whole session of 100 meals without memory growing.
+**Measured:** the flight from the island into the room, with the processor slowed to a quarter: no frame above 34 ms of work while the machine was quiet. **Still to be measured:** a real slow phone; memory while island and room are both held (limit 96 MB); a whole session of 100 meals without memory growing.
 
 ## 9. Sounds
 
@@ -208,13 +215,17 @@ Each step is live by itself and worth having if the next never comes. Times are 
 | Step | What a player gets | Side by side | Time |
 | --- | --- | --- | --- |
 | **1. The first pan** | The kitchen opens. Pan and pot, 8 ingredients, 13 meals, the count, the sizzle, the sign outside | File and door (Ground); rules, save, link (Rules); room and models (Engine); throwing and cooking (Hand); sounds, plain list (Sound and page) | About 3 hours |
-| **2. Oven and board** | All four places, cheese, dough, pasta and bread, 24 ingredients, 50 meals, the book, the funny ones, the bulb, the gold stars | Models in two lanes; the book; the oven and the board | 2 to 3 hours |
+| **2. Oven and board** | All four places, cheese, dough, pasta and bread, 24 ingredients, 69 meals, the book, the funny ones, the bulb, the gold stars | Models in two lanes; the book; the oven and the board | 2 to 3 hours |
 | **3. The island eats** | Tables, stalls, people with food, favourites, the festival table, the door on a walk, the effect on Food and Fun | People and tables (World); effect (Rules); the door (walk) | 2 hours, mostly beside step 2 |
 | **4. A hundred meals** | The other 16 ingredients up to the star fruit, 100 meals, looking into a friend's kitchen | Models in three lanes; texts; a full play through on phone and laptop | 2 to 3 hours |
 
 About **7 to 10 hours from the yes to the last step**, so one long day, with four to five threads at the same time. Step 1 is live after about 3 hours. The least certain part is the fourth game file in step 1.
 
 **Step 1 has these thirteen:** berries, egg, milk, potato, flour, tomato, carrot and fish in pan and pot give fried egg, fries, fish and chips, omelette, shakshuka, pancakes, boiled egg, tomato soup, mashed potatoes, fish soup, gnocchi, vegetable soup and berry jam. In this step milk alone in the pot does nothing funny: it stays milk.
+
+**Step 2 opens these:** the eight of step 1, apple, pumpkin, mushroom, beans, honey, herbs, shrimp, rice, lemon, cocoa, ice and ham, and the four made here. The first plan said 50 meals; with these 24 things 69 can be made, and a true recipe is never refused, so all 69 are open.
+
+**Sizes** (25 December 2026), with the missions in the game: the kitchen's file has 47,400 bytes with 13 meals and 77,700 with 69. With the models and words of all 100 it has 84,200; it may have 100,000. On a phone, oven and pot stand behind and pan and board in front, so that nothing hides the pan.
 
 **Stop after step 1 and look** when: the file is above 45,000 bytes with 13 meals; the first file grew by more than 3,000; or two minutes of cooking do not make one want to go on.
 
@@ -244,7 +255,7 @@ Thought about and left out: buying and selling (a shop needs money); hunger and 
 | Egg | Farm, Chicken | Two brown eggs in straw | 17 |
 | Potato | Farm | Three knobbly brown potatoes | 9 |
 | Flour | Grain, Mill | An open sack, white inside | 15 |
-| Apple | Orchard | A big red apple with one leaf | 3 |
+| Apple | Orchard | A green apple with one red cheek and a leaf | 3 |
 | Tomato | Garden | Two red balls with a green star | 12 |
 | Carrot | Garden | An orange cone with green on top | 8 |
 | Onion | Village | A golden bulb with a point | 3 |
@@ -265,7 +276,7 @@ Thought about and left out: buying and selling (a shop needs money); hunger and 
 | Lemon | Greenhouse, Vineyard | A yellow lemon, one half cut | 6 |
 | Coconut | Palm | A brown half with white inside | 4 |
 | Banana | Palm | A bunch of three | 4 |
-| Cocoa | Ship, Harbour | An orange pod with brown beans | 7 |
+| Cocoa | Ship, Harbour | An orange pod, cut open, with two rows of brown beans | 7 |
 | Ice | Ice, Iceberg | Three clear blue cubes | 7 |
 | Ham | Market | A pink ham, one slice cut off | 8 |
 | Sausage | Market, Barbecue | A chain of three | 3 |
@@ -307,7 +318,7 @@ Read "or" as another way to the same meal. **F** helps Food, **J** helps Fun. "A
 | 11 | Fried rice | Rice + Egg, or Rice + Egg + Carrot, or Rice + Egg + Shrimp | A round dome with orange dots | F |
 | 12 | Paella | Rice + Shrimp, or Rice + Shrimp + Tomato, or Rice + Fish | A wide flat pan, yellow, with pink curls | F |
 | 13 | Shakshuka | Tomato + Egg | A red pan with three eggs in it | F |
-| 14 | Falafel | Beans + Herbs, or Beans + Spice | Five brown balls in a bowl | F |
+| 14 | Falafel | Beans + Herbs, or Beans + Spice | Brown balls in a bowl | F |
 | 15 | Fried noodles | Pasta + Carrot, or Pasta + Shrimp | A box with noodles and two sticks | F |
 | 16 | Carbonara | Pasta + Ham, or Pasta + Ham + Egg, or Pasta + Egg + Cheese | A pale nest with pink cubes | F |
 | 17 | Grilled cheese | Bread + Cheese, or Bread + Cheese + Ham | Two golden triangles, melted cheese runs out | F |
@@ -330,7 +341,7 @@ Read "or" as another way to the same meal. **F** helps Food, **J** helps Fun. "A
 | 29 | Ramen | Pasta + Seaweed, or Pasta + Egg | A deep bowl, noodles, half an egg | F |
 | 30 | Spaghetti | Pasta + Tomato | A nest with a red cap | F |
 | 31 | Spaghetti bolognese | Pasta + Roast, or Pasta + Roast + Tomato | The nest with a dark red heap and a fork | F |
-| 32 | Pesto pasta | Pasta + Herbs, or Pasta + Olives | A green nest with white flakes | F |
+| 32 | Pesto pasta | Pasta + Herbs, or Pasta + Olives | A nest with a green cap | F |
 | 33 | Macaroni and cheese | Pasta + Cheese, or Pasta + Cheese + Milk | A yellow heap in a red pot | F |
 | 34 | Mashed potatoes | Potato + Milk | A pale hill with a yellow lake | F |
 | 35 | Gnocchi | Potato + Flour, or Potato + Flour + Cheese | A plate of small ridged pillows | F |
@@ -339,7 +350,7 @@ Read "or" as another way to the same meal. **F** helps Food, **J** helps Fun. "A
 | 38 | Chili with beans | Beans + Chili, or Beans + Chili + Tomato, or Beans + Roast, or Beans + Sausage | A dark red bowl, a pod on top | F |
 | 39 | Curry | Rice + Spice, or Coconut + Spice, or Carrot + Spice, or Pumpkin + Spice, or Beans + Spice | Half white rice, half yellow sauce | F |
 | 40 | Stew | Roast + Carrot, or Roast + Potato, or Roast + Onion, or Roast + Potato + Carrot, or Roast + Potato + Onion, or Roast + Carrot + Onion | A black pot with big pieces | F |
-| 41 | Risotto | Rice + Mushroom, or Rice + Cheese, or Rice + Pumpkin | A flat pale plate, brown caps | F |
+| 41 | Risotto | Rice + Mushroom, or Rice + Cheese, or Rice + Pumpkin | Something flat with brown caps | F |
 | 42 | Rice pudding | Rice + Milk, or Rice + Milk + Honey | A white bowl with a red dot | J |
 | 43 | Corn on the cob | Corn | A cob on two sticks | F |
 | 44 | Hot chocolate | Cocoa + Milk | A big mug with two white cubes | J |
@@ -376,7 +387,7 @@ Read "or" as another way to the same meal. **F** helps Food, **J** helps Fun. "A
 | 70 | Honey cookies | Flour + Honey | A stack with a bite missing | J |
 | 71 | Gingerbread | Flour + Spice, or Flour + Honey + Spice, or Dough + Spice | A small brown man with white buttons | J |
 | 72 | Cheesecake | Cheese + Honey, or Cheese + Berries, or Cheese + Strawberry | A pale slice with a brown foot | J |
-| 73 | Meringue | Egg + Honey | A white swirl like a cloud | J |
+| 73 | Meringue | Egg + Honey | Small swirls like clouds | J |
 | 74 | Strawberry cake | Flour + Strawberry, or Dough + Strawberry | A white cake with red hearts | J |
 | 75 | Dragon tart | Dough + Dragon fruit, or Flour + Dragon fruit | A pink tart with green flames | J |
 | 76 | Star cake | Flour + Star fruit, or Dough + Star fruit | A gold cake in the form of a star | J |

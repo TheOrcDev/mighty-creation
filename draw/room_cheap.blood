@@ -1,0 +1,137 @@
+/// What makes the kitchen cheap, and nobody sees it.
+///
+/// Its eye never turns away and hardly moves, so half the faces of what stands still look away from it for ever: those are
+/// never sent. The sun stands still as well: for the shadows only the faces that look at it are sent. Crates, pot, plates and
+/// stoves throw the shadow of a few plain faces that lie just inside them.
+namespace draw
+
+/// A shadow's mesh has the number of its form and so many more.
+const SHADE: u16 = 100
+const MESH_SHELL_SHADE: u32 = 3244
+
+const STOVE: u16 = 3185
+const HOB_TABLE: u16 = 3195
+const OVEN_PIPE: u16 = 3197
+const FOOD_SIGN: u16 = 3200
+
+/// Where the eye can be, seen from the foot of something, in its own units: the way in and a hard landing included.
+@derive(Copy, Eq)
+struct EyeRoom {
+    low: math.Vec3
+    high: math.Vec3
+}
+/// `kitchen/room.blood`: the eye is 10.4 to 20.8 high and 20.1 to 23.8 in front, and what stands on the floor is at most 5.3
+/// to the side, and from 2.7 behind the middle to 1.6 before it.
+const FROM_ROOM: EyeRoom = EyeRoom { low: math.Vec3 { x: -7.0, y: 9.5, z: 17.5 }, high: math.Vec3 { x: 7.0, y: 23.0, z: 27.5 } }
+/// Crates and signs stand on the counter, up to 6.2 before the middle, slide aside, and are 0.5 to 1.25 large.
+const FROM_COUNTER: EyeRoom = EyeRoom { low: math.Vec3 { x: -18.0, y: 8.0, z: 10.5 }, high: math.Vec3 { x: 18.0, y: 48.0, z: 44.0 } }
+
+fn eye_room(form: u16) -> Option<EyeRoom> {
+    match form {
+        stage.FORM_OVEN | stage.FORM_BOARD | STOVE | HOB_TABLE | OVEN_PIPE => .Some(FROM_ROOM)
+        stage.FORM_CRATE | FOOD_SIGN => .Some(FROM_COUNTER)
+        _ => .None
+    }
+}
+
+/// Whether the eye at `eye` is where the faces of this thing were reckoned for, or none of them was left out. For tests.
+pub fn reckoned_with(t: stage.Thing, eye: math.Vec3) -> bool {
+    let .Some(r) = eye_room(t.form) else { return true }
+    let at = math.Vec3 { x: (eye.x - t.place.x) / t.wide, y: (eye.y - t.place.y) / t.tall, z: (eye.z - t.place.z) / t.wide }
+    t.turn == math.Quat.IDENTITY && at.x >= r.low.x && at.x <= r.high.x && at.y >= r.low.y && at.y <= r.high.y && at.z >= r.low.z && at.z <= r.high.z
+}
+
+/// Leaves out every face that cannot look at an eye anywhere in there.
+fn keep_seen(mut corners: Vec<wire.Vertex>, eye: EyeRoom) {
+    let kept: u64 = 0
+    for i in 0..corners.len() / 3 {
+        let a = corners[i * 3]
+        let n = face_way(corners, i)
+        let best = n.x * (if n.x > 0.0 { eye.high.x } else { eye.low.x }) + n.y * (if n.y > 0.0 { eye.high.y } else { eye.low.y }) + n.z * (if n.z > 0.0 { eye.high.z } else { eye.low.z })
+        if best > n.x * a.x + n.y * a.y + n.z * a.z { keep(mut corners, i, mut kept) }
+    }
+    corners.truncate(kept)
+}
+
+/// Leaves out every face the sun does not shine on: it can only lie behind one it does.
+fn keep_sunny(mut corners: Vec<wire.Vertex>) {
+    let kept: u64 = 0
+    for i in 0..corners.len() / 3 { if face_way(corners, i).dot(ROOM_SUN) > 0.0 { keep(mut corners, i, mut kept) } }
+    corners.truncate(kept)
+}
+
+/// Which way face `i` looks. Its length is no measure of anything.
+fn face_way(corners: Vec<wire.Vertex>, i: u64) -> math.Vec3 {
+    let a = place_of(corners[i * 3])
+    place_of(corners[i * 3 + 1]).sub(a).cross(place_of(corners[i * 3 + 2]).sub(a))
+}
+fn place_of(v: wire.Vertex) -> math.Vec3 { math.Vec3 { x: v.x, y: v.y, z: v.z } }
+
+fn keep(mut corners: Vec<wire.Vertex>, i: u64, mut kept: u64) {
+    for k in 0..3u64 {
+        let c = corners[i * 3 + k]
+        corners[kept] = c
+        kept += 1
+    }
+}
+
+/// What lies in a crate or on a sign throws the shadow of one and the same small ball, all of them in one draw. It is small
+/// enough to stay inside the food, in units of a thing of size 1.
+const MESH_FOOD_SHADE: u32 = 3245
+const FOOD_SHADE_AT: f32 = 0.1
+const FOOD_SHADE_SIZE: math.Vec3 = math.Vec3 { x: 0.62, y: 0.56, z: 0.62 }
+
+/// Writes those balls and says how many.
+fn food_shades(mut out: wire.Out, things: [stage.Thing]) -> u32 {
+    let n: u32 = 0
+    out.begin_batch(BATCH_ROOM + MESH_FOOD_SHADE, MESH_FOOD_SHADE)
+    for t in things {
+        if t.shadow || t.form >= stage.FORM_MEAL || t.form < stage.FORM_FOOD { continue }
+        out.instance(wire.Instance { x: t.place.x, y: t.place.y, z: t.place.z, wide: t.wide, tall: t.tall })
+        n += 1
+    }
+    out.end()
+    n
+}
+
+/// Whether this form throws the shadow of a mesh of its own.
+fn has_shade(form: u16) -> bool { form == stage.FORM_POT || form == stage.FORM_PLATE || form == stage.FORM_PAN || eye_room(form) is .Some(_) }
+
+/// Builds what throws the shadow of `form`. Everything lies a little inside the model, so it puts no shadow on it.
+fn Scene.builds_shade(mut s: Scene, form: u16) {
+    s.mesh.clear()
+    match form {
+        stage.FORM_CRATE => {
+            s.box_open(0.52, 0.41, 0.52)
+            s.sheet(math.Vec3 { x: -0.5, y: 0.04, z: 0.5 }, math.Vec3 { x: 1.0, y: 0.0, z: 0.0 }, math.Vec3 { x: 0.0, y: 0.0, z: -1.0 })
+        }
+        FOOD_SIGN => s.sheet(math.Vec3 { x: -0.55, y: 0.15, z: 0.0 }, math.Vec3 { x: 1.1, y: 0.0, z: 0.0 }, math.Vec3 { x: 0.0, y: 0.76, z: 0.0 })
+        stage.FORM_POT => s.mesh.lathe(math.Vec3 { x: 2.4, y: 1.8, z: 2.4 }, [(0.91, 0.0), (0.93, 0.98)], 18, .Plain)
+        stage.FORM_PLATE => s.mesh.lathe(math.Vec3 { x: 2.7, y: 0.26, z: 2.7 }, [(0.0, 0.1), (0.58, 0.12), (0.98, 0.84)], 16, .Plain)
+        STOVE => {
+            s.shade_box(math.Vec3 { x: 0.0, y: -3.0, z: -0.14 }, math.Vec3 { x: 3.24, y: 2.88, z: 3.0 })
+            s.shade_box(math.Vec3 { x: 0.0, y: -0.2, z: -1.62 }, math.Vec3 { x: 3.24, y: 0.87, z: 0.1 })
+        }
+        HOB_TABLE => s.shade_box(math.Vec3 { x: 0.0, y: -3.0, z: 0.0 }, math.Vec3 { x: 3.26, y: 2.88, z: 2.76 })
+        _ => { let _ = s.mesh.kitchen(form, .Far) }
+    }
+    // An open box and a pipe show their inside to the sun; both sides of those are drawn.
+    if eye_room(form) is .Some(_) && form != stage.FORM_CRATE && form != FOOD_SIGN { keep_sunny(mut s.mesh.corners) }
+}
+
+fn Scene.shade_box(mut s: Scene, foot: math.Vec3, size: math.Vec3) {
+    s.mesh.pen.at = foot
+    s.mesh.box(size, 0.0)
+}
+
+/// A sheet from `a` along two of its sides.
+fn Scene.sheet(mut s: Scene, a: math.Vec3, side: math.Vec3, up: math.Vec3) { s.mesh.quad(a, a.add(side), a.add(side).add(up), a.add(up)) }
+
+/// Four walls: half as wide, how tall, half as deep.
+fn Scene.box_open(mut s: Scene, x: f32, tall: f32, z: f32) {
+    let up = math.Vec3 { x: 0.0, y: tall, z: 0.0 }
+    for side in [-1.0f32, 1.0] {
+        s.sheet(math.Vec3 { x: -x, y: 0.02, z: side * z }, math.Vec3 { x: 2.0 * x, y: 0.0, z: 0.0 }, up)
+        s.sheet(math.Vec3 { x: side * x, y: 0.02, z: -z }, math.Vec3 { x: 0.0, y: 0.0, z: 2.0 * z }, up)
+    }
+}

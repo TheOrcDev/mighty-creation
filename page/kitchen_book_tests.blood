@@ -1,0 +1,201 @@
+/// The cookbook, opened, read and pressed.
+namespace page
+
+const FRIED: Dish = Dish { meal: stage.MEAL_FRIED_EGG, star: true, place: 0, things: [stage.THING_EGG, stage.NOTHING, stage.NOTHING] }
+const JAM: Dish = Dish { meal: stage.MEAL_BERRY_JAM, place: 1, things: [stage.THING_BERRIES, stage.NOTHING, stage.NOTHING] }
+const CAKES: Dish = Dish { meal: stage.MEAL_PANCAKES, place: 0, things: [stage.THING_EGG, stage.THING_MILK, stage.THING_FLOUR] }
+const CAKES_TOO: Dish = Dish { meal: stage.MEAL_PANCAKES, place: 0, things: [stage.THING_MILK, stage.THING_FLOUR, stage.NOTHING] }
+const DOUGH: Dish = Dish { meal: 125, place: 3, things: [stage.THING_FLOUR, stage.NOTHING, stage.NOTHING] }
+
+/// One frame as `app` makes it, with the book when it is due.
+fn Desk.reads(mut d: Desk, dishes: [Dish], meals: u32) fails { std.Malformed } {
+    d.out.clear()
+    if d.page.book_due() { d.page.write_book(mut d.out, dishes) }
+    d.page.cooked(mut d.out, [], meals, FOUR, FRAME)
+    d.page.step(mut d.out, [], [], FRAME)
+    for r in wire.records(d.out.words) {
+        if r.op == wire.OUT_REGION { d.regions[d.out.words[r.at].to_u64()] = wire.text_of(d.out.words, r, 1)? }
+        if r.op == wire.OUT_FOCUS { d.focus = wire.text_of(d.out.words, r, 0)? }
+    }
+}
+
+fn Desk.hits(mut d: Desk, e: wire.Event) {
+    d.asked.clear()
+    d.page.kitchen_touched(e, mut d.asked)
+}
+
+fn Desk.clicks(mut d: Desk, id: u32) { d.hits(wire.Event { kind: wire.IN_CLICK, id }) }
+
+fn is_once(text: str, part: str) -> bool {
+    let at = text.find(part) ?? text.len()
+    at < text.len() && !text[at + 1..text.len()].contains(part)
+}
+
+fn book_text(d: Desk) -> str { d.regions[wire.REGION_MIXES.to_u64()].clone() }
+
+fn cook_with(list: bool, meals: u32) -> Desk fails { std.Malformed } {
+    let d = in_the_kitchen(list, FOUR)?
+    d.page.kitchen.meals = meals
+    d.page.corner_stale = true
+    d.reads([], meals)?
+    d
+}
+
+test "the book comes with the first meal, opens with its button and with B, and closes with B, Escape and Close" {
+    let d = cook_with(false, 0)?
+    assert !d.has_button(BUTTON_BOOK)
+    d = cook_with(false, 1)?
+    assert d.has_button(BUTTON_BOOK) && corner_text(d).contains("My cookbook")
+    for closes in 0..3u32 {
+        if closes == 1 { d.hits(wire.Event { kind: wire.IN_KEY, id: 98 }) } else { d.clicks(BUTTON_BOOK) }
+        assert d.page.book_due() && d.page.is_covered()
+        d.reads([FRIED], 1)?
+        assert !d.page.book_due() && book_text(d).contains("My cookbook") && d.focus == "b${content.number(BUTTON_MIXES_CLOSE.to_u64())}"
+        if closes == 0 { d.clicks(BUTTON_MIXES_CLOSE) } else { d.hits(wire.Event { kind: wire.IN_KEY, id: if closes == 1 { 66 } else { wire.KEY_ESCAPE } }) }
+        d.reads([FRIED], 1)?
+        assert book_text(d) == "" && d.focus == "view" && !d.page.is_covered() && d.asked.is_empty()
+    }
+}
+
+test "a meal stands there once, with its star, its picture and every way that was found" {
+    let d = cook_with(false, 3)?
+    d.clicks(BUTTON_BOOK)
+    d.reads([JAM, CAKES, FRIED, CAKES_TOO, DOUGH], 3)?
+    let text = book_text(d)
+    assert text.contains("3 of 100 meals") && is_once(text, "<b>Pancakes</b>")
+    assert text.contains("Egg, milk and flour in the pan") && text.contains("Pancakes again: ") && text.contains("Milk and flour in the pan")
+    assert is_once(text, "with a gold star") && text.contains("<i class=\"shot p320\">") && text.contains("<i class=\"bit p450\">")
+    assert text.contains("<b>Dough</b>") && text.contains("Flour on the board") && text.contains("Made for the counter")
+    // The pan comes before the pot, and what holds nothing has no heading.
+    assert (text.find("From the pan") ?? 0) < (text.find("From the pot") ?? 0) && !text.contains("From the oven")
+}
+
+test "a meal with three ways has one picture, one name and one star, and a tap on a way cooks that way" {
+    // As the save has them: the star is on the first alone, and one way is from another place.
+    let first = Dish { star: true, ..CAKES }
+    let oven = Dish { place: 2, things: [stage.THING_FLOUR, stage.THING_MILK, stage.NOTHING], ..CAKES }
+    let ways = [first, CAKES_TOO, oven]
+    for (way, place) in [(first, stage.Place.Pan), (CAKES_TOO, .Pan), (oven, .Oven)] {
+        let d = cook_with(false, 1)?
+        d.clicks(BUTTON_BOOK)
+        d.reads(ways, 1)?
+        let text = book_text(d)
+        assert count(text, "<li>") == 1 && count(text, "<i class=\"shot ") == 1 && is_once(text, "<b>Pancakes</b>") && is_once(text, "with a gold star")
+        // What the eye gets of the others: the things, and the oven, because it is another place.
+        assert count(text, "class=\"or\"") == 2 && is_once(text, ">in the oven</span>") && is_once(text, "<div class=\"ors\">")
+        assert text.contains("Pancakes again: Milk and flour in the pan") && text.contains("Pancakes again: Flour and milk in the oven")
+        assert count(text, "Pancakes again: ") == 2 && !text.contains("From the oven")
+        for w in ways { assert is_once(text, "id=\"b${content.number(w.button().to_u64())}\"") }
+        d.clicks(way.button())
+        assert d.asked.len() == 1 && d.asked[0] == .CookMix { place, things: way.things }
+        d.reads(ways, 1)?
+        assert book_text(d) == ""
+    }
+}
+
+test "a way that cannot be shown leaves no empty button, and the same things stand there once" {
+    let lost = Dish { star: true, things: [stage.NOTHING; 3], ..CAKES }
+    for ways in [[lost, CAKES, CAKES_TOO], [CAKES, lost, CAKES_TOO], [CAKES, CAKES, CAKES_TOO]] {
+        let d = cook_with(false, 1)?
+        d.clicks(BUTTON_BOOK)
+        d.reads(ways, 1)?
+        let text = book_text(d)
+        assert is_once(text, "id=\"b${content.number(CAKES.button().to_u64())}\"") && is_once(text, "Pancakes again: ")
+        assert !text.contains("aria-disabled=\"") && count(text, "<li>") == 1
+        assert text.contains("with a gold star") == (ways[0].star || ways[1].star)
+    }
+}
+
+test "an empty book says so, and nothing in a book names what was not cooked" {
+    let d = cook_with(false, 0)?
+    d.hits(wire.Event { kind: wire.IN_KEY, id: 98 })
+    d.reads([], 0)?
+    assert book_text(d).contains("Nothing yet.") && !book_text(d).contains("<li>")
+    d.clicks(BUTTON_MIXES_CLOSE)
+    d.reads([], 0)?
+    d.clicks(BUTTON_KITCHEN_OUT)
+    d = cook_with(false, 1)?
+    d.clicks(BUTTON_BOOK)
+    d.reads([FRIED], 1)?
+    for meal in 0..stage.MEAL_COUNT.to_u8() {
+        let name = meal_name(meal)
+        if meal == FRIED.meal || name == "" || name == "A meal" { continue }
+        assert !book_text(d).contains(name)
+    }
+}
+
+test "a meal in the book is cooked again, and what cooks there already is not disturbed" {
+    for list in [false, true] {
+        let d = cook_with(list, 2)?
+        d.clicks(BUTTON_BOOK)
+        d.reads([FRIED, CAKES], 2)?
+        assert book_text(d).contains("id=\"b${content.number(CAKES.button().to_u64())}\"")
+        d.clicks(CAKES.button())
+        assert d.asked.len() == 1 && d.asked[0] == .CookMix { place: .Pan, things: CAKES.things }
+        d.reads([FRIED, CAKES], 2)?
+        assert book_text(d) == "" && d.focus == (if list { "b${content.number(BUTTON_COOK.to_u64())}" } else { "view" })
+        d.cooks([.Begins { place: .Pan, seconds: 3.0, at: NOWHERE }], 2, FOUR)?
+        d.clicks(BUTTON_BOOK)
+        d.reads([FRIED, CAKES], 2)?
+        d.clicks(FRIED.button())
+        assert d.asked.is_empty()
+        d.reads([FRIED, CAKES], 2)?
+        assert book_text(d) == ""
+    }
+}
+
+test "a meal whose way is not known stands there with its name, and a tap does nothing" {
+    let d = cook_with(false, 1)?
+    let dish = Dish { meal: 48, place: 1, things: [stage.NOTHING; 3] }
+    d.clicks(BUTTON_BOOK)
+    d.reads([dish], 1)?
+    assert book_text(d).contains("<b>Vegetable soup</b>") && !book_text(d).contains("in the pot")
+    assert dish.button() != Dish { meal: 47, ..dish }.button() && dish_of(dish.button()).1[0] == stage.NOTHING
+    d.clicks(dish.button())
+    d.reads([dish], 1)?
+    assert d.asked.is_empty() && book_text(d) != ""
+}
+
+test "a button of the book keeps its place and its things" {
+    for d in [FRIED, JAM, CAKES, CAKES_TOO, DOUGH, Dish { meal: 7, place: 2, things: [39, 0, 38] }] {
+        assert dish_of(d.button()) == (d.place, d.things)
+        assert d.button() >= BUTTON_AGAIN && d.button() < BUTTON_AGAIN * 2 && d.button() < BUTTON_MIX
+    }
+}
+
+test "the open book asks for each of its pictures once, and gets them in batches" {
+    let d = cook_with(false, 2)?
+    assert d.page.book_picture_due().is_none()
+    d.clicks(BUTTON_BOOK)
+    d.reads([FRIED, CAKES, JAM], 2)?
+    let many: u32 = 0
+    let sent: u32 = 0
+    while d.page.book_picture_due() is .Some(which) {
+        assert which >= PICTURE_MEAL && many < 20
+        d.page.draw_book_picture(which, [])
+        many += 1
+        d.regions[wire.REGION_PICTURES.to_u64()] = ""
+        d.reads([FRIED, CAKES, JAM], 2)?
+        if d.regions[wire.REGION_PICTURES.to_u64()] != "" { sent += 1 }
+    }
+    // Three meals; egg, milk, flour and berries.
+    assert many == 7 && sent == 1
+    d.clicks(BUTTON_MIXES_CLOSE)
+    d.reads([], 2)?
+    d.clicks(BUTTON_BOOK)
+    d.reads([FRIED, CAKES, JAM], 2)?
+    assert d.page.book_picture_due().is_none()
+}
+
+test "a flat meal is seen more from above, a tall one as before, and it only turns" {
+    let up = wire.Vertex { x: 0.0, y: 0.0, z: 0.0, nx: 0.0, ny: 1.0, nz: 0.0, r: 9, g: 8, b: 7 }
+    let pizza = [up, wire.Vertex { x: 1.0, y: 0.1, ..up }, wire.Vertex { x: 0.0, z: 1.0, ..up }]
+    let cake = [up, wire.Vertex { x: 1.0, y: 0.9, ..up }, wire.Vertex { x: 0.0, z: 1.0, ..up }]
+    assert std.f32.abs(tips_by(pizza) - TIPS_MOST) < 0.001 && tips_by(cake) == 0.0 && tips_by([]) == 0.0
+    let seen = tipped(pizza, TIPS_MOST)
+    // Its top looks at the reader more than before: about 57 degrees from above, and not 26.
+    let faces = seen[0].nx * LOOK.x + seen[0].ny * LOOK.y + seen[0].nz * LOOK.z
+    assert faces > 0.8 && faces < 0.9 && seen[1].r == 9
+    let far = math.Vec3 { x: seen[1].x, y: seen[1].y, z: seen[1].z }
+    assert std.f32.abs(far.length() - math.Vec3 { x: 1.0, y: 0.1, z: 0.0 }.length()) < 0.001
+}

@@ -11,6 +11,8 @@ const WAITS: f32 = 3.0
 const LIES_FIRST: f32 = 0.35
 /// How long it cooks, how long the golden moment lasts, and how much longer for keys, the plain list and calm players.
 const COOKS: f32 = 3.0
+/// The board is quicker: three knocks of the knife and a moment. The oven takes its time.
+const COOKS_FOR: [f32; 4] = [COOKS, COOKS, 3.4, 2.4]
 const GOLDEN: f32 = 1.0
 const GOLDEN_SLOWER: f32 = 3.0
 /// A tap this soon after the start is still the one that started it.
@@ -37,22 +39,23 @@ const RUN_UP_DEEP: f32 = 4.2
 /// The meal is in the air for so long, turns once round itself while it tips toward the player, and is this large on its plate.
 const TOSS: f32 = 0.78
 const MEAL_SIZE: f32 = 1.25
+/// From the middle of the plate to its rim, at size 1 (`plate` in `forms/kitchen.blood`).
+const PLATE_WIDE: f32 = 1.35
 const TOSS_TIPS: f32 = 0.85
 const MEAL_POPS: f32 = 1.12
 /// The plate comes from the counter in so long, stays so long, and leaves for the count in so long.
 const PLATE_COMES: f32 = 0.42
 const PLATE_STAYS: f32 = 2.3
 const PLATE_LEAVES: f32 = 0.42
-/// Something funny takes so long before the things fly home.
-const FUNNY: f32 = 2.2
+/// From the book one thing hops after the other, so many seconds apart.
+const HOPS_APART: f32 = 0.28
 
-/// Oven and board are shut in step 1.
-const OPEN_PLACES: u64 = 2
+const OPEN_PLACES: u64 = 4
 /// How far from its middle the rim of each place is, how much room there is on its floor, and how high the rim is, as the
 /// models have them. How high the floor is says the room: `INSIDE`.
-const TO_RIM: [f32; 4] = [1.42, 1.1, 1.0, 1.2]
-const BED: [f32; 4] = [1.05, 0.95, 1.0, 1.1]
-const RIM: [f32; 4] = [0.58, 1.8, 0.5, 0.1]
+const TO_RIM: [f32; 4] = [1.42, 1.1, 1.35, 1.3]
+const BED: [f32; 4] = [1.05, 0.95, 0.9, 1.1]
+const RIM: [f32; 4] = [0.58, 1.8, 0.7, 0.2]
 
 @derive(Copy, Eq)
 enum Doing {
@@ -82,6 +85,9 @@ struct Dish {
     star: bool = false
     first: bool = false
     came: Outcome = .Nothing
+    /// Which of its two funny things it did last, and in what colour.
+    kind: u8 = 0
+    taste: u32 = 0xFFFFFF
     /// How far it is below its rest, and how far it leans to the side and to the front. Then the same as speeds.
     dip: f32 = 0.0
     side: f32 = 0.0
@@ -104,6 +110,8 @@ struct Plate {
     meal: Body = Body {}
     dip: f32 = 0.0
     dip_speed: f32 = 0.0
+    /// So much higher, because of what lies under it.
+    raised: f32 = 0.0
 }
 
 pub struct Cooking {
@@ -117,20 +125,40 @@ pub struct Cooking {
     /// The same length for the plain list, where one hears it.
     pub list: bool = false
     dishes: [Dish; 4] = [Dish {}; 4]
-    bodies: [Body; 20] = [Body {}; 20]
+    bodies: [Body; 32] = [Body {}; 32]
     plates: [Plate; 4] = [Plate {}; 4]
     fingers: [Finger; 2] = [Finger {}; 2]
     /// How large the thing in each crate is, and how fast that changes: a fresh one grows when one is taken.
     grown: [f32; 40] = [1.0; 40]
     growing: [f32; 40] = [0.0; 40]
+    /// Where each crate stands now, and a bit for each that has its place: the others glide aside for a new one.
+    stands: [math.Vec3; 40] = [math.Vec3.ZERO; 40]
+    laid: u64 = 0
+    /// How large the crates are now: they shrink softly when one more comes. 0: at once.
+    large: f32 = 0.0
+    arrives: Arrives = Arrives {}
+    hatch: Hatch = Hatch {}
+    /// The player has found the cat, so it sits at the window.
+    has_cat: bool = false
+    /// How often something funny happened.
+    funny: u32 = 0
+    /// The sign that is chosen: 0 shows all.
+    sign: u8 = 0
     /// How far the counter is slid, in units, 0 or less, and how fast it goes on by itself.
     slid: f32 = 0.0
     sliding: f32 = 0.0
+    /// Or it glides there by itself, so that one sees a crate.
+    slides_to: f32 = 0.0
+    glides: bool = false
     /// Where a tap sends things.
     chosen: u8 = 0
     /// The crate the keyboard is on, and whether a key was the last thing used.
     at: u8 = 0
     by_key: bool = false
+    /// From the book: what still hops to this place, and how long until the next one does.
+    queue: [u8; 3] = [stage.NOTHING; 3]
+    queue_to: u8 = 0
+    queue_in: f32 = 0.0
     /// Pairs that made nothing: for each place and thing a bit for every other.
     failed: [[u64; 40]; 4] = [[0; 40]; 4]
     /// The window is higher than wide, so the places stand in two rows.
@@ -162,7 +190,9 @@ pub fn Cooking.step(mut c: Cooking, seconds: f32, view: stage.View, mut told: Ve
     c.news_count = 0
     if !std.f32.is_finite(seconds) || seconds <= 0.0 { return }
     let time = std.f32.min(seconds, 0.05)
-    c.tall = view.height > view.width
+    let tall = view.height > view.width
+    if tall != c.tall { c.laid = 0; c.large = 0.0 }
+    c.tall = tall
     c.shaken = c.shaken * std.f32.exp(-SHAKE_DECAY * time)
     // The clash's trick: at the moment of a landing the world holds its breath.
     if c.freeze > 0.0 {
@@ -180,9 +210,12 @@ pub fn Cooking.step(mut c: Cooking, seconds: f32, view: stage.View, mut told: Ve
         for i in 0..4u64 { c.dishes[i].springs(tick) }
         c.step_crates(tick)
         c.step_counter(tick)
+        c.step_hatch(tick)
         c.step_plates(tick, view, mut told)
         if c.freeze > 0.0 { break }
     }
+    c.step_arrives(time)
+    c.step_queue(time)
     for i in 0..OPEN_PLACES { c.step_dish(i, time, view, mut told) }
 }
 
@@ -251,7 +284,7 @@ fn Cooking.step_dish(mut c: Cooking, i: u64, time: f32, view: stage.View, mut to
             // Whoever holds something may still want to add it.
             if c.count(i) == 0 || c.someone_holds() || c.someone_flies_to(i) { c.dishes[i].since = 0.0 } else if d.since >= WAITS { c.begins(i) }
         }
-        .Cooks => if d.since >= d.lasts {
+        .Cooks => if i == 3 && c.knocks(d.since, time) {} else if d.since >= d.lasts {
             let lasts = if c.calm || c.list || c.by_key { GOLDEN * GOLDEN_SLOWER } else { GOLDEN }
             c.goes_on(i, .Golden, lasts)
             // It gives a hop: now!
@@ -260,8 +293,8 @@ fn Cooking.step_dish(mut c: Cooking, i: u64, time: f32, view: stage.View, mut to
             stage.add(mut told, .Golden { place, seconds: lasts, at })
         }
         .Golden => if d.since >= d.lasts { c.takes_out(i, false) }
-        .Tossed => if d.since >= RUN_UP && !c.plates[i].meal.on { c.tosses(i, view) }
-        .Funny => if d.since >= FUNNY { c.goes_home_from(i) } else { c.plays_funny(i, time, view) }
+        .Tossed => if d.since >= RUN_UP && (d.came is .Made { .. } || !c.plates[i].meal.on) { c.tosses(i, view) }
+        .Funny => if d.since >= FUNNY { c.goes_on(i, .Waits, 0.0) } else { c.plays_funny(i, time) }
         .Served => {}
     }
 }
@@ -272,18 +305,10 @@ fn Cooking.step_dish(mut c: Cooking, i: u64, time: f32, view: stage.View, mut to
 pub fn Cooking.mix(mut c: Cooking, place: stage.Place, things: [u8; 3]) -> bool {
     let i = place.index().to_u64()
     c.list = true
-    if i >= OPEN_PLACES || c.dishes[i].doing != .Waits && c.dishes[i].doing != .Served || c.someone_flies_to(i) { return false }
-    let mixed: [u8; 3] = [stage.NOTHING; 3]
+    let mixed = c.is_free_for(i, things)
     let n: u64 = 0
-    for t in things {
-        if t == stage.NOTHING || t == mixed[0] || t == mixed[1] { continue }
-        if t.to_u64() >= stage.THING_COUNT || !c.shelf.has(t) { return false }
-        mixed[n] = t
-        n += 1
-    }
-    let free: u64 = 0
-    for b in c.bodies { if !b.on { free += 1 } }
-    if n == 0 || free < n { return false }
+    for t in mixed { if t != stage.NOTHING { n += 1 } }
+    if n == 0 { return false }
     c.goes_home_from(i)
     c.lies[i] = mixed
     let middle = spot(place, c.tall)
@@ -300,12 +325,61 @@ pub fn Cooking.mix(mut c: Cooking, place: stage.Place, things: [u8; 3]) -> bool 
     true
 }
 
+/// From the book: these things hop from their crates into this place, one after the other, and it begins by itself. What
+/// waited there goes home first. False, and nothing changes, for the same reasons as with `mix`.
+pub fn Cooking.hops(mut c: Cooking, place: stage.Place, things: [u8; 3]) -> bool {
+    let i = place.index().to_u64()
+    let mixed = c.is_free_for(i, things)
+    if mixed[0] == stage.NOTHING { return false }
+    c.goes_home_from(i)
+    if c.sign != 0 { c.picks_sign(0) }
+    c.queue = mixed
+    c.queue_to = i.to_u8()
+    c.queue_in = 0.25
+    c.chosen = i.to_u8()
+    true
+}
+
+/// Each of these things once, or nothing at all when the place is busy, one of them is not on the counter, or too much is
+/// in the air.
+fn Cooking.is_free_for(c: Cooking, i: u64, things: [u8; 3]) -> [u8; 3] {
+    let none: [u8; 3] = [stage.NOTHING; 3]
+    if i >= OPEN_PLACES || c.dishes[i].doing != .Waits && c.dishes[i].doing != .Served || c.someone_flies_to(i) || c.queue[0] != stage.NOTHING { return none }
+    let mixed = none
+    let n: u64 = 0
+    for t in things {
+        if t == stage.NOTHING || t == mixed[0] || t == mixed[1] { continue }
+        if t.to_u64() >= stage.THING_COUNT || !c.shelf.has(t) { return none }
+        mixed[n] = t
+        n += 1
+    }
+    let free: u64 = 0
+    for b in c.bodies { if !b.on { free += 1 } }
+    if free < n { none } else { mixed }
+}
+
+fn Cooking.step_queue(mut c: Cooking, time: f32) {
+    if c.queue[0] == stage.NOTHING { return }
+    c.queue_in -= time
+    if c.queue_in > 0.0 { return }
+    let i = c.queue_to.to_u64()
+    let thing = c.queue[0]
+    c.queue = [c.queue[1], c.queue[2], stage.NOTHING]
+    c.queue_in = HOPS_APART
+    c.shows(thing)
+    if c.takes(i, thing) {
+        let n = c.comes_out(thing, .Held)
+        if n < MOST_BODIES { c.throws(n, i, TAPPED_FLIES, 8.0) }
+    }
+    if c.queue[0] == stage.NOTHING { c.dishes[i].wanted = true }
+}
+
 /// The mix begins to cook.
 fn Cooking.begins(mut c: Cooking, i: u64) {
-    c.goes_on(i, .Cooks, COOKS)
+    c.goes_on(i, .Cooks, COOKS_FOR[i])
     c.dishes[i].dip_speed -= 0.7
     c.squashes(i, 0.86)
-    c.tells(.Begins { place: stage.PLACES[i], seconds: COOKS, at: spot(stage.PLACES[i], c.tall) })
+    c.tells(.Begins { place: stage.PLACES[i], seconds: COOKS_FOR[i], at: spot(stage.PLACES[i], c.tall) })
 }
 
 /// Out of the pan. The rules are asked in this frame, and `answer` sends the meal on its way. When another place asks
@@ -325,14 +399,14 @@ pub fn Cooking.answer(mut c: Cooking, came: Outcome, first: bool) {
     c.dishes[i].first = first
     if came is .Nothing {
         c.remembers(i)
-        c.goes_on(i, .Funny, FUNNY)
-        c.tells(.Funny { place, kind: 0, at: spot(place, c.tall) })
-        return
+        return c.is_funny(i)
     }
     c.goes_on(i, .Tossed, RUN_UP)
     // It takes a run-up, and the plate comes.
     c.dishes[i].dip_speed -= RUN_UP_DEEP * RUN_UP * 4.0
-    c.plates[i] = Plate { on: true, place: i.to_u8(), form: match came { .Meal { meal, .. } => stage.FORM_MEAL + meal.to_u16(), .Made { thing } => stage.FORM_FOOD + thing.to_u16(), .Nothing => 0u16 } }
+    // What is made here goes to the counter and needs no plate.
+    if came is .Made { .. } { return c.plate_leaves(i) }
+    c.plates[i] = Plate { on: true, place: i.to_u8(), raised: c.is_raised(i), form: if came is .Meal { meal, .. } { stage.FORM_MEAL + meal.to_u16() } else { 0u16 } }
 }
 
 /// Every two of a mix that made nothing. The second is paler from now on while the first lies there.
@@ -364,13 +438,20 @@ pub fn Cooking.empty(mut c: Cooking) {
     c.lies = [[stage.NOTHING; 3]; 4]
     c.asks = .None
     c.dishes = [Dish {}; 4]
-    c.bodies = [Body {}; 20]
+    c.bodies = [Body {}; 32]
+    c.laid = 0
+    c.large = 0.0
+    c.arrives = Arrives {}
+    c.queue = [stage.NOTHING; 3]
+    c.hatch = Hatch {}
+    c.sign = 0
     c.plates = [Plate {}; 4]
     c.fingers = [Finger {}; 2]
     c.grown = [1.0; 40]
     c.growing = [0.0; 40]
     c.slid = 0.0
     c.sliding = 0.0
+    c.glides = false
     c.freeze = 0.0
     c.shaken = 0.0
     c.news_count = 0

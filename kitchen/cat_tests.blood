@@ -1,0 +1,132 @@
+namespace kitchen
+
+fn cat_of(k: Kitchen, view: stage.View) -> Option<stage.Thing> {
+    let things: Vec<stage.Thing> = []
+    k.things(view, mut things)
+    for t in things { if t.form == CAT { return .Some(t) } }
+    .None
+}
+
+test "the cat sits at the window only once it is found, and one sees all of it on both screens" {
+    for tall in [true, false] {
+        let k = Kitchen.new()
+        let (width, height) = if tall { (390.0f32, 844.0f32) } else { (1440.0f32, 900.0f32) }
+        k.enter(game.Found.initial(), 0, 0, false)
+        let view = k.view(width, height, stage.Edges {})
+        assert cat_of(k, view) is .None
+        k = Kitchen.new()
+        k.enter(game.Found.all_core(), 0, 0, false)
+        for _ in 0..200 { k.step(0.016, k.view(width, height, stage.Edges {})) }
+        let .Some(cat) = cat_of(k, k.view(width, height, stage.Edges {})) else { assert false; return }
+        let l = layout(tall)
+        // Not behind the pot, and not behind the oven.
+        for i in 0..3u64 { assert std.f32.abs(cat.place.x - l.places[i].0) > 0.9 }
+    }
+}
+
+test "something funny makes the cat look there, and it chews when it has it" {
+    let c = Cat { is_here: true }
+    let to_the_left = stage.Cooked.Funny { place: .Oven, kind: 0, at: math.Vec3 { x: -1.8, y: 0.5, z: -2.0 } }
+    let _ = c.step(0.016, true, [to_the_left])
+    let least: f32 = 2.0
+    let most: f32 = 0.0
+    for n in 0..260 {
+        let _ = c.step(0.016, true, [])
+        if n == 60 { assert c.yaw < -0.5 }
+        let things: Vec<stage.Thing> = []
+        c.things(true, false, mut things)
+        least = std.f32.min(least, things[0].tall)
+        most = std.f32.max(most, things[0].tall)
+        c.things(true, true, mut things)
+        assert things[1].tall == CAT_SIZE
+    }
+    assert least < CAT_SIZE * 0.92 && most > CAT_SIZE * 1.05
+}
+
+test "the cat sits still while one cooks, and again after it has eaten" {
+    for tall in [true, false] {
+        let c = Cat { is_here: true }
+        let at = math.Vec3 { x: -1.8, y: 0.5, z: -2.0 }
+        let _ = c.step(0.016, tall, [.FellIn { thing: stage.THING_EGG, place: .Pan, speed: 5.0, at }, .Ready { meal: 0, place: .Pan, first: true, star: true, at }])
+        for _ in 0..300 {
+            let _ = c.step(0.016, tall, [])
+            let things: Vec<stage.Thing> = []
+            c.things(tall, false, mut things)
+            assert c.yaw == 0.0 && things[0].tall == CAT_SIZE
+        }
+        let _ = c.step(0.016, tall, [.Funny { place: .Pan, kind: 0, at }])
+        for _ in 0..500 { let _ = c.step(0.016, tall, []) }
+        assert std.f32.abs(c.yaw) < 0.001
+    }
+}
+
+test "the kitchen tells once when the cat eats, and never where there is no cat" {
+    for is_here in [true, false] {
+        let c = Cat { is_here }
+        let eaten: u32 = 0
+        for round in 0..2u32 {
+            let funny = c.step(0.016, true, [.Funny { place: .Pan, kind: 0, at: math.Vec3 {} }])
+            assert !funny
+            for _ in 0..400 { if c.step(0.016, true, []) { eaten += 1 } }
+            assert eaten == (if is_here { round + 1 } else { 0u32 })
+        }
+    }
+}
+
+test "without the cat everything funny leaves through the open window, and is gone behind the sill" {
+    for wide in [390.0f32, 1440.0] {
+        for calm in [false, true] {
+            let tall = wide < 844.0
+            let eye = Room { way: .In }.view(wide, if tall { 844.0 } else { 900.0 }, stage.Edges {}).eye
+            let c = Cooking { tall, calm }
+            let half: f32 = if tall { 2.4 } else { 4.2 }
+            let foot = sill(tall)
+            for i in 0..4u64 {
+                for kind in 0..2u8 {
+                    c.dishes[i].doing = .Funny
+                    c.dishes[i].kind = kind
+                    let t: f32 = 0.0
+                    while t < FUNNY {
+                        c.dishes[i].since = t
+                        let a = c.act(i)
+                        // In the wall it is in the hole of the window.
+                        if t > SHOW && a.at.z < foot.z + 0.05 && a.at.z > foot.z - 0.4 {
+                            assert std.f32.abs(a.at.x) < half
+                            assert a.at.y > foot.y
+                            assert a.at.y < beam(tall) - 0.2
+                        }
+                        t += FRAME
+                    }
+                    let last = c.act(i)
+                    assert last.at.z < foot.z - 0.4
+                    // The line from the eye over the sill's outer edge goes over its top.
+                    let down = (eye.y - foot.y) / (eye.z - foot.z + 0.4)
+                    assert last.at.y + last.tall < foot.y - down * (foot.z - 0.4 - last.at.z)
+                    c.dishes[i] = Dish {}
+                }
+            }
+        }
+    }
+}
+
+test "on an island without the cat a mix that is no meal shows no cat, tells of none, and all of it comes home" {
+    for tall in [true, false] {
+        let p = playing([stage.THING_BERRIES, stage.THING_FISH], if tall { 390.0 } else { 1440.0 }, if tall { 844.0 } else { 900.0 })
+        p.k.enter(game.Found.all_core().without(content.ITEM_CAT), 0, 0, false)
+        p.runs(3.0)
+        assert !p.k.cat.is_here && !p.k.cooking.has_cat
+        assert p.k.cooking.mix(.Pan, [stage.THING_BERRIES, stage.THING_FISH, stage.NOTHING])
+        p.runs(1.0)
+        p.k.cooking.taps_dish(0)
+        let funny: u32 = 0
+        for _ in 0..300 {
+            p.runs(FRAME)
+            assert cat_of(p.k, p.view) is .None
+        }
+        for t in p.told {
+            if t is .Funny { .. } { funny += 1 }
+            assert !(t is .Eaten { .. })
+        }
+        assert funny == 1 && p.k.cooking.sees(stage.THING_BERRIES) && p.k.cooking.sees(stage.THING_FISH)
+    }
+}

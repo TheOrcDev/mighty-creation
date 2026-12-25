@@ -4,7 +4,7 @@ namespace kitchen
 
 /// One step of the motion, in seconds.
 const TICK: f32 = 1.0 / 120.0
-const MOST_BODIES: u64 = 20
+const MOST_BODIES: u64 = 32
 
 // ---- What shapes the feeling ----------------------------------------------------------------------------------------
 /// How fast things fall, in units a second squared. Higher is heavier.
@@ -44,7 +44,7 @@ const HOMING: f32 = 13.0
 const HOPS_HOME: f32 = 7.0
 /// It goes home over what stands there: so much higher for each unit it still has to go.
 const HOME_ARC: f32 = 0.8
-/// How large a thing is in its crate, in the fingers, in a dish, and when it is done cooking.
+/// How large a thing is in a crate of size 1, in the fingers, in a dish, and when it is done cooking.
 const IN_CRATE: f32 = 0.9
 const IN_HAND: f32 = 1.15
 const IN_DISH: f32 = 0.85
@@ -52,6 +52,12 @@ const IN_DISH: f32 = 0.85
 const TWO_IN_DISH: f32 = 0.98
 const ALONE_IN_DISH: f32 = 1.2
 const COOKED: f32 = 0.92
+/// In the oven it is this much smaller, to fit under its arch, and the mouth is so far before where it lies.
+const IN_OVEN: f32 = 0.8
+/// From far away a thing comes fast: under the oven's low roof, and on the board, it keeps only so much sideways and down.
+const LANDS_SIDE: [f32; 4] = [99.0, 99.0, 1.5, 7.0]
+const LANDS_DOWN: [f32; 4] = [99.0, 99.0, 5.0, 9.0]
+const TO_MOUTH: f32 = 0.65
 /// The broken egg is this large in the pan, which has room for it, and its yolk wobbles: how stiff, how fast it stops.
 const EGG_WIDE: f32 = 1.0
 /// With others in the pan it is smaller and nearer the middle, or its white would come out through the side; they move out.
@@ -63,12 +69,15 @@ const YOLK_DAMPING: f32 = 4.5
 /// From this heat on the white gets golden edges, and from that heat on it is golden all over.
 const EDGES_FROM: f32 = 0.35
 const GOLDEN_FROM: f32 = 0.78
-/// The plate floats before its place: so far toward the player and so high above the table. On a phone held upright it
-/// comes before the oven and the board, right behind the crates.
+/// The plate comes before its place: so far toward the player and so high above the table. On a phone held upright that is
+/// over the back row of crates for the places in front, and on the table before them for those behind.
 const PLATE_NEAR: f32 = 2.7
-const PLATE_NEAR_TALL: f32 = 6.7
-const PLATE_HIGH: f32 = 0.5
-const PLATE_HIGH_TALL: f32 = 1.9
+const PLATE_NEAR_FRONT: f32 = 3.25
+const PLATE_NEAR_BACK: f32 = 4.05
+const PLATE_HIGH: f32 = 0.45
+/// Over the pan it is so much higher, to miss its rim, and over a place that is in use so much more.
+const PLATE_OVER_PAN: f32 = 0.4
+const PLATE_OVER_FOOD: f32 = 1.1
 /// A meal that is pressed flat on its plate gets no wider than this, or it would hang over the rim.
 const MEAL_WIDEST: f32 = 1.06
 /// The meal turns on its plate, in radians a second.
@@ -103,6 +112,8 @@ enum How {
     Loose
     /// Back to its crate.
     Home
+    /// Made here, and on its way to a crate of its own.
+    Comes
     /// In a dish.
     Lies
 }
@@ -138,6 +149,8 @@ struct Body {
     /// 1 or 2: half a shell.
     shell: u8 = 0
     told: bool = false
+    /// It was never made before.
+    new: bool = false
 }
 
 fn Body.springs(mut b: Body, time: f32) {
@@ -183,7 +196,7 @@ fn Cooking.comes_out(mut c: Cooking, thing: u8, how: How) -> u64 {
     let n = c.free_body()
     if n >= MOST_BODIES { return n }
     let at = c.home_of(thing)
-    c.bodies[n] = Body { on: true, how, thing, at, goal: at, size: IN_CRATE, size_to: IN_HAND, squash: 1.18 }
+    c.bodies[n] = Body { on: true, how, thing, at, goal: at, size: c.in_crate(), size_to: IN_HAND, squash: 1.18 }
     c.grown[thing.to_u64()] = 0.0
     c.growing[thing.to_u64()] = 0.0
     c.tells(.Taken { thing, at })
@@ -202,6 +215,9 @@ fn Cooking.throws(mut c: Cooking, n: u64, i: u64, at_best: f32, speed: f32) {
         let side: f32 = if off.x < -0.2 || b.at.x < middle.x { -1.0 } else { 1.0 }
         let rim = math.Vec3 { x: side * STRIKES_SIDE, y: 0.0, z: 1.0 }.normalize_or_zero().scale(TO_RIM[i] + 0.12)
         math.Vec3 { x: middle.x + rim.x, y: RIM[i] + 0.22, z: middle.z + rim.z }
+    } else if i == 2 {
+        // In at the mouth, and from there it slides to the fire.
+        math.Vec3 { x: middle.x + std.f32.clamp(off.x * 0.1, -0.2, 0.2), y: middle.y + 0.5, z: middle.z + TO_MOUTH }
     } else {
         math.Vec3 { x: middle.x + flat.x * 0.18, y: if i == 1 { RIM[1] } else { middle.y + 0.45 }, z: middle.z + flat.z * 0.18 }
     }
@@ -222,7 +238,7 @@ fn breaks(thing: u8, i: u64) -> bool { thing == stage.THING_EGG && i == 0 }
 
 fn Cooking.goes_home(mut c: Cooking, n: u64) {
     c.bodies[n].how = .Home
-    c.bodies[n].size_to = IN_CRATE
+    c.bodies[n].size_to = c.in_crate()
     c.bodies[n].broken = false
     c.bodies[n].speed = math.Vec3 { x: c.bodies[n].speed.x * 0.3, y: HOPS_HOME, z: c.bodies[n].speed.z * 0.3 }
     c.tells(.PutBack { thing: c.bodies[n].thing })
@@ -282,7 +298,7 @@ fn place_of(lies: [u8; 3], k: u64, i: u64) -> (math.Vec3, f32) {
         egg = egg || breaks(t, i)
     } }
     let at = rests(k, of).scale(BED[i])
-    if !egg { return (at, lies_large(of)) }
+    if !egg { return (at, lies_large(of) * (if i == 2 { IN_OVEN } else { 1.0 })) }
     if breaks(lies[k], i) { (at.scale(EGG_INWARD), if of > 1 { EGG_SHARES } else { EGG_WIDE }) } else { (at.scale(BESIDE_EGG), lies_large(of)) }
 }
 
@@ -310,6 +326,7 @@ fn Cooking.step_bodies(mut c: Cooking, time: f32, view: stage.View, mut told: Ve
             }
             .Loose => c.is_loose(n, time, view, mut told)
             .Home => c.flies_home(n, time)
+            .Comes => c.comes_to_counter(n, time, mut told)
             .Lies => c.lies_there(n, time)
         }
     }
@@ -341,6 +358,8 @@ fn Cooking.flies(mut c: Cooking, n: u64, time: f32, mut told: Vec<stage.Cooked>)
     let force = force_of(speed)
     let off = b.goal.sub(spot(stage.PLACES[i], c.tall))
     c.bodies[n].at = b.goal
+    let side = LANDS_SIDE[i]
+    c.bodies[n].speed = math.Vec3 { x: std.f32.clamp(b.speed.x, -side, side), y: std.f32.max(b.speed.y, -LANDS_DOWN[i]), z: std.f32.clamp(b.speed.z, -side, side) }
     c.dishes[i].is_hit(math.Vec3 { x: off.x, y: 0.0, z: off.z }, force)
     c.is_shaken(force)
     stage.add(mut told, .FellIn { thing: b.thing, place: stage.PLACES[i], speed, at: b.goal })
@@ -478,8 +497,7 @@ fn Cooking.lies_there(mut c: Cooking, n: u64, time: f32) {
     }
     c.bodies[n].speed = math.Vec3 { x, y, z }
     c.bodies[n].moves(time)
-    // High in the air it tumbles; it comes to its feet again just over the pan.
-    if c.bodies[n].at.y < middle.y + 2.5 || c.dishes[i].doing != .Funny { c.bodies[n].uprights(time) }
+    c.bodies[n].uprights(time)
     let low = middle.y + (if b.broken { 0.0 } else { 0.5 * b.size })
     if i != 1 && c.bodies[n].at.y < low {
         let fell = -y
@@ -527,7 +545,16 @@ fn Cooking.step_crates(mut c: Cooking, time: f32) {
 /// Where the plate of this place floats.
 fn Cooking.plate_at(c: Cooking, i: u64) -> math.Vec3 {
     let p = spot(stage.PLACES[i], c.tall)
-    math.Vec3 { x: p.x, y: if c.tall { PLATE_HIGH_TALL } else { PLATE_HIGH }, z: p.z + (if c.tall { PLATE_NEAR_TALL } else { PLATE_NEAR }) }
+    let near = if !c.tall { PLATE_NEAR } else if p.z < 0.0 { PLATE_NEAR_BACK } else { PLATE_NEAR_FRONT }
+    let y = PLATE_HIGH + c.plates[i].raised + (if c.tall && i == 2 { PLATE_OVER_PAN } else { 0.0 })
+    math.Vec3 { x: p.x, y, z: p.z + near }
+}
+
+/// On a phone the plate of oven and pot lies over pan and board: how much higher it should be, for what is in them.
+fn Cooking.is_raised(c: Cooking, i: u64) -> f32 {
+    if !c.tall || i != 1 && i != 2 { return 0.0 }
+    let before: u64 = if i == 1 { 3 } else { 0 }
+    if c.count(before) > 0 || c.someone_flies_to(before) { PLATE_OVER_FOOD } else { 0.0 }
 }
 
 /// Up it goes: what lay in the dish is one meal now, turns once in the air and comes down on the plate.
@@ -535,9 +562,11 @@ fn Cooking.tosses(mut c: Cooking, i: u64, _view: stage.View) {
     for n in 0..c.bodies.len() { if c.bodies[n].on && c.bodies[n].how == .Lies && c.bodies[n].dish.to_u64() == i { c.bodies[n].on = false } }
     c.lies[i] = [stage.NOTHING; 3]
     let from = spot(stage.PLACES[i], c.tall)
+    if i == 2 { from.z += TO_MOUTH }
+    if c.dishes[i].came is .Made { thing } { return c.makes(i, thing, from) }
     let meal = Body {
         on: true, how: .Aimed, dish: i.to_u8(), at: math.Vec3 { x: from.x, y: from.y + 0.25, z: from.z }
-        size: MEAL_SIZE * 0.9, size_to: MEAL_SIZE, squash: 1.35, squash_speed: 2.0
+        size: MEAL_SIZE * (if i == 2 { 0.45 } else { 0.9 }), size_to: MEAL_SIZE, squash: 1.35, squash_speed: 2.0
     }
     let to = c.plate_at(i)
     meal.is_aimed(math.Vec3 { x: to.x, y: to.y + (MEAL_MIDDLE + PLATE_WELL) * MEAL_SIZE, z: to.z }, TOSS, FALLS)
@@ -551,6 +580,7 @@ fn Cooking.step_plates(mut c: Cooking, time: f32, view: stage.View, mut told: Ve
     for i in 0..OPEN_PLACES {
         if !c.plates[i].on { continue }
         c.plates[i].since += time
+        c.plates[i].raised += (c.is_raised(i) - c.plates[i].raised) * std.f32.min(1.0, 9.0 * time)
         c.plates[i].dip_speed = (c.plates[i].dip_speed - c.plates[i].dip * 300.0 * time) * std.f32.exp(-9.0 * time)
         c.plates[i].dip += c.plates[i].dip_speed * time
         if c.plates[i].leaves {
@@ -589,12 +619,12 @@ fn Cooking.is_served(mut c: Cooking, i: u64, _view: stage.View, mut told: Vec<st
     if d.first { c.plates[i].meal.size = MEAL_SIZE * MEAL_POPS }
     if d.doing == .Tossed { c.goes_on(i, .Served, 0.0) }
     c.is_shaken(if d.first { 0.8 } else { 0.4 })
+    if d.first { c.is_owed_a_crate() }
     if !c.calm { c.freeze = FREEZE_PLATE }
     let at = c.plate_at(i)
     match d.came {
         .Meal { meal, .. } => stage.add(mut told, .Ready { meal, place: stage.PLACES[i], first: d.first, star: d.star, at })
-        .Made { thing } => stage.add(mut told, .Made { thing, place: stage.PLACES[i], first: d.first, at })
-        .Nothing => {}
+        _ => {}
     }
 }
 
@@ -604,55 +634,35 @@ fn Cooking.plate_leaves(mut c: Cooking, i: u64) {
     c.plates[i].since = 0.0
 }
 
-/// The pan throws its flat lump at the ceiling, and it comes back. The pot swells, hiccups twice and spits.
-fn Cooking.plays_funny(mut c: Cooking, i: u64, time: f32, _view: stage.View) {
-    let now = c.dishes[i].since
-    let before = now - time
-    if i == 0 {
-        for n in 0..c.bodies.len() {
-            if !c.bodies[n].on || c.bodies[n].how != .Lies || c.bodies[n].dish != 0 { continue }
-            c.bodies[n].squash = std.f32.min(c.bodies[n].squash, 0.7)
-            // Fast enough to stay away for most of the time.
-            if before < 0.35 && now >= 0.35 {
-                c.bodies[n].speed.y = 21.0
-                let way: f32 = if n % 2 == 0 { 1.0 } else { -1.0 }
-                if !c.calm { c.bodies[n].spin = math.Vec3 { x: 9.0 * way, y: 3.0, z: -7.0 * way } }
-            }
-        }
-        if before < 0.35 && now >= 0.35 { c.dishes[0].dip_speed += 5.0 }
-        return
-    }
-    for beat in [0.4f32, 1.0, 1.35] {
-        if before < beat && now >= beat {
-            c.dishes[i].dip_speed += 4.4
-            c.dishes[i].side_speed += if beat > 1.2 { -2.4 } else { 2.4 }
-            for b in mut c.bodies { if b.on && b.how == .Lies && b.dish.to_u64() == i { b.speed.y += 4.0 } }
-        }
-    }
-}
-
 // ---- What is drawn --------------------------------------------------------------------------------------------------
 
 /// The food: on the counter, in the air, in the places, on the plate. And pan, pot and plate, because they move with it.
 pub fn Cooking.things(c: Cooking, view: stage.View, mut things: Vec<stage.Thing>) {
     for i in 0..OPEN_PLACES { c.dish_things(i, mut things) }
+    c.sign_things(mut things)
+    let crate = c.crate_large()
     for thing in 0..40u8 {
-        if !c.shelf.has(thing) { continue }
+        if !c.sees(thing) { continue }
         let t = thing.to_u64()
-        let size = IN_CRATE * c.grown[t]
-        let foot = c.home_of(thing).sub(half(IN_CRATE))
+        let size = c.in_crate() * c.grown[t]
+        let foot = c.home_of(thing).sub(half(c.in_crate()))
+        foot.y += c.rises(thing)
         // Slid out of the picture.
         if std.f32.abs(foot.x) > view.plane_width { continue }
-        stage.put(mut things, stage.FORM_CRATE, foot.x, foot.y, foot.z, 0.0, 1.0, 1.0, 0xFFFFFF, 0, true)
+        stage.put(mut things, stage.FORM_CRATE, foot.x, foot.y, foot.z, 0.0, crate, crate, 0xFFFFFF, 0, true)
         if size < 0.02 { continue }
         let marked = c.by_key && c.at == thing
         let hop: f32 = if marked && !c.calm { 0.12 * std.f32.abs(std.f32.sin(c.clock * 4.0)) } else { 0.0 }
         let pressed: f32 = if c.is_pressed(thing) { 0.86 } else { 1.0 }
         let pale = c.is_pale(thing)
-        stage.put(mut things, stage.FORM_FOOD + thing.to_u16(), foot.x, foot.y + CRATE_FLOOR + hop, foot.z, 0.0, size * (2.0 - pressed), size * pressed, if pale { 0xA8A8B0 } else { 0xFFFFFF }, if marked { 90 } else { 0 }, true)
+        // `draw` gives everything that lies in a crate one simple shadow.
+        stage.put(mut things, stage.FORM_FOOD + thing.to_u16(), foot.x, foot.y + CRATE_FLOOR * crate + hop, foot.z, 0.0, size * (2.0 - pressed), size * pressed, if pale { 0xA8A8B0 } else { 0xFFFFFF }, if marked { 90 } else { 0 }, false)
     }
     for b in c.bodies { if b.on { c.body_things(b, mut things) } }
-    for i in 0..OPEN_PLACES { if c.plates[i].on { c.plate_things(i, view, mut things) } }
+    for i in 0..OPEN_PLACES {
+        if c.plates[i].on { c.plate_things(i, view, mut things) }
+        if c.dishes[i].doing == .Funny { c.funny_things(i, mut things) }
+    }
 }
 
 /// How a dish leans now.
@@ -665,6 +675,8 @@ fn Cooking.leans(c: Cooking, i: u64) -> math.Quat {
 }
 
 fn Cooking.dish_things(c: Cooking, i: u64, mut things: Vec<stage.Thing>) {
+    if i == 2 { return c.hatch_things(mut things) }
+    if i == 3 { return c.knife_things(mut things) }
     let p = spot(stage.PLACES[i], c.tall)
     // The funny pot swells before each hiccup.
     let swell: f32 = if i == 1 && c.dishes[i].doing == .Funny { 1.0 + 0.09 * std.f32.max(0.0, std.f32.sin(c.dishes[i].since * 9.0)) } else { 1.0 }
@@ -680,17 +692,7 @@ fn Cooking.dish_things(c: Cooking, i: u64, mut things: Vec<stage.Thing>) {
 /// The water takes the colour of what cooks in it.
 fn Cooking.soup(c: Cooking) -> u32 {
     let sum = math.Vec3.ZERO
-    for t in c.lies[1] {
-        sum = sum.add(match t {
-            stage.THING_TOMATO => math.Vec3 { x: 1.0, y: 0.36, z: 0.2 }
-            stage.THING_BERRIES => math.Vec3 { x: 0.62, y: 0.24, z: 0.6 }
-            stage.THING_CARROT => math.Vec3 { x: 1.0, y: 0.66, z: 0.3 }
-            stage.THING_POTATO | stage.THING_FLOUR => math.Vec3 { x: 1.0, y: 0.92, z: 0.66 }
-            stage.THING_FISH => math.Vec3 { x: 0.86, y: 0.9, z: 0.72 }
-            stage.NOTHING => math.Vec3.ZERO
-            _ => math.Vec3.ONE
-        })
-    }
+    for t in c.lies[1] { if t != stage.NOTHING { sum = sum.add(taste(t)) } }
     let n = c.count(1)
     if n == 0 { return 0xFFFFFF }
     tint_of(math.Vec3.ONE.lerp(sum.scale(1.0 / n.to_f32()), std.f32.min(1.0, c.heat(.Pot) * 1.2)))
@@ -714,8 +716,8 @@ fn Cooking.body_things(c: Cooking, b: Body, mut things: Vec<stage.Thing>) {
     let glow: u8 = if golden { (70.0 + 60.0 * std.f32.sin(c.dishes[i].since * 12.0)).to_u8() } else { 0 }
     let turn = b.turn
     let at = b.at
-    if lies {
-        // It goes along with its dish.
+    if lies && i < 2 {
+        // It goes along with its pan or pot. The oven is of stone, and the board lies on a table.
         let p = spot(stage.PLACES[i], c.tall)
         let lean = c.leans(i)
         let from = math.Vec3 { x: at.x - p.x, y: at.y, z: at.z - p.z }
@@ -740,7 +742,7 @@ fn Cooking.body_things(c: Cooking, b: Body, mut things: Vec<stage.Thing>) {
         return
     }
     let foot = at.sub(turn.mul_vec3(half(tall)))
-    stage.put_turned(mut things, stage.FORM_FOOD + b.thing.to_u16(), foot.x, foot.y, foot.z, turn, wide, tall, tint_of(math.Vec3.ONE.lerp(GOLD, heat)), glow, true)
+    stage.put_turned(mut things, stage.FORM_FOOD + b.thing.to_u16(), foot.x, foot.y, foot.z, turn, wide, tall, tint_of(math.Vec3.ONE.lerp(GOLD, if i == 3 { 0.0 } else { heat })), glow, true)
 }
 
 fn Cooking.plate_things(c: Cooking, i: u64, view: stage.View, mut things: Vec<stage.Thing>) {

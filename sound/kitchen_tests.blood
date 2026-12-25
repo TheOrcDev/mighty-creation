@@ -125,6 +125,113 @@ test "a thing that flies back leaves a silent pan" {
     assert spits == 0 && !s.stove.burners[0].runs
 }
 
+/// When a sample is heard in this frame, in seconds from now.
+fn times_of(out: wire.Out, sample: u32) -> Vec<f32> {
+    let at: Vec<f32> = []
+    for p in played(out) { if p.sample == sample { at.push(p.delay) } }
+    at
+}
+
+test "the board knocks three times when the knife comes down, cracks through a carrot and is dull through flour" {
+    for hard in [true, false] {
+        let (s, out) = in_kitchen()
+        s.cooked(mut out, [.FellIn { thing: if hard { stage.THING_CARROT } else { stage.THING_FLOUR }, place: .Board, speed: 5.0, at: PAN }], kitchen_view(), 0.016)
+        out.clear()
+        s.cooked(mut out, [.Begins { place: .Board, seconds: 2.4, at: PAN }], kitchen_view(), 0.016)
+        let knocks: u32 = 0
+        for p in played(out) { if p.sample >= strike_id(.Wood, 0) && p.sample < strike_id(.Wood, 0) + VARIANTS { knocks += 1; assert p.delay >= 0.4 } }
+        assert knocks == 3 && times_of(out, edge_id(.Wood)).len() == (if hard { 3 } else { 0 })
+    }
+}
+
+test "the oven's hatch shuts, its fire grows, and what is ready rings on a plate, but dough falls into a crate" {
+    let (s, out) = in_kitchen()
+    s.cooked(mut out, [.FellIn { thing: stage.THING_POTATO, place: .Oven, speed: 5.0, at: PAN }], kitchen_view(), 0.016)
+    out.clear()
+    s.cooked(mut out, [.Begins { place: .Oven, seconds: 3.4, at: PAN }], kitchen_view(), 0.016)
+    assert has_sound(out, SAMPLE_CREAK)
+    let fire: [f32; 2] = [0.0, 0.0]
+    for f in 0..200u64 {
+        out.clear()
+        s.cooked(mut out, [], kitchen_view(), 0.016)
+        for r in wire.records(out.words) {
+            if r.op != wire.OUT_LOUDNESS || out.words[r.at] != VOICE_COOKS + 2 { continue }
+            fire[if f < 10 { 0u64 } else { 1 }] = std.f32.from_bits(out.words[r.at + 1])
+        }
+    }
+    assert fire[0] > 0.0 && fire[1] > fire[0] * 1.5
+    out.clear()
+    s.cooked(mut out, [.Ready { meal: 50, place: .Oven, first: false, star: false, at: PAN }], kitchen_view(), 0.016)
+    assert has_sound(out, SAMPLE_PLATE)
+    out.clear()
+    s.cooked(mut out, [.Made { thing: stage.THING_DOUGH, place: .Board, first: true, at: PAN }], kitchen_view(), 0.016)
+    assert !has_sound(out, SAMPLE_PLATE) && has_sound(out, SAMPLE_POP) && times_of(out, SAMPLE_NOTE).len() == 6
+}
+
+test "the hatch falls shut a quarter of a second after the start, and open once: at golden, or when it is taken out before" {
+    for early in [false, true] {
+        let (s, out) = in_kitchen()
+        out.clear()
+        s.cooked(mut out, [.Begins { place: .Oven, seconds: 3.4, at: PAN }], kitchen_view(), 0.016)
+        let first = times_of(out, SAMPLE_CREAK)
+        assert first.len() == 1 && std.f32.abs(first[0] - 0.12) < 0.001
+        assert s.stove.is_shut
+        if !early {
+            out.clear()
+            s.cooked(mut out, [.Golden { place: .Oven, seconds: 1.0, at: PAN }], kitchen_view(), 0.016)
+            assert !s.stove.is_shut && played(out).len() >= 2
+        }
+        out.clear()
+        s.cooked(mut out, [.Ready { meal: 50, place: .Oven, first: false, star: false, at: PAN }], kitchen_view(), 0.016)
+        let falls: u32 = 0
+        for p in played(out) { if std.f32.abs(p.delay - HATCH_FALLS) < 0.001 { falls += 1 } }
+        assert !s.stove.is_shut && (falls > 0) == early
+    }
+}
+
+test "each of the eight funny shows has its own sounds, within its time, and none is louder than a meal" {
+    let firsts: Vec<f32> = []
+    for place in stage.PLACES {
+        for kind in 0..2u8 {
+            let (s, out) = in_kitchen()
+            s.cooked(mut out, [.Begins { place, seconds: 3.0, at: PAN }], kitchen_view(), 0.016)
+            let (_, _) = cooks_for(mut s, mut out, 3.0, 0)
+            out.clear()
+            s.cooked(mut out, [.Funny { place, kind, at: PAN }], kitchen_view(), 0.016)
+            assert !has_sound(out, SAMPLE_PLATE) && times_of(out, SAMPLE_NOTE).is_empty()
+            let beats: u32 = 0
+            let sum: f32 = 0.0
+            for p in played(out) {
+                if p.delay <= 0.0 { continue }
+                beats += 1
+                sum += p.delay * p.pitch
+                assert p.loudness <= READY_LOUDNESS && p.delay < 2.2
+            }
+            assert beats >= 6
+            for other in firsts { assert std.f32.abs(other - sum) > 0.01 }
+            firsts.push(sum)
+        }
+    }
+}
+
+test "the cork is out when the bun flies, and the bubble bursts when it is gone" {
+    for (place, at) in [(stage.Place.Oven, 1.7f32), (.Pot, 1.4)] {
+        let (s, out) = in_kitchen()
+        out.clear()
+        s.cooked(mut out, [.Funny { place, kind: 1, at: PAN }], kitchen_view(), 0.016)
+        let pops = times_of(out, SAMPLE_POP)
+        assert pops.len() == 1 && std.f32.abs(pops[0] - at) < 0.03
+    }
+}
+
+test "the cat chews four times and then purrs, softer than a meal" {
+    let (s, out) = in_kitchen()
+    out.clear()
+    s.cooked(mut out, [.Eaten { at: PAN }], kitchen_view(), 0.016)
+    assert times_of(out, SAMPLE_SPIT).len() == 4 && times_of(out, SAMPLE_PURR).len() == 1
+    for p in played(out) { assert p.loudness < READY_LOUDNESS * 0.6 && p.delay < 2.0 }
+}
+
 test "cooking takes no memory" {
     let (s, out) = in_kitchen()
     let round = 0u32

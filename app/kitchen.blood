@@ -11,6 +11,8 @@ pub struct Cook {
     /// Seconds the kitchen has stood on this island in this session, until its line was said.
     stood: f32 = 0.0
     said: bool = false
+    /// The counter as the bulb knows it.
+    seen: kitchen.Shelf
 }
 
 /// True while the kitchen has the screen, on the way in and out too.
@@ -72,11 +74,20 @@ fn Game.step_door(mut g: Game, step: f32) {
     if g.may_cook() { g.cook_enter() }
 }
 
+/// Farther away than this the plate of the sign is less than 10 dots wide, and its meal is left out, in units.
+const SIGN_SEEN: f32 = 130.0
+
+/// The meal on the sign is a draw call of its own. In a Turning, a feast or a flight to a find every one of them is needed.
+fn Game.sees_sign(g: Game) -> bool {
+    !g.turning && !g.stone.on && !g.stone.clears_view() && !g.stone.lanterns.is_burning() && !g.scene.camera.showing && !g.finding.flies && g.view.eye.distance(g.land.kitchen.foot) < SIGN_SEEN
+}
+
 /// How fast the meal on the sign turns, in radians a second.
 const SIGN_TURNS: f32 = 0.5
 
 /// The last meal turns on the sign. Its model lies in the kitchen's file, which whoever has cooked gets once all is calm.
 fn Game.step_sign(mut g: Game, step: f32) {
+    g.land.kitchen.meal_seen = g.sees_sign()
     if g.land.kitchen.meal {
         if !g.is_calm() { g.land.kitchen.turned = (g.land.kitchen.turned + step * SIGN_TURNS) % std.f32.TAU }
         return
@@ -109,7 +120,8 @@ fn Game.cook_enter(mut g: Game) {
     g.land.kitchen.meal = false
     let calm = g.is_calm()
     if g.cook.room.is_empty() { g.cook.room.push(kitchen.Kitchen.new()) }
-    g.cook.room[0].enter(g.island.found, game.made_things(g.island), calm)
+    g.cook.room[0].enter(g.island.found, game.made_things(g.island), game.meal_count(g.island), calm)
+    g.knows_clue()
 }
 
 @inline(never)
@@ -138,7 +150,16 @@ fn Game.cook_touched(mut g: Game, e: wire.Event) {
 @inline(never)
 fn Game.cook_mix(mut g: Game, place: stage.Place, things: [u8; 3]) {
     if things[0] == stage.NOTHING { return g.cook.room[0].cooking.taps_dish(place.index().to_u64()) }
-    let _ = g.cook.room[0].cooking.mix(place, things)
+    // In the picture only the book asks for it: there the things hop out of their crates.
+    let _ = if g.page.is_list() { g.cook.room[0].cooking.mix(place, things) } else { g.cook.room[0].cooking.hops(place, things) }
+}
+
+fn Game.knows_clue(mut g: Game) { g.cook.room[0].clue.know(g.island, g.cook.room[0].cooking.shelf) }
+
+/// The bulb, pressed in the kitchen.
+@inline(never)
+fn Game.cook_help(mut g: Game) {
+    if g.cook.room[0].clue.press(g.island, g.cook.room[0].cooking.shelf) is .Some(hint) { g.page.kitchen_clue(hint.meal, hint.thing) }
 }
 
 /// A whole frame inside, after the events.
@@ -150,6 +171,16 @@ fn Game.cook_frame(mut g: Game, step: f32) {
     if g.cook.room[0].asks() is .Some(is) {
         let first = g.keeps_meal(is)
         g.cook.room[0].answer(is, first)
+        if first {
+            g.cook.room[0].gets(g.island.found, game.made_things(g.island), game.meal_count(g.island))
+            g.knows_clue()
+        }
+    }
+    // What was made here opens more, as soon as it is on the counter.
+    let shelf = g.cook.room[0].cooking.shelf
+    if shelf != g.cook.seen {
+        g.cook.seen = shelf
+        g.knows_clue()
     }
     // The gold star comes later than the meal, which is kept since the rules spoke.
     for i in 0..g.cook.room[0].told.len() {
@@ -166,6 +197,8 @@ fn Game.cook_frame(mut g: Game, step: f32) {
         g.cook_picture(view, step)
     }
     g.sound.cooked(mut g.out, g.cook.room[0].told, view, step)
+    g.page.kitchen_bulb(g.cook.room[0].clue.is_there, g.cook.room[0].clue.is_resting())
+    g.step_book()
     g.page.cooked(mut g.out, g.cook.room[0].told, game.meal_count(g.island), g.cook.room[0].cooking.shelf.bits, step)
     g.labels.clear()
     g.page.step(mut g.out, g.told, g.labels, step)
@@ -174,11 +207,13 @@ fn Game.cook_frame(mut g: Game, step: f32) {
 
 /// Keeps what a mix became, before anyone sees it. True the very first time.
 fn Game.keeps_meal(mut g: Game, is: kitchen.Outcome) -> bool {
+    let kept = g.island.meals.len()
     let first = match is {
         .Meal { meal, way } => game.cook(mut g.island, meal, way, false)
         .Made { thing } => game.cook(mut g.island, game.MADE_MEAL_BASE + thing - stage.THING_CHEESE, 0, false)
         .Nothing => { return false }
     }
-    if first { g.save() }
+    // A new way to a meal one knows is kept as well, for the book.
+    if g.island.meals.len() > kept { g.save() }
     first
 }

@@ -11,7 +11,9 @@ pub const BUTTON_COOK: u32 = 502
 pub const BUTTON_PLACE: u32 = 504
 pub const BUTTON_THING: u32 = 520
 /// The places one can use so far.
-const PLACES_OPEN: u32 = 2
+const PLACES_OPEN: u32 = 4
+/// The meal at which the book's button moves, once in all.
+const BOOK_MOVES_AT: u32 = 5
 
 /// An arrow to the left, and a plate from above.
 const OUT_ARROW: str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\"><path class=\"line\" d=\"M20 12H5M11.5 5L4.5 12l7 7\"/></svg>"
@@ -46,41 +48,11 @@ struct Kitchen {
     came: Came = .Nothing_yet
     of: [u8; 3] = [stage.NOTHING; 3]
     from: u8 = 0
-}
-
-/// A thing on the counter, in small letters. "" for those that are not in the game yet.
-fn thing_name(thing: u8) -> str {
-    match thing {
-        stage.THING_BERRIES => "berries"
-        stage.THING_MILK => "milk"
-        stage.THING_EGG => "egg"
-        stage.THING_POTATO => "potato"
-        stage.THING_FLOUR => "flour"
-        stage.THING_TOMATO => "tomato"
-        stage.THING_CARROT => "carrot"
-        stage.THING_FISH => "fish"
-        _ => ""
-    }
-}
-
-/// Only for meals that were cooked.
-fn meal_name(meal: u8) -> str {
-    match meal {
-        stage.MEAL_FRIED_EGG => "Fried egg"
-        stage.MEAL_OMELETTE => "Omelette"
-        stage.MEAL_PANCAKES => "Pancakes"
-        stage.MEAL_FRIES => "Fries"
-        stage.MEAL_FISH_AND_CHIPS => "Fish and chips"
-        stage.MEAL_SHAKSHUKA => "Shakshuka"
-        stage.MEAL_BOILED_EGG => "Boiled egg"
-        stage.MEAL_TOMATO_SOUP => "Tomato soup"
-        stage.MEAL_FISH_SOUP => "Fish soup"
-        stage.MEAL_MASHED_POTATOES => "Mashed potatoes"
-        stage.MEAL_GNOCCHI => "Gnocchi"
-        stage.MEAL_BERRY_JAM => "Berry jam"
-        stage.MEAL_VEGETABLE_SOUP => "Vegetable soup"
-        _ => "A meal"
-    }
+    /// Something funny came out in this visit.
+    has_joked: bool = false
+    /// The bulb has something to say, and it rests.
+    bulb: bool = false
+    bulb_rests: bool = false
 }
 
 fn place_name(place: u8) -> str {
@@ -91,6 +63,9 @@ fn place_name(place: u8) -> str {
         _ => "board"
     }
 }
+
+/// "in the pan", "on the board".
+fn in_place(place: u8) -> str { "${if place == 3 { "on" } else { "in" }} the ${place_name(place)}" }
 
 const CAPITALS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
@@ -127,6 +102,8 @@ pub fn Page.cooked(mut p: Page, mut out: wire.Out, cooked: [stage.Cooked], meals
     for c in cooked { p.kitchen_tells(c, meals, shelf) }
     if !p.kitchen.on { return }
     p.corner.hush = .Full
+    // Closed with its button or Escape.
+    p.leaves_book()
     if p.kitchen.shelf != shelf {
         p.kitchen.shelf = shelf
         p.list_stale = true
@@ -155,6 +132,32 @@ pub fn Page.cooked(mut p: Page, mut out: wire.Out, cooked: [stage.Cooked], meals
     }
 }
 
+/// Whether the bulb is there, and whether it rests.
+@inline(never)
+pub fn Page.kitchen_bulb(mut p: Page, there: bool, rests: bool) {
+    if p.kitchen.bulb == there && p.kitchen.bulb_rests == rests { return }
+    p.kitchen.bulb = there
+    p.kitchen.bulb_rests = rests
+    p.corner_stale = true
+}
+
+/// Whether one says "are" of it: berries, beans.
+fn is_many(thing: u8) -> bool {
+    let name: [u8] = thing_name(thing)
+    !name.is_empty() && name[name.len() - 1] == 115
+}
+
+/// What the bulb says: how `meal` looks and, unless it is `stage.NOTHING`, one `thing` that goes into it.
+@inline(never)
+pub fn Page.kitchen_clue(mut p: Page, meal: u8, thing: u8) {
+    let more = if thing == stage.NOTHING { "" } else { " There ${if is_many(thing) { "are" } else { "is" }} ${thing_name(thing)} in it." }
+    let text = "Wanted: ${meal_look(meal)}.$more"
+    p.say_now(text)
+    if p.corner.list { return }
+    p.line(text)
+    p.line_unread = false
+}
+
 fn Page.kitchen_tells(mut p: Page, c: stage.Cooked, meals: u32, shelf: u64) {
     // In the plain list everything is said by its one sentence, and nothing flies.
     let is_list = p.corner.list
@@ -171,7 +174,8 @@ fn Page.kitchen_tells(mut p: Page, c: stage.Cooked, meals: u32, shelf: u64) {
         }
         .IsIn => {
             p.say_now(if is_list { "You are in the kitchen. Choose a place and up to three things, and then Cook." } else { "You are in the kitchen. The arrow keys go along the counter, Enter throws, Space cooks, Escape goes out." })
-            p.focus = if is_list { p.kitchen.first_button() } else { FOCUS_VIEW }
+            // The view has the keyboard from the button outside. After a tap on the house it would get the keyboard's frame.
+            if is_list { p.focus = p.kitchen.first_button() }
         }
         .GoesOut => {
             // The way back is for looking: the meal stands on the sign now.
@@ -184,12 +188,12 @@ fn Page.kitchen_tells(mut p: Page, c: stage.Cooked, meals: u32, shelf: u64) {
             p.corner_stale = true
             p.list_stale = true
             p.say_now("Back on the island.")
-            p.focus = if is_list { BUTTON_KITCHEN } else { FOCUS_VIEW }
+            if is_list { p.focus = BUTTON_KITCHEN }
         }
         .Taken { thing, .. } => if !is_list { p.say_now("${capital(thing_name(thing))}.") }
         .Thrown { .. } => {}
         .FellIn { thing, place, .. } => if !is_list {
-            p.say_now("${capital(thing_name(thing))} in the ${place_name(place.index())}.")
+            p.say_now("${capital(thing_name(thing))} ${in_place(place.index())}.")
             let _ = p.kitchen.puts(thing, place.index())
         }
         .PutBack { thing } => if !is_list { p.kitchen.drops(thing) }
@@ -215,12 +219,17 @@ fn Page.kitchen_tells(mut p: Page, c: stage.Cooked, meals: u32, shelf: u64) {
             let name = meal_name(meal)
             p.comes_out(place, .Meal { meal, first, star }, if first { "$name\nNew. ${count_words(meals)}." } else { "$name." })
         }
-        .Made { thing, place, first, .. } => p.comes_out(place, .Thing { thing, first }, "${capital(thing_name(thing))}. It is on the counter now.")
-        .Funny { place, .. } => p.comes_out(place, .Funny, "That is no meal. Try something else.")
+        .Made { thing, place, first, .. } => p.comes_out(place, .Thing { thing, first }, "${capital(thing_name(thing))}.")
+        .Funny { place, .. } => {
+            // On the screen once in a visit: after that the joke speaks for itself.
+            p.comes_out(place, .Funny, if p.kitchen.has_joked { "" } else { "That is no meal. Try something else." })
+            p.kitchen.has_joked = true
+        }
+        .Eaten { .. } => {}
     }
 }
 
-/// Something came out of a place: `line` is read at the top, and one full sentence aloud and in the plain list.
+/// Something came out of a place: `line` is read at the top unless it is "", and one full sentence aloud and in the plain list.
 fn Page.comes_out(mut p: Page, place: stage.Place, came: Came, line: str) {
     p.kitchen.came = came
     let at = place.index()
@@ -232,7 +241,7 @@ fn Page.comes_out(mut p: Page, place: stage.Place, came: Came, line: str) {
     p.list_stale = true
     let spoken = p.kitchen.result_words()
     p.say_now(spoken)
-    if p.corner.list { return }
+    if p.corner.list || line == "" { return }
     p.line(line)
     // The ear has just had it.
     p.line_unread = false
@@ -253,11 +262,11 @@ fn Kitchen.first_button(k: Kitchen) -> u32 {
 /// One sentence for what came of it last: "Egg in the pan: Fried egg. New. 1 of 100."
 fn Kitchen.result_words(k: Kitchen) -> str {
     let things = things_words(k.of)
-    let from = if things == "" { "" } else { "$things in the ${place_name(k.from)}: " }
+    let from = if things == "" { "" } else { "$things ${in_place(k.from)}: " }
     match k.came {
         .Nothing_yet => "Choose a place and up to three things, and then Cook."
         .Meal { meal, first, star } => "$from${meal_name(meal)}.${if first { " New. ${count_words(k.meals)}." } else { "" }}${if star { " With a gold star." } else { "" }}"
-        .Thing { thing, first } => "$from${capital(thing_name(thing))}.${if first { " New." } else { "" }} It is on the counter now."
+        .Thing { thing, first } => "$from${capital(thing_name(thing))}.${if first { " New." } else { "" }}"
         .Funny => "${from}No meal."
     }
 }
@@ -307,6 +316,11 @@ pub fn Page.kitchen_is_golden(p: Page) -> bool { p.kitchen.golden != 0 }
 /// Every event while the player is in the kitchen, instead of `touched`.
 @inline(never)
 pub fn Page.kitchen_touched(mut p: Page, e: wire.Event, mut asked: Vec<stage.Command>) {
+    if p.book_touched(e, mut asked) { return }
+    if e.kind == wire.IN_CLICK && e.id == BUTTON_HINT {
+        if p.kitchen.bulb { stage.add(mut asked, .Help) }
+        return
+    }
     if e.kind != wire.IN_CLICK || e.id < BUTTON_KITCHEN || e.id >= BUTTON_THING + stage.THING_COUNT.to_u32() { return p.touched(e, mut asked) }
     if e.id == BUTTON_KITCHEN_OUT { return stage.add(mut asked, .Cook { on: false }) }
     if !p.corner.list { return }
@@ -344,7 +358,9 @@ fn Page.write_kitchen_corner(p: Page, mut html: str) {
     // Everything that belongs to the island stays outside.
     let c = p.corner
     c.has_count = false
-    c.has_help = false
+    c.has_help = p.kitchen.bulb
+    c.help_rests = p.kitchen.bulb_rests
+    c.calls = 0.0
     c.has_selection = false
     c.can_walk = false
     c.walks = false
@@ -367,6 +383,14 @@ fn Page.write_kitchen_corner(p: Page, mut html: str) {
     add(mut html, "<b>${content.number(p.kitchen.meals.to_u64())}</b>/${content.number(stage.MEAL_COUNT)}</span>")
     unseen(mut html, "${count_words(p.kitchen.meals)} meals cooked")
     add(mut html, "</p>")
+    // The book comes with the first meal. It moves once in all, and nothing says that it is there.
+    if p.kitchen.meals > 0 {
+        add(mut html, BOOK_BUTTON_LOOKS)
+        begin_button(mut html, BUTTON_BOOK, if p.kitchen.bump > 0.0 && p.kitchen.meals == BOOK_MOVES_AT { "round moves" } else { "round" }, .Plain)
+        add(mut html, BOOK_ICON)
+        unseen(mut html, "My cookbook")
+        end_button(mut html)
+    }
     add(mut html, rest[at..raw.len()])
 }
 
@@ -377,7 +401,7 @@ fn Kitchen.write(k: Kitchen, mut html: str) {
     add(mut html, "</p><div class=\"held\"><p>")
     let inside = things_words(k.things())
     let (cooks, golden) = (k.is_cooking(), k.is_golden())
-    words(mut html, if golden { "It is golden." } else if cooks { "It cooks." } else if inside == "" { "The ${place_name(k.place)} is empty." } else { "In the ${place_name(k.place)}: $inside." })
+    words(mut html, if golden { "It is golden." } else if cooks { "It cooks." } else if inside == "" { "The ${place_name(k.place)} is empty." } else { "${capital(in_place(k.place))}: $inside." })
     add(mut html, "</p>")
     button(mut html, BUTTON_COOK, "", if !golden && (cooks || inside == "") { .Idle } else { .Plain }, if golden { "Take it out" } else { "Cook" })
     add(mut html, "</div></section><div class=\"mine\"><nav aria-label=\"Places\"><ul class=\"families\">")

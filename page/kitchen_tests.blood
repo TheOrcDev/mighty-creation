@@ -33,13 +33,23 @@ fn in_the_kitchen(list: bool, shelf: u64) -> Desk fails { std.Malformed } {
 
 fn line_text(d: Desk) -> str { d.regions[wire.REGION_LINE.to_u64()].clone() }
 
+test "a tap on the house in the picture moves no focus, so no frame comes round the screen; the button for the keyboard does" {
+    let d = desk(0)?
+    d.focus = "nowhere"
+    for c in [stage.Cooked.GoesIn, .IsIn, .GoesOut, .IsOut] { d.cooks([c], 0, EGG)? }
+    assert d.focus == "nowhere"
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_KITCHEN }, mut d.asked)
+    d.cooks([.GoesIn], 0, EGG)?
+    assert d.focus == "view"
+}
+
 test "inside there is a way out, a plate with the number, the sound and the gear, and nothing of the island" {
     let d = in_the_kitchen(false, EGG)?
     let text = corner_text(d)
     assert d.has_button(BUTTON_KITCHEN_OUT) && d.has_button(BUTTON_SOUND) && d.has_button(BUTTON_GEAR)
     assert text.contains("<b>0</b>/100</span>") && text.contains("0 of 100 meals cooked")
     assert !d.has_button(BUTTON_HINT) && !d.has_button(BUTTON_WALK) && !d.has_button(BUTTON_KITCHEN) && !text.contains("found")
-    assert spoken_text(d).contains("You are in the kitchen.") && d.focus == "view"
+    assert spoken_text(d).contains("You are in the kitchen.")
     d.taps(BUTTON_KITCHEN_OUT, EGG)?
     assert d.asked.len() == 1 && d.asked[0] == .Cook { on: false }
     d.cooks([.GoesOut], 0, EGG)?
@@ -58,9 +68,9 @@ test "the first fried egg is told once, counts when it is on its plate, and the 
     d.cooks([.Ready { meal: stage.MEAL_FRIED_EGG, place: .Pan, first: true, star: false, at }], 1, EGG)?
     assert spoken_text(d).contains("Egg in the pan: Fried egg. New. 1 of 100.")
     assert line_text(d).contains("<b>Fried egg\n</b>") && line_text(d).contains("New. 1 of 100.")
-    assert corner_text(d).contains("<b>1</b>/100") && corner_text(d).contains("count bump")
+    assert corner_text(d).contains("<b>1</b>/100") && corner_text(d).contains("count bump") && !corner_text(d).contains("round moves")
     for _ in 0..60u32 { d.cooks([], 1, EGG)? }
-    assert !corner_text(d).contains("bump")
+    assert !corner_text(d).contains("count bump") && !corner_text(d).contains("round moves")
     d.cooks([.FellIn { thing: stage.THING_EGG, place: .Pan, speed: 5.0, at }, .Ready { meal: stage.MEAL_FRIED_EGG, place: .Pan, first: false, star: true, at }], 1, EGG)?
     assert spoken_text(d).contains("Egg in the pan: Fried egg. With a gold star.") && !line_text(d).contains("New")
 }
@@ -109,9 +119,15 @@ test "two places cook at once, and each is told with its own things" {
     d.cooks([.Ready { meal: stage.MEAL_FRIED_EGG, place: .Pan, first: true, star: false, at: NOWHERE }], 1, FOUR)?
     for _ in 0..80u32 { d.cooks([], 1, FOUR)? }
     assert spoken_text(d).contains("Egg in the pan: Fried egg.")
-    d.cooks([.Ready { meal: stage.MEAL_MASHED_POTATOES, place: .Pot, first: true, star: false, at: NOWHERE }], 2, FOUR)?
-    for _ in 0..80u32 { d.cooks([], 2, FOUR)? }
-    assert spoken_text(d).contains("Potato in the pot: Mashed potatoes.")
+    // The pot still cooks: the book does not disturb it, and the pan is free.
+    let asks: Vec<stage.Command> = []
+    for (place, free) in [(1u8, false), (0, true)] {
+        asks.clear()
+        d.page.kitchen_touched(wire.Event { kind: wire.IN_KEY, id: 98 }, mut asks)
+        let again = Dish { meal: 0, star: false, place, things: [stage.THING_EGG, stage.NOTHING, stage.NOTHING] }
+        d.page.kitchen_touched(wire.Event { kind: wire.IN_CLICK, id: again.button() }, mut asks)
+        assert asks.is_empty() != free
+    }
 }
 
 test "in the plain list the things go along to another place, and one place cooks while the next is filled" {
@@ -137,6 +153,58 @@ test "what flew past is told so that it is right for one egg and for many berrie
     assert spoken_text(d).contains("Missed. Berries, back to the counter.")
 }
 
+test "the book's button moves once in all, when the fifth meal is in, and not when one comes back later" {
+    let d = in_the_kitchen(false, EGG)?
+    let moved: Vec<u32> = []
+    for meals in 1..12u32 {
+        d.cooks([.Ready { meal: meals.to_u8(), place: .Pan, first: true, star: false, at: NOWHERE }], meals, EGG)?
+        if corner_text(d).contains("round moves") { moved.push(meals) }
+        for _ in 0..60u32 { d.cooks([], meals, EGG)? }
+        assert !corner_text(d).contains("round moves") && !d.page.is_covered()
+    }
+    assert moved.len() == 1 && moved[0] == 5
+    for t in [stage.Cooked.GoesOut, .IsOut, .GoesIn, .IsIn] {
+        d.cooks([t], 5, EGG)?
+        assert !corner_text(d).contains("round moves")
+    }
+}
+
+test "a made thing and a new crate say nothing about the counter: the thing is simply there" {
+    for list in [false, true] {
+        let d = in_the_kitchen(list, FOUR)?
+        let dough = FOUR | 1u64 << stage.THING_DOUGH.to_u32()
+        d.cooks([.Made { thing: stage.THING_DOUGH, place: .Board, first: true, at: NOWHERE }], 0, dough)?
+        assert !list && line_text(d).contains("Dough.") || list && d.has_button(BUTTON_THING + stage.THING_DOUGH.to_u32())
+        for text in [line_text(d), spoken_text(d)] { assert !text.contains("counter now") }
+        for _ in 0..80u32 { d.cooks([], 0, dough)? }
+        let after = spoken_text(d)
+        // One more crate.
+        for _ in 0..80u32 { d.cooks([], 0, dough | 1u64 << stage.THING_FISH.to_u32())? }
+        assert spoken_text(d) == after
+    }
+}
+
+test "that something is no meal stands on the screen once in a visit, and is heard every time" {
+    for list in [false, true] {
+        let d = in_the_kitchen(list, FOUR)?
+        for visit in 0..2u32 {
+            for time in 0..3u32 {
+                d.cooks([.FellIn { thing: stage.THING_EGG, place: .Oven, speed: 5.0, at: NOWHERE }], 0, FOUR)?
+                // What was said before is gone from screen and ear.
+                for _ in 0..500u32 { d.cooks([], 0, FOUR)? }
+                d.regions[wire.REGION_SPOKEN.to_u64()] = ""
+                assert line_text(d) == ""
+                d.cooks([.Funny { place: .Oven, kind: 0, at: NOWHERE }], 0, FOUR)?
+                for _ in 0..80u32 { d.cooks([], 0, FOUR)? }
+                assert line_text(d).contains("That is no meal. Try something else.") == (!list && time == 0)
+                assert spoken_text(d).contains("No meal.")
+                if list { assert list_text(d).contains("No meal.") }
+            }
+            for t in [stage.Cooked.GoesOut, .IsOut, .GoesIn, .IsIn] { d.cooks([t], 0, FOUR)? }
+        }
+    }
+}
+
 test "a fourth thing finds no room, and what is not on the counter cannot be chosen" {
     let d = desk(0)?
     d.press(BUTTON_SKIP)?
@@ -158,16 +226,22 @@ test "the settings open in the kitchen too, without the combinations" {
     assert d.asked.len() == 1 && d.asked[0] == .Mute { on: true }
 }
 
-test "every thing and meal of the first step has its own name, and none is a find" {
+test "every thing and meal that is open has its own name and look, and no meal is called like a find" {
     let things: u32 = 0
     for t in 0..stage.THING_COUNT { if thing_name(t.to_u8()) != "" { things += 1 } }
-    assert things == 8
-    let meals = [stage.MEAL_FRIED_EGG, stage.MEAL_OMELETTE, stage.MEAL_PANCAKES, stage.MEAL_FRIES, stage.MEAL_FISH_AND_CHIPS, stage.MEAL_SHAKSHUKA, stage.MEAL_BOILED_EGG, stage.MEAL_TOMATO_SOUP, stage.MEAL_FISH_SOUP, stage.MEAL_MASHED_POTATOES, stage.MEAL_GNOCCHI, stage.MEAL_BERRY_JAM, stage.MEAL_VEGETABLE_SOUP]
-    for i in 0..meals.len() {
-        assert meal_name(meals[i]) != "A meal"
-        for k in 0..i { assert meal_name(meals[k]) != meal_name(meals[i]) }
-        for item in 0..content.item_count() { assert content.name(item.to_u8()) != meal_name(meals[i]) }
+    assert things == 24
+    assert thing_name(stage.THING_EGG) == "egg" && thing_name(stage.THING_BREAD) == "bread"
+    assert meal_name(stage.MEAL_FRIED_EGG) == "Fried egg" && meal_name(stage.MEAL_VEGETABLE_SOUP) == "Vegetable soup" && meal_name(99) == "Fruit salad"
+    let meals: u32 = 0
+    for i in 0..stage.MEAL_COUNT {
+        let name = meal_name(i.to_u8())
+        assert (name == "A meal") == (meal_look(i.to_u8()) == "")
+        if name == "A meal" { continue }
+        meals += 1
+        for k in 0..i { assert meal_name(k.to_u8()) != name && meal_look(k.to_u8()) != meal_look(i.to_u8()) }
+        for item in 0..content.item_count() { assert content.name(item.to_u8()) != name }
     }
+    assert meals == 69
 }
 
 test "the island tells once that a kitchen has opened" {
@@ -204,5 +278,55 @@ test "no button speaks of the kitchen before it stands, in the corner and in the
         d.page.kitchen_stands(false)
         d.frame([])?
         assert !d.has_button(BUTTON_KITCHEN)
+    }
+}
+
+/// The words of a line in small letters, without its marks.
+fn words_in(line: str) -> Vec<str> {
+    let all: Vec<str> = []
+    let word = ""
+    let raw: [u8] = line
+    for c in raw {
+        let small = if c >= 65 && c <= 90 { c + 32 } else { c }
+        if small >= 97 && small <= 122 { add(mut word, CAPITALS_SMALL[(small - 97).to_u64()..(small - 97).to_u64() + 1]) } else if word != "" {
+            all.push(word)
+            word = ""
+        }
+    }
+    if word != "" { all.push(word) }
+    all
+}
+
+const CAPITALS_SMALL: str = "abcdefghijklmnopqrstuvwxyz"
+
+/// "egg" and "eggs", "berry" and "berries" are the same word here.
+fn is_same_word(a: str, b: str) -> bool { a == b || a == "${b}s" || b == "${a}s" || a == "berry" && b == "berries" || b == "berry" && a == "berries" }
+
+test "a clue names neither the meal, nor any food, nor the place, and no two clues are the same" {
+    let bad = ""
+    let secret: Vec<str> = []
+    for t in 0..stage.THING_COUNT { for w in words_in(thing_name(t.to_u8())) { secret.push(w.clone()) } }
+    for p in 0..PLACES_OPEN { secret.push(place_name(p.to_u8())) }
+    for i in 0..stage.MEAL_COUNT {
+        let look = meal_look(i.to_u8())
+        if look == "" { continue }
+        let mine = words_in(meal_name(i.to_u8()))
+        for w in words_in(look) {
+            let says = false
+            for s in secret { if is_same_word(w, s) { says = true } }
+            for m in mine { if is_same_word(w, m) && m != "and" && m != "with" && m != "on" && m != "the" { says = true } }
+            if says { add(mut bad, "${meal_name(i.to_u8())}: $w. ") }
+        }
+        for k in 0..i { assert meal_look(k.to_u8()) != look }
+    }
+    assert bad == ""
+}
+
+test "the bulb says is of one egg and are of many beans" {
+    let d = in_the_kitchen(false, FOUR)?
+    for (thing, words) in [(stage.THING_EGG, "There is egg in it."), (stage.THING_BERRIES, "There are berries in it."), (12u8, "There are beans in it."), (14, "There are herbs in it."), (stage.THING_FISH, "There is fish in it.")] {
+        d.page.kitchen_clue(stage.MEAL_FRIED_EGG, thing)
+        d.cooks([], 0, FOUR)?
+        assert line_text(d).contains(words)
     }
 }
