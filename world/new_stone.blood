@@ -15,15 +15,18 @@ const WAY_WIDE: f32 = 1.5
 /// The rail of glass along an edge.
 const GLASS_HIGH: f32 = 0.36
 const STEP_HIGH: f32 = 0.21
+/// The front of a step from afar, where the light no longer tells it from its top.
+const STAIR_SHADE: (u8, u8, u8, u8) = (222, 212, 198, 0)
 
 fn on_round(x: f32, z: f32, a: f32, out: f32, y: f32) -> math.Vec3 { math.Vec3 { x: x + std.f32.sin(a) * out, y, z: z + std.f32.cos(a) * out } }
 
-/// A pane of glass from a to b, seen from both sides, with a white top.
-fn push_pane(mut out: Vec<wire.Vertex>, a: math.Vec3, b: math.Vec3) {
+/// A pane of glass from a to b, seen from both sides, with a white top, which is too narrow to be seen from afar.
+fn push_pane(mut out: Vec<wire.Vertex>, a: math.Vec3, b: math.Vec3, far: bool) {
     let up = math.Vec3 { x: 0.0, y: GLASS_HIGH, z: 0.0 }
     let across = b.sub(a).cross(up).normalize_or_zero().scale(0.035)
     face4(mut out, a, b, b.add(up), a.add(up), GLASS_PANE)
     face4(mut out, b, a, a.add(up), b.add(up), GLASS_PANE)
+    if far { return }
     let top = math.Vec3 { x: 0.0, y: GLASS_HIGH + 0.03, z: 0.0 }
     face4(mut out, a.add(up).add(across), b.add(up).add(across), b.add(top).sub(across), a.add(top).sub(across), CAPSTONE)
 }
@@ -31,7 +34,8 @@ fn push_pane(mut out: Vec<wire.Vertex>, a: math.Vec3, b: math.Vec3) {
 /// A terrace: its wall, the paved way along the edge, and green ground up to the wall of the next one, which has
 /// `near` as the radius that is hidden under it; 0 when it is the highest.
 fn push_terrace(mut out: Vec<wire.Vertex>, f: Floor, near: f32, gap: f32) {
-    let parts = std.f32.clamp(std.f32.round(f.ra * 4.4), 20.0, 44.0).to_u32()
+    let parts = std.f32.clamp(std.f32.round(f.ra * 4.4), 20.0, 44.0).to_u32() / (if f.far { 2u32 } else { 1u32 })
+    let coping_high = if f.far { 0.0 } else { COPING_HIGH }
     let y = f.ay
     let way = std.f32.max(f.ra - WAY_WIDE, near)
     let is_gold = f.plate >= PLATE_TREE_GROVE
@@ -45,10 +49,8 @@ fn push_terrace(mut out: Vec<wire.Vertex>, f: Floor, near: f32, gap: f32) {
         // Angles grow against the clock as the player sees them from above, from the front to the right.
         let o0 = on_round(f.ax, f.az, a0, edge, y)
         let o1 = on_round(f.ax, f.az, a1, edge, y)
-        let c0 = on_round(f.ax, f.az, a0, edge, y - COPING_HIGH)
-        let c1 = on_round(f.ax, f.az, a1, edge, y - COPING_HIGH)
-        face4(mut out, c0, c1, o1, o0, coping)
-        face4(mut out, on_round(f.ax, f.az, a0, f.ra, y - WALL_DEEP), on_round(f.ax, f.az, a1, f.ra, y - WALL_DEEP), on_round(f.ax, f.az, a1, f.ra, y - COPING_HIGH), on_round(f.ax, f.az, a0, f.ra, y - COPING_HIGH), if is_gold { SUN_WALL[(i % 2).to_u64()] } else if i % 2 == 0 { WALL } else { WALL_SHADE })
+        if !f.far { face4(mut out, on_round(f.ax, f.az, a0, edge, y - COPING_HIGH), on_round(f.ax, f.az, a1, edge, y - COPING_HIGH), o1, o0, coping) }
+        face4(mut out, on_round(f.ax, f.az, a0, f.ra, y - WALL_DEEP), on_round(f.ax, f.az, a1, f.ra, y - WALL_DEEP), on_round(f.ax, f.az, a1, f.ra, y - coping_high), on_round(f.ax, f.az, a0, f.ra, y - coping_high), if is_gold { SUN_WALL[(i % 2).to_u64()] } else if i % 2 == 0 { WALL } else { WALL_SHADE })
         let w0 = on_round(f.ax, f.az, a0, way, y)
         let w1 = on_round(f.ax, f.az, a1, way, y)
         face4(mut out, w0, o0, o1, w1, if is_gold { SUN_PAVING[(luck * 2.99).to_u64()] } else { PAVING[(luck * 2.99).to_u64()] })
@@ -64,12 +66,13 @@ fn push_terrace(mut out: Vec<wire.Vertex>, f: Floor, near: f32, gap: f32) {
         let a = i.to_f32() / parts.to_f32() * std.f32.TAU
         if f.plate <= PLATE_BIODOME || std.f32.cos(a) < -0.35 || (std.f32.cos(a) > 0.0 && std.f32.abs(std.f32.sin(a)) * f.ra < gap) { continue }
         if is_gold { push_sun_rail(mut out, on_round(f.ax, f.az, a0, f.ra, y), on_round(f.ax, f.az, a1, f.ra, y)); continue }
-        push_pane(mut out, on_round(f.ax, f.az, a0, f.ra, y), on_round(f.ax, f.az, a1, f.ra, y))
+        push_pane(mut out, on_round(f.ax, f.az, a0, f.ra, y), on_round(f.ax, f.az, a1, f.ra, y), f.far)
     }
 }
 
 /// Stairs up a wall, away from the player.
 fn push_stairs(mut out: Vec<wire.Vertex>, f: Floor) {
+    if f.far { return push_ramp(mut out, f) }
     let n = std.f32.round((f.by - f.ay) / STEP_HIGH).to_u32()
     let left = f.ax - f.ra
     let right = f.ax + f.ra
@@ -101,6 +104,22 @@ fn push_stairs(mut out: Vec<wire.Vertex>, f: Floor) {
     }
 }
 
+/// Stairs from afar: a slope with a front and two sides. In stripes of light and shade it still looks like steps.
+fn push_ramp(mut out: Vec<wire.Vertex>, f: Floor) {
+    let (x0, x1) = (f.ax - f.ra - 0.16, f.ax + f.ra + 0.16)
+    let (a, b, foot) = (f.ay + 0.12, f.by + 0.12, f.ay - 0.2)
+    let stripes = if f.plate < PLATE_TREE_GROVE { std.f32.round((f.by - f.ay) / STEP_HIGH).to_u32() | 1 } else { 1u32 }
+    for i in 0..stripes {
+        let (t0, t1) = (i.to_f32() / stripes.to_f32(), (i + 1).to_f32() / stripes.to_f32())
+        let (y0, y1) = (std.f32.lerp(a, b, t0), std.f32.lerp(a, b, t1))
+        let (z0, z1) = (std.f32.lerp(f.az, f.bz, t0), std.f32.lerp(f.az, f.bz, t1))
+        face4(mut out, math.Vec3 { x: x0, y: y0, z: z0 }, math.Vec3 { x: x1, y: y0, z: z0 }, math.Vec3 { x: x1, y: y1, z: z1 }, math.Vec3 { x: x0, y: y1, z: z1 }, if stripes == 1 { WALL_SHADE } else if i % 2 == 0 { STAIR_SHADE } else { CAPSTONE })
+    }
+    face4(mut out, math.Vec3 { x: x0, y: foot, z: f.az }, math.Vec3 { x: x1, y: foot, z: f.az }, math.Vec3 { x: x1, y: a, z: f.az }, math.Vec3 { x: x0, y: a, z: f.az }, WALL_SHADE)
+    face3(mut out, math.Vec3 { x: x0, y: foot, z: f.bz }, math.Vec3 { x: x0, y: a, z: f.az }, math.Vec3 { x: x0, y: b, z: f.bz }, WALL_SHADE)
+    face3(mut out, math.Vec3 { x: x1, y: a, z: f.az }, math.Vec3 { x: x1, y: foot, z: f.bz }, math.Vec3 { x: x1, y: b, z: f.bz }, WALL)
+}
+
 /// A bridge of white stone with rails of glass, on slender pillars.
 fn push_stone_bridge(mut out: Vec<wire.Vertex>, f: Floor) {
     let dx = f.bx - f.ax
@@ -108,7 +127,7 @@ fn push_stone_bridge(mut out: Vec<wire.Vertex>, f: Floor) {
     let long = std.f32.max(0.001, std.f32.hypot(dx, dz))
     let ux = dx / long
     let uz = dz / long
-    let n = std.f32.ceil(long / 1.3).to_u32()
+    let n = std.f32.ceil(long / (if f.far { 2.6 } else { 1.3 })).to_u32()
     let deep = math.Vec3 { x: 0.0, y: -0.32, z: 0.0 }
     for i in 0..n {
         let t0 = i.to_f32() / n.to_f32()
@@ -120,8 +139,8 @@ fn push_stone_bridge(mut out: Vec<wire.Vertex>, f: Floor) {
         face4(mut out, a, b, c, d, PAVING[(i % 3).to_u64()])
         face4(mut out, b, b.add(deep), c.add(deep), c, CAPSTONE)
         face4(mut out, d, d.add(deep), a.add(deep), a, CAPSTONE)
-        push_pane(mut out, b, c)
-        push_pane(mut out, d, a)
+        push_pane(mut out, b, c, f.far)
+        push_pane(mut out, d, a, f.far)
     }
     let gaps = std.f32.max(2.0, std.f32.round(long / 4.6)).to_u32()
     for i in 1..gaps {
