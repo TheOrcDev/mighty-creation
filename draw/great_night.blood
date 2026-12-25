@@ -57,6 +57,67 @@ const FEAST_TALL: (f32, f32, f32) = (0.0, 0.60, 0.22)
 const FEAST_WIDE: (f32, f32, f32) = (0.0, 0.60, 0.17)
 /// So many rockets climb together in each wave of a feast.
 const FEAST_WAVE: u32 = 6
+/// The two colours of its rockets and what most of them open into, from Clay to Stars: hearts of clay and cream, rings
+/// as a bell sends out, copper that rains down as from a forge, and balls of cold starlight.
+const FEAST_COLORS: [([u8; 3], [u8; 3]); 4] = [([255, 138, 84], [255, 226, 180]), ([255, 206, 84], [255, 250, 220]), ([255, 128, 44], [255, 206, 84]), ([150, 190, 255], [206, 150, 255])]
+const FEAST_KINDS: [u32; 4] = [1, 0, 2, 3]
+/// The bell swings so far, in radians, and so fast; the cog wheel turns so fast, in radians a second.
+const BELL_SWINGS: f32 = 0.3
+const BELL_FAST: f32 = 6.6
+const WHEEL_TURNS: f32 = 1.1
+/// So far behind the front of the lights that go on a home still flares, in units.
+const FLARES_FOR: f32 = 9.0
+/// One puff of steam from a roof in Brass, in seconds, the share of the homes that have one, and what it looks like.
+const PUFF_TAKES: f32 = 1.5
+const PUFFS_FROM: f32 = 0.55
+const PUFF: [u8; 3] = [168, 176, 196]
+const EMBER: [u8; 3] = [255, 146, 52]
+
+/// What only Bells and Brass have, over the roofs of the town: in Bells each home flares up as the lights reach it, in
+/// Brass steam and sparks rise. All of it follows from the clock. Answers how many sprites that took.
+fn Scene.over_roofs(s: Scene, mut out: wire.Out, view: stage.View) -> u32 {
+    let n: u32 = 0
+    let t = s.great.feast - stage.FEAST_OWN
+    let bells = s.great.eras == content.ERA_BELLS
+    if t < 0.0 || !bells && s.great.eras != content.ERA_BRASS { return 0 }
+    // From far away they are larger, or a phone would show dots.
+    let big = std.f32.clamp(s.camera.now().across / 40.0, 0.8, 2.6)
+    let ends = 1.0 - rises(s.great.feast, stage.FEAST_LAST + 1.0, stage.BEAT_RETURN)
+    for i in 0..s.kept.things.len() {
+        let home = s.kept.things[i].thing
+        let window = window_height(home.form)
+        if window == 0.0 || s.growth.unsettled(i) { continue }
+        let roof = home.place.add(math.Vec3 { x: 0.0, y: home.tall, z: 0.0 })
+        if bells {
+            let behind = (s.great.lit - home.place.distance(s.great.place)) / FLARES_FOR
+            if behind <= 0.0 || behind >= 1.0 { continue }
+            let strong = (1.0 - behind) * ends
+            still_sprite(mut out, .Glow, roof, 2.6 * big * (0.5 + behind), RAY, (150.0 * strong).to_u8())
+            still_sprite(mut out, .Flash, roof, 1.1 * big, WHITE, (220.0 * strong).to_u8())
+            n += 2
+            continue
+        }
+        let own = chance((home.place.x * 4.0).to_i32(), (home.place.z * 4.0).to_i32(), 57)
+        if own < PUFFS_FROM { continue }
+        let u = t / PUFF_TAKES - (own - PUFFS_FROM) * 2.0
+        if u <= 0.0 { continue }
+        u = std.f32.fract(u)
+        let fades = (1.0 - u) * std.f32.min(1.0, u * 6.0) * ends
+        for k in 0..2u32 {
+            let up = u - 0.14 * k.to_f32()
+            if up > 0.0 { still_sprite(mut out, .Glow, roof.add(math.Vec3 { x: s.wind * up, y: up * 2.6 * big, z: 0.0 }), (0.4 + 1.0 * up) * big, PUFF, (105.0 * fades).to_u8()) } else { continue }
+            n += 1
+        }
+        // Three sparks fly out of it in an arc.
+        for k in 0..3u32 {
+            let a = own * 40.0 + k.to_f32() * 2.1
+            let off = math.Vec3 { x: std.f32.cos(a) * u * 1.7, y: 3.6 * u - 3.9 * u * u, z: std.f32.sin(a) * u * 1.7 }
+            still_sprite(mut out, .Flash, roof.add(off.scale(big)), 0.26 * big, EMBER, (255.0 * fades).to_u8())
+            n += 1
+        }
+    }
+    n
+}
 
 /// The rockets of a feast: two waves round the whole coast, the second between the places of the first.
 fn Scene.feast_rockets(mut s: Scene, seconds: f32) {
@@ -116,7 +177,7 @@ fn sign_spot(i: u64, n: u64, wide: f32, high: f32) -> (f32, f32, f32) {
 fn Scene.great_lights(s: Scene, mut out: wire.Out, view: stage.View) -> u32 {
     if s.great.feast >= 0.0 {
         let spot = if view.width > view.height { FEAST_WIDE } else { FEAST_TALL }
-        return s.great_sign(mut out, view, s.great.eras.to_u64() - 1, spot, stage.FEAST_SIGN, stage.FEAST_BURST, s.great.feast)
+        return s.over_roofs(mut out, view) + s.great_sign(mut out, view, s.great.eras.to_u64() - 1, spot, stage.FEAST_SIGN, stage.FEAST_BURST, s.great.feast)
     }
     let t = s.great.time
     let n = s.great_beam(mut out, view, t)
@@ -171,14 +232,19 @@ fn Scene.great_sign(s: Scene, mut out: wire.Out, view: stage.View, i: u64, spot:
     let size = half * 0.1 * open * (1.0 + 1.3 * flies)
     let falls = view.up.scale(-half * 1.4 * burst * burst * (if calm { 0.0 } else { 1.0 }))
     let n: u32 = 0
+    // In a feast the bell swings and the cog wheel turns.
+    let since = std.f32.max(0.0, s.great.feast - opens)
+    let leans: f32 = if i == 2 { BELL_SWINGS * std.f32.sin(since * BELL_FAST) } else if i == 3 { -WHEEL_TURNS * since } else { 0.0 }
+    let right = view.right.scale(std.f32.cos(leans)).add(view.up.scale(std.f32.sin(leans)))
+    let up = view.up.scale(std.f32.cos(leans)).sub(view.right.scale(std.f32.sin(leans)))
     // A flash as it opens, and a soft light behind it as long as it hangs there.
     let flash = if calm { 0.0 } else { std.f32.exp(-5.0 * (t - opens)) }
     still_sprite(mut out, .Glow, middle.add(falls), half * (2.0 + 1.2 * flash), color, ((46.0 + 90.0 * flash) * shown).to_u8())
     n += 1
     for k in SIGN_BEGINS[i].to_u64()..SIGN_BEGINS[i + 1].to_u64() {
         let l = SIGN_STROKES[k]
-        let a = view.right.scale(l[0].to_f32() * size).add(view.up.scale(l[1].to_f32() * size))
-        let b = view.right.scale(l[2].to_f32() * size).add(view.up.scale(l[3].to_f32() * size))
+        let a = right.scale(l[0].to_f32() * size).add(up.scale(l[1].to_f32() * size))
+        let b = right.scale(l[2].to_f32() * size).add(up.scale(l[3].to_f32() * size))
         let from = middle.add(a).add(falls)
         let way = b.sub(a)
         let twinkle = 0.8 + 0.2 * std.f32.sin(t * 9.0 + k.to_f32() * 2.3)
