@@ -1,0 +1,88 @@
+/// The doors to everybody who lives on the island. Their code lies in the second file (`tools/later.blood`): nobody
+/// lives there before the fourth find at the earliest, and the file is asked for right after the first picture. While
+/// `World.people_wait` says that it is not here, there is nobody (`w.crowd` is empty). When it comes, `World.load_pack`
+/// lays the island out anew with them. Before the first picture nobody can tell; later they come out of their houses
+/// one after the other.
+///
+/// Whoever adds something that people do puts it behind one of these.
+namespace world
+
+/// The people come late when the island was in the picture for so many seconds without them.
+const SEEN_WITHOUT: f32 = 0.3
+
+fn World.has_people(w: World) -> bool { w.crowd.walkers.len() > 0 || w.crowd.boats.len() > 0 || w.crowd.clouds.len() > 0 }
+
+/// Moves everybody on by `dt` seconds.
+@inline(never)
+fn World.step_people(mut w: World, dt: f32) {
+    if w.kind != .Living { return w.crowd.step(w.height_grid, w.obstacles, dt) }
+    // With no wonders in the sky, everybody stops now and then and looks up.
+    if w.crowd.walkers.len() == 0 || w.needs.hush() != 0.0 { return }
+    let sky = w.laws.sky()
+    w.crowd.step_living(w.height_grid, w.obstacles, sky, has_bit(w.plan.laws, LAW_TIME), dt)
+    w.crowd.allow_pastimes()
+    // First the parade, and where it ends the party.
+    if w.has_models {
+        w.crowd.step_party(w.height_grid, w.obstacles, if w.laws.parade_due || w.crowd.parade.is_on() { 0.0 } else { w.laws.festival_timer }, dt)
+    }
+    if w.needs.is_acting() {
+        for i in 0..w.needs.group_count {
+            w.crowd.make_way(w.height_grid, w.obstacles, w.needs.groups[i].x, w.needs.groups[i].z, SCENE_CLEARING, dt)
+            w.crowd.keep_pastimes_from(w.needs.groups[i].x, w.needs.groups[i].z, SCENE_CLEARING)
+        }
+    }
+    if w.risen is .Some(plate) {
+        w.risen_in -= dt
+        if w.risen_in <= 0.0 {
+            w.risen = .None
+            w.crowd.run_to(w.height_grid, w.obstacles, plate)
+        }
+    }
+    w.crowd.step_run(dt)
+    w.step_tales(sky.hour, has_bit(w.plan.laws, LAW_TIME), dt)
+    w.crowd.meet(w.height_grid, w.obstacles, dt)
+    if w.has_models { w.step_company(dt) }
+    if w.new_world.is_watching() { w.crowd.watch_spot(NEW_WORLD_X, NEW_WORLD_Z) }
+}
+
+/// Everybody in the picture.
+@inline(never)
+fn World.push_people(w: World, mut things: Vec<stage.Thing>) {
+    if w.kind != .Living { return w.crowd.push_things(w.height_grid, mut things) }
+    let most = w.pegs().walkers
+    if most > 0 && w.crowd.walkers.len() > 0 {
+        w.crowd.push_things_limited(w.height_grid, most, w.needs.hush(), w.needs.joy(), mut things)
+    }
+}
+
+/// Lets `count` people live on the new layout: from the beginning, or, when something `grown` was found, those who are
+/// there go on without a jump and some of them visit the new spot. Then they get to know the streets, the squares and
+/// what there is to do. Says whether everybody is new.
+@inline(never)
+fn World.settle_people(mut w: World, plan: game.Plan, grown: Option<stage.Grown>, terrain: Terrain, roads: RoadNet, layout: LivingLayout, count: u32, same_people: bool) -> bool {
+    // The file came while the player was looking: they come out of their doors one after the other, and nobody is
+    // suddenly in the middle of something.
+    let late = w.anew && w.people_waited > SEEN_WITHOUT
+    let fresh = false
+    let families = has_bit(plan.lives, LIFE_FAMILY)
+    if same_people {
+    } else if grown is .Some(g) && w.crowd.walkers.len() > 0 && plan.seed == w.plan.seed {
+        w.crowd.sync_living(terrain, w.height_grid, layout.obstacles, layout.home_spots, layout.visit_spots, plan.seed, count, families, .Some(g.place))
+    } else {
+        fresh = true
+        w.crowd = Crowd.new_living(terrain, w.height_grid, layout.obstacles, layout.home_spots, layout.visit_spots, plan.seed, count, families)
+        if late {
+            w.crowd.late = true
+            w.crowd.time = LATE_FROM
+            for p in mut w.crowd.walkers { p.indoors = true }
+        }
+    }
+    w.crowd.era = era_of_land(plan.plates)
+    if w.crowd.walkers.len() > 0 {
+        w.crowd.know_streets(plan.old_plates(), w.height_grid, layout.obstacles, layout.town, plan.sites)
+        w.crowd.know_gatherings(plan, terrain, w.height_grid, layout.obstacles, layout.town)
+        w.crowd.know_halts(halts_now(plan, roads), if w.people_cap <= PHONE_PEOPLE_CAP { 9 } else { 18 })
+        w.crowd.know_pastimes(plan, terrain, w.height_grid, layout.obstacles, fresh && !late)
+    }
+    fresh
+}
