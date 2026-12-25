@@ -4,6 +4,9 @@ namespace draw
 
 /// How far it looks down, in radians. The art direction says about 35 degrees.
 const TILT: f32 = 0.63
+/// The same for the whole world of whoever has found everything, on an upright screen: from higher up the golden ring is
+/// rounder and fills the height there is. Coming closer it goes back to the usual tilt.
+const TILT_WORLD: f32 = 0.95
 /// The full upright angle of the lens. Narrow, so the island looks like a model on a table.
 const LENS: f32 = 0.6
 /// The farthest it turns either way: 70 degrees.
@@ -102,6 +105,8 @@ pub struct Camera {
     whole_for: f32 = 0.0
     /// Set once the last find of all stands: the working view is the whole island then, with everything on it.
     pub sees_all: bool = false
+    /// How much of `TILT_WORLD` it has now, from 0 to 1. A flight has none of it.
+    steep: f32 = 0.0
     /// Set while the camera flies a path of its own.
     pub gaze: Option<stage.Gaze> = .None
     /// Set while land rises: the whole island is in the picture until it stands.
@@ -280,7 +285,7 @@ fn Camera.fits(c: Camera, span: f32, aspect: f32, x: f32) -> (f32, bool) {
         }
         fits = least <= most && widest <= 1.0 - SIDE_FREE
         let is_narrow = widest > 1.0 - SIDE_FREE
-        z += (least + (most - least) * (if least <= most { if is_narrow { LOWERED_NARROW } else { LOWERED } } else if aspect < 1.0 { std.f32.lerp(LOWERED_YOUNG, LOWERED_BIG, c.grown_up()) } else { LOWERED_BIG_WIDE })) * half / std.f32.sin(TILT)
+        z += (least + (most - least) * (if least <= most { if is_narrow { LOWERED_NARROW } else { LOWERED } } else if aspect < 1.0 { std.f32.lerp(LOWERED_YOUNG, LOWERED_BIG, c.grown_up()) } else { LOWERED_BIG_WIDE })) * half / std.f32.sin(c.tilt_home(aspect))
     }
     (z, fits)
 }
@@ -292,14 +297,26 @@ fn Camera.coast_at(c: Camera, i: u64) -> math.Vec3 {
     c.middle.add(math.Vec3 { x: std.f32.cos(around) * c.island.x * 0.5, y: 0.0, z: std.f32.sin(around) * c.island.y * 0.5 })
 }
 
+/// How far down it looks in the working view and in the whole one, which are the same once everything is found.
+fn Camera.tilt_home(c: Camera, aspect: f32) -> f32 { if c.sees_all && aspect < 1.0 { TILT_WORLD } else { TILT } }
+
+/// How far down it looks with so much across.
+fn Camera.tilt_at(c: Camera, span: f32) -> f32 {
+    let far = std.f32.clamp((span - SPAN_PHONE) / std.f32.max(1.0, c.span_home - SPAN_PHONE), 0.0, 1.0)
+    std.f32.lerp(TILT, TILT_WORLD, c.steep * far)
+}
+
+fn Camera.steep_goal(c: Camera) -> f32 { if c.gaze.is_none() && c.tilt_home(c.aspect) != TILT { 1.0 } else { 0.0 } }
+
 /// Where a spot is on the screen, from -1 to 1 across and up, for a camera that looks from the front
 /// at `x` and `z`. The same sums as in `view`.
-fn Camera.seen(_c: Camera, p: math.Vec3, x: f32, z: f32, span: f32, aspect: f32) -> (f32, f32) {
+fn Camera.seen(c: Camera, p: math.Vec3, x: f32, z: f32, span: f32, aspect: f32) -> (f32, f32) {
+    let tilt = c.tilt_home(aspect)
     let half = span * 0.5 / aspect
     let away = half / stage.tangent(LENS * 0.5)
     let back = p.z - z
-    let up = p.y * std.f32.cos(TILT) - back * std.f32.sin(TILT) + half * 2.0 * RAISED
-    let near = away / std.f32.max(1.0, away - p.y * std.f32.sin(TILT) - back * std.f32.cos(TILT))
+    let up = p.y * std.f32.cos(tilt) - back * std.f32.sin(tilt) + half * 2.0 * RAISED
+    let near = away / std.f32.max(1.0, away - p.y * std.f32.sin(tilt) - back * std.f32.cos(tilt))
     ((p.x - x) * near / (half * aspect), up * near / half)
 }
 
@@ -378,7 +395,8 @@ pub fn Camera.come_home(mut c: Camera, aspect: f32) {
 }
 
 /// Goes far enough out and aside that the newest town stands in the picture above the Ring, beside the Keystone and
-/// the newest find. Where that is too far all stays as it is. Lies in the second file (`tools/later.blood`).
+/// the newest find. A find that lies too far from both is left out, and where even that does not help the Keystone alone
+/// is in it. Lies in the second file (`tools/later.blood`).
 @inline(never)
 fn Camera.take_in_town(mut c: Camera, aspect: f32) {
     let .Some(t) = c.town else { return }
@@ -399,13 +417,25 @@ fn Camera.take_in_town(mut c: Camera, aspect: f32) {
     }
     // The ring's tree stands in the picture on every screen. What else is high may stand beside the picture of a phone.
     if c.hill is .Some(tree) { if aspect < 1.0 { spots[5] = tree } else { spots[1] = tree } }
-    if c.holds(spots, far, aspect).is_none() { spots[outer] = middle }
-    // Without the top of its giant if there is no other way.
-    if c.town_top.is_some() && c.holds(spots, far, aspect).is_none() {
-        spots[5] = tall
-        spots[1] = to
+    let all = spots
+    for without in [false, true] {
+        spots = all
+        if without { spots[1] = c.stone }
+        if c.holds(spots, far, aspect).is_none() { spots[outer] = middle }
+        // Without the top of its giant if there is no other way.
+        if c.town_top.is_some() && c.holds(spots, far, aspect).is_none() {
+            spots[5] = tall
+            spots[1] = if without { c.stone } else { to }
+        }
+        // Over a wide screen the finds have no say.
+        if aspect >= 1.0 || c.holds(spots, far, aspect).is_some() { break }
     }
-    let .Some(best) = c.holds(spots, far, aspect) else { return }
+    let .Some(best) = c.holds(spots, far, aspect) else {
+        // As it was, unless that is the empty sea in the middle of a large ring.
+        let b = c.bounds([c.stone; 6], c.focus_goal.x, c.focus_goal.z, c.span_home, aspect)
+        if aspect < 1.0 && (b[2] < 0.0 || b[3] > 0.9 || std.f32.max(-b[0], b[1]) > 1.0) { c.focus_goal = c.holds([c.stone; 6], c.span_home, aspect) ?? c.focus_goal }
+        return
+    }
     let at_once = c.holds(spots, near, aspect)
     if at_once.is_some() {
         best = at_once ?? best
@@ -485,6 +515,7 @@ pub fn Camera.settle(mut c: Camera) {
     c.span = c.span_goal
     c.focus = c.focus_goal
     c.free = c.free_goal
+    c.steep = c.steep_goal()
 }
 
 /// Moves over just as far as it takes to have a spot well inside the picture.
@@ -504,6 +535,7 @@ const SETTLES: f32 = 2.0
 pub fn Camera.step(mut c: Camera, seconds: f32) {
     let t: f32 = 1.0 - std.f32.exp(-FOLLOW * seconds)
     c.turn += (c.turn_goal - c.turn) * t
+    c.steep += (c.steep_goal() - c.steep) * t
     c.free += (c.free_goal - c.free) * (1.0 - std.f32.exp(-SETTLES * seconds))
     if c.showing {
         let slow: f32 = 1.0 - std.f32.exp(-PULL_BACK * seconds)
@@ -533,10 +565,11 @@ fn Camera.view_above(c: Camera, width: f32, height: f32, shake: f32, time: f32) 
     let focus = c.aim_above()
     let half_up = stage.tangent(LENS * 0.5)
     let away = span * 0.5 / (half_up * aspect)
+    let tilt = c.tilt_at(span)
     let toward = math.Vec3 {
-        x: std.f32.sin(around) * std.f32.cos(TILT)
-        y: std.f32.sin(TILT)
-        z: std.f32.cos(around) * std.f32.cos(TILT)
+        x: std.f32.sin(around) * std.f32.cos(tilt)
+        y: std.f32.sin(tilt)
+        z: std.f32.cos(around) * std.f32.cos(tilt)
     }
     let right = math.Vec3 { x: std.f32.cos(around), y: 0.0, z: -std.f32.sin(around) }
     let up = toward.cross(right)
