@@ -13,8 +13,12 @@ pub const SAVE_MAGIC_1: u8 = 0x43u8 // 'C'
 pub const MAX_SAVE_BYTES: u64 = 10240
 pub const MAX_ODDITIES_IN_SAVE: u64 = 1024
 /// The list of Oddities, oldest first, also says in which order the finds were made: a find stands in
-/// it as this plus its item. Builds from before 2026-12-25 pass over numbers they do not know, so
-/// they still open such an island whole.
+/// it as this plus its item. Builds from before 2026-12-25 take such a number for an Oddity without a
+/// name, and still open the island whole.
+///
+/// Later builds have more kinds of numbers in it: the kitchen 0x5000 to 0x6FFF, the missions 0x7000 to
+/// 0x7FFF. **They stand last, behind the Oddities and the finds.** Whatever a build does not know it
+/// keeps in `SaveData.unknown` and writes back there, so an island comes out of an older build whole.
 priv const FIND_IN_LOG: u16 = 0x4000
 /// The second form of the save. The first is `CURRENT_SAVE_VERSION`.
 pub const WIDE_SAVE_VERSION: u8 = 2u8
@@ -172,13 +176,9 @@ pub fn encode_save(state: SaveData) -> Vec<u8> {
         CURRENT_SAVE_VERSION
     }
     let word_count = if wide { FOUND_WORD_COUNT } else { V1_FOUND_WORDS }
-    let oddity_len = if state.oddities.len() < MAX_ODDITIES_IN_SAVE {
-        state.oddities.len()
-    } else {
-        MAX_ODDITIES_IN_SAVE
-    }
-    let order_len = std.num.min(state.order.len(), MAX_ODDITIES_IN_SAVE - oddity_len)
-    let total_len = 18 + (word_count * 4) + 2 + tried_len + 2 + (oddity_len + order_len) * 2 + 4
+    let log = state.oddities.clone()
+    for item in state.order { content.add(mut log, FIND_IN_LOG + item.to_u16()) }
+    let total_len = 18 + (word_count * 4) + 2 + tried_len + 2 + (log.len() + state.unknown.len()) * 2 + 4
     let out: Vec<u8> = Vec.with_capacity(total_len)
 
     content.add(mut out, SAVE_MAGIC_0)
@@ -210,21 +210,31 @@ pub fn encode_save(state: SaveData) -> Vec<u8> {
     for i in 0..tried_len {
         content.add(mut out, state.tried.bytes[i])
     }
-    push_u16_le(mut out, (oddity_len + order_len).to_u16())
-    for i in 0..oddity_len {
-        push_u16_le(mut out, state.oddities[i])
-    }
-    for i in 0..order_len { push_u16_le(mut out, FIND_IN_LOG + state.order[i].to_u16()) }
+    push_log(mut out, move log, state.unknown)
     let chk = crc32(out.view_of(), out.len())
     push_u32_le(mut out, chk)
     out
 }
 
-/// Takes `count` entries of the log apart: which are Oddities, and which are finds.
-priv fn read_log(raw: [u8], from: u64, count: u64, mut oddities: Vec<u16>, mut order: Vec<u8>) {
+/// Writes the log with its length: what this build knows, then what it does not.
+priv fn push_log(mut out: Vec<u8>, move log: Vec<u16>, unknown: [u16]) {
+    for entry in unknown { content.add(mut log, entry) }
+    let count = std.num.min(log.len(), MAX_ODDITIES_IN_SAVE)
+    push_u16_le(mut out, count.to_u16())
+    for i in 0..count { push_u16_le(mut out, log[i]) }
+}
+
+/// Takes `count` entries of the log apart: Oddities, finds, and what only a later build knows.
+priv fn read_log(raw: [u8], from: u64, count: u64, mut state: SaveData) {
     for i in 0..count {
         let entry = read_u16_le(raw, from + i * 2)
-        if (entry & 0xFF00u16) == FIND_IN_LOG { content.add(mut order, (entry & 255).to_u8()) } else { content.add(mut oddities, entry) }
+        if (entry & 0xFF00u16) == FIND_IN_LOG {
+            content.add(mut state.order, (entry & 255).to_u8())
+        } else if content.is_valid_oddity(entry) {
+            content.add(mut state.oddities, entry)
+        } else {
+            content.add(mut state.unknown, entry)
+        }
     }
 }
 
@@ -254,6 +264,7 @@ priv fn decode_save_v0(raw: [u8]) -> Result<SaveData, SaveError> {
         tried: TriedPairs.empty()
         oddities: []
         order: []
+        unknown: []
         settings: Settings.default()
     }
     .Ok(sanitize_loaded(move state))
@@ -315,10 +326,6 @@ priv fn decode_save_v1(raw: [u8]) -> Result<SaveData, SaveError> {
     if oddity_len > MAX_ODDITIES_IN_SAVE || pos + oddity_len * 2 != payload_end {
         return .Err(.CorruptPayload)
     }
-    let oddities: Vec<u16> = []
-    let order: Vec<u8> = []
-    read_log(raw, pos, oddity_len, mut oddities, mut order)
-
     let state = SaveData {
         version: CURRENT_SAVE_VERSION
         generation
@@ -328,10 +335,12 @@ priv fn decode_save_v1(raw: [u8]) -> Result<SaveData, SaveError> {
         celebrated_era
         found
         tried
-        oddities
-        order
+        oddities: []
+        order: []
+        unknown: []
         settings
     }
+    read_log(raw, pos, oddity_len, mut state)
     .Ok(sanitize_loaded(move state))
 }
 
@@ -568,12 +577,8 @@ priv fn wide_find_bytes(found: Found) -> u64 {
 /// Encodes an island into a shareable URL fragment token: 38 base64url chars without Oddities for
 /// the items 0 to 139 (24 bytes and a CRC-32), and a few more when a later item or later age is reached.
 pub fn encode_link(state: SaveData) -> str {
-    let oddity_len = if state.oddities.len() < MAX_ODDITIES_IN_SAVE {
-        state.oddities.len()
-    } else {
-        MAX_ODDITIES_IN_SAVE
-    }
-    let has_oddities = oddity_len > 0
+    let log_len = state.oddities.len() + state.unknown.len()
+    let has_oddities = log_len > 0
     let ages = needs_ages_save(state)
     let wide = ages || state.found.reaches(LINK_V1_ITEMS)
     let find_bytes = if wide {
@@ -594,7 +599,7 @@ pub fn encode_link(state: SaveData) -> str {
     } else {
         state.era > 0u8 && state.celebrated_era >= state.era
     }
-    let raw: Vec<u8> = Vec.with_capacity(LINK_HEAD_BYTES + 2 + find_bytes + 2 + oddity_len * 2 + 4)
+    let raw: Vec<u8> = Vec.with_capacity(LINK_HEAD_BYTES + 2 + find_bytes + 2 + log_len * 2 + 4)
 
     let header = ver
         | (if cel_bit { 0x10u8 } else { 0u8 })
@@ -621,12 +626,7 @@ pub fn encode_link(state: SaveData) -> str {
         content.add(mut raw, byte_val)
     }
 
-    if has_oddities {
-        push_u16_le(mut raw, oddity_len.to_u16())
-        for i in 0..oddity_len {
-            push_u16_le(mut raw, state.oddities[i])
-        }
-    }
+    if has_oddities { push_log(mut raw, state.oddities.clone(), state.unknown) }
 
     let chk = crc32(raw.view_of(), raw.len())
     push_u32_le(mut raw, chk)
@@ -712,20 +712,18 @@ pub fn decode_link(bytes: [u8]) -> Result<SaveData, SaveError> {
         }
     }
 
-    let oddities: Vec<u16> = []
-    let order: Vec<u8> = []
+    let oddity_len: u64 = 0
     if has_oddities {
         if finds_end + 2 > payload_end {
             return .Err(.CorruptPayload)
         }
-        let oddity_len = read_u16_le(raw.view_of(), finds_end).to_u64()
+        oddity_len = read_u16_le(raw.view_of(), finds_end).to_u64()
         if oddity_len == 0
             || oddity_len > MAX_ODDITIES_IN_SAVE
             || finds_end + 2 + oddity_len * 2 != payload_end
         {
             return .Err(.CorruptPayload)
         }
-        read_log(raw.view_of(), finds_end + 2, oddity_len, mut oddities, mut order)
     } else if payload_end != finds_end {
         return .Err(.CorruptPayload)
     }
@@ -739,9 +737,11 @@ pub fn decode_link(bytes: [u8]) -> Result<SaveData, SaveError> {
         celebrated_era
         found
         tried: TriedPairs.empty()
-        oddities
-        order
+        oddities: []
+        order: []
+        unknown: []
         settings: Settings.default()
     }
+    read_log(raw.view_of(), finds_end + 2, oddity_len, mut state)
     .Ok(sanitize_loaded(move state))
 }
