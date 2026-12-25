@@ -146,6 +146,10 @@ struct Walking {
     ride_place: math.Vec3 = math.Vec3.ZERO
     ride_yaw: f32 = 0.0
     ride_stands: bool = false
+    /// How fast the view turns by itself on a ride of `far_rides.blood`, in radians a second.
+    turns: f32 = 0.0
+    /// And how far behind the camera is there, in units.
+    ride_far: f32 = 0.0
     /// A quiet look through their own eyes, with nothing over the picture.
     looks: bool = false
     /// The picture is handed out at the end of this frame, when it is drawn.
@@ -380,7 +384,8 @@ fn Game.key_goes(mut g: Game, id: u32) {
 fn Game.finger_comes(mut g: Game, e: wire.Event) {
     let touch = e.a != 0
     let f = Finger { id: e.id, touch, from_x: e.x, from_y: e.y, x: e.x, y: e.y, at_ms: g.now_ms }
-    if touch && e.x < g.width * 0.5 && g.walking.stick.is_none() { g.walking.stick = .Some(f) } else if g.walking.look.is_none() { g.walking.look = .Some(f) }
+    // On a ride nobody walks, so either thumb looks round.
+    if touch && e.x < g.width * 0.5 && g.walking.stick.is_none() && g.walking.ride != .Some(.New) { g.walking.stick = .Some(f) } else if g.walking.look.is_none() { g.walking.look = .Some(f) }
 }
 
 fn Finger.after(f: Finger, e: wire.Event) -> Finger {
@@ -457,12 +462,13 @@ fn Game.walk_does(mut g: Game) {
         .GetUp => g.walking.seat = .None
         .GetIn => {
             let .Some(ride) = g.land.ride_here(g.walking.x, g.walking.z) else { return }
+            // It is heard where they stand: `body` is on the ride from the next step on.
+            stage.tell(mut g.told, .Visitor { beat: 0, place: g.body() })
             g.land.ride_board(ride)
             g.let_go_of_walk()
             g.walking.ride = .Some(ride)
             g.walking.seat = .None
             if g.land.ride_seat(ride) is .Some(s) { g.walking.ride_yaw = s.yaw }
-            stage.tell(mut g.told, .Visitor { beat: 0, place: g.body() })
         }
         .GetOff => g.gets_off()
         .TakePicture => {
@@ -477,6 +483,7 @@ fn Game.walk_does(mut g: Game) {
 fn Game.gets_off(mut g: Game) {
     let .Some(ride) = g.walking.ride else { return }
     let at = g.land.ride_exit(ride)
+    let eye = g.body().add(g.walking.camera)
     g.land.ride_leave(ride)
     g.walking.ride = .None
     let spot: (f32, f32, f32) = (at.0, at.1, 0.0)
@@ -484,12 +491,16 @@ fn Game.gets_off(mut g: Game) {
     g.walking.x = spot.0
     g.walking.z = spot.1
     g.walking.y = g.land.walk_height(spot.0, spot.1)
+    // The camera glides after them, but not all the way from the lift to the moon.
+    if ride == .New { g.walking.camera = if eye.distance(g.body()) < 10.0 { eye.sub(g.body()) } else { math.Vec3.ZERO } }
     stage.tell(mut g.told, .Visitor { beat: 2, place: g.body() })
 }
 
 /// The seat moves, and the view turns with it. When the ride is gone they stand in the street.
 fn Game.step_ride(mut g: Game, seconds: f32) {
     let .Some(ride) = g.walking.ride else { return }
+    // `ride_camera` does it.
+    if ride == .New { return }
     let .Some(s) = g.land.ride_seat(ride) else { return g.gets_off() }
     g.walking.yaw += stage.turn_between(g.walking.ride_yaw, s.yaw)
     g.walking.ride_yaw = s.yaw
@@ -666,6 +677,7 @@ fn Game.step_feet(mut g: Game, seconds: f32) {
 
 /// The camera behind the little person: beside the houses, along the street.
 fn Game.street_camera(mut g: Game, seconds: f32) -> stage.Street {
+    if g.second && g.walking.ride == .Some(.New) { return g.ride_camera(seconds) }
     let body = g.body()
     if g.walking.looks {
         let high = if g.walking.seat.is_some() { EYES_SITTING } else { EYES }
@@ -767,7 +779,7 @@ fn Game.walk_things(mut g: Game) {
         }
         let landed = g.walking.clock / LANDS_FOR
         if g.walking.phase == .There && landed < 1.0 && !g.is_calm() { feet.y += LANDS_HOP * std.f32.sin(landed * std.f32.PI) }
-        if g.walking.looks { return }
+        if g.walking.looks || g.land.far.hides { return }
         let me = if g.walking.ride is .Some(ride) { g.land.little_person(feet, g.walking.ride_yaw, stage.pose(stage.HANG, if ride == .Balloon { stage.STAND } else { stage.SIT }), 0.0) } else if g.walking.seat is .Some(sits) { g.land.little_person(feet, sits.1, stage.pose(stage.HANG, stage.SIT), 0.0) } else { g.land.little_person(feet, g.walking.facing, stage.pose(stage.HANG, legs), g.walking.stride) }
         stage.show(mut g.things, me)
         if g.walking.phase == .There && g.walking.clock < CLOSES && !g.is_calm() { stage.show(mut g.things, g.land.umbrella(me, 1.0 - g.walking.clock / CLOSES)) }
