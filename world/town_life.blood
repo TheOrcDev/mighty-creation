@@ -116,6 +116,8 @@ pub struct TownLife {
     seen: [bool; 11] = [false; 11]
     near: [bool; 11] = [false; 11]
     glad: f32 = 0.0
+    /// How high they jump for it, and how far what they let go is out, 0 to 1: it grows and fades within a second.
+    joy: f32 = 0.0
     /// Where the last find stands.
     news: (f32, f32) = MIDDLE
     time: f32 = 0.0
@@ -194,19 +196,21 @@ fn World.look_at_town(mut w: World) {
     let l = w.town_life
     // While an age turns the camera flies past many of them: only those who are out already see it, and cheer.
     if w.needs.turning {
-        w.town_life.glad = std.f32.max(l.glad, 1.0)
+        w.town_life.glad = std.f32.max(l.glad, 1.5)
         return
     }
     let at = w.crowd.fun.look ?? (0.0, 0.0)
     if w.visitor is .Some(v) { at = v }
     let near = town_near(w.terrain.new_up, at.0, at.1)
-    if l.town != NO_TOWN && (near.0 != l.town || near.0 == TOWN_SUNS && near.1 != l.plate || near.2 > TOWN_RESTS) { l = TownLife { phone: l.phone, time: l.time, hour: l.hour, glad: l.glad, news: l.news, kite: l.kite, balloon: l.balloon, butterfly: l.butterfly } }
+    if l.town != NO_TOWN && (near.0 != l.town || near.0 == TOWN_SUNS && near.1 != l.plate || near.2 > TOWN_RESTS) { l = TownLife { phone: l.phone, time: l.time, hour: l.hour, glad: l.glad, joy: l.joy, news: l.news, kite: l.kite, balloon: l.balloon, butterfly: l.butterfly } }
     if l.town == NO_TOWN && near.2 < TOWN_WAKES {
         l.town = near.0
         l.plate = near.1
         l.waits = true
         l.hour = w.laws.current.hour
         w.lend_from_afar(at.0, at.1)
+        // It may have risen only now, before the player's eyes: then they come out of their doors.
+        if l.glad > 0.0 { l.seen = [true; 11] }
         if l.town == TOWN_TIDES {
             l.read(TIDES_FUN)
             if !w.tides_traffic.ferries[1].active { l.leaves_out(TIDES_GONDOLA) }
@@ -300,6 +304,7 @@ fn TownLife.step(mut l: TownLife, sky: stage.Sky, seconds: f32) {
     l.time = std.f32.rem_euclid(l.time + seconds, 3600.0)
     l.hour = sky.hour
     l.glad = std.f32.max(0.0, l.glad - seconds)
+    l.joy = std.f32.clamp(l.joy + (if l.glad > 1.0 && l.glad <= TOWN_GLAD - TOWN_POINTS { seconds } else { -seconds }), 0.0, 1.0)
     let left = l.count_people()
     for i in 0..l.count {
         let n = l.funs[i].people.to_u64()
@@ -347,19 +352,24 @@ fn TownLife.show(l: TownLife, i: u64, k: u32, s: TownSpot, era: u8, grid: Height
         act = stage.pose(if k % 3 == 1 { stage.CHAT } else { stage.HANG }, stage.WALK)
         beat = std.f32.fract(gone * STRIDE / std.f32.TAU)
         if homeward { beat = 1.0 - beat }
-        // Nobody walks on the sea: up to the shoulders in it.
-        at.y = std.f32.max(grid.height(at.x, at.z), SEA_LEVEL - 0.62)
+        // Along the ground to where the scene is, but nobody walks on the sea: up to the shoulders in it. From there
+        // straight to the height of their own place: a ladder, the bridge, the water or the leap that waits for them.
+        let end = if gone < first { f.via } else { (f.x, f.z) }
+        let ground = std.f32.max(grid.height(l.x + std.f32.lerp(from.0, end.0, part), l.z + std.f32.lerp(from.1, end.1, part)), SEA_LEVEL - 0.62)
+        let rises = if gone < first { 0.0 } else if f.ring > 0.0 { std.f32.smoothstep(0.8, 1.0, part) } else { own }
+        at.y = std.f32.lerp(ground, s.lift + (if s.afloat { 0.0 } else { grid.height(l.x + s.x, l.z + s.z) }), rises)
     } else {
         if !s.afloat { at.y += grid.height(at.x, at.z) }
         let legs = (act >> 4) & 7
+        // They leap for joy, whoever stands on a ladder least: in Moons that takes them off the ground for long.
+        if l.joy > 0.0 && !s.rides && !s.afloat && legs != stage.SIT && legs != stage.LIE && f.ring == 0.0 { at.y += l.joy * std.f32.max(0.0, 1.0 - s.lift * 1.5) * if l.town == TOWN_MOONS { moon_leap(std.f32.fract(l.time / MOON_JUMP + k.to_f32() * 0.28)) * 1.9 } else { town_hop(l.time, k, 0.36) } }
         if l.glad > TOWN_GLAD - TOWN_POINTS && (legs == stage.STAND || legs == stage.SIT) && !s.rides {
             facing = std.f32.atan2(l.news.0 - at.x, l.news.1 - at.z)
             act = stage.pose(stage.POINT, legs)
         } else if l.glad > 0.0 && (s.rides || !s.afloat) {
-            // Then all throw up their arms, and whoever sat or lay gets up. In Moons that takes them off the ground for long.
+            // Then all throw up their arms, and whoever sat or lay gets up.
             if legs == stage.KNEEL { legs = stage.STAND } else if legs == stage.LIE { legs = stage.SIT }
             act = stage.pose(if k % 3 == 1 { stage.WAVE } else { stage.CHEER }, legs)
-            if !s.rides && legs != stage.SIT && f.ring == 0.0 && s.lift < 0.1 { at.y += if l.town == TOWN_MOONS { moon_leap(std.f32.fract(l.time / MOON_JUMP + k.to_f32() * 0.28)) * 1.9 } else { town_hop(l.time, k, 0.36) } }
         } else if !s.rides && !s.afloat && (legs == stage.STAND || legs == stage.SIT || legs == stage.KNEEL) && std.f32.hypot(l.guest.0 - at.x, l.guest.1 - at.z) < TOWN_GREETS && std.f32.fract(l.time * 0.16 + k.to_f32() * 0.37) < 0.45 {
             // One after the other they look up from what they do and wave.
             facing = std.f32.atan2(l.guest.0 - at.x, l.guest.1 - at.z)
@@ -401,9 +411,6 @@ fn TownLife.joins(l: TownLife, i: u64, k: u32, a: f32) -> f32 {
 /// How long a leap in Moons takes, in seconds, and how high somebody is in it, 0 to 1, when `u` of it is over.
 const MOON_JUMP: f32 = 2.9
 fn moon_leap(u: f32) -> f32 { 4.0 * u * (1.0 - u) }
-
-/// How far what they let go for joy is out, 0 to 1: it comes and goes softly.
-fn TownLife.joy(l: TownLife) -> f32 { std.f32.clamp(std.f32.min(l.glad, TOWN_GLAD - l.glad), 0.0, 1.0) }
 
 /// A small jump of person `k`, over and over, `high` units at its top.
 fn town_hop(time: f32, k: u32, high: f32) -> f32 { std.f32.abs(std.f32.sin(time * 5.2 + k.to_f32() * 1.7)) * high }
