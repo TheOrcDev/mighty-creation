@@ -85,15 +85,19 @@ fn Cooking.crate_large(c: Cooking) -> f32 { if c.large > 0.0 { c.large } else { 
 /// The middle of a thing in its crate, or its sign when its crate is not on the counter now.
 fn Cooking.home_of(c: Cooking, thing: u8) -> math.Vec3 {
     if thing < 40 && c.shelf.has(thing) && !c.sees(thing) { return c.sign_at(sign_of(thing).to_u64()).add(half(0.8)) }
-    let at = (if c.laid >> thing.to_u32() & 1 == 1 { c.stands[thing.to_u64()] } else { crate_at(c.crate_of(thing), c.crates(), c.tall) }).add(half(c.in_crate()))
+    let at = (if c.laid >> thing.to_u32() & 1 == 1 { c.stands[thing.to_u64()] } else { c.stand_of(c.crate_of(thing)) }).add(half(c.in_crate()))
     at.x += c.slid
     at
 }
 
+/// So many crates a step of the counter shows, and where the one with this number stands.
+fn Cooking.on_step(c: Cooking) -> u64 { std.num.max(c.fits, on_a_step(c.tall)) }
+fn Cooking.stand_of(c: Cooking, i: u64) -> math.Vec3 { crate_on_step(i, c.crates(), c.tall, c.on_step()) }
+
 /// How far the counter can be slid: 0 when all of it is in the picture.
 fn Cooking.longest_slide(c: Cooking) -> f32 {
     let row = (c.crates() + 1) / 2
-    let most = on_a_step(c.tall)
+    let most = c.on_step()
     if row <= most { 0.0 } else { (row - most).to_f32() * crates_apart(c.crates(), c.tall) }
 }
 
@@ -106,7 +110,7 @@ fn Cooking.step_counter(mut c: Cooking, time: f32) {
     let seen = c.seen()
     for thing in 0..40u8 {
         if seen >> thing.to_u32() & 1 == 0 { continue }
-        let goal = crate_at(i, count, c.tall)
+        let goal = c.stand_of(i)
         i += 1
         let t = thing.to_u64()
         if c.laid >> thing.to_u32() & 1 == 0 {
@@ -220,6 +224,8 @@ pub fn Cooking.touched(mut c: Cooking, e: wire.Event, view: stage.View) {
         wire.IN_CANCEL => c.is_lost(e.id)
         wire.IN_HIDDEN => for k in 0..c.fingers.len() { if c.fingers[k].on { c.is_lost(c.fingers[k].id) } }
         wire.IN_KEY => c.key(e)
+        // Two fingers on a trackpad go along the counter, a wheel goes up and down: both slide it.
+        wire.IN_WHEEL => if e.id == 0 { c.rolls(wire.finite(e.a), wire.finite(e.b), view) }
         _ => {}
     }
 }
@@ -253,9 +259,20 @@ fn Cooking.comes_down(mut c: Cooking, e: wire.Event, view: stage.View) {
     } else if c.longest_slide() > 0.0 && c.is_counter(e.y, view) { c.fingers[k].means = .Slides }
 }
 
+/// The wheel turned by so many pixels.
+fn Cooking.rolls(mut c: Cooking, across: f32, down: f32, view: stage.View) {
+    let most = c.longest_slide()
+    if most <= 0.0 { return }
+    let by = if std.f32.abs(across) > std.f32.abs(down) { across } else { down }
+    let from = if c.glides { c.slides_to } else { c.slid }
+    c.slides_to = std.f32.clamp(from - by / pixels(view, c.stand_of(0)), -most, 0.0)
+    c.glides = true
+    c.sliding = 0.0
+}
+
 /// Whether a finger at this height is on the counter.
 fn Cooking.is_counter(c: Cooking, y: f32, view: stage.View) -> bool {
-    let .Some(s) = view.on_screen(crate_at(0, c.crates(), c.tall)) else { return false }
+    let .Some(s) = view.on_screen(c.stand_of(0)) else { return false }
     y > s.1 - 40.0
 }
 
@@ -269,7 +286,7 @@ fn Cooking.is_moved(mut c: Cooking, e: wire.Event, view: stage.View) {
     // Along the counter it slides, away from it something comes out.
     if f.means is .Crate { .. } && c.longest_slide() > 0.0 && across > SLIPS && across > 1.4 * std.f32.abs(e.y - f.from_y) { c.fingers[k].means = .Slides }
     if c.fingers[k].means == .Slides {
-        let u = 1.0 / pixels(view, crate_at(0, c.crates(), c.tall))
+        let u = 1.0 / pixels(view, c.stand_of(0))
         c.slid += (e.x - before) * u * (if c.slid > 0.0 || c.slid < -c.longest_slide() { 0.35 } else { 1.0 })
         return
     }
@@ -294,7 +311,7 @@ fn Cooking.goes_up(mut c: Cooking, e: wire.Event, view: stage.View) {
         .Crate { thing } => if is_tap { c.sends(thing) }
         .Dish { i } => if is_tap && std.f32.hypot(e.x - f.from_x, e.y - f.from_y) <= SLIPS * 2.0 { c.taps_dish(i.to_u64()) }
         .Holds { body } => c.lets_go(body, e.x, e.y, if f.touch { LIFTS } else { 0.0 }, f.vx * fades, f.vy * fades, view)
-        .Slides => { c.sliding = f.vx * fades / pixels(view, crate_at(0, c.crates(), c.tall)) }
+        .Slides => { c.sliding = f.vx * fades / pixels(view, c.stand_of(0)) }
         .Nothing => {}
     }
 }
@@ -426,8 +443,8 @@ fn Cooking.shows(mut c: Cooking, thing: u8) {
     let most = c.longest_slide()
     c.slides_to = c.slid
     if most <= 0.0 { return }
-    let half_x = crates_apart(c.crates(), c.tall) * (on_a_step(c.tall) - 1).to_f32() * 0.5
-    let x = crate_at(c.crate_of(thing), c.crates(), c.tall).x + c.slid
+    let half_x = crates_apart(c.crates(), c.tall) * (c.on_step() - 1).to_f32() * 0.5
+    let x = c.stand_of(c.crate_of(thing)).x + c.slid
     if x > half_x { c.slides_to -= x - half_x } else if x < -half_x { c.slides_to -= x + half_x }
     c.slides_to = std.f32.clamp(c.slides_to, -most, 0.0)
     c.glides = true
