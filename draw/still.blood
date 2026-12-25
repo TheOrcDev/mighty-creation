@@ -117,6 +117,9 @@ const NOT_THERE: u64 = 0xFFFFFFFF
 const CORNERS_A_FRAME: u64 = 8000
 /// Room for the simple shapes of all forms of a full island, in corners.
 const SIMPLE_CORNERS: u64 = 160000
+const LAND_TWICE: u64 = 3100000
+/// The largest shared mesh of a full island, in words, and some.
+const LARGEST_MESH: u64 = 1300000
 const ALL_AT_ONCE: u64 = 0xFFFFFFFFFFFF
 /// The bits of the detailed meshes in `waits`.
 const DETAILED: u64 = (1 << 12) - 1
@@ -488,6 +491,9 @@ fn Scene.send_island(mut s: Scene, mut out: wire.Out, seconds: f32) {
     let grows = s.growth.step(seconds, s.kept.things)
     if s.still_sent && s.due == 0 { s.join_lands(mut out) }
     if !s.still_sent {
+        // The land of a full island is sent twice, by itself and joined: three million words. A list that doubles its
+        // way up to that leaves as much behind.
+        if s.piece < ALL_AT_ONCE && s.has_new_ages() { out.words.reserve(LAND_TWICE) }
         for n in mut s.stills.joined { n = 0 }
         for m in mut s.stills.members { m = 0 }
         for i in 0..s.kept.lands.len() { s.send_land(mut out, i) }
@@ -924,19 +930,46 @@ fn Scene.plan_baking(mut s: Scene, mut out: wire.Out) {
     s.stills.waits = s.stills.waits & ~s.stills.unsent | going
     for part in 0..PARTS { if s.is_unsent(part) { s.stills.baked_triangles[part] = s.fine_triangles(part) } }
     if !s.stills.hurry { return }
-    // Room for all of it at once: a list that doubles its way up to twenty megabytes leaves as much behind.
-    let all: u64 = 0
-    for part in 0..PARTS { all += s.fine_triangles(part).to_u64() }
-    out.words.reserve(all * 3 * wire.VERTEX_WORDS.to_u64() * (if s.flags & wire.FLAG_TOUCH != 0 { 1 } else { 2 }))
     s.stills.simple = Vec.with_capacity<wire.Vertex>(SIMPLE_CORNERS)
     s.stills.simple_at = Vec.filled(FORMS.to_u64(), (0u32, 0u32))
-    while s.stills.waits != 0 { s.bake_next(mut out, ALL_AT_ONCE) }
-    s.stills.simple = []
-    s.stills.simple_at = []
-    let close = s.close_parts()
-    for part in 0..PARTS { if close[part] && s.is_unsent(part) { s.stills.waits = s.stills.waits | (1u64 << part.to_u32()) } }
-    while s.stills.waits != 0 { s.bake_next(mut out, ALL_AT_ONCE) }
+    s.bakes_in_hurry(mut out)
+}
+
+/// Bakes all that a new picture shows. It stops when the list is as long as a piece may be, and `unfinished` says so:
+/// `goes_on` takes it up again with the next one.
+fn Scene.bakes_in_hurry(mut s: Scene, mut out: wire.Out) {
+    // Room for a piece and its last mesh, so that the list does not double its way up.
+    if s.piece < ALL_AT_ONCE { out.words.reserve(s.piece + LARGEST_MESH) }
+    s.unfinished = true
+    loop {
+        while s.stills.waits != 0 {
+            if out.words.len() > s.piece { return }
+            s.bake_next(mut out, ALL_AT_ONCE)
+        }
+        if s.stills.simple_at.len() == 0 { break }
+        // The simple shapes are all there. Now the detailed ones of what the player looks at.
+        s.stills.simple = []
+        s.stills.simple_at = []
+        let close = s.close_parts()
+        for part in 0..PARTS { if close[part] && s.is_unsent(part) { s.stills.waits = s.stills.waits | (1u64 << part.to_u32()) } }
+    }
     s.stills.hurry = false
+    s.unfinished = false
+}
+
+/// From now on a list that would be longer than so many words comes in pieces: see `goes_on`.
+pub fn Scene.in_pieces(mut s: Scene, words: u64) { s.piece = words }
+
+/// The last list was only a piece of the frame. The picture itself comes with the last one.
+pub fn Scene.is_unfinished(s: Scene) -> bool { s.unfinished }
+
+/// The next piece of the same frame, with the view and the things that `draw` had.
+pub fn Scene.goes_on(mut s: Scene, mut out: wire.Out, view: stage.View, things: [stage.Thing]) {
+    s.bakes_in_hurry(mut out)
+    if s.unfinished { return }
+    let grew = s.left_growing
+    let seconds = s.left_seconds
+    s.shows(mut out, view, things, grew, seconds)
 }
 
 fn Scene.is_unsent(s: Scene, part: u64) -> bool { (s.stills.unsent >> part.to_u32()) & 1 == 1 }

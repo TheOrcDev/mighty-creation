@@ -95,7 +95,7 @@ function listen() {
     if (onPage && mouse && !view.hidden) at.blur();
     const id = number(e.key);
     if (id) tell(W.IN_KEY, id, 0, 0, e.shiftKey | (e.ctrlKey || e.metaKey) << 1 | e.altKey << 2 | (onPage && !mouse) << 3);
-    if (onPage && !e.key[1] && !stopped) frame(clock()); // before Enter
+    if (onPage && !e.key[1] && !stopped) frame(); // before Enter
   });
   addEventListener('keyup', (e) => number(e.key) && tell(W.IN_KEY_OFF, number(e.key)));
   addEventListener('blur', () => tell(W.IN_KEY_OFF));
@@ -106,7 +106,7 @@ function listen() {
     const id = e.target.closest?.('[data-id]')?.dataset.id;
     if (!id || stopped) return;
     tell(W.IN_CLICK, id);
-    frame(clock()); // copying only works inside a click
+    frame(); // copying only works inside a click
   });
   addEventListener('resize', measure);
   new ResizeObserver(measure).observe($('labels'));
@@ -115,7 +115,7 @@ function listen() {
     tell(hidden ? W.IN_HIDDEN : W.IN_SHOWN);
     audio?.[hidden ? 'suspend' : 'resume']().catch(() => {});
     if (stopped) return;
-    if (hidden) frame(clock()); // so it can save
+    if (hidden) frame(); // so it can save
     else if (gone || outdated()) reopen();
     revive();
   });
@@ -202,15 +202,15 @@ function layout(batch, mesh) {
     gl.vertexAttribPointer(index, size, gl[type], unit, each ? 32 : 16, offset);
     gl.vertexAttribDivisor(index++, +each);
   };
-  at(0, 3, 'SHORT', false); // place, in 1/256 units
-  at(8, 3, 'BYTE', true); // normal
-  at(11, 1, 'UNSIGNED_BYTE', true); // sway
-  at(12, 4, 'UNSIGNED_BYTE', true); // colour, glow
-  at(0, 3, 'FLOAT', false); // from here on once for each copy: place
-  at(12, 4, 'SHORT', true); // turn
-  at(20, 2, 'UNSIGNED_SHORT', false); // size, in 1/4096
-  at(24, 4, 'UNSIGNED_BYTE', true); // tint
-  at(28, 4, 'UNSIGNED_BYTE', true); // phase, glow, frost, lift
+  at(0, 3, 'SHORT', 0); // place, in 1/256 units
+  at(8, 3, 'BYTE', 1); // normal
+  at(11, 1, 'UNSIGNED_BYTE', 1); // sway
+  at(12, 4, 'UNSIGNED_BYTE', 1); // colour, glow
+  at(0, 3, 'FLOAT', 0); // from here on once for each copy: place
+  at(12, 4, 'SHORT', 1); // turn
+  at(20, 2, 'UNSIGNED_SHORT', 0); // size, in 1/4096
+  at(24, 4, 'UNSIGNED_BYTE', 1); // tint
+  at(28, 4, 'UNSIGNED_BYTE', 1); // phase, glow, frost, lift
   gl.bindVertexArray(null);
 }
 
@@ -439,7 +439,7 @@ function carryOut(count) {
       case W.OUT_FORGET: save(0, ''); save(1, ''); break;
       case W.OUT_REPORT:
         $('report').textContent += text(p) + '\n';
-        fetch('report?' + encodeURIComponent($('report').textContent)).catch(() => {}); // ./mc selftest listens
+        fetch('report?' + encodeURIComponent($('report').textContent)).catch(() => {}); // for ./mc selftest
         break;
       case W.OUT_LOSE_GRAPHICS: {
         const lose = gl?.getExtension('WEBGL_lose_context');
@@ -450,14 +450,14 @@ function carryOut(count) {
   }
 }
 
-// -- Starting, running, and starting again
+// -- Running
 function look() {
   const b = game.memory.buffer;
   if (words?.buffer === b) return;
   words = new Uint32Array(b); floats = new Float32Array(b); bytes = new Uint8Array(b);
 }
 
-function lend(size) { // game memory, in bytes
+function lend(size) { // bytes
   const at = game.blood_alloc(size, 16) >>> 0;
   if (!at) throw Error('out of memory');
   return at;
@@ -471,7 +471,7 @@ function give([late, file]) {
     bytes.set(file, at);
     game.mc_pack(state, at, file.length);
     game.blood_free(at, file.length);
-  } catch (error) { // go on without it
+  } catch (error) {
     files = [];
     packs.pop();
     console.error(error);
@@ -502,7 +502,7 @@ function start(extra) {
 }
 
 let spent = [0, 0];
-function frame(now) {
+function frame(now = clock()) {
   try {
     if (asks('selftest') || asks('bench')) tell(W.IN_TIMING, 0, spent[0], spent[1]);
     look();
@@ -512,15 +512,19 @@ function frame(now) {
     recent.push(...told);
     recent.splice(0, recent.length - 50);
     const before = clock();
-    let size = game.mc_frame(state, inbox, told.length * W.EVENT_WORDS, now, outbox, room) >>> 0;
-    if (size > room) {
-      game.blood_free(outbox, room * 4);
-      outbox = lend((room = size) * 4);
-      size = game.mc_take(state, outbox, room) >>> 0;
-    }
+    let size = game.mc_frame(state, inbox, told.length * W.EVENT_WORDS, now, outbox, room);
     const between = clock();
-    look();
-    carryOut(size);
+    for (;; size = game.mc_take(state, outbox, room)) {
+      const count = size & 0x7fffffff;
+      if (count > room) {
+        game.blood_free(outbox, room * 4);
+        outbox = lend((room = count) * 4);
+        continue;
+      }
+      look();
+      carryOut(count);
+      if (size >= 0) break; // or more
+    }
     spent = [between - before, clock() - between];
   } catch (error) {
     crashed(error);
@@ -535,7 +539,7 @@ function crashed(error) {
   try { trap = [...new Uint32Array(game.memory.buffer, game.__blood_last_trap_ptr() >>> 0, 3)]; } catch {}
   report = JSON.stringify({ build, error: String(error?.stack || error), trap, events: recent });
   console.error(report);
-  if (now - crashes.at(-3) < 6e4 || !(error instanceof WebAssembly.RuntimeError)) return trouble(); // three in a minute
+  if (now - crashes.at(-3) < 6e4 || !(error instanceof WebAssembly.RuntimeError)) return trouble(); // 3 a minute
   try {
     voices.forEach((_, voice) => hush(voice, 0.1));
     if (gl) graphics();

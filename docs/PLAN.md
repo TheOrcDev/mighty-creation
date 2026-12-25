@@ -638,7 +638,7 @@ This gives three things. The whole game runs in an ordinary test on a desktop wi
 | --- | --- |
 | `mc_boot(saves, flags) -> state` | Starts from saved text, or fresh. Flags: reduced motion, no graphics, high contrast, self-test, bench, recovered from a crash |
 | `mc_frame(state, events, now_ms, out) -> length` | One frame. Events are fixed 32-byte records, oldest first. The answer is one list of records, copied into the buffer the loader lends |
-| `mc_take(state, out) -> length` | The same list again, when the lent buffer was too small |
+| `mc_take(state, out) -> length` | The same list again, when the lent buffer was too small, or else the next piece of a frame that is too long for one |
 
 Each record is one header word (operation and length) and its values. A loader skips what it does not know. No address ever crosses, so the game needs no unsafe code. When the graphics context is lost, the loader says so with an event and the game sends everything again. After a crash the loader starts a fresh copy, which sends everything too, so there is only one way to begin.
 
@@ -954,8 +954,9 @@ When milestone 3 is over budget, the order of cuts is: people drawn, trees per p
 
 ### Opening a full island
 
-A full island is 47 MB of corners when all of it is written at once, and lay in memory twice (measured on 24 December 2026: 158 MB on a phone). Three rules in `draw/still.blood` keep it at 107 MB with all 255 finds (measured in Chrome and without a browser, 25 December):
+A full island is 47 MB of corners when all of it is written at once, and lay in memory twice (measured on 24 December 2026: 158 MB on a phone). These rules in `draw/still.blood` keep it at 75 MB on a phone and 78 MB on a laptop with all 255 finds (measured in Chrome and without a browser, 25 December; 109 and 181 MB before the first of them):
 
+- **A list that would be too long comes in pieces.** The game stops when a list is about 4 MB long (`PIECE` in `app/exports.blood`), hands it over, and goes on with the same frame (`Scene.goes_on`); the picture comes with the last piece. `mc_frame` answers with a number below zero when more follows, and the loader calls `mc_take` for it before the next frame. Whoever calls `Game.frame` directly, as all tests do, still gets one list. `app/pieces_tests.blood` compares both, record for record. The first piece holds the land and gets its room at once (`LAND_TWICE`): a list that doubles its way up leaves as much memory behind as it is long.
 - **A phone's first picture brings only what it shows.** The detailed shared meshes of parts that are not close are never sent at first (`Stills.unsent`). Until one is there its part draws the simple shapes, but its triangles are counted from the start (`fine_triangles`), so that no budget changes when it comes.
 - **After the first picture a shared mesh is written in slices,** `CORNERS_A_FRAME` in each frame, also after a find. A slice goes by the order of the things: whoever sorts them anew has to begin the mesh again (`Stills.job`).
 - **A find that lands is taken over in three frames** (`Game.shows_scenery`): the island is laid out, the picture remembers the old one, and then it begins to grow.
@@ -963,8 +964,6 @@ A full island is 47 MB of corners when all of it is written at once, and lay in 
 - **Laying the island out takes two frames, three with lands of the later ages.** `World.reveal_gently` does the first part: the ground, the streets, and what stands on them. With the next `World.step` come the lands of the later ages, and with the one after that people, traffic, animals and all else that goes by the ground, and only then the version changes. Until then everybody sees the island as it was. Whoever lays `w.plan` out again has to call `finishes_laying` first, or the new find is gone.
 
 The longest frame after a find on a full island was 84 to 99 ms in the evening of 24 December, 33 ms with the shared meshes in slices, and is 16 to 20 ms with the island laid out in steps (processor time on Warchief, on different hours for the first number). In the Turning into Suns the new land arrives in the same way, and its sea follows one frame after it has set out: 51 to 88 ms before, 44 to 47 ms now, and 50 to 33 ms in Chrome. In the greatest night no frame of the game takes more than 11 ms. What an island lacks is asked for the first time before its first picture, and is laid out at once then: in steps it would send the whole first list a second time. `app/start_tests.blood` and `draw/slices_tests.blood` guard all of this.
-
-**Next step: the first list in two halves.** With all 255 finds the game takes 107 MB on a phone, where the table above allows 96, and 179 MB on a laptop, where it allows 160. The first list of a full island is 30 MB on a phone and 60 MB on a laptop, and lies in memory twice: once in the game, once in the loader's outbox. Sent in two halves both would take half of that, about 77 and 119 MB in all (reckoned, not measured). The loader then has to keep the waiting page up until the second half has come, and it has no room left under its 24 KB; that is why it waits.
 
 ### Second file after the start
 
