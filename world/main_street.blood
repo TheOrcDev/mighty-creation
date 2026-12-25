@@ -30,7 +30,11 @@ const ENGINE_OUT: f32 = 11.0
 const DRILLS_EVERY: f32 = 95.0
 const PEG_ID: u32 = 7400
 /// The seats of the benches at the cinema, above the ground.
-const BENCH_HIGH: f32 = 0.24
+const BENCH_HIGH: f32 = 0.176
+/// So far from the middle of a corner table stand its chairs.
+const CHAIR_OUT: f32 = 0.34
+/// So far to either side of the cafe's door stand its two tables.
+const TABLES_OUT: f32 = 0.66
 /// One of the phones rings this often, for so long, and somebody who came running talks for so long.
 const RINGS_EVERY: f32 = 17.0
 const RINGS_FOR: f32 = 2.6
@@ -161,6 +165,13 @@ fn Place.at(p: Place, right: f32, ahead: f32, up: f32) -> math.Vec3 {
     let s = std.f32.sin(p.yaw)
     let c = std.f32.cos(p.yaw)
     math.Vec3 { x: p.x + right * c + ahead * s, y: p.y + up, z: p.z - right * s + ahead * c }
+}
+
+/// Where a guest stands, in hundredths of a unit: beside the find on the ground there, however it falls away.
+fn Place.guest(p: Place, grid: HeightGrid, right: i16, ahead: i16, up: i16) -> math.Vec3 {
+    let at = p.at(right.to_f32() / 100.0, ahead.to_f32() / 100.0, up.to_f32() / 100.0)
+    if up == 0 && std.f32.hypot(at.x - p.x, at.z - p.z) > p.reach * 0.8 { at.y = std.f32.min(at.y, grid.height(at.x, at.z)) }
+    at
 }
 
 /// Something that stands at a street corner.
@@ -395,7 +406,7 @@ pub fn MainStreet.push_stills(m: MainStreet, grid: HeightGrid, obs: ObstacleGrid
         for side in [-1.0f32, 1.0] {
             let p = m.cafe.table(side)
             // Only where it stands in nobody's way.
-            if !grid.walkable_ground(p.x, p.z) || !is_beside_streets(m.open, p.x, p.z, 0.5) { continue }
+            if !grid.walkable_ground(p.x, p.z) || !m.has_table(side) { continue }
             stage.set(mut still, content.PLATE_UPTOWN, true, forms.FORM_CORNER_TABLE, p.x, p.y, p.z, m.cafe.yaw, 1.0, 1.0, 0xFFFFFF, 0, false)
         }
         stage.mark(mut signs, stage.Sign { kind: .Steam, place: m.cafe.at(0.0, 0.0, 2.4), size: 0.5 })
@@ -413,10 +424,16 @@ fn corner_piece(p: Post, form: u16) -> stage.Still {
     stage.Still { plate: p.plate, fine: true, thing: stage.Thing { form, place: math.Vec3 { x: p.x, y: p.y, z: p.z }, turn: math.Quat.from_rotation_y(p.yaw) } }
 }
 
-fn Place.table(p: Place, side: f32) -> math.Vec3 { p.at(side * 0.75, p.reach + 0.35, 0.0) }
+fn Place.table(p: Place, side: f32) -> math.Vec3 { p.at(side * TABLES_OUT, p.door + 0.02, 0.0) }
 
-/// Two sit down side by side before the cafe.
-fn Place.seat(p: Place, side: f32) -> math.Vec3 { p.at(side * 0.42, p.door, 0.0) }
+/// Whether a table has room there, beside those who walk past.
+fn MainStreet.has_table(m: MainStreet, side: f32) -> bool {
+    let p = m.cafe.table(side)
+    is_beside_streets(m.open, p.x, p.z, 0.0)
+}
+
+/// A chair at one of the two tables before the cafe, to its left (-1) or right (1), and the top of its seat.
+fn Place.seat(p: Place, table: f32, side: f32) -> math.Vec3 { p.at(table * TABLES_OUT + side * CHAIR_OUT, p.door + 0.06, stage.SEAT_HIGH) }
 
 pub fn MainStreet.step(mut m: MainStreet, sky: stage.Sky, dt: f32, mut crossings: Crossings) {
     m.time = std.f32.rem_euclid(m.time + dt, 4200.0)
@@ -483,7 +500,7 @@ pub fn MainStreet.desired_pegs(m: MainStreet) -> u64 {
     if m.playground.on { n += 3 }
     if m.fountain.on { n += 2 }
     if m.toy.on { n += 2 }
-    if m.cafe.on { n += 2 }
+    if m.cafe.on { n += 4 }
     if m.museum.on { n += 4 }
     if m.hall.on { n += 4 }
     if m.mall.on { n += 2 }
@@ -576,6 +593,12 @@ fn MainStreet.call(m: MainStreet, p: Place, later: f32, color: (u8, u8, u8), siz
     push_truck(place, p.yaw + std.f32.PI, size * seen, color, if t > CALL_IN + CALL_THERE { 70 } else { 0 }, mut things)
 }
 
+/// Lets whoever was put there last sit on a bench or a chair instead of the ground.
+fn has_a_seat(mut things: Vec<stage.Thing>) {
+    let last = things.len() - 1
+    things[last].wears = things[last].wears | stage.ON_SEAT
+}
+
 /// Puts one of the people on the ground at a spot.
 fn stand(grid: HeightGrid, n: u32, era: u8, child: bool, p: math.Vec3, yaw: f32, act: u8, step: f32, hop: f32, mut things: Vec<stage.Thing>) {
     let ground = std.f32.max(p.y, grid.height(p.x, p.z))
@@ -600,14 +623,14 @@ fn MainStreet.push_pegs(m: MainStreet, grid: HeightGrid, era: u8, pegs: u64, mut
         let looks = if halts { way - std.f32.HALF_PI } else { way }
         stand(grid, 0, era, false, math.Vec3 { x, y, z }, looks, if halts { stage.pose(stage.WAVE, stage.STAND) } else { stage.pose(stage.HANG, stage.WALK) }, if halts { t * 3.0 } else { c.stride }, 0.0, mut things)
         // The big bag on the back.
-        stage.put(mut things, forms.FORM_SCENE_PUFF, x - std.f32.sin(looks) * 0.15, y + 0.24, z - std.f32.cos(looks) * 0.15, 0.0, 0.24, 0.26, 0xEC5C46, 0, false)
+        stage.put(mut things, forms.FORM_SCENE_PUFF, x - std.f32.sin(looks) * 0.10, y + 0.22, z - std.f32.cos(looks) * 0.10, 0.0, 0.17, 0.18, 0xEC5C46, 0, false)
         most += 1
     }
     if m.band.on {
         for k in 0..5u32 {
             if things.len() >= most { return }
             let a = (k.to_f32() - 2.0) * 0.52
-            let p = m.band.at(std.f32.sin(a) * (m.band.reach + 0.25), std.f32.cos(a) * (m.band.reach + 0.25), 0.0)
+            let p = m.band.at(std.f32.sin(a) * (m.band.reach + 0.18), std.f32.cos(a) * (m.band.reach + 0.18), 0.0)
             stand(grid, 1 + k, era, false, p, m.band.yaw + a, stage.pose(stage.PLAY, stage.DANCE), t * 5.0 + k.to_f32(), 0.0, mut things)
         }
     }
@@ -638,11 +661,19 @@ fn MainStreet.push_pegs(m: MainStreet, grid: HeightGrid, era: u8, pegs: u64, mut
         }
     }
     if m.cafe.on {
-        for k in 0..2u32 {
+        // Two at each table, face to face: one eats, and one tells something.
+        for k in 0..4u32 {
             if things.len() >= most { return }
-            let side: f32 = if k == 0 { -1.0 } else { 1.0 }
-            let p = m.cafe.seat(side)
-            stand(grid, 13 + k, era, false, p, m.cafe.yaw - side * 0.9, stage.pose(if k == 0 { stage.EAT } else { stage.CHAT }, stage.SIT), t * 2.0 + side, 0.0, mut things)
+            let side: f32 = if k % 2 == 0 { -1.0 } else { 1.0 }
+            let table = if k < 2 { side } else { -side }
+            if !m.has_table(table) {
+                // No room for tables: two have their cup standing, beside the door.
+                if k < 2 { stand(grid, 13 + k, era, false, m.cafe.at(side * 0.2 + 0.62, m.cafe.door - 0.02, 0.0), m.cafe.yaw + side * -1.2, stage.pose(if k == 0 { stage.EAT } else { stage.CHAT }, stage.STAND), t * 2.0 + side, 0.0, mut things) }
+                continue
+            }
+            let p = m.cafe.seat(table, side)
+            stand(grid, if k < 2 { 13 + k } else { 188 + k }, era, k == 3, p, m.cafe.yaw - side * std.f32.HALF_PI, stage.pose(if k % 3 == 0 { stage.EAT } else { stage.CHAT }, stage.SIT), t * 2.0 + k.to_f32(), 0.0, mut things)
+            has_a_seat(mut things)
         }
     }
     if m.museum.on {
@@ -669,12 +700,12 @@ fn MainStreet.push_pegs(m: MainStreet, grid: HeightGrid, era: u8, pegs: u64, mut
             if things.len() >= most { return }
             let u = std.f32.rem_euclid(t * 0.11 + k.to_f32() * 0.5, 1.0)
             let p = m.mall.at((if k == 0 { -1.0 } else { 1.0 }) * 1.5 * u, m.mall.door, 0.0)
-            let y = std.f32.max(p.y, grid.height(p.x, p.z))
             stand(grid, 23 + k, era, false, p, m.mall.yaw + (if k == 0 { -std.f32.HALF_PI } else { std.f32.HALF_PI }), stage.pose(stage.OVERHEAD, stage.WALK), t * 5.0, 0.0, mut things)
             // A wobbling stack of boxes.
+            let head = things[things.len() - 1].body(stage.BODY_TOP)
             for b in 0..2u32 {
                 let lean = std.f32.sin(t * 5.0 + b.to_f32()) * 0.02
-                stage.put(mut things, forms.FORM_SCENE_BLOCK, p.x + lean, y + 0.66 + b.to_f32() * 0.17, p.z, 0.0, 0.24, 0.17, stage.rgb(if b == 0 { 232 } else { 112 }, if b == 0 { 120 } else { 176 }, if b == 0 { 160 } else { 238 }), 0, false)
+                stage.put(mut things, forms.FORM_SCENE_BLOCK, head.x + lean, head.y + b.to_f32() * 0.12, head.z, 0.0, 0.17, 0.12, stage.rgb(if b == 0 { 232 } else { 112 }, if b == 0 { 120 } else { 176 }, if b == 0 { 160 } else { 238 }), 0, false)
                 most += 1
             }
         }
@@ -691,8 +722,8 @@ fn MainStreet.push_pegs(m: MainStreet, grid: HeightGrid, era: u8, pegs: u64, mut
             stand(grid, 26, era, false, here.at(0.0, 0.32, 0.0), p.yaw + std.f32.PI, stage.pose(if call.1 < TALKS_UNTIL { stage.CHAT } else { stage.WAVE }, stage.STAND), t * 3.0, 0.0, mut things)
         }
         if call.1 < TALKS_UNTIL {
-            let up = 1.45 + std.f32.abs(std.f32.sin(t * (if call.1 < RINGS_FOR { 12.0 } else { 2.0 }))) * 0.12
-            stage.show(mut things, stage.Thing { form: forms.FORM_SCENE_PUFF, place: here.at(0.0, 0.05, up), wide: 0.34, tall: 0.26, glow: 120 })
+            let up = 0.96 + std.f32.abs(std.f32.sin(t * (if call.1 < RINGS_FOR { 12.0 } else { 2.0 }))) * 0.12
+            stage.show(mut things, stage.Thing { form: forms.FORM_SCENE_PUFF, place: here.at(0.0, 0.05, up), wide: 0.24, tall: 0.18, glow: 120 })
             most += 1
         }
     }
@@ -702,13 +733,14 @@ fn MainStreet.push_pegs(m: MainStreet, grid: HeightGrid, era: u8, pegs: u64, mut
     if m.cinema.on {
         for k in 0..4u32 {
             if things.len() >= most { return }
-            stand(grid, 28 + k, era, k == 1, m.cinema.at((if k % 2 == 0 { -0.32 } else { 0.32 }) + (if k < 2 { 0.12 } else { 0.0 }), if k < 2 { 0.65 } else { 1.1 }, BENCH_HIGH), m.cinema.yaw + std.f32.PI, stage.pose(if k == 2 { stage.EAT } else { stage.HANG }, stage.SIT), t * 2.0 + k.to_f32(), 0.0, mut things)
+            stand(grid, 28 + k, era, k == 1, m.cinema.at((if k % 2 == 0 { -0.32 } else { 0.32 }) + (if k < 2 { 0.12 } else { 0.0 }), if k < 2 { 0.67 } else { 0.35 }, BENCH_HIGH), m.cinema.yaw + std.f32.PI, stage.pose(if k == 2 { stage.EAT } else { stage.HANG }, stage.SIT), t * 2.0 + k.to_f32(), 0.0, mut things)
+            has_a_seat(mut things)
         }
     }
     if m.bus.on {
         for k in 0..3u32 {
             if things.len() >= most { return }
-            stand(grid, 32 + k, era, k == 0, m.bus.at(k.to_f32() * 0.4 - 0.2, m.bus.reach + 0.2, 0.0), m.bus.yaw - std.f32.HALF_PI, stage.pose(if k == 1 { stage.WAVE } else { stage.HANG }, stage.STAND), t * 3.0 + k.to_f32(), 0.0, mut things)
+            stand(grid, 32 + k, era, k == 0, m.bus.at(k.to_f32() * 0.32 - 0.16, m.bus.reach + 0.18, 0.0), m.bus.yaw - std.f32.HALF_PI, stage.pose(if k == 1 { stage.WAVE } else { stage.HANG }, stage.STAND), t * 3.0 + k.to_f32(), 0.0, mut things)
         }
     }
     if m.airport.on {
@@ -716,12 +748,12 @@ fn MainStreet.push_pegs(m: MainStreet, grid: HeightGrid, era: u8, pegs: u64, mut
             if things.len() >= most { return }
             // Three with somewhere to go, and one who waves the plane in.
             let guide = k == 3
-            let p = math.Vec3 { x: if guide { STOP_X - 1.0 } else { -39.0 + k.to_f32() * 0.42 }, y: 0.0, z: if guide { 18.9 } else { 18.75 } }
+            let p = math.Vec3 { x: if guide { STOP_X - 1.0 } else { -38.28 + k.to_f32() * 0.33 }, y: 0.0, z: if guide { 18.9 } else { 18.75 } }
             stand(grid, 36 + k, era, k == 1, p, if guide { 1.2 } else { 0.0 }, stage.pose(if guide { stage.CHEER } else if k == 0 { stage.POINT } else { stage.HANG }, stage.STAND), t * 3.0 + k.to_f32(), 0.0, mut things)
         }
     }
     if m.bank.on && things.len() < most {
-        let hop = std.f32.max(0.0, std.f32.sin(t * 3.4)) * 0.12
+        let hop = std.f32.max(0.0, std.f32.sin(t * 3.4)) * 0.07
         stand(grid, 25, era, false, m.bank.at(0.55, m.bank.door, 0.0), m.bank.yaw, stage.pose(stage.SHOULDER, stage.STAND), t, hop, mut things)
     }
 }
