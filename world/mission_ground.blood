@@ -1,0 +1,242 @@
+/// A mission's ground on the island: what stands there is baked with everything else, and whoever lives here walks round it.
+/// Lane: Ground (G689o). It lies in the missions' file.
+namespace world
+
+/// What the island knows of the ground that is laid out on it.
+@derive(Copy)
+pub struct HeldGround {
+    /// So many of the things that stand still belong to it. They are the last ones before `World.base_still_len`; 0 when
+    /// there is no ground, or when the island was laid out again since.
+    held: u64 = 0
+    x: f32 = 0.0
+    z: f32 = 0.0
+    reach: f32 = 0.0
+}
+
+/// So far round the circle nobody else walks: the poles and the rockets stand there. A little further out nothing else
+/// stands either, and in front, where the camera looks in, it is a wide lane: so wide and so long as parts of the circle.
+const KEEP_OUT: f32 = 1.2
+const CLEAR_BESIDE: f32 = 0.3
+const CLEAR_WIDE: f32 = 0.73
+const CLEAR_FRONT: f32 = 1.45
+/// `Obstacle.lamp` of the circle that keeps the townsfolk out. For the player's little person it is none.
+const TOWNSFOLK_ONLY: f32 = -1.0
+/// So fast people and animals leave the circle, in units a second, and so far beside it an animal has its new home.
+const SHOO_SPEED: f32 = 1.8
+const HOME_BESIDE: f32 = 1.2
+/// The grass reaches so far round the middle, and inside of this it is worn down by dancing.
+const GREEN_TO: f32 = 6.4
+const WORN_TO: f32 = 2.1
+
+/// False when the ground has to be handed over again, because the island was laid out anew.
+pub fn World.holds_ground(w: World) -> bool { w.mission.held > 0 }
+
+/// Whether a place has to be clear of everything that is not ours.
+fn HeldGround.clears(g: HeldGround, p: math.Vec3) -> bool {
+    let x = p.x - g.x
+    let z = p.z - g.z
+    std.f32.hypot(x, z) < g.reach + CLEAR_BESIDE || (std.f32.abs(x) < g.reach * CLEAR_WIDE && z > 0.0 && z < g.reach * CLEAR_FRONT)
+}
+
+/// Takes what stands still on a mission's ground, instead of what stood there before, and keeps the circle free of paths,
+/// bathers, animals and props. Nothing to stand there gives the circle back with the next find.
+@inline(never)
+pub fn World.hold_ground(mut w: World, stills: [stage.Still], middle: math.Vec3, reach: f32) {
+    if w.kind != .Living { return }
+    let old = w.mission
+    let any = stills.len() > 0
+    let g = HeldGround { held: stills.len(), x: middle.x, z: middle.z, reach: reach + KEEP_OUT }
+    w.mission = g
+    let next: Vec<stage.Still> = Vec.with_capacity<stage.Still>(w.scenery_data.things.len() + stills.len())
+    for i in 0..w.base_still_len - old.held {
+        let s = w.scenery_data.things[i]
+        if !any || !g.clears(s.thing.place) { stage.stand(mut next, s) }
+    }
+    // The signs over what was there go with it, and ours of the last time.
+    let signs: Vec<stage.Sign> = []
+    let was = if old.held > 0 { old } else { g }
+    for s in w.scenery_data.signs { if !was.clears(s.place) { stage.mark(mut signs, s) } }
+    for s in stills {
+        stage.stand(mut next, stage.Still { plate: content.PLATE_SANDY_BAY, ..s })
+        sign_of(s.thing, mut signs)
+    }
+    w.scenery_data.signs = move signs
+    let base = next.len()
+    // The Oddities on their islet stay the last ones.
+    for i in w.base_still_len..w.scenery_data.things.len() { stage.stand(mut next, w.scenery_data.things[i]) }
+    w.base_still_len = base
+    w.scenery_data.things = move next
+    // Right after a find the picture has not seen the new island yet, and what grows there still has to grow.
+    if old.held > 0 || !w.came_in_steps { w.scenery_data.grown = .None }
+    w.scenery_data.version += 1
+    // Trees and rocks that are gone are in nobody's way any more, and the circle is closed for everybody who lives here.
+    let all: Vec<Obstacle> = []
+    for o in w.obstacles.list { if o.lamp >= 0.0 && !(any && g.clears(math.Vec3 { x: o.x, y: 0.0, z: o.z })) { stage.add(mut all, o) } }
+    if any { stage.add(mut all, Obstacle { x: g.x, z: g.z, radius: g.reach, plate: content.PLATE_SANDY_BAY, lamp: TOWNSFOLK_ONLY }) }
+    w.obstacles = ObstacleGrid.build(move all)
+    // Friends look for other places to meet.
+    w.company.stale = true
+    // The lanes of a wider circle open with the next find.
+    if g.reach < old.reach { w.traffic.sig = 0 }
+    if !any { return }
+    w.greens()
+    w.traffic.closes_lanes(middle, reach)
+    for i in 0..ROWS {
+        let p = w.crowd.fun.row(i)
+        if std.f32.hypot(p.x - middle.x, p.z - middle.z) < g.reach + CLEAR_BESIDE + p.room { w.crowd.fun.parties[i].open = false }
+    }
+}
+
+/// The dune becomes a meadow: grass on the sand, and a worn round in its middle, in the colour of the lanes that meet there.
+fn World.greens(mut w: World) {
+    for land in mut w.scenery_data.lands {
+        if std.f32.hypot(land.middle.x - stage.MEADOW.x, land.middle.z - stage.MEADOW.z) > land.reach + GREEN_TO { continue }
+        for i in 0..land.corners.len() / 3 {
+            let a = land.corners[i * 3]
+            let c = land.corners[i * 3 + 2]
+            // Only what is as light as sand: not the lanes, and not the white edge of a street.
+            if a.r < 224 || a.b > 212 { continue }
+            let luck = (i * 7 % 5).to_f32()
+            let far = std.f32.hypot((a.x + c.x) * 0.5 - stage.MEADOW.x, (a.z + c.z) * 0.5 - stage.MEADOW.z) + luck * 0.12
+            if far > GREEN_TO { continue }
+            let more = (i * 7 % 5).to_u8() * 4
+            for k in 0..3 {
+                land.corners[i * 3 + k].r = if far < WORN_TO { 200 + more / 2 } else { 128 + more }
+                land.corners[i * 3 + k].g = if far < WORN_TO { 170 + more / 2 } else { 194 + more }
+                land.corners[i * 3 + k].b = if far < WORN_TO { 116 } else { 72 + more / 2 }
+            }
+        }
+    }
+}
+
+/// Light round a lantern that burns, embers over the fire, smoke over the grill.
+fn sign_of(t: stage.Thing, mut signs: Vec<stage.Sign>) {
+    let (kind, over, size): (stage.SignKind, f32, f32) = match t.form {
+        forms.FORM_FEAST_LANTERN => (.Light, 0.0, 0.55)
+        forms.FORM_BIG_FIRE => (.Fire, 0.35, 1.2)
+        forms.FORM_BIG_GRILL => (.Smoke, 0.6, 0.45)
+        // The bulbs of the merry-go-round, the lamp in the tent's door, and the honey in its jars.
+        forms.FORM_MERRY_FLOOR => (.Light, 0.75, 1.5)
+        forms.FORM_BIG_TOP => (.Light, 0.5, 1.3)
+        forms.FORM_HONEY_STAND => (.Light, 0.5, 0.8)
+        _ => {
+            // Every second form of the arch's lanterns burns. Seven hang side by side, so each gives only a little.
+            if t.form != forms.FORM_ARCH_LANTERN + 1 && t.form != forms.FORM_ARCH_LANTERN + 3 { return }
+            (.Light, 0.0, 0.38)
+        }
+    }
+    stage.mark(mut signs, stage.Sign { kind, place: math.Vec3 { x: t.place.x, y: t.place.y + over, z: t.place.z }, size })
+}
+
+/// Once a frame while there is a ground: whoever is in the circle goes out of it. Animals make their home beside it; gulls
+/// only rest elsewhere, they may fly over it.
+@inline(never)
+pub fn World.keep_ground(mut w: World, seconds: f32) {
+    let g = w.mission
+    if g.held == 0 { return }
+    let step = SHOO_SPEED * seconds
+    for p in mut w.crowd.walkers {
+        let at = g.out(p.x, p.z, step, 0.0)
+        p.x = at.0
+        p.z = at.1
+    }
+    for p in mut w.company.folk {
+        let at = g.out(p.x, p.z, step, 0.0)
+        p.x = at.0
+        p.z = at.1
+    }
+    for c in mut w.life.creatures {
+        if c.species != .Gull && !c.species.is_ground() { continue }
+        let home = g.out(c.home_x, c.home_z, 2.0 * g.reach, HOME_BESIDE)
+        c.home_x = home.0
+        c.home_z = home.1
+        if c.species == .Gull { continue }
+        let to = g.out(c.tx, c.tz, 2.0 * g.reach, 0.4)
+        c.tx = to.0
+        c.tz = to.1
+        let at = g.out(c.x, c.z, step, 0.0)
+        c.x = at.0
+        c.z = at.1
+    }
+}
+
+/// A place in the circle moved out of it the shortest way, `step` at most, until it is `over` outside.
+fn HeldGround.out(g: HeldGround, x: f32, z: f32, step: f32, over: f32) -> (f32, f32) {
+    let dx = x - g.x + 0.01
+    let dz = z - g.z
+    let far = std.f32.hypot(dx, dz)
+    if far >= g.reach { return (x, z) }
+    let go = std.f32.min(step, g.reach + over - far) / far
+    (x + dx * go, z + dz * go)
+}
+
+/// Four lanes meet in the meadow. While something stands there they are closed: wagons and riders turn round at the corner
+/// before, and those on their way in leave the picture.
+fn TrafficWorld.closes_lanes(mut tw: TrafficWorld, middle: math.Vec3, reach: f32) {
+    let any = false
+    for i in 0..content.STREETS.len() {
+        if !tw.open[i] { continue }
+        let e = street_ends(i.to_u16())
+        let dx = e.2 - e.0
+        let dz = e.3 - e.1
+        let part = std.f32.clamp(((middle.x - e.0) * dx + (middle.z - e.1) * dz) / std.f32.max(0.01, dx * dx + dz * dz), 0.0, 1.0)
+        if std.f32.hypot(e.0 + dx * part - middle.x, e.1 + dz * part - middle.z) >= reach { continue }
+        tw.open[i] = false
+        tw.open_count -= 1
+        any = true
+    }
+    // The player's own ride is not taken from under them.
+    if !any || tw.rider != NO_CAR { return }
+    let left: Vec<Vehicle> = Vec.with_capacity<Vehicle>(tw.vehicles.len())
+    for v in tw.vehicles { if tw.open[v.street.to_u64()] { stage.add(mut left, v) } }
+    tw.vehicles = move left
+}
+
+/// What is hard on a mission's ground, in hundredths of a unit of its model, as in `late_walls.blood`: `extra/festival_ground.blood`
+/// and `extra/festival_things.blood`.
+const GROUND_WALLS: [SmallWall; 35] = [
+    SmallWall { form: forms.FORM_FEAST_STAGE, x: 0, z: 0, wide: 143, deep: 64 }
+    SmallWall { form: forms.FORM_FEAST_STAGE, x: 96, z: 82, wide: 28, deep: 17 }
+    SmallWall { form: forms.FORM_LONG_TABLE, x: 0, z: 0, wide: 100, deep: 55 }
+    SmallWall { form: forms.FORM_FEAST_POLE, x: 0, z: 0, wide: 9, deep: 0 }
+    SmallWall { form: forms.FORM_FEAST_ARCH, x: -127, z: 3, wide: 24, deep: 0 }
+    SmallWall { form: forms.FORM_FEAST_ARCH, x: 127, z: 3, wide: 24, deep: 0 }
+    SmallWall { form: forms.FORM_BIG_FIRE, x: 0, z: 0, wide: 46, deep: 0 }
+    SmallWall { form: forms.FORM_BIG_FIRE, x: 66, z: 55, wide: 18, deep: 0 }
+    SmallWall { form: forms.FORM_BIG_FIRE, x: 78, z: -36, wide: 18, deep: 0 }
+    SmallWall { form: forms.FORM_BIG_FIRE, x: 0, z: -86, wide: 18, deep: 0 }
+    SmallWall { form: forms.FORM_BIG_FIRE, x: -78, z: -36, wide: 18, deep: 0 }
+    SmallWall { form: forms.FORM_BIG_FIRE, x: -66, z: 55, wide: 18, deep: 0 }
+    SmallWall { form: forms.FORM_BIG_GRILL, x: 0, z: 0, wide: 48, deep: 24 }
+    SmallWall { form: forms.FORM_BIG_GRILL, x: 72, z: 2, wide: 20, deep: 17 }
+    SmallWall { form: forms.FORM_BIG_GRILL, x: 50, z: -30, wide: 5, deep: 0 }
+    SmallWall { form: forms.FORM_STORY_CORNER, x: 0, z: -32, wide: 30, deep: 22 }
+    SmallWall { form: forms.FORM_STORY_CORNER, x: 48, z: -36, wide: 5, deep: 0 }
+    SmallWall { form: forms.FORM_STORY_CORNER, x: -50, z: -30, wide: 14, deep: 0 }
+    SmallWall { form: forms.FORM_TUNE_BARREL, x: 0, z: 0, wide: 24, deep: 0 }
+    SmallWall { form: forms.FORM_TUNE_BARREL, x: 42, z: 12, wide: 20, deep: 5 }
+    SmallWall { form: forms.FORM_KITE_PEGS, x: 0, z: 0, wide: 64, deep: 8 }
+    SmallWall { form: forms.FORM_KITE_PEGS, x: 84, z: 8, wide: 15, deep: 0 }
+    SmallWall { form: forms.FORM_BALLOON_WINCH, x: 0, z: 0, wide: 62, deep: 0 }
+    SmallWall { form: forms.FORM_ROCKET_RACK, x: 0, z: 0, wide: 66, deep: 20 }
+    SmallWall { form: forms.FORM_ROCKET_RACK, x: 92, z: 6, wide: 20, deep: 14 }
+    SmallWall { form: forms.FORM_PIE_TABLE, x: 0, z: 0, wide: 75, deep: 28 }
+    SmallWall { form: forms.FORM_PIE_PRIZE, x: 0, z: 0, wide: 40, deep: 0 }
+    SmallWall { form: forms.FORM_FACE_PAINT, x: 0, z: -28, wide: 52, deep: 4 }
+    SmallWall { form: forms.FORM_FACE_PAINT, x: 60, z: 18, wide: 24, deep: 11 }
+    SmallWall { form: forms.FORM_BIG_TOP, x: 0, z: 0, wide: 108, deep: 0 }
+    SmallWall { form: forms.FORM_MERRY_FLOOR, x: 0, z: 0, wide: 102, deep: 0 }
+    SmallWall { form: forms.FORM_HORSE_ROUND, x: 0, z: 0, wide: 121, deep: 0 }
+    SmallWall { form: forms.FORM_HONEY_STAND, x: 0, z: 0, wide: 60, deep: 25 }
+    SmallWall { form: forms.FORM_TOASTED, x: 0, z: 0, wide: 4, deep: 34 }
+    SmallWall { form: forms.FORM_SMALL_GRILL, x: 0, z: 0, wide: 22, deep: 0 }
+]
+
+/// The walls of what stands on the ground, for the player's little person.
+@inline(never)
+fn World.ground_walls(w: World, mut all: Vec<Obstacle>) {
+    for i in w.base_still_len - w.mission.held..w.base_still_len {
+        let s = w.scenery_data.things[i]
+        add_walls_of(s, GROUND_WALLS, mut all)
+    }
+}

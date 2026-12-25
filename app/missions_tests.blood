@@ -1,0 +1,238 @@
+/// The missions in the whole game: when the ground is laid out, and that nothing of it is there before.
+namespace app
+
+/// An island in Brass that has Festival, opened again, with the later files here.
+fn festive() -> Game {
+    let state = game.SaveData.new(42u32)
+    state.found = game.Found.all_core()
+    state.era = content.ERA_BRASS
+    let g = started("${game.encode_save_text(state)}\n\n")
+    g.second = true
+    g.missions_here = true
+    g
+}
+
+test "the Festival's ground is laid out once it has been quiet, and never before Festival is found" {
+    let g = festive()
+    let _ = play(mut g, 60)?
+    assert !g.missions.all.meadow.open
+    let _ = play(mut g, 1500)?
+    assert g.missions.all.meadow.open
+    let young = past_opening()
+    young.second = true
+    young.missions_here = true
+    let _ = play(mut young, 1500)?
+    assert !young.missions.all.meadow.open
+}
+
+fn finger(kind: u32, x: f32, y: f32, ms: f64) -> wire.Event {
+    wire.Event { kind, id: 1, x, y, a: 1, time: (ms * 10.0).to_u32() }
+}
+
+/// A tap at this place, and what is saved in the frames after it.
+fn taps(mut g: Game, x: f32, y: f32, frames: u64) -> str fails { std.Malformed } {
+    g.frame(wire.encode_events([finger(wire.IN_DOWN, x, y, g.now_ms)]), g.now_ms + 16.6667)
+    g.frame(wire.encode_events([finger(wire.IN_UP, x, y, g.now_ms)]), g.now_ms + 16.6667)
+    let saved = ""
+    for r in wire.records(g.out.words) { if r.op == wire.OUT_SAVE { saved = wire.text_of(g.out.words, r, 1)? } }
+    let later = play(mut g, frames)?
+    if later != "" { later } else { saved }
+}
+
+test "a tap on the sign opens the list, what leaves the Ring is brought and kept, and Escape gives the Ring back" {
+    let g = festive()
+    let _ = play(mut g, 900)?
+    assert g.missions.all.meadow.open
+    let sign = missions.sign_at(hand.RingLayout.shoulder(g.view), g.view)
+    let _ = taps(mut g, sign.0, sign.1, 90)?
+    assert g.missions.all.look.way == .In
+    assert g.hand.ring.family == hand.FAMILY_LIST
+    let .Some(item) = g.hand.ring.middle() else { assert false; return }
+    let found = g.island.found.count()
+    let layout = g.hand.ring.layout(g.view)
+    let .Some(spot) = g.view.on_screen(g.view.hand_to_world(g.hand.ring.place_of(item, g.view))) else { assert false; return }
+    let saved = taps(mut g, spot.0, spot.1, 3)?
+    assert g.missions.all.progress.brought.popcount() == 1
+    assert saved != "" && layout.rows > 0
+    let _ = play(mut g, 90)?
+    assert g.missions.all.meadow.brought == g.missions.all.progress.brought
+    assert g.missions.all.lit().popcount() == 1
+    // It is a copy: nothing is used up, and nothing hangs in the air.
+    assert g.island.found.count() == found && g.hand.active_body_count() == 0
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_KEY, id: wire.KEY_ESCAPE }]), g.now_ms + 16.6667)
+    let _ = play(mut g, 90)?
+    assert !g.feasts() && g.hand.ring.family == RECENT
+}
+
+test "seven things begin the evening, a tap ends it, and it comes by itself only once" {
+    let g = festive()
+    let _ = play(mut g, 900)?
+    g.enter_mission()
+    let _ = play(mut g, 90)?
+    for i in 0..stage.LANTERNS {
+        g.brings(missions.item(0, i.to_u8()), stage.MEADOW)
+        let _ = play(mut g, 60)?
+    }
+    let _ = play(mut g, 110)?
+    assert g.missions.all.evening.is_on() && g.missions.all.progress.been
+    let _ = play(mut g, 150)?
+    let _ = taps(mut g, 195.0, 300.0, 30)?
+    assert !g.missions.all.evening.is_on() && g.feasts()
+    g.brings(missions.item(0, 7), stage.MEADOW)
+    let _ = play(mut g, 200)?
+    assert !g.missions.all.evening.is_on()
+}
+
+test "whoever closes the page right after the seventh thing has the evening when they come back and go in, once" {
+    let g = festive()
+    let _ = play(mut g, 900)?
+    g.enter_mission()
+    let _ = play(mut g, 60)?
+    for i in 0..stage.LANTERNS { g.brings(missions.item(0, i.to_u8()), stage.MEADOW) }
+    let _ = play(mut g, 60)?
+    assert !g.missions.all.progress.been
+    let back = started("${game.encode_save_text(g.island)}\n\n")
+    back.second = true
+    back.missions_here = true
+    let _ = play(mut back, 900)?
+    assert back.missions.all.lit().popcount() == 7 && !back.missions.all.evening.is_on() && !back.missions.all.progress.been
+    back.enter_mission()
+    let kept = play(mut back, 240)?
+    assert back.missions.all.evening.is_on() && back.missions.all.progress.been && kept != ""
+    let _ = play(mut back, 150)?
+    let _ = taps(mut back, 195.0, 300.0, 400)?
+    assert back.feasts() && !back.missions.all.evening.is_on()
+}
+
+fn presses(mut g: Game, id: u32) { g.frame(wire.encode_events([wire.Event { kind: wire.IN_CLICK, id }]), g.now_ms + 16.6667) }
+
+test "a keyboard goes in and out with the sign's button, and in the plain list a thing is brought without going in" {
+    let g = festive()
+    let _ = play(mut g, 900)?
+    presses(mut g, page.BUTTON_SIGN)
+    let _ = play(mut g, 90)?
+    assert g.missions.all.look.way == .In
+    // Nobody is asked down for a walk here, and the line stands over the Ring, in the lower half of the window.
+    assert !g.may_walk()
+    let above = g.above_ring().to_f32()
+    assert g.height - above < g.hand.ring.layout(g.view).top_at(g.view, g.width * 0.5) && above > 100.0 && above < g.height * 0.5
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_KEY, id: wire.KEY_ENTER }]), g.now_ms + 16.6667)
+    let _ = play(mut g, 90)?
+    assert g.missions.all.progress.brought.popcount() == 1
+    presses(mut g, page.BUTTON_FEAST_OUT)
+    let _ = play(mut g, 90)?
+    assert !g.feasts()
+    presses(mut g, page.BUTTON_LIST)
+    let _ = play(mut g, 5)?
+    presses(mut g, page.BUTTON_BRING + 3)
+    let _ = play(mut g, 90)?
+    assert !g.feasts() && g.missions.all.progress.brought & 1 << 3 != 0 && g.missions.all.lit().popcount() == 2
+}
+
+test "the line about the Festival comes once ever, after the evening the sign is gone, and a tap on the arch brings it back" {
+    let g = festive()
+    let _ = play(mut g, 900)?
+    assert g.missions.all.progress.told && missions.progress(g.island.unknown, 0).told
+    // Closed and opened again, as after a reload: nothing is told.
+    g.missions.all.close()
+    g.missions.quiet = 0.0
+    let _ = play(mut g, 1100)?
+    assert g.missions.all.meadow.open
+    assert !g.missions.all.open(mut g.island)
+    g.enter_mission()
+    let _ = play(mut g, 90)?
+    for i in 0..stage.LANTERNS { g.brings(missions.item(0, i.to_u8()), stage.MEADOW) }
+    let _ = play(mut g, 300)?
+    assert g.missions.all.evening.is_on()
+    let _ = taps(mut g, 195.0, 300.0, 90)?
+    assert !g.missions.all.evening.is_on() && g.feasts()
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_KEY, id: wire.KEY_ESCAPE }]), g.now_ms + 16.6667)
+    let _ = play(mut g, 120)?
+    assert !g.feasts() && g.missions.all.look.up < 0.1 && !g.missions.all.meadow.packed
+    // The next morning only the arch is left. Whoever comes back finds everything as it was.
+    g.land.laws.day_phase = 0.3
+    let _ = play(mut g, 5)?
+    assert !g.missions.all.meadow.packed
+    g.land.laws.day_phase = 0.9
+    let _ = play(mut g, 5)?
+    g.land.laws.day_phase = 0.3
+    let _ = play(mut g, 5)?
+    assert g.missions.all.meadow.packed
+    g.enter_mission()
+    let _ = play(mut g, 120)?
+    assert !g.missions.all.meadow.packed && g.missions.all.look.way == .In && !g.missions.all.evening.is_on()
+    let .Some(arch) = g.view.on_screen(g.missions.all.meadow.lantern(3)) else { assert false; return }
+    let _ = taps(mut g, arch.0, arch.1, 5)?
+    assert g.missions.all.evening.is_on()
+}
+
+test "a big island's daily life does not keep the Festival waiting: it opens within fifteen seconds" {
+    for need in 0..3u32 {
+        let g = festive()
+        let _ = play(mut g, 200 + need.to_u64() * 330)?
+        g.missions.all.close()
+        g.missions.quiet = 0.0
+        let _ = play(mut g, 900)?
+        assert g.missions.all.meadow.open
+    }
+}
+
+test "with the list on the Ring two things never clash, and a stone that hides something gives nothing away" {
+    let g = festive()
+    let circus = missions.item(0, 15)
+    g.island.found = g.island.found.without(circus)
+    let _ = play(mut g, 900)?
+    g.enter_mission()
+    let _ = play(mut g, 90)?
+    assert g.hand.ring.missing.has(circus)
+    // Turned to the middle, then tapped, and a found thing dropped on it.
+    let _ = g.hand.ring.show(circus)
+    let _ = play(mut g, 60)?
+    let .Some(spot) = g.view.on_screen(g.view.hand_to_world(g.hand.ring.place_of(circus, g.view))) else { assert false; return }
+    let _ = taps(mut g, spot.0, spot.1, 5)?
+    // In whichever row it is, its wish is read now.
+    assert g.page.feast.middle == circus && g.hand.ring.wished.is_none()
+    assert g.hand.active_body_count() == 0 && g.missions.all.progress.brought == 0
+    assert g.hand.ring.dropped_on(missions.item(0, 0), spot.0, spot.1, g.view).is_none()
+    // Two that fly at each other are both brought, and nothing new is made.
+    let found = g.island.found.count()
+    g.hand.take(missions.item(0, 0))
+    g.hand.take(missions.item(0, 1))
+    for _ in 0..90u32 {
+        g.frame([], g.now_ms + 16.6667)
+        for t in g.told { assert !(t is .Clash { .. }) }
+    }
+    assert g.missions.all.progress.brought == 3 && g.island.found.count() == found && g.hand.active_body_count() == 0
+}
+
+/// Every place of the ground is in the mission's view, on screens of these sizes.
+fn shows_all(sizes: [(f32, f32); 2]) fails { std.Malformed } {
+    for size in sizes {
+        let g = festive()
+        g.frame(wire.encode_events([wire.Event { kind: wire.IN_SIZE, x: size.0, y: size.1, a: (2.0f32).to_bits(), b: (16.0f32).to_bits() }]), g.now_ms + 16.6667)
+        let _ = play(mut g, 900)?
+        g.enter_mission()
+        let _ = play(mut g, 120)?
+        let ring = g.hand.ring.layout(g.view).top_at(g.view, size.0 * 0.5)
+        for i in 0..stage.WISHES + 8 {
+            let spot = if i < stage.WISHES { g.missions.all.meadow.spot(i.to_u8()) } else { stage.MEADOW.add(math.Vec3 { x: missions.pole(i - 20).0, y: 1.4, z: missions.pole(i - 20).1 }) }
+            let .Some(at) = g.view.on_screen(spot) else { assert false; return }
+            assert "${size.0} $i ${at.0 >= 4.0 && at.0 <= size.0 - 4.0} ${at.1 >= 40.0 && at.1 < ring}" == "${size.0} $i true true"
+        }
+        // The balloon too, at the top of its rope.
+        let .Some(high) = g.view.on_screen(g.missions.all.meadow.spot(7).add(math.Vec3 { x: -0.6, y: 3.1, z: 0.0 })) else { assert false; return }
+        assert "${size.0} balloon ${high.0 >= 4.0 && high.1 >= 4.0}" == "${size.0} balloon true"
+    }
+}
+
+test "the mission's view shows every place of the ground, between the buttons and the Ring, on phones" {
+    shows_all([(390.0, 844.0), (360.0, 740.0)])?
+}
+
+test "the mission's view shows every place of the ground, between the buttons and the Ring, on tablets and small laptops" {
+    shows_all([(820.0, 1180.0), (1280.0, 800.0)])?
+}
+
+test "the mission's view shows every place of the ground, between the buttons and the Ring, on large screens" {
+    shows_all([(1440.0, 900.0), (1920.0, 1080.0)])?
+}

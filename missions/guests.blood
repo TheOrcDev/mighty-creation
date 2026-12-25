@@ -1,0 +1,383 @@
+/// The guests of the big evening: who they are, how they come running, and how they dance. Everything follows from the
+/// second of the evening, so nothing is kept but the spot each of them has. Lane: Evening (G13ce).
+namespace missions
+
+/// So many come on a phone or tablet, and on a laptop.
+const GUESTS_TOUCH: u64 = 64
+const GUESTS_MOST: u64 = 96
+
+/// Two rings round the fire that turn against each other, hand in hand: how many are in each, and how far from the middle.
+/// For their hands to meet grown-ups stand 0.56 apart. The logs round the fire reach 0.95 far, and the pies begin at 1.92.
+const IN_RING: [u64; 2] = [14, 20]
+const RING_AT: [f32; 2] = [1.26, 1.76]
+const IN_THE_RING: u64 = 34
+/// So far they step round on each beat, in units.
+const RING_STEPS: f32 = 0.28
+/// Beside them so many pairs.
+const PAIRS: u64 = 5
+const PAIR_APART: f32 = 0.2
+/// Pairs and everybody else dance where the ground is free, so far from the middle. So much room is left round a pair and
+/// round a single dancer, and so far they keep from each other.
+const OTHERS_FROM: f32 = 2.25
+const OTHERS_TO: f32 = 5.6
+const PAIR_ROOM: f32 = 0.31
+const OTHER_ROOM: f32 = 0.19
+const FROM_PAIRS: f32 = 0.85
+const FROM_OTHERS: f32 = 0.42
+
+/// How they come: units a second, how long after each other, in seconds.
+const GUEST_RUNS: f32 = 3.4
+const GUEST_LATER: f32 = 0.035
+/// How high a grown-up hops on the beat, and a child, in units.
+const HOPS: f32 = 0.06
+const CHILD_HOPS: f32 = 0.17
+
+/// The ways in, from a street of the town each: five places from the middle of the meadow, in tenths of a unit.
+/// Nothing stands on them on any island from Brass on; `app` tests that. Land that rises later lifts some of them, so the
+/// ground's height is asked for when the evening begins: `Evening.ways`.
+@derive(Copy)
+pub struct WayIn { pub x: [i16; 5], pub z: [i16; 5] }
+pub const WAYS_IN: [WayIn; 5] = [
+    WayIn { x: [140, 120, 100, 79, 59], z: [-34, -29, -24, -19, -14] }
+    WayIn { x: [-71, -65, -52, -36, -35], z: [-109, -92, -75, -58, -48] }
+    WayIn { x: [24, 19, 15, 10, 4], z: [-114, -93, -71, -58, -50] }
+    WayIn { x: [151, 131, 110, 90, 70], z: [24, 21, 18, 14, 11] }
+    WayIn { x: [-60, -42, -38, -32, -24], z: [-156, -116, -96, -77, -57] }
+]
+/// So far to each side of a way they spread, in units: nobody runs in single file.
+pub const WAY_SPREADS: f32 = 0.25
+/// That much of it is left where they turn into the meadow.
+pub const CLOSE_TOGETHER: f32 = 0.3
+/// Seconds in which somebody steps out from between the houses.
+const STEPS_OUT: f32 = 0.35
+
+/// The free ground of the meadow as `app` found it: a bit for each spot, `CELL` apart, 48 by 48, row by row along z.
+pub const CELLS: u64 = 48
+pub const CELL: f32 = 0.25
+/// Where a row or a column lies, from the middle of the meadow.
+pub fn cell_at(i: u64) -> f32 { (i.to_f32() - 23.5) * CELL }
+
+/// Whether nothing stands at a spot. Beyond the meadow the ways in are known to be free.
+fn is_free(free: [u64; 48], x: f32, z: f32) -> bool {
+    let i = x / CELL + 24.0
+    let k = z / CELL + 24.0
+    if i < 0.0 || k < 0.0 || i >= 48.0 || k >= 48.0 { return true }
+    free[k.to_u64()] >> i.to_u32() & 1 == 1
+}
+/// Whether there is so much room round a spot.
+fn has_room(free: [u64; 48], x: f32, z: f32, room: f32) -> bool {
+    for k in 0..9u32 { if !is_free(free, x + ((k % 3).to_f32() - 1.0) * room, z + ((k / 3).to_f32() - 1.0) * room) { return false } }
+    true
+}
+/// Whether somebody can run straight from one spot to another.
+fn runs_free(free: [u64; 48], a: (f32, f32), b: (f32, f32)) -> bool {
+    let parts = (std.f32.hypot(b.0 - a.0, b.1 - a.1) / 0.12).to_u32() + 1
+    for k in 0..parts + 1 {
+        let u = k.to_f32() / parts.to_f32()
+        if !is_free(free, std.f32.lerp(a.0, b.0, u), std.f32.lerp(a.1, b.1, u)) { return false }
+    }
+    true
+}
+
+/// Where a guest dances, from the middle of the meadow.
+@derive(Copy)
+struct Guest { x: f32, z: f32 }
+
+/// Everybody who comes. Nobody before the evening begins.
+pub struct Guests {
+    all: Vec<Guest>
+    /// The way in of each of them, `STOPS` places from the middle of the meadow with the height of the ground: along one of
+    /// the ways, and then where they turn towards their spot.
+    path: Vec<math.Vec3>
+    /// The height of the ground at the five places of each way in, way by way.
+    high: Vec<f32>
+}
+const STOPS: u64 = 6
+
+/// Every third of the others is a child, but not in the ring and not among the pairs.
+fn is_child(i: u64) -> bool { i >= IN_THE_RING + 2 * PAIRS && i % 2 == 0 && i % 3 != 0 }
+
+/// The seeds of a sunflower between two distances from the middle: spot `k` of `all`.
+fn seed_at(k: u32, all: u32, near: f32, far: f32) -> (f32, f32) {
+    let away = std.f32.sqrt(std.f32.lerp(near * near, far * far, (k.to_f32() + 0.5) / all.to_f32()))
+    let a = k.to_f32() * 2.39996
+    (std.f32.sin(a) * away, std.f32.cos(a) * away)
+}
+/// So many places are tried where a guest may turn on the way to their spot.
+const TURNS_TRIED: u32 = 32
+
+/// Gives everybody a spot and a way to it: the ring, the pairs, and the others wherever nothing stands. `free`: `is_free`.
+fn Guests.invite(mut g: Guests, free: [u64; 48], touch: bool) {
+    let most = if touch { GUESTS_TOUCH } else { GUESTS_MOST }
+    g.all.clear()
+    g.path.clear()
+    let used: [f32; 5] = [0.0; 5]
+    for i in 0..IN_THE_RING {
+        let outer: u64 = if i < IN_RING[0] { 0 } else { 1 }
+        let a = (i - outer * IN_RING[0]).to_f32() / IN_RING[outer].to_f32() * std.f32.TAU
+        let _ = g.comes_to((std.f32.sin(a) * RING_AT[outer], std.f32.cos(a) * RING_AT[outer]), free, mut used, true)
+    }
+    // First the pairs, then the others.
+    for k in 0..SPOTS_TRIED * 2 {
+        let count = g.all.len()
+        if count >= most { break }
+        let pairs = k < SPOTS_TRIED
+        if pairs && count >= IN_THE_RING + 2 * PAIRS { continue }
+        let p = seed_at(k % SPOTS_TRIED, SPOTS_TRIED, OTHERS_FROM, OTHERS_TO)
+        if !has_room(free, p.0, p.1, if pairs { PAIR_ROOM } else { OTHER_ROOM }) || g.is_close(p, if pairs { FROM_PAIRS } else { FROM_OTHERS }) { continue }
+        if g.comes_to(p, free, mut used, false) && pairs { let _ = g.comes_to(p, free, mut used, true) }
+    }
+}
+const SPOTS_TRIED: u32 = 400
+
+/// Whether one of the guests outside the ring dances closer than that. Pairs need more room.
+fn Guests.is_close(g: Guests, p: (f32, f32), far: f32) -> bool {
+    for i in IN_THE_RING..g.all.len() {
+        let own = if is_paired(i) { std.f32.max(far, FROM_OTHERS + PAIR_APART) } else { far }
+        if std.f32.hypot(g.all[i].x - p.0, g.all[i].z - p.1) < own { return true }
+    }
+    false
+}
+fn is_paired(i: u64) -> bool { i >= IN_THE_RING && i < IN_THE_RING + 2 * PAIRS }
+
+/// One more guest for a spot, by the shortest way on which nothing stands and not too many run: straight, or over one of
+/// the places to turn at. False when there is none, unless they have to come.
+fn Guests.comes_to(mut g: Guests, spot: (f32, f32), free: [u64; 48], mut used: [f32; 5], forced: bool) -> bool {
+    let best: f32 = 1.0e6
+    let way = g.all.len() % 5
+    let via = spot
+    for w in 0..WAYS_IN.len() {
+        let from = (WAYS_IN[w].x[4].to_f32() * 0.1, WAYS_IN[w].z[4].to_f32() * 0.1)
+        for k in 0..TURNS_TRIED + 1 {
+            let p = if k == 0 { spot } else { seed_at(k, TURNS_TRIED, OTHERS_FROM, OTHERS_TO) }
+            let long = std.f32.hypot(p.0 - from.0, p.1 - from.1) + std.f32.hypot(spot.0 - p.0, spot.1 - p.1) + used[w]
+            if long >= best || !runs_free(free, from, p) || !runs_free(free, p, spot) { continue }
+            best = long
+            way = w
+            via = p
+        }
+    }
+    if best > 1.0e5 && !forced { return false }
+    used[way] += CROWDED
+    let aside = ((g.all.len() * 53 % 17).to_f32() / 8.0 - 1.0) * WAY_SPREADS
+    for leg in 0..5u64 {
+        // Where they turn into the meadow they run closer together.
+        if leg == 4 { aside *= CLOSE_TOGETHER }
+        stage.add(mut g.path, math.Vec3 { x: WAYS_IN[way].x[leg].to_f32() * 0.1 + aside, y: g.high[way * 5 + leg], z: WAYS_IN[way].z[leg].to_f32() * 0.1 })
+    }
+    stage.add(mut g.path, math.Vec3 { x: via.0, y: floor(via.0, via.1), z: via.1 })
+    stage.add(mut g.all, Guest { x: spot.0, z: spot.1 })
+    true
+}
+/// Everybody on a way makes it so much longer for the next, in units: so they come from every street.
+const CROWDED: f32 = 0.8
+
+/// What somebody does at a moment: where they are from the middle of the meadow, how high over the ground, which way they
+/// look, how far they lean back, their pose and their stride in whole turns.
+@derive(Copy)
+struct Dancing { x: f32, z: f32, up: f32 = 0.0, yaw: f32, leans: f32 = 0.0, act: u8, step: f32 = 0.0 }
+
+/// From 0 to 1 within a beat, quick at first: a step lands on the beat and rests there.
+fn lands(beats: f32) -> f32 { std.f32.floor(beats) + std.f32.smoothstep(0.0, 0.62, beats - std.f32.floor(beats)) }
+
+/// A hop that touches the ground on every beat.
+fn hop(beats: f32) -> f32 { std.f32.abs(std.f32.sin(beats * std.f32.PI)) }
+
+/// The dance, `beats` after it began.
+fn Guests.dances(g: Guests, i: u64, beats: f32) -> Dancing {
+    let in_bar = beats - std.f32.floor(beats / 4.0) * 4.0
+    // Eight beats this way and eight the other.
+    let round = std.f32.rem_euclid(beats, 16.0)
+    let own = g.all[i]
+    let inward = std.f32.atan2(-own.x, -own.z)
+    let d = Dancing { x: own.x, z: own.z, up: hop(beats) * HOPS, yaw: inward, act: 0, step: beats * 0.5 }
+    let arms = stage.CHEER
+    let legs = stage.WALK
+    if i < IN_THE_RING {
+        // The rings step round the fire, one this way and one the other, and rush in with their arms up on the last beat of
+        // each bar.
+        let outer: u64 = if i < IN_RING[0] { 0 } else { 1 }
+        let far = -RING_AT[outer]
+        d.yaw += lands(if round < 8.0 { round } else { 16.0 - round }) * (if outer == 0 { RING_STEPS } else { -RING_STEPS }) / far
+        if in_bar >= 3.0 {
+            far += 0.22 * hop(in_bar)
+            d.up *= 2.8
+        } else { arms = stage.HOLD_HANDS }
+        d.x = std.f32.sin(d.yaw) * far
+        d.z = std.f32.cos(d.yaw) * far
+    } else if is_paired(i) {
+        // Pairs turn round each other. Every other bar ends with a twirl.
+        let k = i - IN_THE_RING
+        let turns = (lands(beats) * (if k % 4 < 2 { 0.25 } else { -0.25 }) + (k % 2).to_f32()) * std.f32.PI
+        d.x += std.f32.sin(turns) * PAIR_APART
+        d.z += std.f32.cos(turns) * PAIR_APART
+        d.yaw = turns + std.f32.PI
+        d.leans = 0.10
+        arms = stage.HOLD
+        legs = stage.RUN
+        if round >= 7.0 && round < 8.0 || round >= 15.0 {
+            arms = stage.OVERHEAD
+            if k % 2 == 0 { d.yaw += lands(beats) * std.f32.TAU }
+        }
+    } else if is_child(i) {
+        // Children jump: some on every beat, some twice as fast, and they spin round while they do.
+        let quick: f32 = if i % 4 == 0 { 2.0 } else { 1.0 }
+        d.up = hop(beats * quick) * CHILD_HOPS / quick
+        d.yaw += lands(beats) * (if i % 8 < 4 { 0.8 } else { -0.8 })
+        legs = stage.STAND
+    } else if i % 4 < 2 {
+        // Two steps to the side and two back, clapping.
+        let sways = (if in_bar < 2.0 { lands(in_bar) } else { 4.0 - lands(in_bar) }) - 1.0
+        d.x += std.f32.cos(inward) * sways * 0.16
+        d.z -= std.f32.sin(inward) * sways * 0.16
+        d.yaw += sways * 0.35
+        arms = stage.CLAP
+    } else if i % 4 == 2 {
+        // Rowing arms and running feet: the wild ones.
+        d.up *= 1.5
+        d.yaw += std.f32.sin(beats * std.f32.PI * 0.5) * 0.7
+        arms = stage.ROW
+        legs = stage.RUN
+    } else {
+        // A quarter turn on each beat, arms up for the second half of the bar.
+        d.yaw += lands(beats) * std.f32.PI * 0.5
+        if in_bar < 2.0 { arms = stage.HUG }
+    }
+    d.act = stage.pose(arms, legs)
+    d
+}
+
+/// Before the dance: everybody looks at whatever has its turn, from where they will dance. The nearest cheer.
+fn Guests.watches(g: Guests, i: u64, at: Dancing, spot: (f32, f32), since: f32, beats: f32) -> Dancing {
+    let near = std.f32.hypot(spot.0 - at.x, spot.1 - at.z)
+    // The cheer runs outward from it.
+    let cheers = since > near * 0.12 && since < near * 0.12 + 1.6
+    let jumps = cheers && (is_child(i) || i % 3 == 0)
+    Dancing {
+        x: at.x, z: at.z, yaw: std.f32.atan2(spot.0 - at.x, spot.1 - at.z) + std.f32.sin(beats * std.f32.PI * 0.5 + i.to_f32()) * 0.08
+        up: if jumps { hop(beats) * (if is_child(i) { CHILD_HOPS } else { HOPS * 1.6 }) } else { 0.0 }
+        act: stage.pose(if cheers { if i % 4 == 1 { stage.WAVE } else if i % 4 == 3 { stage.CLAP } else { stage.CHEER } } else if i % 5 == 0 { stage.CHAT } else if i % 5 == 1 { stage.POINT } else { stage.HANG }, stage.STAND)
+        // Hands clap by the step.
+        step: beats * 0.5
+    }
+}
+
+/// How far somebody has run at a second of the evening, in units. Below 0 they have not set out.
+fn ran(i: u64, time: f32) -> f32 { (time - stage.EVENING_RUN - i.to_f32() * GUEST_LATER) * GUEST_RUNS * (0.92 + 0.16 * (i * 37 % 11).to_f32() / 10.0) }
+
+/// On the way in: where somebody is so many units from its beginning, how high the ground is there, which way it goes, and
+/// how far they are past its end, below 0 before that. The way ends at `at`, where they dance.
+@derive(Copy)
+struct OnTheWay { place: math.Vec3, yaw: f32 = 0.0, past: f32 }
+fn Guests.on_the_way(g: Guests, i: u64, at: Dancing, gone: f32) -> OnTheWay {
+    let end = math.Vec3 { x: at.x, y: floor(at.x, at.z), z: at.z }
+    let left = gone
+    for leg in 1..STOPS + 1 {
+        let from = g.path[i * STOPS + leg - 1]
+        let to = if leg == STOPS { end } else { g.path[i * STOPS + leg] }
+        let long = std.f32.max(0.001, std.f32.hypot(to.x - from.x, to.z - from.z))
+        if left < long {
+            let place = from.lerp(to, left / long)
+            if leg == STOPS { place.y = floor(place.x, place.z) }
+            return OnTheWay { place, yaw: std.f32.atan2(to.x - from.x, to.z - from.z), past: -1.0 }
+        }
+        left -= long
+    }
+    OnTheWay { place: end, past: left }
+}
+
+/// Puts somebody into the picture, `size` as large as they are.
+@inline(never)
+fn puts(i: u64, d: Dancing, high: f32, size: f32, mut things: Vec<stage.Thing>) {
+    let place = stage.MEADOW.add(math.Vec3 { x: d.x, y: high + d.up, z: d.z })
+    let one = guest(i, place, math.Quat.from_rotation_y(d.yaw).mul(math.Quat.from_rotation_x(-d.leans)), d.act, d.step)
+    one.wide *= size
+    one.tall *= size
+    stage.show(mut things, one)
+}
+
+/// Going home: so many units a second, one after the other, and so long to turn round first, in seconds.
+const GUEST_WALKS: f32 = 1.5
+const LEAVES_LATER: f32 = 0.04
+const TURNS_ROUND: f32 = 0.45
+
+/// Everybody `since` seconds after the evening ended at its second `cut_at`: they wave, turn round and walk home by the way
+/// they came. Whoever was still running in turns round where they are.
+fn Guests.goes_home(g: Guests, cut_at: f32, since: f32, mut things: Vec<stage.Thing>) {
+    for i in 0..g.all.len() {
+        let came = ran(i, cut_at)
+        if came <= 0.0 { continue }
+        let at = g.dances(i, beats_at(cut_at))
+        let past = std.f32.max(0.0, g.on_the_way(i, at, came).past)
+        let own = since - i.to_f32() * LEAVES_LATER
+        let walked = std.f32.max(0.0, own - TURNS_ROUND) * GUEST_WALKS * (0.9 + (i * 29 % 7).to_f32() * 0.04)
+        let gone = came - past - 0.01 - walked
+        if gone <= 0.0 { continue }
+        let way = g.on_the_way(i, at, gone)
+        // They looked at the middle, and turn over one shoulder or the other.
+        let turned = std.f32.smoothstep(0.0, TURNS_ROUND, own)
+        let yaw = way.yaw + std.f32.PI
+        if past > 0.0 { yaw += (1.0 - turned) * nearest(std.f32.atan2(-at.x, -at.z) - yaw) }
+        let act = stage.pose(if turned < 1.0 || i % 7 == 0 && walked < 4.0 { stage.WAVE } else if i % 5 == 2 { stage.CHAT } else { stage.HANG }, if walked > 0.0 { stage.WALK } else { stage.STAND })
+        puts(i, Dancing { x: way.place.x, z: way.place.z, yaw, act, step: walked * stage.STRIDE / std.f32.TAU }, way.place.y, std.f32.smoothstep(0.0, 0.6, gone), mut things)
+    }
+}
+/// The beat of the dance at a second of the evening: the first before it began, the last after everything has burst.
+fn beats_at(time: f32) -> f32 { std.f32.clamp(time - stage.EVENING_DANCE, 0.0, stage.EVENING_CROWN - stage.EVENING_DANCE) / stage.EVENING_BEAT }
+/// The same angle, the short way round.
+fn nearest(a: f32) -> f32 { std.f32.rem_euclid(a + std.f32.PI, std.f32.TAU) - std.f32.PI }
+
+/// Everybody at this second of the evening. `spot`: where whatever has its turn stands, from the middle, and `since`: for how
+/// many seconds it has had it, below 0 before the first.
+fn Guests.show(g: Guests, time: f32, calm: bool, spot: (f32, f32), since: f32, mut things: Vec<stage.Thing>) {
+    let beats = (time - stage.EVENING_DANCE) / stage.EVENING_BEAT
+    let after = time - stage.EVENING_CROWN
+    for i in 0..g.all.len() {
+        // With less motion one still picture of the dance.
+        let now = g.dances(i, if calm { 3.4 } else { beats_at(time) })
+        if calm {
+            now.up = 0.0
+            puts(i, now, floor(now.x, now.z), 1.0, mut things)
+            continue
+        }
+        let gone = ran(i, time)
+        if gone < 0.0 { continue }
+        let high = floor(now.x, now.z)
+        if beats < 0.0 {
+            let way = g.on_the_way(i, now, gone)
+            if way.past < 0.0 {
+                high = way.place.y
+                now = Dancing { x: way.place.x, z: way.place.z, yaw: way.yaw, act: stage.pose(if i % 4 == 1 { stage.CHEER } else { stage.HANG }, stage.RUN), step: gone * (if is_child(i) { stage.CHILD_RUN_STRIDE } else { stage.RUN_STRIDE }) / std.f32.TAU }
+            } else { now = g.watches(i, now, spot, since, beats) }
+        } else if after > 0.0 {
+            // Everything bursts: all jump at once. Then they look up, and wave.
+            now.yaw = std.f32.atan2(-now.x, -now.z)
+            now.leans = 0.0
+            now.up = if after < 1.6 { hop(beats) * (if is_child(i) { CHILD_HOPS * 1.5 } else { HOPS * 3.0 }) } else { 0.0 }
+            now.act = stage.pose(if after < 1.6 { stage.CHEER } else if i % 3 == 0 { stage.WAVE } else { stage.LOOK_UP }, stage.STAND)
+        }
+        puts(i, now, high, std.f32.smoothstep(0.0, STEPS_OUT * GUEST_RUNS, gone), mut things)
+    }
+}
+
+/// Clothes that shine in lantern light, as numbers of the cloths in `draw/person_shader.blood`: tops, then what is under them.
+const FEAST_TOPS: [u8; 9] = [12, 10, 4, 14, 13, 9, 8, 0, 7]
+const FEAST_LOWERS: [u8; 7] = [7, 12, 6, 0, 11, 1, 5]
+
+/// A person's looks from a number of their own.
+fn guest(i: u64, place: math.Vec3, turn: math.Quat, act: u8, step: f32) -> stage.Thing {
+    let h = (i * 7919 + 1361) % 9973
+    let child = is_child(i)
+    let kind = if child { h % 2 } else { h % 4 }
+    let size = (if child { stage.CHILD_TALL } else { stage.PERSON_TALL }) * (0.95 + (h % 9).to_f32() * 0.011)
+    let top = FEAST_TOPS[i % FEAST_TOPS.len()].to_u64()
+    let lower = FEAST_LOWERS[h / 9 % FEAST_LOWERS.len()].to_u64()
+    if lower == top { lower = 1 }
+    stage.Thing {
+        form: forms.FORM_PERSON + kind.to_u16(), place, turn, wide: size, tall: size
+        r: (h % 8 | (h / 8 % 6) << 3 | (if h % 5 < 2 { 64u64 } else { 0 })).to_u8()
+        g: (top | lower << 4).to_u8()
+        b: (FEAST_TOPS[(i + h) % FEAST_TOPS.len()].to_u64() | (if child { 16u64 } else { 0 }) | (h / 13 % 4) << 5).to_u8()
+        pose: act, step: ((step - std.f32.floor(step)) * 255.0).to_u8()
+    }
+}

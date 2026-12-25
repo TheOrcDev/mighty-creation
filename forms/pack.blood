@@ -106,8 +106,10 @@ priv fn read_i16_le(data: [u8], at: u64) -> i16 {
 /// Decoded table of `[Part]` models loaded from `extra-<hash>.wasm`.
 pub struct ModelPack {
     pub loaded: bool = false
-    /// The last that came was the third file, to those of the second.
+    /// The last that came was a later file added to those of the second.
     added: bool = false
+    /// Which pack came last (`HOLDS_SECOND`, `HOLDS_THIRD`, `HOLDS_MISSIONS`, ...).
+    last_holds: u16 = 0
     parts: Vec<Part>
     starts: Vec<u32>
     lens: Vec<u16>
@@ -125,23 +127,29 @@ pub fn comes_third(form: u16) -> bool {
         || (form > FORM_STONE_DRESS + 1 && form < FORM_SEA_BED) || (form >= FORM_CLOTHES + 2 * PERSON_OUTFITS && form < FORM_TOWN_FLAG) || (form >= FORM_TOWN_AIRSHIP && form <= FORM_TOWN_LIGHTS) || (form >= 751 && form <= 762) || (form >= 780 && form < FORM_LATER_NEEDS)
 }
 
-/// Decodes Section 1 (models) from `extra-<hash>.wasm`. Returns `true` on valid bytes. The third file adds its
+/// Whether a model (or its row) comes with the missions' own file.
+pub fn comes_missions(form: u16) -> bool {
+    (form >= FORM_LATE && form < LATE_FORMS_END) || (form >= FORMS_END && form < PLACES)
+}
+
+/// Decodes Section 1 (models) from `extra-<hash>.wasm`. Returns `true` on valid bytes. Later files add their
 /// models to those of the second.
 pub fn ModelPack.load(mut p: ModelPack, wasm: [u8]) -> bool {
     let .Some(span) = content.pack_payload_span(wasm) else { return false }
     let p0 = span.0
     let p1 = span.1
+    let holds = content.pack_u16_le(wasm, p0 + 4)
     let model_count = content.pack_u16_le(wasm, p0 + 6).to_u64()
     let at = p0 + 12
-    let adds = content.pack_u16_le(wasm, p0 + 4) == content.HOLDS_THIRD
+    let adds = holds & content.HOLDS_SECOND == 0
 
-    // Pass 1: validate bounds, count total parts and find highest form id.
+    // Pass 1: validate bounds, count total parts and find highest row.
     let total_parts: u64 = 0
     let max_form: u64 = 0
     let scan = at
     for _ in 0..model_count {
         if scan + 4 > p1 { return false }
-        let form = content.pack_u16_le(wasm, scan).to_u64()
+        let form = place_of(content.pack_u16_le(wasm, scan)).to_u64()
         let count = content.pack_u16_le(wasm, scan + 2).to_u64()
         scan += 4 + count * content.PACK_PART_BYTES
         if scan > p1 { return false }
@@ -162,7 +170,7 @@ pub fn ModelPack.load(mut p: ModelPack, wasm: [u8]) -> bool {
     }
 
     for _ in 0..model_count {
-        let form = content.pack_u16_le(wasm, at).to_u64()
+        let form = place_of(content.pack_u16_le(wasm, at)).to_u64()
         let count = content.pack_u16_le(wasm, at + 2).to_u64()
         at += 4
         starts[form] = parts.len().to_u32()
@@ -193,17 +201,19 @@ pub fn ModelPack.load(mut p: ModelPack, wasm: [u8]) -> bool {
     p.lens = move lens
     p.loaded = true
     p.added = adds
+    p.last_holds = holds
     true
 }
 
 /// True when `form` has a packed `[Part]` model ready in `p`.
 pub fn ModelPack.has(p: ModelPack, form: u16) -> bool {
-    let idx = form.to_u64()
+    let idx = place_of(form).to_u64()
     idx < p.lens.len() && p.lens[idx] > 0u16
 }
 
 /// True when `form` looks different since the last file came: it lies in the pack, or its code does.
 pub fn ModelPack.changes(p: ModelPack, form: u16) -> bool {
+    if p.last_holds == content.HOLDS_MISSIONS { return comes_missions(form) }
     if p.added { return comes_third(form) }
     // The mountain to the skyscraper, the homesteads, the houses in the streets, and those at the harbour and the rails;
     // the petal, the clothes from Clay on and what people use for a pastime, whose code lies in that file.
@@ -215,7 +225,7 @@ pub fn ModelPack.end_form(p: ModelPack) -> u64 { p.lens.len() }
 
 /// Appends the packed parts of `form` into `m`. Returns `true` when found.
 pub fn Mesh.add_packed(mut m: Mesh, form: u16, detail: Detail) -> bool {
-    let idx = form.to_u64()
+    let idx = place_of(form).to_u64()
     if idx >= m.pack.lens.len() || m.pack.lens[idx] == 0u16 { return false }
     let start = m.pack.starts[idx].to_u64()
     let len = m.pack.lens[idx].to_u64()

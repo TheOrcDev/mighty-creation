@@ -3,8 +3,9 @@
 /// another file; the later file fills them when the loader links it to the running game, and calls
 /// back into the game by name. All use the game's one memory, so nothing in the source changes.
 ///
-/// There are two such files, the second and the third, and the third is never there without the second.
-/// What the third needs of the second it calls through the table too, so it asks for the game's names only.
+/// There may be any number of such files (second, third, kitchen, missions), and each arrives only after
+/// every file before it. What a later file needs of an earlier later file it calls through the table too,
+/// so it asks for the game's names only.
 ///
 /// Tables and texts go along by themselves: whatever only the moved functions read (or another moved table
 /// points at) is written by the later file to its old place in memory. In the first file zeros lie there,
@@ -18,8 +19,8 @@ namespace tools
 pub struct Pieces {
     /// The game without the functions that moved.
     pub first: Vec<u8>
-    pub second: Share
-    pub third: Share
+    /// Each later file, in the order the loader fetches them (second, third, fourth, ...).
+    pub later: Vec<Share>
 }
 
 /// What one of the later files gets.
@@ -32,10 +33,8 @@ pub struct Share {
     pub tables: u64
 }
 
-/// The files, as they come: the game itself, and the two it goes on without.
+/// The game itself; later files are numbered `1`, `2`, `3`, ... in order.
 const GAME: u8 = 0
-const SECOND: u8 = 1
-const THIRD: u8 = 2
 
 @derive(Copy)
 struct Span { from: u64, to: u64 }
@@ -504,15 +503,16 @@ fn linker_name(name: str) -> str {
     "blood$$${package}_$name$$"
 }
 
-/// In which file each function lies: those of the lists in theirs, and what only they call with them.
-fn Parts.choose(parts: Parts, second: [str], third: [str]) -> Vec<u8> fails { Problem } {
+/// In which file each function lies: those of each list in theirs, and what only they call with them.
+fn Parts.choose(parts: Parts, lists: [Vec<str>]) -> Vec<u8> fails { Problem } {
     let count = parts.type_of.len()
     let stays: Vec<bool> = Vec.filled(count, false)
     for e in parts.exports { if e.kind == 0 { stays[e.number] = true } }
     for f in parts.slots { stays[f] = true }
     let file: Vec<u8> = Vec.filled(count, GAME)
-    for list in [SECOND, THIRD] {
-        for name in (if list == SECOND { second } else { third }) {
+    for k in 0..lists.len() {
+        let list = (k + 1).to_u8()
+        for name in lists[k] {
             let start = linker_name(name)
             let found: u64 = 0
             for f in 0..count {
@@ -533,7 +533,8 @@ fn Parts.choose(parts: Parts, second: [str], third: [str]) -> Vec<u8> fails { Pr
         for u in parts.uses { if u.kind == .Call && u.number == f { calls += 1 } }
         if calls != 1 { no("${parts.names[f]} is called in $calls places; each call has to ask first whether the file is here, so let there be one")? }
     }
-    for list in [SECOND, THIRD] {
+    for k in 0..lists.len() {
+        let list = (k + 1).to_u8()
         let grows = true
         while grows {
             grows = false
@@ -558,9 +559,10 @@ fn Parts.choose(parts: Parts, second: [str], third: [str]) -> Vec<u8> fails { Pr
 }
 
 /// In which file each byte of the first piece of memory lies, the only one that never changes.
-fn Parts.choose_tables(parts: Parts, file: [u8]) -> Vec<u8> fails { Problem } {
+fn Parts.choose_tables(parts: Parts, file: [u8], later_count: u64) -> Vec<u8> fails { Problem } {
     let tables: Vec<u8> = Vec.filled(parts.length_of(0), GAME)
-    for list in [SECOND, THIRD] {
+    for k in 0..later_count {
+        let list = (k + 1).to_u8()
         let is_kept = parts.kept_before(file, list)?
         for i in 0..tables.len() { if !is_kept[i] { tables[i] = list } }
     }
@@ -762,19 +764,30 @@ struct Order {
     names: Vec<u64>
     /// Of each byte of the first piece of memory: its file.
     tables: Vec<u8>
-    /// How many of each: places in the table that `file` fills, and short names.
-    second_doors: u64
-    third_doors: u64
+    /// How many places in the table each later file fills, where its slice begins, all of them, and short names.
+    doors_in: Vec<u64>
+    door_offset: Vec<u64>
+    total_doors: u64
     lent: u64
 }
 
-/// Moves the functions called `second` and `third` into those files, and what only they need.
-pub fn split(b: [u8], second: [str], third: [str]) -> Pieces fails { Problem } {
+/// Moves the functions in each list of `lists` into its own later file, with what only they need.
+pub fn split(b: [u8], lists: [Vec<str>]) -> Pieces fails { Problem } {
     let parts = parts_of(b)?
     let count = parts.type_of.len()
-    let file = parts.choose(second, third)?
-    let tables = parts.choose_tables(file)?
-    let order = Order { file: move file, tables: move tables, doors: Vec.filled(count, NOWHERE), names: Vec.filled(count, NOWHERE), second_doors: 0, third_doors: 0, lent: 0 }
+    let later_count = lists.len()
+    let file = parts.choose(lists)?
+    let tables = parts.choose_tables(file, later_count)?
+    let order = Order {
+        file: move file
+        tables: move tables
+        doors: Vec.filled(count, NOWHERE)
+        names: Vec.filled(count, NOWHERE)
+        doors_in: Vec.filled(later_count, 0)
+        door_offset: Vec.filled(later_count, 0)
+        total_doors: 0
+        lent: 0
+    }
 
     let is_door: Vec<bool> = Vec.filled(count, false)
     let is_lent: Vec<bool> = Vec.filled(count, false)
@@ -789,19 +802,22 @@ pub fn split(b: [u8], second: [str], third: [str]) -> Pieces fails { Problem } {
             order.names[f] = order.lent
             order.lent += 1
         }
-        if is_door[f] && order.file[f] == SECOND {
-            order.doors[f] = parts.slots.len() + 1 + order.second_doors
-            order.second_doors += 1
-        }
     }
-    for f in 0..count {
-        if is_door[f] && order.file[f] == THIRD {
-            order.doors[f] = parts.slots.len() + 1 + order.second_doors + order.third_doors
-            order.third_doors += 1
+    for k in 0..later_count {
+        let list = (k + 1).to_u8()
+        order.door_offset[k] = order.total_doors
+        for f in 0..count {
+            if is_door[f] && order.file[f] == list {
+                order.doors[f] = parts.slots.len() + 1 + order.total_doors
+                order.doors_in[k] += 1
+                order.total_doors += 1
+            }
         }
     }
     must(order.lent <= MOST_SHORT_NAMES, "the later files borrow too much")?
-    Pieces { first: parts.first_file(b, order)?, second: parts.later_file(b, order, SECOND)?, third: parts.later_file(b, order, THIRD)? }
+    let later: Vec<Share> = []
+    for k in 0..later_count { later.push(parts.later_file(b, order, k)?) }
+    Pieces { first: parts.first_file(b, order)?, later }
 }
 
 fn Parts.first_file(parts: Parts, b: [u8], order: Order) -> Vec<u8> fails { Problem } {
@@ -825,7 +841,7 @@ fn Parts.first_file(parts: Parts, b: [u8], order: Order) -> Vec<u8> fails { Prob
         } else if id == S_TABLE {
             // The places for the doors stay empty until the later files fill them.
             put_bytes(mut body, [1, FUNCTION_TABLE, 1])
-            for _ in 0..2u32 { put_number(mut body, parts.slots.len() + 1 + order.second_doors + order.third_doors) }
+            for _ in 0..2u32 { put_number(mut body, parts.slots.len() + 1 + order.total_doors) }
         } else if id == S_EXPORT {
             put_number(mut body, parts.exports.len() + 2 + order.lent)
             for e in parts.exports {
@@ -861,10 +877,12 @@ fn Parts.first_file(parts: Parts, b: [u8], order: Order) -> Vec<u8> fails { Prob
     out
 }
 
-/// What the file `list` gets: its functions and tables, what they borrow, and which places they fill.
-fn Parts.later_file(parts: Parts, b: [u8], order: Order, list: u8) -> Share fails { Problem } {
+/// What later file `index` (`0` = second, `1` = third, ...) gets: its functions and tables, what they borrow,
+/// and which places in the table they fill.
+fn Parts.later_file(parts: Parts, b: [u8], order: Order, index: u64) -> Share fails { Problem } {
+    let list = (index + 1).to_u8()
     let count = parts.type_of.len()
-    let share = Share { code: [], moved: 0, doors: if list == SECOND { order.second_doors } else { order.third_doors }, tables: 0 }
+    let share = Share { code: [], moved: 0, doors: order.doors_in[index], tables: 0 }
     for f in 0..count { if order.file[f] == list { share.moved += 1 } }
     if share.moved == 0 { return share }
 
@@ -934,7 +952,7 @@ fn Parts.later_file(parts: Parts, b: [u8], order: Order, list: u8) -> Share fail
 
     body = []
     put_bytes(mut body, [1, 0, I32_CONST])
-    put_constant(mut body, parts.slots.len() + 1 + (if list == SECOND { 0 } else { order.second_doors }))
+    put_constant(mut body, parts.slots.len() + 1 + order.door_offset[index])
     body.push(END)
     put_number(mut body, share.doors)
     for f in 0..count { if order.file[f] == list && order.doors[f] != NOWHERE { put_number(mut body, numbers[f]) } }

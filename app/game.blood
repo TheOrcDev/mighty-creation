@@ -72,6 +72,9 @@ pub struct Game {
     second: bool = false
     /// So is the third, with what only Clouds and the ages after it need.
     third: bool = false
+    /// So is the fourth file, with the missions and their models (`tools/later.blood`, `MISSIONS`).
+    missions_here: bool = false
+    missions: Feasts
     trial: SelfTest
     bench: Bench
     names: NamesTest
@@ -102,7 +105,7 @@ pub fn Game.new(saves: [u8], flags: u32) -> Game {
         told: Vec.with_capacity<stage.Happening>(64), also_told: Vec.with_capacity<stage.Happening>(16), asked: Vec.with_capacity<stage.Command>(16)
         things: Vec.with_capacity<stage.Thing>(512), heard: Vec.with_capacity<stage.Heard>(192), labels: Vec.with_capacity<stage.Label>(96)
         selected: Vec.with_capacity<u8>(8)
-        trial: SelfTest.new(saves, flags), bench: Bench.new(flags), names: NamesTest.new(flags), opening: Opening {}
+        trial: SelfTest.new(saves, flags), bench: Bench.new(flags), names: NamesTest.new(flags), opening: Opening {}, missions: Feasts.new()
     }
     g.land.people_wait = true
     wake_people(mut g.island)
@@ -123,36 +126,44 @@ pub fn Game.new(saves: [u8], flags: u32) -> Game {
     g
 }
 
-/// Loads one of the later files (`extra-*.wasm`): the second with post-start models, texts and sounds, then the
-/// third with the models of the last three ages. Returns false and leaves built-in fallbacks intact if the bytes
-/// are truncated or corrupt, or if the third comes without the second.
+/// Loads one of the later files (`extra-*.wasm`): the second with post-start models, texts and sounds, the
+/// third with the models of the last three ages, and the fourth with the missions. Returns false and leaves
+/// built-in fallbacks intact if the bytes are truncated or corrupt, or if a file comes out of order.
 pub fn Game.load_pack(mut g: Game, pack: [u8]) -> bool {
     let .Some(span) = content.pack_payload_span(pack) else { return false }
     let holds = content.pack_u16_le(pack, span.0 + 4)
     if holds == content.HOLDS_THIRD && !g.second { return false }
-    if !g.scene.load_pack(pack) { return false }
-    if holds != content.HOLDS_THIRD {
-        let _ = g.page.load_pack(pack)
-        let _ = g.help.load_pack(pack)
-        let _ = g.sound.load_finds(pack[span.0..span.1])
-        g.second = true
-        g.stone.second = true
-        g.asks.second = true
+    if holds == content.HOLDS_MISSIONS && !g.third { return false }
+    if holds & (content.HOLDS_SECOND | content.HOLDS_THIRD) != 0 {
+        if !g.scene.load_pack(pack) { return false }
+        if holds & content.HOLDS_SECOND != 0 {
+            let _ = g.page.load_pack(pack)
+            let _ = g.help.load_pack(pack)
+            let _ = g.sound.load_finds(pack[span.0..span.1])
+            g.second = true
+            g.stone.second = true
+            g.asks.second = true
+        }
+        if holds & content.HOLDS_THIRD != 0 {
+            g.third = true
+            g.asks.third = true
+        }
+        let _ = g.land.load_pack(pack)
+    } else if holds & content.HOLDS_MISSIONS != 0 {
+        if content.pack_u16_le(pack, span.0 + 6) > 0 && !g.scene.load_pack(pack) { return false }
     }
-    if holds != content.HOLDS_SECOND {
-        g.third = true
-        g.asks.third = true
-    }
-    let _ = g.land.load_pack(pack)
+    if holds & content.HOLDS_MISSIONS != 0 { g.missions_here = true }
     if g.trial.on { g.trial.packs.push(pack.to_vec()) }
     true
 }
 
 /// How many of the later files the game wants by now; before the first frame, how many the first picture needs.
 /// Everybody wants the second. The third is for an island that is in Clouds or beyond or well on its way there, and for one
-/// that has a find of those ages or could make it with what it has.
+/// that has a find of those ages or could make it with what it has. The fourth (missions) is never waited for at the start;
+/// it is asked for in the background once Festival is found.
 pub fn Game.wants(g: Game) -> u32 {
-    if g.third || g.started && g.trial.on { return 2 }
+    if g.missions_here || (g.started && (g.island.found.has(content.ITEM_FESTIVAL) || g.trial.on)) { return 3 }
+    if g.third { return 2 }
     if content.LAST_ERA < content.ERA_CLOUDS { return 1 }
     if needs_third(g.island.found, g.island.era, g.started) || g.started && is_well_into(g.island.era, g.asks.asking().people, content.LAST_ERA) { 2 } else { 1 }
 }
@@ -212,10 +223,12 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     g.step_opening(step)
     g.step_reach(step)
     g.step_visit(step)
+    if g.missions_here { g.step_missions(step) }
     // `told` grows no more in this loop: answers are told in a later frame.
     for i in 0..g.told.len() {
         match g.told[i] {
-            .Clash { a, b, speed, place } => {
+            // Nothing is combined in a mission's view.
+            .Clash { a, b, speed, place } => if !g.feasts() {
                 g.clashed_at(a, b, place)
                 g.land.on_clash(speed)
             }
@@ -255,6 +268,7 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
         g.light_turning()
         g.land.things(mut g.things)
         g.walk_things()
+        if g.missions_here { g.mission_things() }
         g.scene.draw(mut g.out, g.view, g.things, island_step)
         g.land.company.drawn = g.scene.drawn.triangles
         g.scene.tell(mut g.told)
@@ -273,9 +287,10 @@ pub fn Game.frame(mut g: Game, events: [u32], now_ms: f64) {
     g.sound.on_foot(if g.walking.phase is .There { .Some(g.body()) } else { .None })
     g.sound.town(g.heard, g.view)
     g.sound.step(mut g.out, g.told, g.view, step)
+    if g.missions_here { g.mission_told(step) }
     g.draw_pictures()
     g.page.step(mut g.out, g.told, g.labels, step)
-    if g.trial.compares && g.third { g.play_again() } else if g.trial.on { g.trial.step(step, mut g.out) }
+    if g.trial.compares && g.missions_here { g.play_again() } else if g.trial.on { g.trial.step(step, mut g.out) }
     if g.bench.on && g.second { g.report_bench() }
     if g.names.on && g.second && g.names.step(real_ms / 1000.0, now_ms, g.told, mut g.out) { g.empty_hands() }
 }
@@ -340,6 +355,7 @@ fn Game.happened(mut g: Game, e: wire.Event) {
     } else if e.kind == wire.IN_CRASH {
         assert false
     }
+    if g.missions_here && g.mission_touched(e) { return }
     if g.second { g.finding.touched(e) }
     g.opening_touched(e)
     if g.walk_touched(e) {

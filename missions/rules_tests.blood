@@ -1,0 +1,445 @@
+/// Unit tests for Festival mission rules: list invariants, wish word-leak check, lantern rules,
+/// anti-lock-out ordering, opening conditions, and save/link round-trips via `SaveData.unknown`.
+namespace missions
+
+/// Lowercases an ASCII byte.
+priv fn lower_byte(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+/// True when ASCII byte `b` is a letter.
+priv fn is_letter(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8)
+}
+
+/// True when `needle` appears case-insensitively as a substring inside `haystack`.
+priv fn contains_ci(haystack: str, needle: str) -> bool {
+    let hb = std.bytes.of_str(haystack)
+    let nb = std.bytes.of_str(needle)
+    if nb.len() == 0 || nb.len() > hb.len() { return false }
+    for i in 0..=(hb.len() - nb.len()) {
+        let ok = true
+        for j in 0..nb.len() {
+            if lower_byte(hb[i + j]) != lower_byte(nb[j]) {
+                ok = false
+                break
+            }
+        }
+        if ok { return true }
+    }
+    false
+}
+
+/// True when any whole word of `phrase` appears as a whole word in `text` (case-insensitive).
+priv fn shares_word(text: str, phrase: str) -> bool {
+    let pb = std.bytes.of_str(phrase)
+    let tb = std.bytes.of_str(text)
+    let i: u64 = 0
+    while i < pb.len() {
+        while i < pb.len() && !is_letter(pb[i]) { i += 1 }
+        let start = i
+        while i < pb.len() && is_letter(pb[i]) { i += 1 }
+        let wlen = i - start
+        if wlen == 0 { break }
+        // Scan text for a matching whole word.
+        let ti: u64 = 0
+        while ti < tb.len() {
+            while ti < tb.len() && !is_letter(tb[ti]) { ti += 1 }
+            let tstart = ti
+            while ti < tb.len() && is_letter(tb[ti]) { ti += 1 }
+            if ti - tstart == wlen {
+                let same = true
+                for k in 0..wlen {
+                    if lower_byte(tb[tstart + k]) != lower_byte(pb[start + k]) {
+                        same = false
+                        break
+                    }
+                }
+                if same { return true }
+            }
+        }
+    }
+    false
+}
+
+test "Festival has 20 distinct items, never includes Festival itself, and no wish leaks its item or recipe halves" {
+    assert FESTIVAL.len() == stage.WISHES
+    for i in 0..FESTIVAL.len() {
+        let w = FESTIVAL[i]
+        assert content.is_valid_item(w.item)
+        assert w.item != content.ITEM_FESTIVAL
+        assert w.wish.len() > 0
+        assert item(stage.MISSION_FESTIVAL, i.to_u8()) == w.item
+        assert wish(stage.MISSION_FESTIVAL, i.to_u8()) == w.wish
+
+        // Distinctness
+        for j in (i + 1)..FESTIVAL.len() {
+            assert w.item != FESTIVAL[j].item
+        }
+
+        // Wish never names its own item
+        let self_name = content.name(w.item)
+        assert !contains_ci(w.wish, self_name)
+        assert !shares_word(w.wish, self_name)
+
+        // Wish never names either half of any recipe that makes this item
+        for r in content.RECIPES {
+            if r.result == w.item {
+                let na = content.name(r.first)
+                let nb = content.name(r.second)
+                assert !contains_ci(w.wish, na) && !shares_word(w.wish, na)
+                assert !contains_ci(w.wish, nb) && !shares_word(w.wish, nb)
+            }
+        }
+    }
+}
+
+test "opens requires Festival found, era Bells or later, and Sandy bay risen" {
+    let s = game.SaveData.new(10u32)
+    s.found.insert(content.ITEM_FOLK)
+    s.found.insert(content.ITEM_FESTIVAL)
+    // Clay era is too early (even though Sandy bay is risen in Clay).
+    s.era = content.ERA_CLAY
+    assert !opens(s, stage.MISSION_FESTIVAL)
+
+    // Bells era raises Low cottages -> Sandy bay, and Festival is found -> opens!
+    s.era = content.ERA_BELLS
+    assert game.plate_is_risen(game.land(s.found, s.era), content.PLATE_SANDY_BAY)
+    assert opens(s, stage.MISSION_FESTIVAL)
+
+    // Without Festival found, never opens.
+    let no_fest = game.SaveData.new(10u32)
+    no_fest.found.insert(content.ITEM_FOLK)
+    no_fest.era = content.ERA_BRASS
+    assert !opens(no_fest, stage.MISSION_FESTIVAL)
+}
+
+test "is_new and golden handle order, old saves without order, and finished 255/255 islands" {
+    // Normal island with order: Bread & Music before Festival; Fireworks & Pie after Festival.
+    let s = game.SaveData.new(1u32)
+    for id in [content.ITEM_BREAD, content.ITEM_MUSIC, content.ITEM_FESTIVAL, content.ITEM_FIREWORKS, content.ITEM_PIE] {
+        s.found.insert(id)
+        s.order.push(id)
+    }
+    assert !is_new(s, stage.MISSION_FESTIVAL, content.ITEM_BREAD)
+    assert !is_new(s, stage.MISSION_FESTIVAL, content.ITEM_MUSIC)
+    assert is_new(s, stage.MISSION_FESTIVAL, content.ITEM_FIREWORKS)
+    assert is_new(s, stage.MISSION_FESTIVAL, content.ITEM_PIE)
+    assert golden(s, stage.MISSION_FESTIVAL) == 2u8
+
+    // Old save without order (255/255 finished): everything counts as old, 0 golden lanterns.
+    let old_full = game.SaveData.new(2u32)
+    old_full.found = game.Found.all_core()
+    old_full.era = content.LAST_ERA
+    assert old_full.order.is_empty()
+    assert golden(old_full, stage.MISSION_FESTIVAL) == 0u8
+    assert !is_new(old_full, stage.MISSION_FESTIVAL, content.ITEM_FIREWORKS)
+
+    // Old save with 19 of 20 Festival items already found (missing Dragon): 1 golden lantern.
+    let old_19 = game.SaveData.new(3u32)
+    old_19.found = game.Found.all_core().without(content.ITEM_DRAGON)
+    old_19.era = content.ERA_STARS
+    assert golden(old_19, stage.MISSION_FESTIVAL) == 1u8
+    // Once Dragon is found later (recorded in order), it counts as new and golden stays 1!
+    old_19.found.insert(content.ITEM_DRAGON)
+    old_19.order.push(content.ITEM_DRAGON)
+    assert is_new(old_19, stage.MISSION_FESTIVAL, content.ITEM_DRAGON)
+    assert !is_new(old_19, stage.MISSION_FESTIVAL, content.ITEM_BREAD)
+    assert golden(old_19, stage.MISSION_FESTIVAL) == 1u8
+}
+
+test "bring lights golden lanterns first for new things so nobody can get stuck, and excess old things stand" {
+    // Worst-case anti-lock-out island: 18 old Festival items + ONLY 2 new items (slots 18 Honey, 19 Dragon).
+    let s = game.SaveData.new(42u32)
+    for i in 0..18 {
+        s.found.insert(FESTIVAL[i].item)
+        s.order.push(FESTIVAL[i].item)
+    }
+    s.found.insert(content.ITEM_FESTIVAL)
+    s.order.push(content.ITEM_FESTIVAL)
+    s.found.insert(FESTIVAL[18].item)
+    s.order.push(FESTIVAL[18].item)
+    s.found.insert(FESTIVAL[19].item)
+    s.order.push(FESTIVAL[19].item)
+    assert golden(s, stage.MISSION_FESTIVAL) == 2u8
+
+    // Case A: player brings the 2 NEW things FIRST before any old thing!
+    let p = Progress {}
+    assert bring(s, stage.MISSION_FESTIVAL, mut p, 18u8) == .Golden { lantern: 5u8 }
+    assert p.golden == 1u8 && white(p, 2u8) == 0u8
+    assert bring(s, stage.MISSION_FESTIVAL, mut p, 19u8) == .Golden { lantern: 6u8 }
+    assert p.golden == 2u8 && white(p, 2u8) == 0u8
+    // Now 5 old things light white lanterns 0..4 and finish the mission.
+    for i in 0..5u8 {
+        assert !is_ready(s, stage.MISSION_FESTIVAL, p)
+        assert bring(s, stage.MISSION_FESTIVAL, mut p, i) == .White { lantern: i }
+    }
+    assert is_ready(s, stage.MISSION_FESTIVAL, p)
+    // Bringing an 8th thing still stands on the meadow, and bringing an already-brought thing is Nothing.
+    assert bring(s, stage.MISSION_FESTIVAL, mut p, 5u8) == .Stands
+    assert bring(s, stage.MISSION_FESTIVAL, mut p, 5u8) == .Nothing
+
+    // Case B: player brings 6 OLD things first (5 light white 0..4, 6th stands), then 2 NEW things light golden 5..6.
+    let p2 = Progress {}
+    for i in 0..5u8 {
+        assert bring(s, stage.MISSION_FESTIVAL, mut p2, i) == .White { lantern: i }
+    }
+    assert bring(s, stage.MISSION_FESTIVAL, mut p2, 5u8) == .Stands
+    assert !is_ready(s, stage.MISSION_FESTIVAL, p2)
+    assert white(p2, 2u8) == 5u8 && p2.golden == 0u8
+    assert bring(s, stage.MISSION_FESTIVAL, mut p2, 18u8) == .Golden { lantern: 5u8 }
+    assert !is_ready(s, stage.MISSION_FESTIVAL, p2)
+    assert bring(s, stage.MISSION_FESTIVAL, mut p2, 19u8) == .Golden { lantern: 6u8 }
+    assert is_ready(s, stage.MISSION_FESTIVAL, p2)
+
+    // Case C: player brings 3 NEW things -> first 2 light golden 5..6, 3rd lights white 0!
+    let s3 = game.SaveData.new(43u32)
+    s3.found.insert(content.ITEM_FESTIVAL)
+    s3.order.push(content.ITEM_FESTIVAL)
+    for i in 0..7 {
+        s3.found.insert(FESTIVAL[i].item)
+        s3.order.push(FESTIVAL[i].item)
+    }
+    let p3 = Progress {}
+    assert bring(s3, stage.MISSION_FESTIVAL, mut p3, 0u8) == .Golden { lantern: 5u8 }
+    assert bring(s3, stage.MISSION_FESTIVAL, mut p3, 1u8) == .Golden { lantern: 6u8 }
+    assert bring(s3, stage.MISSION_FESTIVAL, mut p3, 2u8) == .White { lantern: 0u8 }
+    assert bring(s3, stage.MISSION_FESTIVAL, mut p3, 3u8) == .White { lantern: 1u8 }
+    assert bring(s3, stage.MISSION_FESTIVAL, mut p3, 4u8) == .White { lantern: 2u8 }
+    assert bring(s3, stage.MISSION_FESTIVAL, mut p3, 5u8) == .White { lantern: 3u8 }
+    assert bring(s3, stage.MISSION_FESTIVAL, mut p3, 6u8) == .White { lantern: 4u8 }
+    assert is_ready(s3, stage.MISSION_FESTIVAL, p3)
+
+    // Case D: finished 255/255 old save (0 golden lanterns): any 7 things light white 0..6.
+    let old_full = game.SaveData.new(44u32)
+    old_full.found = game.Found.all_core()
+    let p4 = Progress {}
+    for i in 0..7u8 {
+        assert bring(old_full, stage.MISSION_FESTIVAL, mut p4, i) == .White { lantern: i }
+    }
+    assert is_ready(old_full, stage.MISSION_FESTIVAL, p4)
+    assert bring(old_full, stage.MISSION_FESTIVAL, mut p4, 7u8) == .Stands
+}
+
+test "progress and keep round-trip through SaveData.unknown, save and link, leaving other entries untouched" {
+    let s = game.SaveData.new(77u32)
+    s.found = game.Found.all_core()
+    s.era = content.ERA_STARS
+    s.oddities = [3u16, 19]
+    // Pre-existing kitchen and other-mission entries must keep their exact order.
+    let other_before: [u16; 4] = [0x5003u16, 0x5800u16, 0x7105u16, 0x8012u16]
+    s.unknown = [0x5003u16, 0x5800u16, 0x7105u16, 0x8012u16]
+
+    // Empty progress writes 0 mission-0 entries.
+    keep(mut s.unknown, stage.MISSION_FESTIVAL, Progress {})
+    assert s.unknown == other_before
+    assert progress(s.unknown.view_of(), stage.MISSION_FESTIVAL) == Progress {}
+
+    // All 20 bits + golden=2 + been=true uses exactly 4 entries in 0x7000..0x70FF.
+    let full_p = Progress { brought: 0xFFFFFu32, golden: 2u8, been: true }
+    keep(mut s.unknown, stage.MISSION_FESTIVAL, full_p)
+    assert s.unknown.len() == 8
+    for i in 0..4 { assert s.unknown[i] == other_before[i] }
+    for i in 4..8 {
+        assert s.unknown[i] >= MISSION_LOG_BASE && s.unknown[i] <= 0x70FFu16
+    }
+    assert progress(s.unknown.view_of(), stage.MISSION_FESTIVAL) == full_p
+
+    // Replacing with a smaller progress removes old mission-0 chunks and keeps others in order.
+    let mid_p = Progress { brought: (1u32 << 0u32) | (1u32 << 13u32) | (1u32 << 19u32), golden: 1u8, been: false }
+    keep(mut s.unknown, stage.MISSION_FESTIVAL, mid_p)
+    // Chunks: 0 (bit 0), 2 (bit 13), 3 (bit 19 + golden 1) -> chunk 1 is 0 and omitted!
+    assert s.unknown.len() == 7
+    for i in 0..4 { assert s.unknown[i] == other_before[i] }
+    assert progress(s.unknown.view_of(), stage.MISSION_FESTIVAL) == mid_p
+
+    // Full save & link round-trip preserves exact progress and untouched other entries.
+    let .Ok(from_save) = game.decode_save(game.encode_save(s)) else { assert false; return }
+    assert progress(from_save.unknown.view_of(), stage.MISSION_FESTIVAL) == mid_p
+    assert from_save.unknown == s.unknown
+    assert from_save.oddities == s.oddities
+
+    let .Ok(from_link) = game.decode_link(game.encode_link(s)) else { assert false; return }
+    assert progress(from_link.unknown.view_of(), stage.MISSION_FESTIVAL) == mid_p
+    assert from_link.unknown == s.unknown
+    assert from_link.oddities == s.oddities
+}
+
+@overflow(wrap)
+priv fn sim_rand(mut state: u32) -> u32 {
+    state = state ^ (state << 13u32)
+    state = state ^ (state >> 17u32)
+    state = state ^ (state << 5u32)
+    state
+}
+
+@overflow(wrap)
+priv fn mix_seed(s: u32, mul: u32) -> u32 {
+    let v = s * mul + 12345u32
+    if v == 0u32 { 1u32 } else { v }
+}
+
+@derive(Copy, Eq)
+priv struct FestivalSim {
+    pub opened: bool
+    pub finished: bool
+    pub opened_at: u32
+    pub until_evening: u32
+    pub began: [u32; 11]
+}
+
+/// Plays one complete 255-find game, optionally running the Festival mission rules in parallel
+/// (without changing any discovery choice or era rule).
+/// `guided`: true = follows shortages, false = picks random open discoveries.
+/// `with_mission`: true = tracks Festival opening, bringing items (testing both new-first and old-first
+/// orders via `new_first`), and `keep`/`progress` persistence.
+priv fn play_festival_game(guided: bool, seed: u32, with_mission: bool, new_first: bool) -> FestivalSim {
+    let rng = if seed == 0u32 { 1u32 } else { seed }
+    let s = game.SaveData.new(seed)
+    let began: [u32; 11] = [0u32; 11]
+    let opened = false
+    let opened_at: u32 = 0u32
+    let until_evening: u32 = 0u32
+    let p = Progress {}
+
+    let guard: u64 = 0
+    while guard < 320 {
+        guard += 1
+        if game.needs_raft(s.found) {
+            s.found.insert(content.ITEM_FOLK)
+            content.add(mut s.order, content.ITEM_FOLK)
+        }
+        if s.era == content.ERA_BEFORE_PEOPLE && s.found.has(content.ITEM_FOLK) {
+            s.era = content.ERA_EMBERS
+            s.era_started_at = s.found.discovery_count()
+            began[1] = s.era_started_at
+        }
+
+        if with_mission {
+            if !opened && opens(s, stage.MISSION_FESTIVAL) {
+                opened = true
+                opened_at = s.found.all_discovery_count()
+            }
+            if opened && !p.been {
+                // Bring any available Festival items in either new-first or old-first order.
+                for pass in 0..2 {
+                    let want_new = if new_first { pass == 0 } else { pass == 1 }
+                    for slot in 0..stage.WISHES {
+                        let id = FESTIVAL[slot].item
+                        let bit = 1u32 << slot.to_u32()
+                        if (p.brought & bit) == 0u32 && s.found.has(id) {
+                            if is_new(s, stage.MISSION_FESTIVAL, id) == want_new {
+                                let res = bring(s, stage.MISSION_FESTIVAL, mut p, slot.to_u8())
+                                assert res != .Nothing
+                                if !p.been && is_ready(s, stage.MISSION_FESTIVAL, p) {
+                                    p.been = true
+                                    until_evening = s.found.all_discovery_count() - opened_at
+                                    keep(mut s.unknown, stage.MISSION_FESTIVAL, p)
+                                    assert progress(s.unknown.view_of(), stage.MISSION_FESTIVAL) == p
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if game.can_celebrate_at(s.found, s.era, s.celebrated_era, content.LAST_ERA) {
+            s.celebrated_era = s.era
+            continue
+        }
+        if game.can_turn_before(s.found, s.era, s.era_started_at, s.celebrated_era, content.LAST_ERA) {
+            s.era += 1u8
+            s.era_started_at = s.found.all_discovery_count()
+            began[s.era.to_u64()] = s.era_started_at
+            continue
+        }
+
+        let open = game.open_discoveries(s.found)
+        if open.is_empty() { break }
+
+        let chosen: u8 = 255u8
+        if guided {
+            if s.era == content.ERA_BEFORE_PEOPLE {
+                let target: [u8; 1] = [content.ITEM_FOLK]
+                if game.first_step_toward(s.found, target, false) is .Some(step) { chosen = step }
+            } else if game.shortage_need(s.found, s.era) is .Some(sid) {
+                let ans = game.shortage_answers(s.found, s.era, sid)
+                if game.first_step_toward(s.found, ans.view_of(), false) is .Some(step) { chosen = step }
+            }
+        }
+        if chosen == 255u8 {
+            chosen = open[sim_rand(mut rng).to_u64() % open.len()]
+        }
+        s.found.insert(chosen)
+        content.add(mut s.order, chosen)
+    }
+
+    // Final check after last discovery.
+    if with_mission && !opened && opens(s, stage.MISSION_FESTIVAL) {
+        opened = true
+        opened_at = s.found.all_discovery_count()
+    }
+    if with_mission && opened && !p.been {
+        for slot in 0..stage.WISHES {
+            let bit = 1u32 << slot.to_u32()
+            if (p.brought & bit) == 0u32 && s.found.has(FESTIVAL[slot].item) {
+                let _ = bring(s, stage.MISSION_FESTIVAL, mut p, slot.to_u8())
+                if !p.been && is_ready(s, stage.MISSION_FESTIVAL, p) {
+                    p.been = true
+                    until_evening = s.found.all_discovery_count() - opened_at
+                }
+            }
+        }
+    }
+
+    FestivalSim { opened, finished: p.been, opened_at, until_evening, began }
+}
+
+priv fn sort_u32(mut v: Vec<u32>) {
+    for i in 1..v.len() {
+        let key = v[i]
+        let j = i
+        while j > 0 && v[j - 1] > key {
+            v[j] = v[j - 1]
+            j -= 1
+        }
+        v[j] = key
+    }
+}
+
+priv fn run_festival_batch(guided: bool, from_seed: u32, to_seed: u32, salt: u32) {
+    let waits: Vec<u32> = []
+    let count: u64 = 0
+    for i in from_seed..=to_seed {
+        let seed = mix_seed(i, salt)
+        let base = play_festival_game(guided, seed, false, false)
+        let with_m = play_festival_game(guided, seed, true, (i % 2u32) == 0u32)
+        // Every era begins at the exact same find as without missions.
+        assert with_m.began == base.began
+        // Every game opens Festival and finishes it.
+        assert with_m.opened && with_m.finished
+        waits.push(with_m.until_evening)
+        count += 1
+    }
+    assert count == (to_seed - from_seed + 1u32).to_u64()
+    sort_u32(mut waits)
+    let med_wait = waits[waits.len() / 2]
+    assert med_wait <= 30u32
+}
+
+test "300 guided games (part 1) open and finish Festival with identical era timing" {
+    run_festival_batch(true, 1u32, 150u32, 1013904223u32)
+}
+
+test "300 guided games (part 2) open and finish Festival with identical era timing" {
+    run_festival_batch(true, 151u32, 300u32, 1013904223u32)
+}
+
+test "300 random games (part 1) open and finish Festival with identical era timing" {
+    run_festival_batch(false, 1u32, 150u32, 2654435761u32)
+}
+
+test "300 random games (part 2) open and finish Festival with identical era timing" {
+    run_festival_batch(false, 151u32, 300u32, 2654435761u32)
+}

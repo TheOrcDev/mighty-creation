@@ -202,6 +202,10 @@ pub struct Ring {
     /// Items with nothing left to make, and items known to do nothing with what is held.
     resting: game.Found
     duds: game.Found
+    /// Things of a mission's list that are not found yet: a dark stone with a question mark, which stays on the Ring.
+    missing: game.Found
+    /// Such a stone was tapped while it was in the middle: its wish is to be told again. `app` takes it.
+    pub wished: Option<u8>
     /// Families with a partner for what is held, one bit each.
     glimmers: u32 = 0
     /// Nothing was on it yet, and time has not begun.
@@ -220,6 +224,8 @@ pub fn Ring.new() -> Ring {
         fingers: [RingFinger {}, RingFinger {}]
         resting: game.Found.empty()
         duds: game.Found.empty()
+        missing: game.Found.empty()
+        wished: .None
     }
 }
 
@@ -447,6 +453,19 @@ pub fn Ring.show(mut r: Ring, item: u8) -> bool {
     true
 }
 
+/// The Ring carries a mission's list: `missing` are not found yet, `done` were brought and rest. Call it in every frame of
+/// the mission's view, after `Hand.step`, and with two empty sets when it is left. Lies in the missions' file.
+@inline(never)
+pub fn Ring.lists(mut r: Ring, missing: game.Found, done: game.Found) {
+    r.missing = missing
+    r.resting = done
+    r.duds = game.Found.empty()
+    r.has_stones = false
+}
+
+/// What is in the middle of the Ring now, or what a key points at.
+pub fn Ring.looks_at(r: Ring) -> Option<u8> { if r.pointed != stage.NO_ITEM { .Some(r.pointed) } else { r.middle() } }
+
 /// Is this spot on the Ring? In CSS pixels.
 pub fn Ring.covers(r: Ring, x: f32, y: f32, view: stage.View) -> bool { y >= r.layout(view).top_at(view, x) }
 
@@ -536,7 +555,7 @@ fn Ring.came_down(mut r: Ring, e: wire.Event, layout: RingLayout, view: stage.Vi
     let offset = layout.offset_at(view, e.x)
     let token = r.token_at(offset, layout.row_at(view, e.x, e.y))
     r.fingers[i].token = token
-    r.fingers[i].caught = std.f32.abs(r.spinner.speed) > CATCH_SPEED
+    r.fingers[i].caught = std.f32.abs(r.spinner.speed) > CATCH_SPEED || token != NO_TOKEN && r.missing.has(r.tokens[token.to_u64()].item)
     if !r.spinner.held {
         r.fingers[i].steers = true
         r.spinner.hold(offset)
@@ -590,7 +609,7 @@ pub fn Ring.dropped_on(mut r: Ring, item: u8, x: f32, y: f32, view: stage.View) 
     let layout = r.layout(view)
     if y >= layout.stones_top || layout.on_letters(x, y, if r.has_dots() { DOTS } else { r.letters }) { return .None }
     let token = r.token_at(layout.offset_at(view, x), layout.row_at(view, x, y))
-    if token == NO_TOKEN || r.tokens[token.to_u64()].item == item { return .None }
+    if token == NO_TOKEN || r.family == FAMILY_LIST || r.tokens[token.to_u64()].item == item { return .None }
     let at = token.to_u64()
     let place = r.token_place(at, layout, view)
     let size = r.token_size(at, layout, view)
@@ -616,6 +635,15 @@ fn Ring.lifted_off(mut r: Ring, i: u64, e: wire.Event, layout: RingLayout, view:
         r.let_go(i, 0.0)
         r.empty(token.to_u64())
         return .Take { item, place, size }
+    }
+    // A stone that hides what is not found turns to the middle, where its wish can be read.
+    if token != NO_TOKEN && held_for <= longest && r.missing.has(r.tokens[token.to_u64()].item) {
+        r.let_go(i, 0.0)
+        let item = r.tokens[token.to_u64()].item
+        // Of two rows only the upper one has a middle, so it is pointed at as well.
+        if r.looks_at() == .Some(item) { r.wished = .Some(item) }
+        r.point(item)
+        return .Mine
     }
     // A quick drag that stops on another token comes along only now.
     if r.goes_along(i, e, layout, view) { return r.pull_out(i, layout, view) }
@@ -1043,7 +1071,7 @@ pub fn Ring.things(r: Ring, view: stage.View, mut things: Vec<stage.Thing>) {
         let stretch = hop_of(t).1
         let pointed: u8 = if t.item == r.pointed { 170 } else if t.hop > 0.0 && t.hop_high >= HINT_HIGH { 120 } else { 0 }
         stage.show(mut things, stage.Thing {
-            form: content.shape(t.item)
+            form: if r.missing.has(t.item) { stage.FORM_FAMILY_STONE } else { content.shape(t.item) }
             place: view.hand_to_world(math.Vec3 { x: place.x, y: place.y - size * ASLEEP_SINK * t.sleep, z: place.z })
             turn: facing.mul(layout.turn(offset + t.slip, 0.4)).mul(math.Quat.from_rotation_z(-t.slip * TIP)).mul(math.Quat.from_rotation_x(look.0))
             wide: size / std.f32.sqrt(stretch), tall: size * stretch
@@ -1112,13 +1140,14 @@ pub fn Ring.labels(r: Ring, view: stage.View, mut labels: Vec<stage.Label>) {
     for i in 0..r.tokens.len() {
         let offset = r.offset(i)
         if std.f32.abs(offset) > layout.reach() { continue }
-        let under = layout.spot(view, offset, layout.row_up(i) + layout.token_y - layout.name_y)
+        let gone = r.missing.has(r.tokens[i].item)
+        let under = layout.spot(view, offset, layout.row_up(i) + (if gone { 0.0 } else { layout.token_y - layout.name_y }))
         let .Some(spot) = view.on_screen(view.hand_to_world(under)) else { continue }
         let inside = std.f32.min(spot.0, view.width - spot.0) / NAME_EDGE
         if r.tokens[i].drop > 0.0 { continue }
         let opacity = std.f32.clamp(inside, 0.0, 1.0) * calm * std.f32.min(1.0, r.tokens[i].size) * r.seam(i) * awake
         if opacity < 0.02 { continue }
-        stage.add(mut labels, stage.Label { item: r.tokens[i].item, x: spot.0, y: spot.1, room: layout.place, on_ring: true, opacity })
+        stage.add(mut labels, stage.Label { item: r.tokens[i].item, names: if gone { .ShutFamily } else { .Item }, x: spot.0, y: spot.1, room: layout.place, on_ring: true, opacity })
     }
     let middle = r.middle_token()
     let leafing = r.fingers[0].doing == .Leafing || r.fingers[1].doing == .Leafing

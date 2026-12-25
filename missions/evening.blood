@@ -1,0 +1,268 @@
+/// The big evening: 40 seconds, the camera, the dancers and the light. The beats are in `stage/missions.blood`, the
+/// guests in `missions/guests.blood`. Lane: Evening (G13ce).
+namespace missions
+
+pub struct Evening {
+    /// Seconds since it began, below 0 when there is none.
+    pub time: f32 = -1.0
+    brought: u32 = 0
+    calm: bool = false
+    /// Fewer dancers.
+    touch: bool = false
+    guests: Guests = Guests { all: [], path: [], high: [] }
+    knows_ground: bool = false
+    /// Its second when it ended, and seconds since then, below 0 when nobody is on the way home any more.
+    cut_at: f32 = 0.0
+    since: f32 = -1.0
+}
+/// After a tap the camera and the light need so long to be back, in seconds.
+const COMES_BACK: f32 = 0.9
+/// By then the last guest is home, in seconds after the end.
+const ALL_HOME: f32 = 20.0
+
+pub fn Evening.is_on(e: Evening) -> bool { e.time >= 0.0 }
+
+/// `brought`: a bit for each thing that stands there. The first seven of them have a turn.
+pub fn Evening.begin(mut e: Evening, brought: u32, calm: bool, touch: bool) {
+    e.time = 0.0
+    e.brought = brought
+    e.calm = calm
+    e.touch = touch
+    e.knows_ground = false
+}
+
+/// Whose turn number `turn` is, by their place in the list. Nobody's when fewer were brought.
+fn Evening.turn_of(e: Evening, turn: u64) -> Option<u8> {
+    if turn >= stage.LANTERNS { return .None }
+    let left = turn
+    for at in 0..stage.WISHES.to_u8() {
+        if e.brought >> at.to_u32() & 1 == 0 { continue }
+        if left == 0 { return .Some(at) }
+        left -= 1
+    }
+    .None
+}
+
+/// It has begun and does not know yet how high the ground is where the guests come from: then `app` calls `ways`.
+pub fn Evening.asks_ground(e: Evening) -> bool { e.time >= 0.0 && !e.knows_ground }
+
+/// The height of the ground at each place of each way in, way by way, in world units, and the free ground of the meadow
+/// (`CELLS`). With that the guests are invited.
+pub fn Evening.ways(mut e: Evening, move high: Vec<f32>, free: [u64; 48]) {
+    e.guests.high = move high
+    e.guests.invite(free, e.touch)
+    e.knows_ground = true
+}
+
+/// How many come by each way, and the height of the ground there, for tests.
+pub fn Evening.each_way(e: Evening) -> str {
+    let n: [u32; 5] = [0; 5]
+    for i in 0..e.guests.all.len() { for w in 0..5u64 { if e.guests.path[i * STOPS].z == WAYS_IN[w].z[0].to_f32() * 0.1 { n[w] += 1 } } }
+    "${n[0]} ${n[1]} ${n[2]} ${n[3]} ${n[4]}"
+}
+pub fn Evening.high_at(e: Evening, way: u64, leg: u64) -> f32 { e.guests.high[way * 5 + leg] }
+
+/// Moves it on, and tells each beat once.
+pub fn Evening.step(mut e: Evening, seconds: f32, mut told: Vec<stage.Festive>) {
+    if e.time < 0.0 {
+        if e.since >= 0.0 { e.since += seconds }
+        if e.since > ALL_HOME { e.since = -1.0 }
+        return
+    }
+    let was = e.time
+    e.time += seconds
+    e.sends_rockets(was, mut told)
+    for i in 0..stage.LANTERNS {
+        if passed(was, e.time, stage.EVENING_TURNS + i.to_f32() * stage.EVENING_TURN) && e.turn_of(i) is .Some(wish) { stage.add(mut told, .Turn { wish, place: Meadow {}.spot(wish) }) }
+    }
+    if passed(was, e.time, stage.EVENING_DANCE) { stage.add(mut told, .AllDance) }
+    if passed(was, e.time, stage.EVENING_CROWN) { stage.add(mut told, .Crown { place: stage.MEADOW }) }
+    if e.time < stage.EVENING_LASTS { return }
+    e.ends(stage.EVENING_LASTS, false, mut told)
+}
+fn Evening.ends(mut e: Evening, at: f32, skipped: bool, mut told: Vec<stage.Festive>) {
+    e.time = -1.0
+    e.cut_at = at
+    e.since = 0.0
+    stage.add(mut told, .EveningEnds { skipped })
+}
+
+fn passed(was: f32, now: f32, moment: f32) -> bool { was < moment && now >= moment }
+
+/// A tap. True when it ends it.
+pub fn Evening.skip(mut e: Evening, mut told: Vec<stage.Festive>) -> bool {
+    if e.time < stage.EVENING_SKIPS { return false }
+    e.ends(e.time, true, mut told)
+    true
+}
+
+/// Its second. The camera and the light go on after its end, until they are home; after a tap it stands still.
+fn Evening.second(e: Evening) -> f32 { if e.time >= 0.0 { e.time } else if e.cut_at < stage.EVENING_LASTS { e.cut_at } else { e.cut_at + e.since } }
+
+/// 0 while it plays, 1 when the usual view and light are back.
+fn Evening.is_back(e: Evening) -> f32 {
+    if e.time >= 0.0 { return 0.0 }
+    if e.since < 0.0 || e.second() >= HOME_AT { return 1.0 }
+    if e.cut_at < stage.EVENING_LASTS { std.f32.smoothstep(0.0, COMES_BACK, e.since) } else { 0.0 }
+}
+
+/// The light of the evening: turns the hour toward EVENING_HOUR and back, and hands over what else belongs to it.
+pub fn Evening.sky(e: Evening, mut sky: stage.Sky) {
+    let back = e.is_back()
+    if back >= 1.0 { return }
+    let time = e.second()
+    let part = std.f32.min(std.f32.smoothstep(0.0, stage.EVENING_DUSK, time), 1.0 - std.f32.smoothstep(stage.EVENING_LASTS - 1.0, HOME_AT, time)) * (1.0 - back)
+    sky.hour = std.f32.lerp(sky.hour, EVENING_HOUR, part)
+    sky.sun = 1.0
+    sky.rain = sky.rain * (1.0 - part)
+    sky.lights = std.f32.max(sky.lights, part)
+}
+/// The first of the night: deep blue, so that lanterns and the fire are the warmest there is, and the houses and the sea can
+/// still be seen.
+const EVENING_HOUR: f32 = 0.825
+
+/// So many rockets burst together when everything bursts, in seconds after each other. The others: `stage.EVENING_BURSTS`.
+const CROWN_BURSTS: u64 = 5
+const CROWN_BETWEEN: f32 = 0.13
+/// Their places in the list, and how far from the middle of the meadow the rockets climb, out on the open sea, and how far
+/// from each other, in units.
+const WISH_BAND: u32 = 6
+const WISH_FIREWORKS: u32 = 10
+const ROCKETS_FAR: f32 = 24.0
+const ROCKETS_APART: f32 = 1.8
+
+/// Sends up the rockets whose time has come: each so much earlier than it bursts.
+fn Evening.sends_rockets(e: Evening, was: f32, mut told: Vec<stage.Festive>) {
+    if e.brought & 1u32 << WISH_FIREWORKS == 0 { return }
+    let has_drum = e.brought & 1u32 << WISH_BAND != 0
+    let first = stage.EVENING_BURSTS.len()
+    for i in 0..(if e.calm { first } else { first + CROWN_BURSTS }) {
+        let bursts = if i < first { stage.EVENING_DANCE + stage.EVENING_BURSTS[i] * stage.EVENING_BEAT + (if has_drum { 0.0 } else { stage.EVENING_LATE[i] }) } else { stage.EVENING_CROWN + (i - first).to_f32() * CROWN_BETWEEN }
+        if passed(was, e.time, bursts - stage.CLIMBS) { climbs_at(i.to_u32(), mut told, if e.calm { STILL_AT } else { bursts }) }
+    }
+}
+fn climbs_at(i: u32, mut told: Vec<stage.Festive>, seen: f32 = stage.EVENING_CROWN) {
+    // Behind the arch as the camera sees it at that second: `ahead` is its way, and the row stands across it.
+    let round = flown(seen, 1)
+    let ahead = math.Vec3 { x: -std.f32.sin(round), y: 0.0, z: -std.f32.cos(round) }
+    let along = ((i * 2 % 5).to_f32() - 2.0) * ROCKETS_APART
+    stage.add(mut told, .Rocket { place: stage.MEADOW.add(ahead.scale(ROCKETS_FAR)).add(math.Vec3 { x: -ahead.z * along, y: 0.3, z: ahead.x * along }) })
+}
+
+/// The flight round the meadow, as second, how far round in quarters, how far down (`Gaze.low`), how wide the view is as a
+/// part of the usual one, and how far above the ground it looks. A wide window goes farther down, for its sky, and not
+/// as near. It comes in close for the turns, and for the dance it looks in between the stage and the tent: from there
+/// nothing stands before the rings, and the arch, the open sea and the rockets are behind them. Farther round a barn, huts
+/// and a star come into the way, so it rises above them before it goes on. It is home a little after the evening is over.
+const FLIGHT: [[f32; 5]; 8] = [
+    // second, round, low, wide, high
+    [0.0, 0.0, 0.0, 1.0, 0.0],
+    [3.0, 0.0, 0.0, 1.05, 0.0],
+    [9.0, 0.45, 0.10, 0.82, 0.0],
+    [25.0, 1.99, 0.30, 0.50, 3.2],
+    [31.0, 2.05, 0.36, 0.50, 3.4],
+    [37.0, 2.11, 0.42, 0.53, 3.4],
+    [39.4, 2.20, 0.0, 0.95, 0.8],
+    [44.5, 4.0, 0.0, 1.0, 0.0]
+]
+const HOME_AT: f32 = 44.5
+/// The second whose view the still evening has.
+const STILL_AT: f32 = 33.0
+
+/// The Ring is away while the evening plays, and rises again just before its end.
+pub fn Evening.has_the_view(e: Evening) -> bool { e.time >= 0.0 && e.time < RING_BACK }
+const RING_BACK: f32 = 39.0
+
+/// How large the gulls still are: they go with the light, and are back with the Ring.
+pub fn Evening.gulls(e: Evening) -> f32 {
+    if !e.has_the_view() { return 1.0 }
+    std.f32.max(1.0 - std.f32.smoothstep(0.0, 3.0, e.time), std.f32.smoothstep(RING_BACK - 1.0, RING_BACK, e.time))
+}
+
+/// Where the camera is: once round the meadow and back where it began. `shape` is the window's width by its height, `home`
+/// the mission's usual view.
+pub fn Evening.gaze(e: Evening, home: stage.Gaze, shape: f32) -> Option<stage.Gaze> {
+    // With less motion it is one still picture: the dance, with the sea and the rockets behind it.
+    if e.calm { return if e.time >= 0.0 { .Some(flies(STILL_AT, home, shape)) } else { .None } }
+    let back = e.is_back()
+    if back >= 1.0 { return .None }
+    let from = flies(e.second(), home, shape)
+    if back <= 0.0 { return .Some(from) }
+    // After a tap: home by the shorter way round.
+    if from.turn < -std.f32.PI { from.turn += std.f32.TAU }
+    .Some(from.toward(home, back))
+}
+
+/// How much of the island the evening shows where its flight says 1, and so much more the wider the window is.
+const ACROSS: f32 = 10.5
+const ACROSS_WIDER: f32 = 5.0
+
+fn flies(time: f32, home: stage.Gaze, shape: f32) -> stage.Gaze {
+    let wide = std.f32.clamp(shape - 0.5, 0.0, 1.0)
+    let round = flown(time, 1)
+    let near = flown(time, 3)
+    // The usual view moves the meadow out of the Ring's way. While the Ring is away it stands in the middle.
+    let away = std.f32.smoothstep(0.5, 3.0, time) * (1.0 - std.f32.smoothstep(RING_BACK, HOME_AT, time))
+    let past = (home.target.z - stage.MEADOW.z) * (1.0 - away)
+    let across = ACROSS + ACROSS_WIDER * std.f32.clamp(shape - 0.5, 0.0, 1.5)
+    stage.Gaze {
+        target: math.Vec3 { x: stage.MEADOW.x + std.f32.sin(round) * past, y: home.target.y + flown(time, 4) * (1.0 - 0.41 * wide), z: stage.MEADOW.z + std.f32.cos(round) * past }
+        across: std.f32.lerp(home.across, across * (near + std.f32.max(1.0 - near, 0.0) * 0.6 * wide), away)
+        turn: round, low: std.f32.lerp(home.low, flown(time, 2) * (1.0 + 0.4 * wide), away)
+    }
+}
+
+/// Column `c` of the flight at this second; the way round (1) in radians. A smooth way through all places: it never stops on
+/// the way, never goes past a value where it turns back, and rests at the first and the last.
+fn flown(time: f32, c: u64) -> f32 {
+    let k: u64 = 1
+    while k < FLIGHT.len() - 1 && FLIGHT[k][0] < time { k += 1 }
+    let long = FLIGHT[k][0] - FLIGHT[k - 1][0]
+    let u = std.f32.clamp((time - FLIGHT[k - 1][0]) / long, 0.0, 1.0)
+    let now = std.f32.lerp(FLIGHT[k - 1][c], FLIGHT[k][c], u * u * (3.0 - 2.0 * u)) + (steep(k - 1, c) * (1.0 - u) - steep(k, c) * u) * long * u * (1.0 - u)
+    if c == 1 { -now * std.f32.PI * 0.5 } else { now }
+}
+
+/// How steep column `c` of the flight is at place `k`.
+fn steep(k: u64, c: u64) -> f32 {
+    if k == 0 || k + 1 == FLIGHT.len() { return 0.0 }
+    let one = (FLIGHT[k][c] - FLIGHT[k - 1][c]) / (FLIGHT[k][0] - FLIGHT[k - 1][0])
+    let two = (FLIGHT[k + 1][c] - FLIGHT[k][c]) / (FLIGHT[k + 1][0] - FLIGHT[k][0])
+    if one * two <= 0.0 { 0.0 } else { 2.0 * one * two / (one + two) }
+}
+
+/// The guests who run in and dance, the lanterns' light, and paper over the dance floor when everything bursts.
+pub fn Evening.things(e: Evening, m: Meadow, _height: f32, mut things: Vec<stage.Thing>) {
+    if e.time < 0.0 { return }
+    // Whose turn it is, and for how long. After the last one they look at it until the dance begins.
+    let turn = std.f32.clamp((e.time - stage.EVENING_TURNS) / stage.EVENING_TURN, 0.0, stage.LANTERNS.to_f32() - 0.001)
+    let which = std.num.min(turn.to_u64(), std.num.max(e.brought.popcount(), 1u32).to_u64() - 1)
+    let p = m.spot(e.turn_of(which) ?? 0)
+    let spot = (p.x - stage.MEADOW.x, p.z - stage.MEADOW.z)
+    let since = e.time - stage.EVENING_TURNS - which.to_f32() * stage.EVENING_TURN
+    e.guests.show(e.time, e.calm, spot, since, mut things)
+    if e.calm { return }
+    if since >= 0.0 && since < stage.EVENING_TURN { bursts(spot, since, 14, 1.0, mut things) }
+    if e.time >= stage.EVENING_CROWN { bursts((0.0, 0.0), e.time - stage.EVENING_CROWN, if e.touch { 90 } else { 160 }, 2.6, mut things) }
+}
+
+/// After the evening: the guests go home, everybody by the way they came.
+pub fn Evening.leaves(e: Evening, mut things: Vec<stage.Thing>) { if e.time < 0.0 && e.since >= 0.0 && !e.calm { e.guests.goes_home(e.cut_at, e.since, mut things) } }
+
+/// Bright paper that flies up from a spot and sails down again.
+const PAPER: [u32; 6] = [0xFFD25A, 0xFF6C8C, 0x78D6FF, 0xB4FF86, 0xD49CFF, 0xFF9A48]
+fn bursts(at: (f32, f32), since: f32, pieces: u32, wide: f32, mut things: Vec<stage.Thing>) {
+    // Up fast, and then no faster down than paper falls.
+    let flown = 1.0 - std.f32.exp(-3.2 * since)
+    for k in 0..pieces {
+        let a = k.to_f32() * 2.39996
+        let part = (k.to_f32() + 0.5) / pieces.to_f32()
+        let far = wide * std.f32.sqrt(part) * (0.35 + 0.65 * flown)
+        let high = (1.5 + (k * 29 % 13).to_f32() * 0.11) * (0.7 + 0.3 * wide) * flown - 0.55 * since
+        if high < 0.05 { continue }
+        let flutters = std.f32.sin(since * 5.0 + a) * 0.12
+        let x = at.0 + std.f32.sin(a) * far + flutters
+        let z = at.1 + std.f32.cos(a) * far
+        stage.put_turned(mut things, forms.FORM_BLOCK, stage.MEADOW.x + x, floor(x, z) + high, stage.MEADOW.z + z, math.Quat.from_rotation_y(a + since * 3.0).mul(math.Quat.from_rotation_x(since * 6.0 + a)), 0.13, 0.03, PAPER[k.to_u64() % PAPER.len()], 90, false)
+    }
+}

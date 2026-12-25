@@ -1,0 +1,316 @@
+/// The missions and the game: when the ground is laid out, who gets a finger, and what goes to whom. Everything here lies in
+/// the missions' own file (`tools/later.blood`, `MISSIONS`): call it only when `Game.missions_here`, each from one place.
+namespace app
+
+/// A mission opens only when nothing loud was there for so long, in seconds.
+const QUIET_BEFORE: f32 = 10.0
+/// How big a thing is that is brought from a list and not from the fingers.
+const FROM_THE_HAND: f32 = 0.6
+/// The sign hops so many seconds after the last loud thing, when something found now fits the list.
+const HOPS_AFTER: f32 = 2.0
+/// How far from the arch a tap still means it, in CSS pixels.
+const ARCH_TOUCH: f32 = 34.0
+/// After an evening the ground stays as it is through one night, which begins here, and is packed up in the morning after
+/// it, between these hours of the island.
+const NIGHT_FROM: f32 = 0.85
+const PACKS_UP: (f32, f32) = (0.27, 0.35)
+
+/// What the game knows of the missions.
+pub struct Feasts {
+    all: missions.Missions
+    /// Seconds in which nothing loud happened.
+    quiet: f32 = 0.0
+    /// The finds when the list was last put on the Ring, and what was brought then.
+    listed: u32 = 0
+    listed_brought: u32 = 0
+    /// A bit for each thing of the list that was found when the sign last looked, and whether it hopped: once is enough.
+    fits: u32 = 0
+    hopped: bool = false
+    /// The first evening plays; when it is over, one line says how to see it again.
+    first: bool = false
+    /// A night has gone over the dressed ground.
+    slept: bool = false
+    /// The finger that came down on the arch in the mission's view.
+    pressed: Option<Tap> = .None
+    /// The seed of the island the ground belongs to.
+    seed: u32 = 0
+    /// What stands still on the ground, and what is on the Ring, kept so playing takes no memory.
+    stills: Vec<stage.Still>
+    items: Vec<u8>
+}
+
+fn Feasts.new() -> Feasts { Feasts { all: missions.Missions.new(), stills: [], items: [] } }
+
+/// The mission's view or its evening has the screen.
+fn Game.feasts(g: Game) -> bool { g.missions.all.is_open() }
+
+/// Nothing big is going on, so a mission may open, and its sign may hop.
+fn Game.is_quiet(g: Game) -> bool {
+    !(g.bench.on || g.names.on || g.visiting.on || g.turning || g.stone.on || g.stone.clears_view() || g.stone.is_arriving() || g.opening.on || g.asks.looking() || g.walks())
+}
+
+/// The player just did something, or new land came. The daily life of the island goes on all the time and does not count.
+fn Game.has_loud_news(g: Game) -> bool {
+    for t in g.told {
+        match t {
+            .Taken { .. } | .LetGo { .. } | .Clash { .. } | .Made { .. } | .Dud { .. } | .Odd { .. } | .Landed { .. } | .LandRises { .. } | .LandStands { .. } | .Hinted { .. } => return true
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Once a frame, after the hand has moved and before what was told is answered.
+@inline(never)
+fn Game.step_missions(mut g: Game, seconds: f32) {
+    // Another island: a new one, or somebody else's.
+    if g.missions.all.meadow.open && (g.missions.seed != g.island.seed || !g.island.found.has(content.ITEM_FESTIVAL)) {
+        if g.missions.all.look.is_open() { g.leaves_list() }
+        g.missions.all.close()
+    }
+    g.missions.quiet = if !g.is_quiet() || g.has_loud_news() { 0.0 } else { g.missions.quiet + seconds }
+    if !g.missions.all.meadow.open && g.missions.quiet > QUIET_BEFORE && missions.opens(g.island, stage.MISSION_FESTIVAL) {
+        g.missions.seed = g.island.seed
+        g.missions.all.height = g.land.height(stage.MEADOW.x, stage.MEADOW.z)
+        g.missions.all.touch = g.flags & wire.FLAG_TOUCH != 0
+        if g.missions.all.open(mut g.island) { g.save() }
+        g.missions.hopped = g.missions.all.progress.brought != 0
+        g.missions.fits = g.fits_list()
+    }
+    if g.missions.all.meadow.open && g.missions.quiet > HOPS_AFTER {
+        let fits = g.fits_list()
+        if fits & ~g.missions.fits != 0 && !g.missions.hopped && !g.missions.all.progress.been && !g.island.settings.quiet_people && !g.page.is_list() {
+            g.missions.hopped = true
+            g.missions.all.look.hop(mut g.missions.all.told)
+        }
+        g.missions.fits = fits
+    }
+    let calm = g.is_calm()
+    g.missions.all.calm = calm
+    if g.missions.all.look.is_open() { g.keeps_list() }
+    if g.missions.all.step(mut g.island, seconds) {
+        g.missions.first = true
+        g.save()
+    }
+    if g.missions.first && !g.missions.all.evening.is_on() {
+        g.missions.first = false
+        g.page.line("Tap the arch in the meadow to see it again.")
+    }
+    let hour = g.land.laws.day_phase
+    if g.missions.all.is_open() { g.missions.slept = false } else if hour > NIGHT_FROM { g.missions.slept = true }
+    if g.missions.all.progress.been && g.missions.slept && hour > PACKS_UP.0 && hour < PACKS_UP.1 { g.missions.all.packs(true) }
+    if g.missions.all.evening.asks_ground() { g.lays_ways() }
+    if g.missions.all.evening.has_the_view() {
+        g.hand.ring.sinks_to = hand.OUT_OF_SIGHT
+        g.scene.camera.free_goal = 1.0
+    }
+    if g.missions.all.look.is_open() { g.missions.quiet = 0.0 }
+    if g.missions.all.meadow.changed || (g.missions.all.meadow.open && !g.land.holds_ground()) {
+        g.missions.all.meadow.changed = false
+        g.missions.stills.clear()
+        let height = g.missions.all.height
+        g.missions.all.meadow.stills(height, mut g.missions.stills)
+        let circle = g.missions.all.meadow.circle()
+        g.land.hold_ground(g.missions.stills, circle.0, circle.1)
+    }
+    g.land.keep_ground(seconds)
+}
+
+/// A bit for each thing of the list that is found.
+fn Game.fits_list(g: Game) -> u32 {
+    let all: u32 = 0
+    for i in 0..stage.WISHES { if g.island.found.has(missions.item(g.missions.all.mission, i.to_u8())) { all = all | 1u32 << i.to_u32() } }
+    all
+}
+
+/// Into the mission's view. What the fingers hold goes back first.
+fn Game.enter_mission(mut g: Game) {
+    if g.missions.all.look.is_open() || !g.missions.all.meadow.open || !g.is_quiet() { return }
+    g.empty_hands()
+    g.tap = .None
+    g.missions.listed = 0
+    g.missions.all.packs(false)
+    let mission = g.missions.all.mission
+    g.missions.all.look.go_in(mission, g.scene.camera.now(), mut g.missions.all.told)
+}
+
+fn Game.leave_mission(mut g: Game) {
+    if !g.missions.all.look.is_open() || g.missions.all.evening.is_on() { return }
+    g.empty_hands()
+    g.missions.all.look.go_out(mut g.missions.all.told)
+    g.leaves_list()
+}
+
+/// The Ring carries the list: what the player has and has not brought, then what is not found, then what stands there
+/// already. Whatever leaves the fingers is brought.
+fn Game.keeps_list(mut g: Game) {
+    if g.missions.all.look.way == .GoingOut { return }
+    let found = g.island.found.count()
+    let brought = g.missions.all.progress.brought
+    let mission = g.missions.all.mission
+    let missing = game.Found.empty()
+    let done = game.Found.empty()
+    let list: [u8; 20] = [0; 20]
+    for i in 0..stage.WISHES {
+        let item = missions.item(mission, i.to_u8())
+        list[i] = item
+        if !g.island.found.has(item) { missing.insert(item) } else if brought & 1u32 << i.to_u32() != 0 { done.insert(item) }
+    }
+    if g.missions.listed != found || g.missions.listed_brought != brought || g.hand.ring.family != hand.FAMILY_LIST {
+        g.missions.listed = found
+        g.missions.listed_brought = brought
+        g.missions.items.clear()
+        for turn in 0..3u32 {
+            for item in list {
+                let when: u32 = if missing.has(item) { 1 } else if done.has(item) { 2 } else { 0 }
+                if when == turn { stage.add(mut g.missions.items, item) }
+            }
+        }
+        g.hand.set_ring(hand.FAMILY_LIST, g.missions.items)
+    }
+    g.hand.ring.lists(missing, done)
+    // Enter or a tap on a stone with a question mark: what people wish for, once more.
+    if g.hand.ring.wished is .Some(item) {
+        g.hand.ring.wished = .None
+        for i in 0..stage.WISHES { if list[i] == item && missing.has(item) { stage.add(mut g.missions.all.told, .Wished { mission, wish: i.to_u8() }) } }
+    }
+    for i in 0..g.hand.bodies.len() {
+        if !g.hand.bodies[i].active || g.hand.bodies[i].mode != .Hovering { continue }
+        let item = g.hand.bodies[i].item
+        let from = g.view.hand_to_world(g.hand.bodies[i].place)
+        g.hand.bodies[i].active = false
+        g.brings(item, from)
+    }
+}
+
+fn Game.brings(mut g: Game, item: u8, from: math.Vec3) {
+    if g.missions.all.evening.is_on() { return }
+    if g.missions.all.bring(mut g.island, item, from, FROM_THE_HAND) {
+        g.island.generation += 1
+        g.save()
+    }
+}
+
+/// The Ring is the player's own again.
+fn Game.leaves_list(mut g: Game) {
+    g.hand.ring.lists(game.Found.empty(), game.Found.empty())
+    g.hand.know(g.island.found, g.island.tried)
+    g.show_family(RECENT)
+}
+
+/// A finger or a key while a mission stands. True when it is nobody else's.
+@inline(never)
+fn Game.mission_touched(mut g: Game, e: wire.Event) -> bool {
+    if !g.missions.all.meadow.open { return false }
+    match g.page.festive_touched(e, missions.FESTIVAL) {
+        .Nothing => {}
+        .Done => return true
+        .GoIn => {
+            g.enter_mission()
+            return true
+        }
+        .GoOut => {
+            g.leave_mission()
+            return true
+        }
+        .Bring { wish } => {
+            g.brings(missions.item(g.missions.all.mission, wish), stage.MEADOW)
+            return true
+        }
+    }
+    if g.page.is_covered() { return false }
+    if g.missions.all.evening.is_on() {
+        if e.kind == wire.IN_DOWN || e.kind == wire.IN_KEY { let _ = g.missions.all.evening.skip(mut g.missions.all.told) }
+        g.page.heard(e)
+        return true
+    }
+    if !g.missions.all.look.is_open() {
+        if !g.is_quiet() || g.page.is_list() { return false }
+        if g.missions.all.progress.been {
+            // After its evening the arch is the way in. A finger that moved looks around and is none.
+            if e.kind == wire.IN_UP && g.on_arch(e) { if g.tap is .Some(tap) { if tap.finger == e.id { g.enter_mission() } } }
+            return false
+        }
+        let at = missions.sign_at(hand.RingLayout.shoulder(g.view), g.view)
+        let on = g.missions.all.look.touched(e, at)
+        if on == 2 { g.enter_mission() }
+        if on != 0 { g.page.heard(e) }
+        return on != 0
+    }
+    if e.kind == wire.IN_KEY && e.id == wire.KEY_ESCAPE {
+        g.leave_mission()
+        return true
+    }
+    // Enter brings what is in the middle of the Ring, or tells once more what people wish for.
+    if e.kind == wire.IN_KEY && e.id == wire.KEY_ENTER {
+        let item = g.hand.ring.looks_at() ?? stage.NO_ITEM
+        if item != stage.NO_ITEM && g.island.found.has(item) { g.hand.take(item) } else { g.hand.ring.wished = .Some(item) }
+        return true
+    }
+    if g.missions.all.progress.been { g.arch_touched(e) }
+    g.hand.touched(e, g.view)
+    g.page.touched(e, mut g.asked)
+    true
+}
+
+/// Whether this spot on the screen is the arch in the meadow.
+fn Game.on_arch(g: Game, e: wire.Event) -> bool {
+    let .Some(at) = g.view.on_screen(g.missions.all.meadow.lantern(3)) else { return false }
+    std.f32.hypot(e.x - at.0, e.y - at.1) < ARCH_TOUCH
+}
+
+/// In the mission's view a tap on the arch brings the evening back.
+fn Game.arch_touched(mut g: Game, e: wire.Event) {
+    if e.kind == wire.IN_DOWN {
+        g.missions.pressed = if g.on_arch(e) && g.missions.all.look.way == .In { .Some(Tap { finger: e.id, x: e.x, y: e.y, at_ms: g.now_ms }) } else { .None }
+        return
+    }
+    if e.kind != wire.IN_UP { return }
+    if g.missions.pressed is .Some(tap) {
+        if tap.finger == e.id && std.f32.hypot(e.x - tap.x, e.y - tap.y) <= TAP_SLACK && !g.missions.all.look.brings() { g.missions.all.celebrate() }
+    }
+    g.missions.pressed = .None
+}
+
+/// Where the camera is for a mission.
+@inline(never)
+fn Game.mission_gaze(g: Game) -> Option<stage.Gaze> { g.missions.all.gaze(g.width / g.height) }
+
+/// The light of the evening.
+@inline(never)
+fn Game.mission_sky(g: Game, mut sky: stage.Sky) { g.missions.all.evening.sky(mut sky) }
+
+@inline(never)
+fn Game.mission_things(mut g: Game) {
+    g.gulls_sleep()
+    g.missions.all.things(g.view, hand.RingLayout.shoulder(g.view), mut g.things)
+}
+
+/// How far above the window's lower edge a line stands clear of the Ring, in CSS pixels. The groove is higher towards the
+/// sides, so it is measured where the widest line ends.
+fn Game.above_ring(g: Game) -> u32 {
+    let beside = std.f32.max(16.0, g.view.width * 0.5 - WIDEST_LINE * 0.5)
+    std.f32.max(0.0, g.view.height - g.hand.ring.layout(g.view).top_at(g.view, beside)).to_u32() + OVER_THE_RING
+}
+/// The widest line, as `page` draws it, and the air between it and the Ring.
+const WIDEST_LINE: f32 = 512.0
+const OVER_THE_RING: u32 = 8
+
+/// What is heard and read of it. Then what was told is over.
+@inline(never)
+fn Game.mission_told(mut g: Game, seconds: f32) {
+    let brought = g.missions.all.progress.brought
+    g.sound.festive(mut g.out, g.missions.all.told, g.missions.all.evening.time, brought, g.view, seconds)
+    let m = g.missions.all.progress
+    let mission = g.missions.all.mission
+    let is_in = g.missions.all.look.way == .In
+    let feast = page.Feast {
+        on: g.missions.all.meadow.open, inside: g.missions.all.look.is_open(), evening: g.missions.all.evening.is_on(), mission
+        lit: g.missions.all.lit().popcount().to_u8(), golden: m.golden, golden_of: g.missions.all.golden, been: m.been, brought
+        middle: if is_in { g.hand.ring.looks_at() ?? stage.NO_ITEM } else { stage.NO_ITEM }
+        above: if is_in { g.above_ring() } else { 0 }
+    }
+    g.page.festive(mut g.out, feast, missions.FESTIVAL, g.missions.all.told, seconds)
+    g.scene.festive(g.missions.all.told)
+    g.missions.all.told.clear()
+}

@@ -246,8 +246,12 @@ test "the third file is no use without the second, and changes nothing when it c
 
 test "the third file is asked for in time, and by nobody who is far from needing it" {
     let new = on_phone("\n\n")
+    let old_fresh = Game.new(std.bytes.of_str("$DONE\n\n"), wire.FLAG_TOUCH)
     let old = on_phone("$DONE\n\n")
-    assert new.wants() == 1 && old.wants() == 1
+    // Before start, even an island with Festival waits for the second file only; after start Festival asks for the fourth.
+    assert new.wants() == 1 && old_fresh.wants() == 1 && old.wants() == 3
+    old.island.found = old.island.found.without(content.ITEM_FESTIVAL)
+    assert old.wants() == 1
     // From the middle of Glass on, when there is a Clouds to go to.
     let glass = content.ERA_CLOUDS - 1
     assert !is_well_into(glass, 549, content.ERA_CLOUDS) && is_well_into(glass, 550, content.ERA_CLOUDS)
@@ -289,6 +293,55 @@ test "the lands of the last three ages rise when the third file comes, and nothi
     let _ = play(mut g, 20)?
     let now = of_last_ages(g)
     assert now.0 == 18 && now.1 > 100
+}
+
+test "the fourth file (missions) is never waited for at start, requires the third, and opens once Festival is found" {
+    let state = game.SaveData.new(11u32)
+    state.found = game.Found.all_core()
+    state.era = content.ERA_BRASS
+    let save = "${game.encode_save_text(state)}\n\n"
+    // Before frame 0 (`!g.started`), wants never asks for 3 even though Festival is already found.
+    let fresh = Game.new(std.bytes.of_str(save), wire.FLAG_TOUCH)
+    assert !fresh.started && fresh.island.found.has(content.ITEM_FESTIVAL) && fresh.wants() < 3
+    let g = on_phone(save)
+    // Order: missions cannot load without second and third.
+    assert !g.load_pack(extra.build_missions()) && !g.missions_here
+    assert g.load_pack(extra.build_second()) && g.second && !g.missions_here
+    assert !g.load_pack(extra.build_missions()) && !g.missions_here
+    assert g.load_pack(extra.build_third()) && g.third && !g.missions_here
+    // Once started with Festival found, wants returns 3.
+    assert g.started && g.wants() == 3
+    // Corrupt missions file is rejected cleanly.
+    let broken = extra.build_missions()
+    broken[broken.len() / 2] = broken[broken.len() / 2] ^ 1
+    assert !g.load_pack(broken) && !g.missions_here
+    // Good missions file loads cleanly without disturbing existing scenery.
+    let before = g.land.scenery().version
+    assert g.load_pack(extra.build_missions()) && g.missions_here
+    let _ = play(mut g, 5)?
+    assert g.land.scenery().version == before
+}
+
+test "an island without Festival never asks for the fourth file, and the third file does no harm early in Brass" {
+    let state = game.SaveData.new(11u32)
+    for item in 0..140u8 {
+        if item != content.ITEM_FESTIVAL { state.found.insert(item) }
+    }
+    state.era = content.ERA_BRASS
+    state.celebrated_era = content.ERA_BRASS
+    let save = "${game.encode_save_text(state)}\n\n"
+    let without = Game.new(std.bytes.of_str(save), wire.FLAG_TOUCH)
+    let with_third = Game.new(std.bytes.of_str(save), wire.FLAG_TOUCH)
+    assert without.load_pack(extra.build_second()) && !without.third && !without.missions_here
+    assert with_third.load_pack(extra.build_second()) && with_third.load_pack(extra.build_third()) && with_third.third && !with_third.missions_here
+    for i in 0..40u32 {
+        let events: Vec<wire.Event> = if i == 0 { [wire.Event { kind: wire.IN_SIZE, x: 390.0, y: 844.0, a: (2.0f32).to_bits(), b: (16.0f32).to_bits() }] } else { [] }
+        without.frame(wire.encode_events(events), 1000.0 + i.to_f64() * 50.0)
+        with_third.frame(wire.encode_events(events), 1000.0 + i.to_f64() * 50.0)
+        // Early third file in Brass must produce identical frames and never ask for the fourth file without Festival.
+        assert without.out.words == with_third.out.words
+        assert without.wants() == 1 && with_third.wants() == 2
+    }
 }
 
 /// The self-test page plays this too, but only a browser saw it stop there: somebody was looked at before the crowd's

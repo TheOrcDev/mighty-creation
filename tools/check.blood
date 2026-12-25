@@ -7,6 +7,11 @@ const FIRST_DOWNLOAD_LIMIT: u64 = 500 * 1024
 /// Raised from 800,000 on 2026-12-25 by the coordinator, for what the ten eras got after Suns: rides, weather, sounds
 /// and details for those who walk. Nobody waits for it: it comes after the first picture. Never beyond 900,000.
 const WHOLE_GAME_LIMIT: u64 = 870000
+/// The missions and kitchen files each have limits of their own and do not count into `WHOLE_GAME_LIMIT`.
+/// Missions raised from 30,000 to 34,000 on 2026-12-25 by the coordinator for the full Festival, and to 35,000 the same day
+/// for the last repairs: the evening after a reload, clicks on the way back, and a balloon that leaves the fire in sight.
+const MISSIONS_LIMIT: u64 = 35000
+const KITCHEN_LIMIT: u64 = 100000
 const SHARE_IMAGE_LIMIT: u64 = 300 * 1024
 /// Single-test warning ceiling on a fast dev machine: GitHub runners are ~2.5-3x slower and
 /// time out individual tests at 30,000 ms.
@@ -309,7 +314,7 @@ fn check_same_again() needs { std.sys.Fs, std.sys.Stdio, std.sys.Process } fails
 }
 
 /// The games the self-test page plays for this, as `app/again.blood` lists them.
-const GAMES_COMPARED: u64 = 16
+const GAMES_COMPARED: u64 = 17
 
 /// Code in the later files must change nothing. `report` is the self-test's of `dist/`, as players get it.
 /// The same page is opened with the game in one piece, and once more where each later file is missing. Without
@@ -347,10 +352,17 @@ pub fn sums_of(report: str) -> Vec<str> {
     found
 }
 
+/// About how many bytes Vercel sends for a file. It packs with a quick Brotli, which Blood does not have; a quicker
+/// deflate and 8 in a thousand come within 0.2 % of it for the game file (measured on 2026-12-25: 520,585 bytes).
+fn as_sent(bytes: [u8]) -> u64 { std.compress.deflate.deflate_level(bytes, 4).len() * 1008 / 1000 }
+
 /// What a phone has to download, against the limits. `./mc web` first.
 pub fn check_sizes() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, Problem } {
     let first: u64 = 0
+    let sent: u64 = 0
     let whole: u64 = 0
+    let missions: u64 = 0
+    let kitchen: u64 = 0
     for file in std.sys.Fs.list("dist")? {
         let bytes = std.sys.Fs.read("dist/${file.name}")?
         // A later file may use the game's own things and nothing else.
@@ -366,12 +378,34 @@ pub fn check_sizes() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError
             continue
         }
         let small = std.compress.deflate.deflate_level(bytes, 9).len()
-        say("  ${file.name}: ${bytes.len()} bytes, $small compressed")
-        whole += small
-        if !file.name.starts_with("extra-") { first += small }
+        let holds = if file.name.starts_with("extra-") { pack_holds(bytes) } else { 0u16 }
+        if holds == content.HOLDS_MISSIONS {
+            say("  ${file.name} (missions): ${bytes.len()} bytes, $small compressed")
+            missions += small
+        } else if holds == content.HOLDS_KITCHEN {
+            say("  ${file.name} (kitchen): ${bytes.len()} bytes, $small compressed")
+            kitchen += small
+        } else {
+            say("  ${file.name}: ${bytes.len()} bytes, $small compressed")
+            whole += small
+            if !file.name.starts_with("extra-") {
+                first += small
+                sent += as_sent(bytes)
+            }
+        }
     }
     say("  first download: $first of $FIRST_DOWNLOAD_LIMIT bytes")
+    say("  as the server sends it: about $sent bytes (no limit)")
     say("  whole game: $whole of $WHOLE_GAME_LIMIT bytes")
+    if missions > 0 { say("  missions file: $missions of $MISSIONS_LIMIT bytes") }
+    if kitchen > 0 { say("  kitchen file: $kitchen of $KITCHEN_LIMIT bytes") }
     if first > FIRST_DOWNLOAD_LIMIT { fail Problem { why: "the first download is too big" } }
     if whole > WHOLE_GAME_LIMIT { fail Problem { why: "the whole game is too big" } }
+    if missions > MISSIONS_LIMIT { fail Problem { why: "the missions file is too big" } }
+    if kitchen > KITCHEN_LIMIT { fail Problem { why: "the kitchen file is too big" } }
+}
+
+fn pack_holds(bytes: [u8]) -> u16 {
+    let .Some(span) = content.pack_payload_span(bytes) else { return 0 }
+    content.pack_u16_le(bytes, span.0 + 4)
 }

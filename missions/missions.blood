@@ -1,0 +1,153 @@
+/// The missions as `app` sees them: one value, joined from the lanes. Lead: G17bm.
+namespace missions
+
+pub struct Missions {
+    /// Which one stands on the island. For now there is only the Festival.
+    pub mission: u8 = stage.MISSION_FESTIVAL
+    pub progress: Progress = Progress {}
+    /// How many of the seven lanterns are golden here.
+    pub golden: u8 = 2
+    pub look: Look = Look {}
+    pub meadow: Meadow = Meadow {}
+    pub evening: Evening = Evening {}
+    pub told: Vec<stage.Festive>
+    /// Seconds until the evening begins, once the seventh thing stands; below 0 when none is coming.
+    breath: f32 = -1.0
+    /// The height of the ground, and less movement for who asked for it.
+    pub height: f32 = 0.0
+    pub calm: bool = false
+    pub touch: bool = false
+}
+
+/// From the last thing's landing to the evening, in seconds.
+const BREATH: f32 = 1.6
+
+pub fn Missions.new() -> Missions { Missions { told: [] } }
+
+/// The mission's view, or its evening, has the screen.
+pub fn Missions.is_open(m: Missions) -> bool { m.look.is_open() || m.evening.is_on() }
+
+/// A bit for each lantern that burns: the white ones first, the golden ones at the end.
+pub fn Missions.lit(m: Missions) -> u32 {
+    let all = (1u32 << white(m.progress, m.golden).to_u32()) - 1
+    for i in 0..m.progress.golden { all = all | 1u32 << (stage.LANTERNS.to_u32() - m.golden.to_u32() + i.to_u32()) }
+    all
+}
+
+/// The ground is laid out as the island has it; after its evening only the arch. True when that is news, which is to be
+/// saved: it is told once and never again.
+@inline(never)
+pub fn Missions.open(mut m: Missions, mut state: game.SaveData) -> bool {
+    m.progress = progress(state.unknown, m.mission)
+    m.golden = golden(state, m.mission)
+    m.meadow.open = true
+    m.meadow.brought = m.progress.brought
+    m.shows_lanterns()
+    m.meadow.packed = m.progress.been
+    if m.progress.told { return false }
+    m.progress.told = true
+    keep(mut state.unknown, m.mission, m.progress)
+    stage.add(mut m.told, .Opened { mission: m.mission, place: stage.MEADOW })
+    true
+}
+
+/// Packs up everything but the arch, or lays it all out again.
+pub fn Missions.packs(mut m: Missions, away: bool) {
+    if m.meadow.packed == away { return }
+    m.meadow.packed = away
+    m.meadow.changed = true
+}
+
+fn Missions.shows_lanterns(mut m: Missions) {
+    m.meadow.white = white(m.progress, m.golden)
+    m.meadow.gold = m.progress.golden
+    m.meadow.golden = m.golden
+    m.meadow.changed = true
+}
+
+/// Another island, or none: everything as at the start.
+@inline(never)
+pub fn Missions.close(mut m: Missions) {
+    m.progress = Progress {}
+    m.look = Look {}
+    m.meadow = Meadow { changed: m.meadow.open }
+    m.evening = Evening {}
+    m.breath = -1.0
+}
+
+/// The player brings an item: it flies from `from`, `size` big. True when something is to be saved.
+@inline(never)
+pub fn Missions.bring(mut m: Missions, mut state: game.SaveData, item: u8, from: math.Vec3, size: f32) -> bool {
+    for i in 0..stage.WISHES {
+        let at = i.to_u8()
+        if missions.item(m.mission, at) != item { continue }
+        let p = m.progress
+        let what = missions.bring(state, m.mission, mut p, at)
+        if what == .Nothing { return false }
+        m.progress = p
+        keep(mut state.unknown, m.mission, p)
+        m.look.fly(m.mission, at, item, from, size, mut m.told)
+        return true
+    }
+    false
+}
+
+/// Once a frame. True when the evening has begun, which is to be saved.
+@inline(never)
+pub fn Missions.step(mut m: Missions, mut state: game.SaveData, seconds: f32) -> bool {
+    if !m.meadow.open { return false }
+    let was = (1u32 << m.meadow.white.to_u32()) - 1
+    for i in 0..m.meadow.gold { was = was | 1u32 << (stage.LANTERNS.to_u32() - m.golden.to_u32() + i.to_u32()) }
+    let down = m.look.step(seconds, m.mission, !m.progress.been, was, m.meadow, m.calm, mut m.told)
+    if down != 0 {
+        m.meadow.brought = m.meadow.brought | down
+        m.shows_lanterns()
+        let now = m.lit()
+        for i in 0..stage.LANTERNS {
+            let bit = 1u32 << i.to_u32()
+            if now & bit != 0 && was & bit == 0 {
+                stage.add(mut m.told, .Lights { lantern: i.to_u8(), golden: i >= stage.LANTERNS - m.golden.to_u64(), place: m.meadow.lantern(i.to_u8()) })
+            }
+        }
+    }
+    // Whoever left between the seventh thing and the evening has it as soon as they are in the view again.
+    if (down != 0 || m.look.way == .In) && m.breath < 0.0 && !m.progress.been && !m.look.brings() && is_ready(state, m.mission, m.progress) { m.breath = BREATH }
+    let begins = false
+    if m.breath >= 0.0 {
+        m.breath -= seconds
+        if m.breath < 0.0 {
+            m.progress.been = true
+            keep(mut state.unknown, m.mission, m.progress)
+            m.celebrate()
+            begins = true
+        }
+    }
+    m.evening.step(seconds, mut m.told)
+    let evening = m.evening.time
+    m.meadow.step(seconds, evening, mut m.told)
+    begins
+}
+
+/// The big evening, now.
+@inline(never)
+pub fn Missions.celebrate(mut m: Missions) {
+    m.breath = -1.0
+    m.evening.begin(m.meadow.brought, m.calm, m.touch)
+    stage.add(mut m.told, .EveningBegins { mission: m.mission })
+}
+
+@inline(never)
+pub fn Missions.gaze(m: Missions, shape: f32) -> Option<stage.Gaze> {
+    if m.evening.gaze(home_view(shape), shape) is .Some(at) { return .Some(at) }
+    m.look.gaze(shape)
+}
+
+/// Everything of it in the picture. `shoulder` is the middle of the Charm, in CSS pixels.
+@inline(never)
+pub fn Missions.things(m: Missions, view: stage.View, shoulder: (f32, f32), mut things: Vec<stage.Thing>) {
+    if !m.meadow.open { return }
+    m.meadow.things(m.height, m.evening.time, mut things)
+    if m.evening.is_on() { return m.evening.things(m.meadow, m.height, mut things) }
+    m.evening.leaves(mut things)
+    m.look.things(view, shoulder, m.lit(), m.golden, m.meadow, mut things)
+}

@@ -1,0 +1,217 @@
+/// The rules: what is on the list, what counts as new, which lantern lights, when a mission opens, and how it is kept.
+/// Whole numbers only. Lane: Rules (G8otg). Plan: docs/MISSIONS.md sections 2, 4.1, 7.
+namespace missions
+
+/// Mission log range in `SaveData.unknown`: 0x7000..0x7FFF (16 missions x 4 six-bit chunks).
+pub const MISSION_LOG_BASE: u16 = 0x7000
+pub const MISSION_LOG_END: u16 = 0x7FFF
+priv const MAX_MISSIONS: u8 = 16
+
+/// What is kept of a mission: a bit for each thing that was brought, golden lanterns that burn, and whether its evening has been.
+@derive(Copy, Eq)
+pub struct Progress {
+    pub brought: u32 = 0
+    pub golden: u8 = 0
+    pub been: bool = false
+    /// The one line that says it is open was shown. It never comes again.
+    pub told: bool = false
+}
+
+/// What bringing a thing did.
+@derive(Copy, Eq)
+pub enum Brings {
+    /// It lights this lantern, 0 to 6.
+    White { lantern: u8 }
+    Golden { lantern: u8 }
+    /// It stands there, and no lantern was left for it.
+    Stands
+    /// It is there already, not found, or not on the list.
+    Nothing
+}
+
+/// The Festival's 20 things and wishes, in the permanent order of docs/MISSIONS.md section 4.1.
+pub const FESTIVAL: [stage.Wish; 20] = [
+    stage.Wish { item: content.ITEM_BREAD, wish: "Something from the oven." }
+    stage.Wish { item: content.ITEM_MUSIC, wish: "A tune to dance to." }
+    stage.Wish { item: content.ITEM_CLOTH, wish: "Something bright to hang between the poles." }
+    stage.Wish { item: content.ITEM_KITE, wish: "Something that dances high up on a string." }
+    stage.Wish { item: content.ITEM_FEAST, wish: "Enough food for everybody." }
+    stage.Wish { item: content.ITEM_HEARTH, wish: "A warm place to sit around." }
+    stage.Wish { item: content.ITEM_BAND, wish: "Loud and happy people with drums." }
+    stage.Wish { item: content.ITEM_BALLOON, wish: "Something big that floats." }
+    stage.Wish { item: content.ITEM_BARBECUE, wish: "Food that smells of smoke." }
+    stage.Wish { item: content.ITEM_STORY, wish: "A good tale for the evening." }
+    stage.Wish { item: content.ITEM_FIREWORKS, wish: "Something loud and bright in the sky." }
+    stage.Wish { item: content.ITEM_PAPER, wish: "Something light to fold lanterns from." }
+    stage.Wish { item: content.ITEM_PIE, wish: "Something round, with fruit in it." }
+    stage.Wish { item: content.ITEM_PAINT, wish: "Colours for faces." }
+    stage.Wish { item: content.ITEM_FLOWER, wish: "Something that smells good." }
+    stage.Wish { item: content.ITEM_CIRCUS, wish: "People who can do tricks." }
+    stage.Wish { item: content.ITEM_FUNFAIR, wish: "Something that turns, with seats." }
+    stage.Wish { item: content.ITEM_HORSE, wish: "Someone who gives rides." }
+    stage.Wish { item: content.ITEM_HONEY, wish: "Something sweet and sticky." }
+    stage.Wish { item: content.ITEM_DRAGON, wish: "Someone who can light a grill." }
+]
+
+/// Find that opens `mission`, or `255` if unknown.
+priv fn opener_of(mission: u8) -> u8 {
+    if mission == stage.MISSION_FESTIVAL { content.ITEM_FESTIVAL } else { 255u8 }
+}
+
+/// The item id at slot `at` (0..19) of `mission`'s list.
+pub fn item(_mission: u8, at: u8) -> u8 {
+    let idx = at.to_u64()
+    if idx >= FESTIVAL.len() { return 255u8 }
+    FESTIVAL[idx].item
+}
+
+/// The wish text at slot `at` (0..19) of `mission`'s list (shown until the item is found).
+pub fn wish(_mission: u8, at: u8) -> str {
+    let idx = at.to_u64()
+    if idx >= FESTIVAL.len() { return "" }
+    FESTIVAL[idx].wish.clone()
+}
+
+/// Reads `mission`'s progress from `SaveData.unknown` (entries `0x7000 + mission * 256 + chunk * 64 + six_bits`).
+/// 24 bits across 4 six-bit chunks: bits 0..19 `brought`, bit 20 `been`, bits 21..22 `golden` (0..2), bit 23 `told`.
+pub fn progress(unknown: [u16], mission: u8) -> Progress {
+    if mission >= MAX_MISSIONS { return Progress {} }
+    let prefix = MISSION_LOG_BASE + (mission.to_u16() << 8u16)
+    let bits: u32 = 0u32
+    for entry in unknown {
+        if (entry & 0xFF00u16) == prefix {
+            let chunk = ((entry >> 6u16) & 3u16).to_u32()
+            let six = (entry & 0x3Fu16).to_u32()
+            bits = bits | (six << (chunk * 6u32))
+        }
+    }
+    Progress {
+        brought: bits & 0xFFFFFu32
+        golden: std.num.min(stage.GOLDEN_LANTERNS.to_u8(), ((bits >> 21u32) & 3u32).to_u8())
+        been: ((bits >> 20u32) & 1u32) == 1u32
+        told: ((bits >> 23u32) & 1u32) == 1u32
+    }
+}
+
+/// Writes `mission`'s progress into `unknown` (`0x7000..0x7FFF`), replacing only `mission`'s own numbers
+/// and preserving every other entry in its exact order. Chunks with no set bits are omitted.
+pub fn keep(mut unknown: Vec<u16>, mission: u8, p: Progress) {
+    if mission >= MAX_MISSIONS { return }
+    let prefix = MISSION_LOG_BASE + (mission.to_u16() << 8u16)
+    let kept: Vec<u16> = []
+    for entry in unknown {
+        if (entry & 0xFF00u16) != prefix {
+            content.add(mut kept, entry)
+        }
+    }
+    let g = std.num.min(stage.GOLDEN_LANTERNS.to_u8(), p.golden).to_u32()
+    let bits: u32 = (p.brought & 0xFFFFFu32)
+        | (if p.been { 1u32 << 20u32 } else { 0u32 })
+        | ((g & 3u32) << 21u32)
+        | (if p.told { 1u32 << 23u32 } else { 0u32 })
+    for chunk in 0..4u32 {
+        let six = (bits >> (chunk * 6u32)) & 0x3Fu32
+        if six != 0u32 {
+            content.add(mut kept, prefix + (chunk.to_u16() << 6u16) + six.to_u16())
+        }
+    }
+    unknown = move kept
+}
+
+/// Whether `mission` may open now: Festival found, era Bells or later, and Sandy bay has risen.
+/// Silence timing is `app`'s business.
+pub fn opens(state: game.SaveData, mission: u8) -> bool {
+    if mission != stage.MISSION_FESTIVAL { return false }
+    state.found.has(content.ITEM_FESTIVAL)
+        && state.era >= content.ERA_BELLS
+        && game.plate_is_risen(game.land(state.found, state.era), content.PLATE_SANDY_BAY)
+}
+
+/// True when `item` was found strictly after the mission's opener in `state.order`.
+/// In an old save where the opener predates `state.order`, everything already present without an
+/// entry in `state.order` counts as old, and everything recorded in `state.order` from then on counts as new.
+pub fn is_new(state: game.SaveData, mission: u8, item: u8) -> bool {
+    let opener = opener_of(mission)
+    if opener == 255u8 || !state.found.has(opener) || !state.found.has(item) {
+        return false
+    }
+    let opener_at: i64 = -1
+    let item_at: i64 = -1
+    for i in 0..state.order.len() {
+        let id = state.order[i]
+        if id == opener && opener_at < 0 { opener_at = i.to_i64() }
+        if id == item && item_at < 0 { item_at = i.to_i64() }
+    }
+    if item_at < 0 {
+        return false
+    }
+    if opener_at < 0 {
+        return true
+    }
+    item_at > opener_at
+}
+
+/// How many of the seven lanterns are golden for this island: 2, or fewer when fewer things of the
+/// list were still missing when the mission opened. Counting `(!found || is_new)` keeps this number
+/// constant as the player discovers the missing things.
+pub fn golden(state: game.SaveData, mission: u8) -> u8 {
+    if mission != stage.MISSION_FESTIVAL { return 0u8 }
+    let avail: u8 = 0u8
+    for i in 0..stage.WISHES {
+        let id = FESTIVAL[i].item
+        if !state.found.has(id) || is_new(state, mission, id) {
+            avail += 1u8
+            if avail >= stage.GOLDEN_LANTERNS.to_u8() {
+                return stage.GOLDEN_LANTERNS.to_u8()
+            }
+        }
+    }
+    avail
+}
+
+/// How many white lanterns burn (out of `7 - golden`). Every brought thing that did not light a
+/// golden lantern lights a white lantern until all white lanterns burn.
+pub fn white(p: Progress, golden: u8) -> u8 {
+    let g = std.num.min(stage.GOLDEN_LANTERNS.to_u8(), golden)
+    let w_max = stage.LANTERNS.to_u32() - g.to_u32()
+    let total = (p.brought & 0xFFFFFu32).popcount()
+    let used_gold = std.num.min(p.golden.to_u32(), total)
+    std.num.min(w_max, total - used_gold).to_u8()
+}
+
+/// Brings thing `at` (0..19) of `mission`'s list.
+/// Rule when new things arrive before old ones: a new thing ALWAYS lights a dark golden lantern first
+/// (indices `7 - g .. 6`) so a player can never waste their last new finds on white lanterns and get
+/// stuck. Once all golden lanterns burn, any further new or old thing lights the next white lantern
+/// (`0 .. 7 - g - 1`); once no matching lantern is dark it still stands on the meadow (`Brings.Stands`).
+pub fn bring(state: game.SaveData, mission: u8, mut p: Progress, at: u8) -> Brings {
+    if mission != stage.MISSION_FESTIVAL || at.to_u64() >= stage.WISHES {
+        return .Nothing
+    }
+    let id = FESTIVAL[at.to_u64()].item
+    let bit = 1u32 << at.to_u32()
+    if (p.brought & bit) != 0u32 || !state.found.has(id) {
+        return .Nothing
+    }
+    let g = golden(state, mission)
+    let w_max = (stage.LANTERNS.to_u8() - g)
+    let w_now = white(p, g)
+    p.brought = p.brought | bit
+
+    if is_new(state, mission, id) && p.golden < g {
+        let lantern = w_max + p.golden
+        p.golden += 1u8
+        return .Golden { lantern }
+    }
+    if w_now < w_max {
+        return .White { lantern: w_now }
+    }
+    .Stands
+}
+
+/// True when all seven lanterns burn (`7 - g` white and `g` golden).
+pub fn is_ready(state: game.SaveData, mission: u8, p: Progress) -> bool {
+    let g = golden(state, mission)
+    let lit = white(p, g).to_u32() + std.num.min(p.golden, g).to_u32()
+    lit >= stage.LANTERNS.to_u32()
+}

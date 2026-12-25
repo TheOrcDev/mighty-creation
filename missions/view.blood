@@ -1,0 +1,241 @@
+/// The mission's view: the sign above the Charm, the way in and out, the lanterns on top, and what flies to the ground.
+/// Lane: View (G17bm).
+namespace missions
+
+@derive(Copy, Eq)
+pub enum Way { Out, GoingIn, In, GoingOut }
+
+/// A thing on its way from the player's fingers to its spot.
+@derive(Copy, Eq)
+priv struct Flight {
+    on: bool = false
+    wish: u8 = 0
+    item: u8 = 0
+    from: math.Vec3 = math.Vec3.ZERO
+    size: f32 = 1.0
+    since: f32 = 0.0
+}
+
+pub struct Look {
+    pub way: Way = .Out
+    since: f32 = 0.0
+    /// Where the camera was when it set out, and which way round is the shortest.
+    from: stage.Gaze = stage.Gaze { target: math.Vec3.ZERO, across: 40.0 }
+    /// One place for each thing of the list, so none can be brought and then find no way there.
+    flights: [Flight; 20] = [Flight {}; 20]
+    /// The sign's spring: how far it is up (0 it is gone, 1 it stands), and how fast that changes.
+    up: f32 = 0.0
+    speed: f32 = 0.0
+    /// The finger on the sign.
+    finger: Option<u32> = .None
+    clock: f32 = 0.0
+}
+
+/// The flight of the camera each way, and of a thing to its spot, in seconds; and how high it arcs, in units.
+const FLIES: f32 = 1.1
+const BRINGS: f32 = 0.85
+const ARCS: f32 = 3.2
+/// How big a thing is when it comes down, next to its size in the hand.
+const COMES_DOWN: f32 = 0.45
+/// The view shows the whole ground, on an upright phone and in a window 1.6 times as wide as high: how much of the island
+/// lies across, and how far the camera comes down (`Gaze.low`; below 0 it looks more from above, where the height is).
+const ON_PHONE: (f32, f32) = (11.2, -0.65)
+const ON_LAPTOP: (f32, f32) = (21.5, -0.2)
+/// The Ring covers the lower part: the meadow stands so far back, in the middle of what is left.
+const BACK: f32 = 2.0
+/// The sign, in CSS pixels: its board, how far above the Charm's middle it stands, and a finger's reach.
+const BOARD_WIDE: f32 = 60.0
+const SIGN_UP: f32 = 88.0
+const SIGN_TOUCH: f32 = 30.0
+/// The number stands so far before the middle of the board: seen from high up the planks lean over it.
+const NUMBER_FRONT: f32 = 24.0
+const SPRING: f32 = 240.0
+const DAMP: f32 = 14.0
+
+pub fn Look.is_open(l: Look) -> bool { l.way != .Out }
+
+/// Something is still in the air.
+pub fn Look.brings(l: Look) -> bool {
+    for f in l.flights { if f.on { return true } }
+    false
+}
+
+pub fn Look.go_in(mut l: Look, mission: u8, from: stage.Gaze, mut told: Vec<stage.Festive>) {
+    if l.way != .Out { return }
+    l.way = .GoingIn
+    l.since = 0.0
+    l.from = stage.Gaze { target: from.target, across: from.across, turn: std.f32.rem_euclid(from.turn + std.f32.PI, std.f32.TAU) - std.f32.PI }
+    stage.add(mut told, .GoesIn { mission })
+}
+
+pub fn Look.go_out(mut l: Look, mut told: Vec<stage.Festive>) {
+    if l.way == .Out || l.way == .GoingOut { return }
+    l.way = .GoingOut
+    l.since = 0.0
+    stage.add(mut told, .GoesOut)
+}
+
+/// The sign hops once.
+pub fn Look.hop(mut l: Look, mut told: Vec<stage.Festive>) {
+    l.speed += 7.0
+    stage.add(mut told, .Hops)
+}
+
+/// Thing `wish` sets out from `from`, in world units.
+pub fn Look.fly(mut l: Look, mission: u8, wish: u8, item: u8, from: math.Vec3, size: f32, mut told: Vec<stage.Festive>) {
+    for i in 0..l.flights.len() {
+        if l.flights[i].on { continue }
+        l.flights[i] = Flight { on: true, wish, item, from, size }
+        stage.add(mut told, .TakesOff { mission, wish, item })
+        return
+    }
+}
+
+/// Moves it on. `stands`: a mission's ground is laid out, so the sign is up. `lit`: a bit for each lantern that burns.
+/// What has come down in this frame is told, and goes into `down` as bits.
+pub fn Look.step(mut l: Look, seconds: f32, mission: u8, stands: bool, lit: u32, m: Meadow, calm: bool, mut told: Vec<stage.Festive>) -> u32 {
+    l.clock += seconds
+    l.since += seconds
+    let goal: f32 = if stands && l.way == .Out { 1.0 } else { 0.0 }
+    if calm {
+        l.up = goal
+        l.speed = 0.0
+    } else {
+        l.speed += ((goal - l.up) * SPRING - l.speed * DAMP) * seconds
+        l.up += l.speed * seconds
+    }
+    let down: u32 = 0
+    for i in 0..l.flights.len() {
+        if !l.flights[i].on { continue }
+        l.flights[i].since += seconds
+        if l.flights[i].since < BRINGS && !calm { continue }
+        l.flights[i].on = false
+        let f = l.flights[i]
+        down = down | 1u32 << f.wish.to_u32()
+        stage.add(mut told, .Stands { mission, wish: f.wish, item: f.item, place: m.spot(f.wish) })
+    }
+    if l.since >= FLIES || calm {
+        if l.way == .GoingIn {
+            l.way = .In
+            stage.add(mut told, .IsIn { mission })
+        } else if l.way == .GoingOut {
+            l.way = .Out
+            stage.add(mut told, .IsOut)
+        }
+    }
+    down
+}
+
+/// Where the camera is while the view is open. `shape` is the window's width by its height.
+pub fn Look.gaze(l: Look, shape: f32) -> Option<stage.Gaze> {
+    if l.way != .GoingIn && l.way != .In { return .None }
+    let part = if l.way == .In { 1.0 } else { std.f32.smoothstep(0.0, 1.0, l.since / FLIES) }
+    .Some(l.from.toward(home_view(shape), part))
+}
+
+/// The usual view of the ground.
+pub fn home_view(shape: f32) -> stage.Gaze {
+    let part = std.f32.clamp((shape - 0.46) / 1.14, 0.0, 1.0)
+    stage.Gaze {
+        target: stage.MEADOW.sub(math.Vec3 { x: 0.0, y: 0.0, z: BACK })
+        across: std.f32.lerp(ON_PHONE.0, ON_LAPTOP.0, part) * std.f32.max(1.0, shape / 1.6), low: std.f32.lerp(ON_PHONE.1, ON_LAPTOP.1, part)
+    }
+}
+
+/// Where the sign stands: above the Charm, or right of it in a low window. `shoulder` is the Charm's middle. CSS pixels.
+pub fn sign_at(shoulder: (f32, f32), view: stage.View) -> (f32, f32) {
+    if view.height < 700.0 { return (shoulder.0 + 72.0, shoulder.1 + 14.0) }
+    (shoulder.0, shoulder.1 - SIGN_UP)
+}
+
+/// Gives the sign an event. 0: not on it, 1: it has the finger, 2: it was tapped.
+pub fn Look.touched(mut l: Look, e: wire.Event, at: (f32, f32)) -> u8 {
+    if l.up < 0.5 { return 0 }
+    let near = std.f32.hypot(e.x - at.0, e.y - at.1) < SIGN_TOUCH
+    if e.kind == wire.IN_DOWN {
+        if !near || l.finger.is_some() { return 0 }
+        l.finger = .Some(e.id)
+        l.speed -= 2.5
+        return 1
+    }
+    let .Some(finger) = l.finger else { return 0 }
+    if e.kind == wire.IN_HIDDEN {
+        l.finger = .None
+        return 0
+    }
+    if e.id != finger || e.kind != wire.IN_MOVE && e.kind != wire.IN_UP && e.kind != wire.IN_CANCEL { return 0 }
+    if e.kind == wire.IN_MOVE { return 1 }
+    l.finger = .None
+    if e.kind == wire.IN_UP && near { 2 } else { 1 }
+}
+
+/// `lit`: a bit for each lantern that burns; `golden`: how many of the seven are golden.
+pub fn Look.things(l: Look, view: stage.View, shoulder: (f32, f32), lit: u32, golden: u8, m: Meadow, mut things: Vec<stage.Thing>) {
+    let pixel = view.units(1.0)
+    if l.up > 0.02 { l.sign(view, sign_at(shoulder, view), lit, golden, mut things) }
+    for f in l.flights {
+        if !f.on { continue }
+        let t = std.f32.clamp(f.since / BRINGS, 0.0, 1.0)
+        let ease = t * t * (3.0 - 2.0 * t)
+        let spot = m.spot(f.wish)
+        let place = f.from.lerp(spot.add(math.Vec3 { x: 0.0, y: 0.4, z: 0.0 }), ease)
+        place.y += std.f32.sin(t * std.f32.PI) * ARCS
+        let size = f.size * std.f32.lerp(1.0, COMES_DOWN, ease)
+        stage.show(mut things, stage.Thing { form: content.shape(f.item), place, turn: math.Quat.from_rotation_y(t * 9.0), wide: size, tall: size, shadow: true })
+    }
+}
+
+/// The board with "3/7" on it, on its post, with a pennant on top.
+fn Look.sign(l: Look, view: stage.View, at: (f32, f32), lit: u32, golden: u8, mut things: Vec<stage.Thing>) {
+    let pixel = view.units(1.0)
+    let size = std.f32.max(0.0, l.up) * pixel
+    let spot = view.on_plane(at.0, at.1)
+    spot.z -= BOARD_WIDE * pixel * 0.5
+    let eye = view.world_to_hand(view.eye)
+    let facing = math.Quat.from_rotation_y(std.f32.atan2(eye.x - spot.x, eye.z - spot.z))
+    let turn = view.hand_turn().mul(facing)
+    let part = Blocks { spot: view.hand_to_world(spot), turn, size }
+    part.put(0.0, -20.0, -10.0, 6.0, 30.0, 0x7A5436, 0, mut things)
+    // Two planks, a little askew, so it is a sign and no stone.
+    for i in 0..5u64 {
+        let x = (i.to_f32() - 2.0) * 12.0
+        part.put(x, 8.0 + (if i % 2 == 0 { 0.8 } else { -0.8 }), 0.0, 12.4, 34.0, if i % 2 == 0 { 0xE0A768 } else { 0xD2985A }, 50, mut things)
+    }
+    let all = lit >= (1u32 << stage.LANTERNS.to_u32()) - 1
+    part.put(0.0, 33.0, 0.0, 5.0, 18.0, 0x7A5436, 0, mut things)
+    for i in 0..3u64 { part.put(5.0 + i.to_f32() * 5.0, 37.0 + std.f32.sin(l.clock * 4.0 - i.to_f32()) * 1.2, 0.0, 5.0, 9.0 - i.to_f32() * 2.6, if all { 0xFFC93D } else { 0xE2574C }, 60, mut things) }
+    // Seven small lights in one row under the number: burnt in, white, golden.
+    for i in 0..stage.LANTERNS {
+        let on = lit & 1u32 << i.to_u32() != 0
+        let gold = i >= stage.LANTERNS - golden.to_u64()
+        let tint: u32 = if on { if gold { 0xFFC93D } else { 0xFFF3DC } } else if gold { 0x7C5A22 } else { 0x6E4A30 }
+        part.put((i.to_f32() - 3.0) * 7.6, -3.0, NUMBER_FRONT - 2.0, 5.2, 5.2, tint, if on { 200 } else { 0 }, mut things)
+    }
+    let word: [u8] = [48u8 + lit.popcount().to_u8(), 47, 55]
+    let cell: f32 = 3.3
+    let x = -forms.word_wide(word).to_f32() * cell * 0.5
+    for letter in word {
+        for down in 0..forms.LETTER_HIGH {
+            for across in 0..forms.letter_wide(letter) {
+                if letter == 47 { if across != (5 - down) / 2 { continue } } else if !forms.has_block(letter, across, down) { continue }
+                part.put(x + (across.to_f32() + 0.5) * cell, 20.5 - (down.to_f32() + 0.5) * cell, NUMBER_FRONT, cell, cell, 0x4A2412, 0, mut things)
+            }
+        }
+        x += (forms.letter_wide(letter) + 1).to_f32() * cell
+    }
+}
+
+/// Puts blocks on the sign, measured in CSS pixels from its middle.
+@derive(Copy)
+priv struct Blocks {
+    spot: math.Vec3
+    turn: math.Quat
+    size: f32
+}
+fn Blocks.put(b: Blocks, x: f32, y: f32, front: f32, wide: f32, tall: f32, tint: u32, glow: u8, mut things: Vec<stage.Thing>) {
+    let place = b.spot.add(b.turn.mul_vec3(math.Vec3 { x: x * b.size, y: y * b.size, z: front * b.size }))
+    stage.show(mut things, stage.Thing {
+        form: forms.FORM_BLOCK, place, turn: b.turn, wide: wide * b.size, tall: tall * b.size, glow, in_hand: true
+        r: (tint >> 16).to_u8(), g: ((tint >> 8) & 255).to_u8(), b: (tint & 255).to_u8()
+    })
+}
