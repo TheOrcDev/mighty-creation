@@ -777,7 +777,7 @@ The loader passes raw pointer, wheel and key records with their times. `hand` tu
 
 `page` keeps the interface as text. It has five regions: names, message, settings, list mode, and a live region that screen readers announce. When a region changes, the loader replaces that region's HTML, keeps the keyboard focus on the same button, and passes clicks back as numbers. All text comes from our own tables, so nothing a player types is ever put into the page.
 
-List mode is the same game state with real `<button>` elements: families, items, the two in hand, the result and supplies. It works with no graphics at all, so it is also what players get when WebGL 2 is missing. Reduced motion, contrast and text size are read from the browser and passed to the game.
+List mode is the same game state with real `<button>` elements: families, items, the two in hand, the result and supplies. It works with no graphics at all, so it is also what players get when WebGL 2 is missing. With a keyboard, the letters of a name bring the focus to that thing's button (its spaces left out, because a space presses a button), and Enter takes it. Reduced motion, contrast and text size are read from the browser and passed to the game.
 
 ### When something goes wrong
 
