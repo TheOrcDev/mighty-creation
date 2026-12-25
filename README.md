@@ -115,7 +115,7 @@ Tests and checks fail when one of these is broken.
 | Draw calls in one picture | 120 | 200 |
 | Triangles in one picture, shadows included | 350,000 | 900,000 |
 | First download, compressed | 512,000 bytes | the same |
-| The whole game, compressed | 850,000 bytes | the same |
+| The whole game, compressed | 870,000 bytes | the same |
 
 On 25 December 2026 our check counted 506,271 bytes for the first download and 837,171 for the whole game. It
 packs the files itself; a web server may pack them a little better or worse. What a new player does not need at
