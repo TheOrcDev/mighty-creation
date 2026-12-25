@@ -1,0 +1,200 @@
+/// The room: where everything stands, the way in and out, and the view.
+///
+/// Room units: the hobs and table tops are at y = 0, +z comes toward the player, an egg is about 1 tall. The walls, the
+/// counter and what is seen through the window are in `forms/kitchen_shell.blood`, with the same measures.
+namespace kitchen
+
+/// Where things stand in one kind of window: the hob or table of each place, and the two steps of the counter.
+@derive(Copy, Eq)
+struct Layout {
+    /// The middle of pan, pot, oven and board, on y = 0.
+    places: [(f32, f32); 4]
+    /// Height and distance of the back step and the front step, and how far apart their crates stand.
+    back: (f32, f32)
+    front: (f32, f32)
+    crates: f32
+    /// Where the eye is, always in the middle.
+    eye: (f32, f32)
+    /// So much must fit in the picture, half of it each way, as tangents.
+    half_wide: f32
+    half_tall: f32
+}
+
+/// A phone held upright: pan and pot behind, oven and board before them.
+const TALL: Layout = Layout {
+    places: [(-1.78, -2.5), (1.78, -2.5), (-1.78, 1.85), (1.78, 1.7)]
+    back: (-1.2, 4.75), front: (-1.75, 6.15), crates: 1.17
+    eye: (13.8, 21.3), half_wide: 0.178, half_tall: 0.305
+}
+/// Every other window: board, pan, pot and oven side by side.
+const WIDE: Layout = Layout {
+    places: [(-1.75, 0.0), (1.75, 0.0), (5.3, 0.0), (-5.3, 0.0)]
+    back: (-1.0, 3.45), front: (-1.35, 4.95), crates: 1.5
+    eye: (10.4, 20.1), half_wide: 0.375, half_tall: 0.25
+}
+
+fn layout(tall: bool) -> Layout { if tall { TALL } else { WIDE } }
+
+/// How high food comes down in pan, pot, oven and on the board: inside, on the floor of it.
+const INSIDE: [f32; 4] = [0.14, 0.9, 0.12, 0.2]
+/// The oven's mouth is before its middle.
+const MOUTH: f32 = 0.55
+
+/// Where the food lands in each place. `tall` is a phone held upright.
+pub fn spot(place: stage.Place, tall: bool) -> math.Vec3 {
+    let i = place.index().to_u64()
+    let at = layout(tall).places[i]
+    math.Vec3 { x: at.0, y: INSIDE[i], z: at.1 + (if place == .Oven { MOUTH } else { 0.0 }) }
+}
+
+/// So many crates one step of the counter holds.
+pub const ON_A_STEP: u64 = 6
+/// Up to so many stand in one row.
+const ONE_ROW: u64 = 4
+
+/// The floor of crate `i` when `count` of them stand on the counter: first the back step from left to right, then the
+/// front one, each in the middle. With more than twelve the steps go on to the right, and the fingers slide them.
+pub fn crate_at(i: u64, count: u64, tall: bool) -> math.Vec3 {
+    let l = layout(tall)
+    if count <= ONE_ROW { return math.Vec3 { x: beside(i, count, l.crates * 1.25), y: l.front.0, z: l.front.1 } }
+    let behind = (count + 1) / 2
+    if i < behind { math.Vec3 { x: beside(i, std.num.min(behind, ON_A_STEP), l.crates), y: l.back.0, z: l.back.1 } } else { math.Vec3 { x: beside(i - behind, std.num.min(count - behind, ON_A_STEP), l.crates), y: l.front.0, z: l.front.1 } }
+}
+fn beside(i: u64, of: u64, apart: f32) -> f32 { (i.to_f32() - (of.to_f32() - 1.0) * 0.5) * apart }
+
+@derive(Copy, Eq)
+pub enum Way { Out, GoingIn, In, GoingOut }
+
+@derive(Copy, Eq)
+pub struct Room {
+    pub way: Way = .Out
+    /// Seconds since `way` began.
+    pub since: f32 = 0.0
+    calm: bool = false
+    /// How far the eye is pushed aside and up by a hard landing now, in units.
+    jolt_x: f32 = 0.0
+    jolt_y: f32 = 0.0
+}
+
+/// The way in: so long the camera flies to the building, and so long it then settles in the room. Out is the same
+/// backwards. With reduced motion nothing flies: one picture melts into the other.
+const OUTDOORS: f32 = 0.85
+const INDOORS: f32 = 0.6
+const CALM_HALF: f32 = 0.28
+/// The picture melts over so much of each half, on the side where they meet.
+const MELTS: f32 = 0.26
+/// The room is seen from so much farther away and higher up at first, in units.
+const COMES_FROM: f32 = 7.0
+
+pub fn Room.enter(mut r: Room, calm: bool, mut told: Vec<stage.Cooked>) {
+    if r.way == .Out {
+        r = Room { way: .GoingIn, calm }
+        stage.add(mut told, .GoesIn)
+    }
+}
+
+pub fn Room.leave(mut r: Room, mut told: Vec<stage.Cooked>) {
+    if r.way == .In {
+        r = Room { way: .GoingOut, calm: r.calm }
+        stage.add(mut told, .GoesOut)
+    }
+}
+
+pub fn Room.step(mut r: Room, seconds: f32, mut told: Vec<stage.Cooked>) {
+    r.since += seconds
+    if r.way == .GoingIn && r.since >= r.first_half() + r.second_half() {
+        r = Room { way: .In, calm: r.calm }
+        stage.add(mut told, .IsIn)
+    } else if r.way == .GoingOut && r.since >= r.first_half() + r.second_half() {
+        r = Room { calm: r.calm }
+        stage.add(mut told, .IsOut)
+    }
+}
+
+fn Room.first_half(r: Room) -> f32 { if r.calm { CALM_HALF } else if r.way == .GoingIn { OUTDOORS } else { INDOORS } }
+fn Room.second_half(r: Room) -> f32 { if r.calm { CALM_HALF } else if r.way == .GoingIn { INDOORS } else { OUTDOORS } }
+
+/// While the island is still, or again, to be seen on the way: how near the camera is to the building, from 0 where the
+/// player looked from to 1 right over its open roof. `.None` while the room is to be drawn.
+pub fn Room.outdoors(r: Room) -> Option<f32> {
+    if r.way == .Out { return .Some(0.0) }
+    if r.way == .GoingIn && r.since < r.first_half() { return .Some(if r.calm { 0.0 } else { eased(r.since / r.first_half()) }) }
+    if r.way == .GoingOut && r.since >= r.first_half() { return .Some(if r.calm { 0.0 } else { eased(1.0 - (r.since - r.first_half()) / r.second_half()) }) }
+    .None
+}
+
+/// How much of the picture has melted into light, 0 to 1: all of it where island and room change places.
+pub fn Room.melted(r: Room) -> f32 {
+    if r.way == .In || r.way == .Out { return 0.0 }
+    let off = r.since - r.first_half()
+    let half = if off < 0.0 { r.first_half() } else { r.second_half() }
+    let left = 1.0 - std.f32.abs(off) / (half * (if r.calm { 1.0 } else { MELTS }))
+    smooth(std.f32.clamp(left, 0.0, 1.0))
+}
+
+/// How far the room is from being at rest, 1 where it takes over from the island and 0 when one can cook.
+fn Room.arriving(r: Room) -> f32 {
+    if r.calm { return 0.0 }
+    let t = match r.way {
+        .GoingIn => 1.0 - (r.since - r.first_half()) / r.second_half()
+        .GoingOut => r.since / r.first_half()
+        _ => 0.0
+    }
+    let left = std.f32.clamp(t, 0.0, 1.0)
+    left * left * (if r.way == .GoingIn { left } else { 1.0 })
+}
+
+fn smooth(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
+/// Slow at first, and nearly there at two thirds of the way, so one sees the roof lift off.
+fn eased(t: f32) -> f32 { smooth(std.f32.clamp(t * 1.12, 0.0, 1.0)) }
+
+/// The free share of the window's height below the front crates.
+const BELOW: f32 = 0.035
+/// The foot of the front step's crates is so far before their middle.
+const CRATE_HALF: f32 = 0.62
+/// What the fingers hold is so far from the eye.
+const REACH: f32 = 16.0
+
+/// The view inside, for this window: everything fits, and the crates stand at the bottom, where the thumbs are.
+pub fn Room.view(r: Room, width: f32, height: f32, edges: stage.Edges) -> stage.View {
+    let l = layout(height > width)
+    let half_up = std.f32.max(l.half_tall, l.half_wide * height / width)
+    let below = 1.0 - 2.0 * (BELOW + edges.bottom / height)
+    let foot = std.f32.atan2(l.eye.0 - l.front.0, l.eye.1 - l.front.1 - CRATE_HALF)
+    let down = foot - std.f32.atan2(half_up * below, 1.0)
+    let far = r.arriving() * COMES_FROM
+    let eye = math.Vec3 { x: r.jolt_x, y: l.eye.0 + far + r.jolt_y, z: l.eye.1 + far * 0.35 }
+    let ahead = math.Vec3 { x: 0.0, y: -std.f32.sin(down + far * 0.012), z: -std.f32.cos(down + far * 0.012) }
+    let v = stage.View.looking(eye, eye.add(ahead), 2.0 * std.f32.atan2(half_up, 1.0), REACH, width, height)
+    v.edges = edges
+    v
+}
+
+// The models, by their numbers in `forms/kitchen.blood`.
+const BRICK_OVEN: u16 = stage.FORM_KITCHEN + 3
+const CUTTING_BOARD: u16 = stage.FORM_KITCHEN + 4
+const STOVE: u16 = stage.FORM_KITCHEN + 5
+/// A low wooden cupboard with a hob.
+const HOB_TABLE: u16 = stage.FORM_KITCHEN + 15
+const KNIFE: u16 = stage.FORM_KITCHEN + 16
+const OVEN_PIPE: u16 = stage.FORM_KITCHEN + 17
+
+/// The pan's handle points back to the left, so nothing lies over the oven.
+const PAN_TURNED: f32 = -1.35
+
+/// What stands still in the room: stove, oven and table. Pan, pot, crates and food move: they are `Cooking.things`.
+pub fn Room.things(_r: Room, view: stage.View, mut things: Vec<stage.Thing>) {
+    let tall = view.height > view.width
+    let l = layout(tall)
+    stand(mut things, STOVE, l.places[0], 0.0)
+    stand(mut things, if tall { HOB_TABLE } else { STOVE }, l.places[1], 0.0)
+    // Upright it is a little lower, so its dome leaves the pan behind it in sight. The counter hides its foot.
+    stage.put(mut things, BRICK_OVEN, l.places[2].0, 0.0, l.places[2].1, 0.0, 1.0, if tall { 0.88 } else { 1.0 }, 0xFFFFFF, 0, true)
+    stand(mut things, CUTTING_BOARD, l.places[3], 0.0)
+    // It lies on the board, on top of the table, at the back, where nothing is cut.
+    stage.put(mut things, KNIFE, l.places[3].0 + 0.3, BOARD_THICK, l.places[3].1 - 0.35, -0.3, 1.0, 1.0, 0xFFFFFF, 0, true)
+    // On a phone the chimney would stand before the window's sill, and nobody misses it.
+    if !tall { stand(mut things, OVEN_PIPE, l.places[2], 0.0) }
+}
+const BOARD_THICK: f32 = 0.2
+fn stand(mut things: Vec<stage.Thing>, form: u16, at: (f32, f32), yaw: f32) { stage.put(mut things, form, at.0, 0.0, at.1, yaw, 1.0, 1.0, 0xFFFFFF, 0, true) }

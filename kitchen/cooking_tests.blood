@@ -1,0 +1,497 @@
+/// The fingers in the kitchen, played like in the browser: events in, happenings out.
+namespace kitchen
+
+const EGG: u8 = stage.THING_EGG
+const TOMATO: u8 = stage.THING_TOMATO
+const POTATO: u8 = stage.THING_POTATO
+const FRAME: f32 = 1.0 / 60.0
+
+/// A kitchen being played, with a clock for the events.
+struct Play {
+    k: Kitchen
+    view: stage.View
+    /// Everything that happened since the last look.
+    told: Vec<stage.Cooked>
+    ticks: u32 = 5000
+    frames: u64 = 0
+    asked: u64 = 0
+}
+
+fn playing(things: [u8], width: f32, height: f32) -> Play {
+    let room = Room {}
+    let p = Play { k: Kitchen.new(), view: room.view(width, height, stage.Edges {}), told: Vec.with_capacity<stage.Cooked>(400) }
+    p.k.told = Vec.with_capacity<stage.Cooked>(32)
+    p.k.room.way = .In
+    for t in things { p.k.cooking.shelf.bits = p.k.cooking.shelf.bits | 1u64 << t.to_u32() }
+    p.runs(FRAME)
+    p
+}
+fn on_phone(things: [u8]) -> Play { playing(things, 390.0, 844.0) }
+
+/// Frames go by, and the rules answer like `app` does it.
+fn Play.runs(mut p: Play, seconds: f32) {
+    let left = seconds
+    while left > 0.0 {
+        left -= FRAME
+        p.ticks = p.ticks + 167
+        p.frames += 1
+        p.k.step(FRAME, p.view)
+        if p.k.asks() is .Some(came) {
+            p.asked += 1
+            p.k.answer(came, p.asked == 1)
+        }
+        for t in p.k.told { p.told.push(t) }
+        p.k.told.clear()
+    }
+}
+
+fn Play.event(mut p: Play, kind: u32, finger: u32, x: f32, y: f32) {
+    let e = wire.Event { kind, id: finger, time: p.ticks, x, y, a: 1 }
+    let view = p.view
+    p.k.touched(e, view)
+}
+fn Play.key(mut p: Play, key: u32) {
+    let e = wire.Event { kind: wire.IN_KEY, id: key, time: p.ticks }
+    let view = p.view
+    p.k.touched(e, view)
+}
+fn Play.at_crate(p: Play, thing: u8) -> (f32, f32) { p.view.on_screen(p.k.cooking.home_of(thing)) ?? (0.0, 0.0) }
+fn Play.at_dish(p: Play, i: u64) -> (f32, f32) { p.view.on_screen(p.k.cooking.mouth(i)) ?? (0.0, 0.0) }
+fn Play.taps(mut p: Play, at: (f32, f32)) {
+    p.event(wire.IN_DOWN, 1, at.0, at.1)
+    p.runs(0.05)
+    p.event(wire.IN_UP, 1, at.0, at.1)
+}
+/// A finger goes from here to there in so many seconds. It is still down.
+fn Play.drags(mut p: Play, finger: u32, from: (f32, f32), to: (f32, f32), seconds: f32) {
+    p.event(wire.IN_DOWN, finger, from.0, from.1)
+    let steps = std.f32.max(2.0, std.f32.round(seconds / FRAME))
+    let i: f32 = 1.0
+    while i <= steps {
+        p.runs(FRAME * 0.5)
+        p.event(wire.IN_MOVE, finger, from.0 + (to.0 - from.0) * i / steps, from.1 + (to.1 - from.1) * i / steps)
+        i += 1.0
+    }
+}
+
+/// The happenings as letters, so a test reads like a story: taken, w thrown, fell in, begins, golden, Ready, home, missed.
+fn Play.story(p: Play) -> str {
+    let s = ""
+    for t in p.told {
+        let letter = match t {
+            .GoesIn | .IsIn | .GoesOut | .IsOut => "r", .Taken { .. } => "t", .PutBack { .. } => "h", .Thrown { .. } => "w", .FellIn { .. } => "f"
+            .Missed { .. } => "m", .Begins { .. } => "b", .Golden { .. } => "g", .Ready { .. } => "R", .Made { .. } => "M", .Funny { .. } => "F"
+        }
+        s = "$s$letter"
+    }
+    s
+}
+fn Play.star(p: Play) -> Option<bool> {
+    for t in p.told { if t is .Ready { star, .. } { return .Some(star) } }
+    .None
+}
+fn Play.lie(p: Play) -> u64 { p.k.cooking.count(0) + p.k.cooking.count(1) }
+fn Play.bodies(p: Play) -> u64 {
+    let n: u64 = 0
+    for b in p.k.cooking.bodies { if b.on { n += 1 } }
+    n
+}
+
+test "a tap sends the egg into the pan, a tap on the golden pan gives a fried egg with a star, each told once" {
+    let p = on_phone([EGG, TOMATO, POTATO])
+    p.taps(p.at_crate(EGG))
+    p.runs(1.0)
+    assert p.k.cooking.lies[0][0] == EGG
+    p.taps(p.at_dish(0))
+    p.runs(COOKS + 0.4)
+    p.taps(p.at_dish(0))
+    p.runs(1.5)
+    assert p.story() == "twfbgR"
+    assert p.star() == .Some(true)
+    assert p.lie() == 0
+    let ready = p.told[5]
+    assert ready is .Ready { meal: stage.MEAL_FRIED_EGG, place: .Pan, first: true, .. }
+}
+
+test "nobody has to press anything: the pan begins by itself after three seconds, and without a tap there is no star" {
+    let p = on_phone([EGG])
+    p.taps(p.at_crate(EGG))
+    p.runs(WAITS + 0.4)
+    assert p.story() == "twf"
+    p.runs(0.6)
+    assert p.story() == "twfb"
+    p.runs(COOKS + GOLDEN + 2.0)
+    assert p.story() == "twfbgR"
+    assert p.star() == .Some(false)
+    // The plate leaves, and nothing is left over.
+    p.runs(PLATE_STAYS + 1.0)
+    assert p.bodies() == 0
+    assert !p.k.cooking.plates[0].on
+}
+
+test "taken out too early it is the same meal without a star, and the tap that began it is not the one that ends it" {
+    let p = on_phone([EGG])
+    p.taps(p.at_crate(EGG))
+    p.runs(1.0)
+    p.taps(p.at_dish(0))
+    p.runs(0.2)
+    p.taps(p.at_dish(0))
+    p.runs(0.6)
+    assert p.story() == "twfb"
+    p.taps(p.at_dish(0))
+    p.runs(1.5)
+    assert p.story() == "twfbR"
+    assert p.star() == .Some(false)
+}
+
+test "a flick from the counter toward the pan or the pot goes in, on a phone and on a laptop" {
+    for i in 0..2u64 {
+        for wide in [false, true] {
+            let p = if wide { playing([EGG, TOMATO, POTATO, stage.THING_FLOUR, stage.THING_MILK], 1440.0, 900.0) } else { on_phone([EGG, TOMATO, POTATO, stage.THING_FLOUR, stage.THING_MILK]) }
+            for thing in [EGG, TOMATO, POTATO, stage.THING_FLOUR] {
+                p.told.clear()
+                let from = p.at_crate(thing)
+                let to = p.at_dish(i)
+                // The finger only goes a third of the way.
+                let third = (from.0 + (to.0 - from.0) * 0.33, from.1 + (to.1 - from.1) * 0.33)
+                p.drags(1, from, third, 0.1)
+                p.event(wire.IN_UP, 1, third.0, third.1)
+                p.runs(1.0)
+                assert p.story() == "twf"
+                assert p.k.cooking.lies[i][0] == thing
+                p.k.cooking.empty()
+            }
+        }
+    }
+}
+
+test "carried over the pan and let go it drops in" {
+    let p = on_phone([EGG])
+    let to = p.at_dish(0)
+    p.drags(1, p.at_crate(EGG), to, 0.8)
+    p.runs(0.3)
+    p.event(wire.IN_UP, 1, to.0, to.1)
+    p.runs(0.8)
+    assert p.story() == "twf"
+}
+
+test "what misses falls, bounces and comes home by itself, and nothing is lost" {
+    let p = on_phone([EGG, TOMATO])
+    let from = p.at_crate(TOMATO)
+    p.drags(1, from, (330.0, from.1 - 160.0), 0.6)
+    p.runs(0.3)
+    p.event(wire.IN_UP, 1, 330.0, from.1 - 160.0)
+    p.runs(4.0)
+    assert p.story() == "twmh"
+    assert p.bodies() == 0
+    assert p.lie() == 0
+}
+
+test "back on the counter it goes home without a word about missing" {
+    let p = on_phone([EGG, TOMATO])
+    let from = p.at_crate(TOMATO)
+    p.drags(1, from, (from.0 + 40.0, from.1), 0.4)
+    p.runs(0.3)
+    p.event(wire.IN_UP, 1, from.0 + 40.0, from.1)
+    p.runs(2.0)
+    assert p.story() == "th"
+    assert p.bodies() == 0
+}
+
+test "a finger that is taken away and a hidden tab send home what was held" {
+    for how in [wire.IN_CANCEL, wire.IN_HIDDEN] {
+        let p = on_phone([EGG, TOMATO])
+        p.drags(1, p.at_crate(EGG), (200.0, 300.0), 0.4)
+        p.event(how, 1, 200.0, 300.0)
+        p.runs(2.0)
+        assert p.story() == "th"
+        assert p.bodies() == 0
+        // The next finger works as always.
+        p.told.clear()
+        p.taps(p.at_crate(EGG))
+        p.runs(1.0)
+        assert p.story() == "twf"
+    }
+}
+
+/// How deep the middle of anything that flies is in the oven's dome: below 1 it is inside.
+fn Play.beside_oven(p: Play) -> f32 {
+    let at = layout(true).places[2]
+    let nearest: f32 = 9.0
+    for b in p.k.cooking.bodies {
+        if !b.on || b.shell > 0 || b.at.y < 0.0 { continue }
+        nearest = std.f32.min(nearest, math.Vec3 { x: (b.at.x - at.0) / 1.52, y: b.at.y / 2.05, z: (b.at.z - at.1 + 0.08) / 1.2 }.length())
+    }
+    nearest
+}
+
+test "on a phone nothing flies through the oven, neither to the pan nor home again" {
+    let eight: [u8; 8] = [stage.THING_BERRIES, stage.THING_MILK, EGG, POTATO, stage.THING_FLOUR, TOMATO, stage.THING_CARROT, stage.THING_FISH]
+    let there: f32 = 9.0
+    let home: f32 = 9.0
+    for thing in eight {
+        let p = on_phone(eight)
+        p.taps(p.at_crate(thing))
+        for _i in 0..50u32 {
+            p.runs(FRAME * 0.5)
+            there = std.f32.min(there, p.beside_oven())
+        }
+        p.runs(0.6)
+        p.key(wire.KEY_BACKSPACE)
+        for _i in 0..70u32 {
+            p.runs(FRAME * 0.5)
+            home = std.f32.min(home, p.beside_oven())
+        }
+        assert p.bodies() == 0
+    }
+    let far = "$there $home"
+    if there < 1.1 || home < 1.1 { assert far == "at least 1.1 each" }
+}
+
+test "two fingers throw into two places at the same time" {
+    let p = on_phone([EGG, TOMATO])
+    let a = p.at_dish(0)
+    let b = p.at_dish(1)
+    let from = p.at_crate(EGG)
+    let other = p.at_crate(TOMATO)
+    p.drags(1, from, (from.0 + (a.0 - from.0) * 0.5, from.1 + (a.1 - from.1) * 0.5), 0.3)
+    p.drags(2, other, b, 0.4)
+    assert p.bodies() == 2
+    p.runs(0.2)
+    p.event(wire.IN_UP, 2, b.0, b.1)
+    p.event(wire.IN_MOVE, 1, a.0, a.1)
+    p.runs(0.2)
+    p.event(wire.IN_UP, 1, a.0, a.1)
+    p.runs(1.0)
+    assert p.k.cooking.lies[0][0] == EGG
+    assert p.k.cooking.lies[1][0] == TOMATO
+}
+
+test "a tap that comes while the egg is still in the air is kept, and the egg lies there for a moment before it cooks" {
+    let p = on_phone([EGG])
+    p.taps(p.at_crate(EGG))
+    p.runs(0.3)
+    p.taps(p.at_dish(0))
+    p.runs(0.5)
+    assert p.story() == "twf"
+    p.runs(0.7)
+    assert p.story() == "twfb"
+    // With nothing there and nothing coming a tap means nothing for later.
+    let q = on_phone([EGG])
+    q.taps(q.at_dish(0))
+    q.runs(0.3)
+    q.taps(q.at_crate(EGG))
+    q.runs(1.6)
+    assert q.story() == "twf"
+}
+
+test "the plain list cooks a mix without a throw, and has three seconds for the star" {
+    let p = on_phone([EGG, TOMATO, POTATO, stage.THING_CARROT])
+    assert p.k.cooking.mix(.Pan, [EGG, EGG, stage.NOTHING])
+    assert p.k.cooking.list
+    assert p.k.cooking.count(0) == 1
+    // The pan is busy now, and the pot is not.
+    assert !p.k.cooking.mix(.Pan, [TOMATO, stage.NOTHING, stage.NOTHING])
+    p.runs(COOKS + GOLDEN * GOLDEN_SLOWER - 0.4)
+    p.k.cooking.taps_dish(0)
+    p.runs(1.5)
+    assert p.story() == "bgR"
+    assert p.star() == .Some(true)
+    p.told.clear()
+    assert p.k.cooking.mix(.Pot, [TOMATO, POTATO, stage.THING_CARROT])
+    p.runs(COOKS + GOLDEN * GOLDEN_SLOWER + 2.0)
+    assert p.told.len() == 3
+    assert p.star() == .Some(false)
+    p.runs(4.0)
+    assert p.bodies() == 0
+}
+
+test "the plain list refuses what is not on the shelf, an empty mix and a shut place, and sends home what waited there" {
+    let p = on_phone([EGG, TOMATO])
+    assert !p.k.cooking.mix(.Pan, [EGG, stage.THING_FISH, stage.NOTHING])
+    assert !p.k.cooking.mix(.Pan, [stage.NOTHING; 3])
+    assert !p.k.cooking.mix(.Oven, [EGG, stage.NOTHING, stage.NOTHING])
+    assert !p.k.cooking.mix(.Pan, [EGG, 200, stage.NOTHING])
+    assert p.lie() == 0
+    p.runs(0.2)
+    assert p.told.len() == 0
+    p.taps(p.at_crate(TOMATO))
+    // Not while it flies.
+    p.runs(0.2)
+    assert !p.k.cooking.mix(.Pan, [EGG, stage.NOTHING, stage.NOTHING])
+    p.runs(0.8)
+    assert p.k.cooking.mix(.Pan, [EGG, stage.NOTHING, stage.NOTHING])
+    p.runs(1.0)
+    assert p.story() == "twfhb"
+    assert p.k.cooking.lies[0] == [EGG, stage.NOTHING, stage.NOTHING]
+}
+
+test "three different things fit, the fourth and the same one again do not" {
+    let p = on_phone([EGG, TOMATO, POTATO, stage.THING_FLOUR])
+    for thing in [EGG, TOMATO, TOMATO, POTATO] {
+        p.taps(p.at_crate(thing))
+        p.runs(0.8)
+    }
+    assert p.k.cooking.count(0) == 3
+    assert p.k.cooking.count(1) == 0
+    p.taps(p.at_crate(stage.THING_FLOUR))
+    p.runs(0.8)
+    assert p.k.cooking.count(0) == 3
+}
+
+test "while the pan cooks, a tap sends the next thing into the pot" {
+    let p = on_phone([EGG, TOMATO])
+    p.taps(p.at_crate(EGG))
+    p.runs(1.0)
+    p.taps(p.at_dish(0))
+    p.runs(0.3)
+    p.taps(p.at_crate(TOMATO))
+    p.runs(1.0)
+    assert p.k.cooking.lies[1][0] == TOMATO
+}
+
+test "keys cook an egg, and golden is three times as long for them" {
+    let p = on_phone([EGG, TOMATO])
+    p.key('1')
+    p.key(wire.KEY_ENTER)
+    p.runs(1.0)
+    let lies = p.k.cooking.lies[0][0]
+    assert lies == EGG
+    p.key(32)
+    p.runs(COOKS + GOLDEN * GOLDEN_SLOWER - 0.5)
+    p.key(32)
+    p.runs(1.5)
+    assert p.story() == "twfbgR"
+    assert p.star() == .Some(true)
+}
+
+test "the arrows walk along all crates of both steps and stop at the ends" {
+    let p = on_phone([EGG, TOMATO, POTATO, stage.THING_FLOUR, stage.THING_MILK, stage.THING_CARROT])
+    p.key(wire.KEY_LEFT)
+    assert p.k.cooking.at == stage.THING_MILK
+    p.key(wire.KEY_DOWN)
+    assert p.k.cooking.at == stage.THING_FLOUR
+    for _i in 0..9u32 { p.key(wire.KEY_RIGHT) }
+    assert p.k.cooking.at == stage.THING_CARROT
+    p.key(wire.KEY_UP)
+    assert p.k.cooking.at == POTATO
+}
+
+test "a calm player has three seconds, and nothing shakes or stops" {
+    let p = on_phone([EGG])
+    p.k.cooking.calm = true
+    p.taps(p.at_crate(EGG))
+    p.runs(1.0)
+    assert p.k.cooking.shake() == 0.0
+    p.taps(p.at_dish(0))
+    p.runs(COOKS + GOLDEN * GOLDEN_SLOWER - 0.4)
+    p.taps(p.at_dish(0))
+    p.runs(1.5)
+    assert p.star() == .Some(true)
+}
+
+test "a mix that makes nothing is funny, all of it comes home, and the second thing is paler from then on" {
+    for i in 0..2u64 {
+        let p = on_phone([stage.THING_BERRIES, stage.THING_FISH])
+        if resolve(stage.PLACES[i], [stage.THING_BERRIES, stage.THING_FISH]) is .Nothing {} else { continue }
+        p.taps(p.at_dish(i))
+        for thing in [stage.THING_BERRIES, stage.THING_FISH] {
+            p.taps(p.at_crate(thing))
+            p.runs(0.8)
+        }
+        p.taps(p.at_dish(i))
+        p.runs(COOKS + GOLDEN + FUNNY + 3.0)
+        assert p.story() == "twftwfbgFhh"
+        assert p.bodies() == 0
+        assert p.lie() == 0
+        assert !p.k.cooking.is_pale(stage.THING_FISH)
+        p.taps(p.at_crate(stage.THING_BERRIES))
+        p.runs(1.0)
+        assert p.k.cooking.is_pale(stage.THING_FISH)
+    }
+}
+
+test "with all forty things the counter slides, and springs back at its ends" {
+    let all: [u8; 40] = [0; 40]
+    for i in 0..40u64 { all[i] = i.to_u8() }
+    let p = on_phone(all)
+    let from = p.at_crate(2)
+    p.drags(1, from, (from.0 - 200.0, from.1 + 4.0), 0.15)
+    assert p.bodies() == 0
+    let at = p.k.cooking.slid
+    assert at < -2.0
+    p.event(wire.IN_UP, 1, from.0 - 200.0, from.1 + 4.0)
+    p.runs(0.3)
+    assert p.k.cooking.slid < at
+    for _i in 0..12u32 {
+        p.drags(1, (300.0, from.1), (20.0, from.1), 0.1)
+        p.event(wire.IN_UP, 1, 20.0, from.1)
+        p.runs(0.1)
+    }
+    p.runs(2.0)
+    assert std.f32.abs(p.k.cooking.slid + p.k.cooking.longest_slide()) < 0.01
+    // Up from there it still comes out.
+    p.told.clear()
+    let last = p.at_crate(39)
+    p.drags(1, last, (last.0, last.1 - 80.0), 0.3)
+    assert p.story() == "t"
+}
+
+test "ten minutes of wild play lose nothing, stay in the room and take no memory" {
+    let p = on_phone([EGG, TOMATO, POTATO, stage.THING_FLOUR, stage.THING_MILK, stage.THING_CARROT, stage.THING_ONION, stage.THING_FISH])
+    let dice: u32 = 7
+    let things: Vec<stage.Thing> = Vec.with_capacity<stage.Thing>(200)
+    let most: u64 = 0
+    for turn in 0..6000u32 {
+        dice = dice.wrapping_mul(1664525).wrapping_add(1013904223)
+        let x = (dice >> 8 & 0xFF).to_f32() / 255.0 * 390.0
+        let y = (dice >> 16 & 0xFF).to_f32() / 255.0 * 844.0
+        let finger = 1 + (dice >> 24 & 1)
+        match dice >> 25 & 7 {
+            0 | 1 => p.event(wire.IN_DOWN, finger, x, if turn % 3 == 0 { y } else { 640.0 + y * 0.2 })
+            2 | 3 | 4 => p.event(wire.IN_MOVE, finger, x, y)
+            5 => p.event(wire.IN_UP, finger, x, y)
+            6 => p.key(if turn % 2 == 0 { wire.KEY_ENTER } else { 32 })
+            _ => if turn % 5 == 0 { p.event(wire.IN_CANCEL, finger, x, y) }
+        }
+        p.runs(0.1)
+        p.told.clear()
+        most = std.num.max(most, p.bodies())
+        for b in p.k.cooking.bodies {
+            if !b.on { continue }
+            assert std.f32.is_finite(b.at.x) && std.f32.is_finite(b.at.y) && std.f32.is_finite(b.at.z)
+            assert b.at.y > -9.0 && b.at.y < 16.0
+            assert std.f32.abs(b.at.x) < 14.0
+        }
+        things.clear()
+        p.k.cooking.things(p.view, mut things)
+    }
+    assert things.cap() == 200
+    assert most < MOST_BODIES
+    p.event(wire.IN_HIDDEN, 0, 0.0, 0.0)
+    p.runs(20.0)
+    assert p.bodies() == 0
+    assert p.lie() == 0
+}
+
+test "on a phone the plate floats clear of the oven's dome" {
+    let p = on_phone([EGG])
+    let oven = layout(true).places[2]
+    let plate = p.k.cooking.plate_at(0)
+    // The rim at the back, where it comes nearest, with what the plate sways and dips.
+    let back = plate.z - 1.35 * MEAL_SIZE
+    let y = (plate.y - 0.1) / 2.05
+    let z = (back - oven.1 + 0.08) / 1.2
+    assert y * y + z * z > 1.0
+}
+
+test "an egg that shares the pan keeps its white inside" {
+    // Alone, in the middle, it just fits.
+    for lies in [[EGG, TOMATO, stage.NOTHING], [TOMATO, EGG, stage.NOTHING], [EGG, stage.THING_MILK, stage.THING_FLOUR], [stage.THING_MILK, stage.THING_FLOUR, EGG]] {
+        for k in 0..3u64 {
+            if lies[k] != EGG { continue }
+            let egg = place_of(lies, k, 0)
+            assert egg.0.length() + egg.1 <= EGG_WIDE + 0.05
+        }
+    }
+}

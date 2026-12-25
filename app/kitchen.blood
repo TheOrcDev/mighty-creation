@@ -1,0 +1,184 @@
+/// The kitchen and the game: the door, the file it waits for, and a frame inside. While somebody cooks, the island waits.
+/// `cook_*` lies in the kitchen's own file: call it only when `Game.kitchen_here`.
+namespace app
+
+/// What the game knows of the kitchen.
+pub struct Cook {
+    /// Empty until somebody goes in for the first time: making one needs the kitchen's file.
+    room: Vec<kitchen.Kitchen>
+    /// Somebody stands at the door, and goes in as soon as the file is here.
+    at_door: bool = false
+    /// Seconds the kitchen has stood on this island in this session, until its line was said.
+    stood: f32 = 0.0
+    said: bool = false
+}
+
+/// True while the kitchen has the screen, on the way in and out too.
+fn Game.cooks(g: Game) -> bool { g.cook.room.len() > 0 && g.cook.room[0].is_open() }
+
+/// Whether the kitchen stands on the player's own island: with people, and four things to cook with.
+fn Game.has_kitchen(g: Game) -> bool { g.land.kitchen.on && !g.visiting.on }
+
+/// Whether one may go in: the house stands, nothing big is going on, and it is the player's own island.
+fn Game.may_cook(g: Game) -> bool {
+    if !g.has_kitchen() { return false }
+    if g.bench.on || g.names.on || g.trial.on || g.visiting.on || g.walks() || g.standing_era == 0 || g.missions_here && g.feasts() { return false }
+    !g.opening.on && !g.stone.on && !g.stone.clears_view() && !g.stone.is_arriving() && !g.turning && !g.scene.camera.showing
+}
+
+/// The house in a tap: a ball around its walls and its roof, in units.
+const HOUSE_BALL: f32 = 1.25 * world.KITCHEN_SIZE
+const HOUSE_MIDDLE: f32 = 1.0 * world.KITCHEN_SIZE
+
+/// True when this ray from the eye meets the kitchen, and nothing of the land lies before it.
+fn Game.kitchen_tapped(mut g: Game, from: math.Vec3, way: math.Vec3) -> bool {
+    if !g.land.kitchen.on { return false }
+    let middle = g.land.kitchen.foot.add(math.Vec3 { x: 0.0, y: HOUSE_MIDDLE, z: 0.0 })
+    let .Some(far) = draw.ray_ball(from, way, middle, HOUSE_BALL) else { return false }
+    if g.land_under(from, way) is .Some(ground) { if ground.sub(from).length() < far { return false } }
+    g.begin_cooking()
+    true
+}
+
+/// A tap on the kitchen, or its button. Without the file it is asked for, and the door opens when it comes.
+fn Game.begin_cooking(mut g: Game) {
+    if !g.may_cook() { return }
+    g.asks_kitchen = true
+    g.cook.at_door = true
+}
+
+/// How long the house stands before a line says that one can go in: it is seen first.
+const SAID_AFTER: f32 = 6.0
+
+/// Once a frame outside: whoever waits at the door goes in.
+fn Game.step_door(mut g: Game, step: f32) {
+    g.page.kitchen_stands(g.has_kitchen())
+    if !g.cook.said && g.second && g.land.kitchen.on && g.may_cook() {
+        g.cook.stood += step
+        if g.cook.stood > SAID_AFTER {
+            g.cook.said = true
+            // An island from before the kitchen hears it too, and nobody who has ever cooked. Each island says it once for
+            // good: whoever does not care to go in is not asked again.
+            if game.meal_count(g.island) == 0 && !g.island.settings.kitchen_told {
+                g.island.settings.kitchen_told = true
+                g.page.kitchen_opened()
+                g.save()
+            }
+        }
+    }
+    g.step_sign(step)
+    if !g.cook.at_door || !g.kitchen_here { return }
+    g.cook.at_door = false
+    if g.may_cook() { g.cook_enter() }
+}
+
+/// How fast the meal on the sign turns, in radians a second.
+const SIGN_TURNS: f32 = 0.5
+
+/// The last meal turns on the sign. Its model lies in the kitchen's file, which whoever has cooked gets once all is calm.
+fn Game.step_sign(mut g: Game, step: f32) {
+    if g.land.kitchen.meal {
+        if !g.is_calm() { g.land.kitchen.turned = (g.land.kitchen.turned + step * SIGN_TURNS) % std.f32.TAU }
+        return
+    }
+    if !g.cook.said || !g.land.kitchen.on || game.meal_count(g.island) == 0 { return }
+    g.asks_kitchen = true
+    if g.kitchen_here { g.cook_sign() }
+}
+
+@inline(never)
+fn Game.cook_sign(mut g: Game) { g.puts_up_sign() }
+
+fn Game.puts_up_sign(mut g: Game) {
+    if g.flags & wire.FLAG_NO_GRAPHICS != 0 { return }
+    let last: Vec<u8> = []
+    game.last_meals(g.island, mut last)
+    // One of a later build has no model here: the one before it will do.
+    for i in 0..last.len() {
+        if !g.land.kitchen.meal { g.land.kitchen.meal = g.scene.sends_sign(mut g.out, last[last.len() - 1 - i]) }
+    }
+}
+
+@inline(never)
+fn Game.cook_enter(mut g: Game) {
+    // What the fingers hold goes back first, and no finger from outside goes on inside.
+    g.empty_hands()
+    g.hand.touched(wire.Event { kind: wire.IN_HIDDEN }, g.view)
+    g.tap = .None
+    // Another one may be the last when the player comes out.
+    g.land.kitchen.meal = false
+    let calm = g.is_calm()
+    if g.cook.room.is_empty() { g.cook.room.push(kitchen.Kitchen.new()) }
+    g.cook.room[0].enter(g.island.found, game.made_things(g.island), calm)
+}
+
+@inline(never)
+fn Game.cook_leave(mut g: Game) { g.cook.room[0].leave() }
+
+/// Out at once, without the way back: this island is about to be another one.
+@inline(never)
+fn Game.cook_shut(mut g: Game) {
+    g.cook.room[0].shut()
+    let view = g.cook.room[0].view(g.width, g.height, g.edges)
+    g.sound.cooked(mut g.out, g.cook.room[0].told, view, 0.0)
+    g.page.cooked(mut g.out, g.cook.room[0].told, 0, 0, 0.0)
+    g.cook.room[0].told.clear()
+}
+
+/// An event while the kitchen has the screen.
+@inline(never)
+fn Game.cook_touched(mut g: Game, e: wire.Event) {
+    if e.kind == wire.IN_KEY && e.id == wire.KEY_ESCAPE && !g.page.is_covered() { return g.cook.room[0].leave() }
+    let view = g.cook.room[0].view(g.width, g.height, g.edges)
+    if !g.page.is_covered() { g.cook.room[0].touched(e, view) }
+    g.page.kitchen_touched(e, mut g.asked)
+}
+
+/// Cook, pressed in the plain list, or Take it out, which comes without things. What cannot go in changes nothing, and the page says so by itself.
+@inline(never)
+fn Game.cook_mix(mut g: Game, place: stage.Place, things: [u8; 3]) {
+    if things[0] == stage.NOTHING { return g.cook.room[0].cooking.taps_dish(place.index().to_u64()) }
+    let _ = g.cook.room[0].cooking.mix(place, things)
+}
+
+/// A whole frame inside, after the events.
+@inline(never)
+fn Game.cook_frame(mut g: Game, step: f32) {
+    let view = g.cook.room[0].view(g.width, g.height, g.edges)
+    g.cook.room[0].cooking.list = g.page.is_list()
+    g.cook.room[0].step(step, view)
+    if g.cook.room[0].asks() is .Some(is) {
+        let first = g.keeps_meal(is)
+        g.cook.room[0].answer(is, first)
+    }
+    // The gold star comes later than the meal, which is kept since the rules spoke.
+    for i in 0..g.cook.room[0].told.len() {
+        if g.cook.room[0].told[i] is .Ready { meal, star, .. } {
+            if star && !game.has_meal_star(g.island, meal) {
+                let _ = game.cook(mut g.island, meal, 0, true)
+                g.save()
+            }
+        }
+    }
+    // The sign has the new meal before the camera comes past it.
+    for i in 0..g.cook.room[0].told.len() { if g.cook.room[0].told[i] is .GoesOut { g.puts_up_sign() } }
+    if g.flags & wire.FLAG_NO_GRAPHICS == 0 && !g.page.is_list() {
+        g.cook_picture(view, step)
+    }
+    g.sound.cooked(mut g.out, g.cook.room[0].told, view, step)
+    g.page.cooked(mut g.out, g.cook.room[0].told, game.meal_count(g.island), g.cook.room[0].cooking.shelf.bits, step)
+    g.labels.clear()
+    g.page.step(mut g.out, g.told, g.labels, step)
+    g.cook.room[0].told.clear()
+}
+
+/// Keeps what a mix became, before anyone sees it. True the very first time.
+fn Game.keeps_meal(mut g: Game, is: kitchen.Outcome) -> bool {
+    let first = match is {
+        .Meal { meal, way } => game.cook(mut g.island, meal, way, false)
+        .Made { thing } => game.cook(mut g.island, game.MADE_MEAL_BASE + thing - stage.THING_CHEESE, 0, false)
+        .Nothing => { return false }
+    }
+    if first { g.save() }
+    first
+}

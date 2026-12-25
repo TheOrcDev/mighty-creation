@@ -96,6 +96,7 @@ minutes, even on a strong computer.
 | `asks/`, `wishes/` | What the island asks for, and the Hint button |
 | `turning/` | How a new era begins |
 | `missions/` | The Festival: what people wish for, and its big evening |
+| `kitchen/` | The kitchen: what stands on the counter, throwing it into a pan or a pot, and what becomes of it |
 | `sound/`, `page/` | Sounds and music. Names, settings and the plain list |
 | `stage/`, `wire/` | Words the folders share, and the contract with the loader |
 | `app/` | Joins all of it, and tests the whole game |
@@ -121,7 +122,8 @@ Tests and checks fail when one of these is broken.
 On 25 December 2026 our check counted 476,876 bytes for the first download and 857,066 for the whole game. It
 packs the files itself; a web server may pack them a little better or worse. What a new player does not need at
 once comes in two more files after the start. The Festival's own file, at most 35,000 bytes, is not in that sum: only
-islands that have found the Festival load it.
+islands that have found the Festival load it. Nor is the kitchen's, at most 100,000 bytes: it comes when somebody goes
+in, after the Festival's, because the files come in order.
 
 ## How it is published
 

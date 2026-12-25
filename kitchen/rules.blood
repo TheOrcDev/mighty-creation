@@ -1,0 +1,258 @@
+/// What stands on the counter, and what a mix becomes. Whole numbers only.
+/// Implements docs/COOKING.md section 3: exact recipes, one-at-a-time seasoning stripping
+/// (salt, herbs, spice, chili), and kind fallbacks.
+namespace kitchen
+
+/// What is on the counter: one bit for each `stage.THING_*`.
+@derive(Copy, Eq)
+pub struct Shelf { pub bits: u64 = 0 }
+
+/// True when `thing` (0..39) stands on the counter.
+pub fn Shelf.has(s: Shelf, thing: u8) -> bool {
+    thing < 64 && ((s.bits >> thing.to_u32()) & 1u64) == 1u64
+}
+
+/// Number of ingredients currently on the counter.
+pub fn Shelf.count(s: Shelf) -> u32 {
+    let n: u32 = 0
+    for i in 0..stage.THING_COUNT {
+        if s.has(i.to_u8()) { n += 1 }
+    }
+    n
+}
+
+/// What a mix becomes. `way` says which recipe of the meal it was, 0 to 7.
+@derive(Copy, Eq)
+pub enum Outcome {
+    Meal { meal: u8, way: u8 }
+    Made { thing: u8 }
+    Nothing
+}
+
+/// True when the island has people and at least four open ingredients, so the kitchen opens.
+pub fn opens(found: game.Found) -> bool { game.kitchen_opens(found) }
+
+/// True when `meal` (0..99) helps Fun (J); false when it helps Food (F).
+pub fn is_meal_fun(meal: u8) -> bool {
+    if meal >= 100 { return false }
+    if meal < 64 {
+        ((MEAL_FUN_LO >> meal.to_u32()) & 1u64) == 1u64
+    } else {
+        ((MEAL_FUN_HI >> (meal - 64).to_u32()) & 1u64) == 1u64
+    }
+}
+
+priv fn is_step1_thing(thing: u8) -> bool {
+    thing < 64 && ((STEP1_THINGS >> thing.to_u32()) & 1u64) == 1u64
+}
+
+priv fn is_step1_meal(meal: u8) -> bool {
+    meal < 64 && ((STEP1_MEALS >> meal.to_u32()) & 1u64) == 1u64
+}
+
+priv fn is_seasoning(thing: u8) -> bool {
+    thing.to_u64() < stage.THING_COUNT && THING_KIND[thing.to_u64()] == KIND_SEASONING
+}
+
+/// The counter of an island for a given build `step` (1 = 8 step-1 things; >= 2 = all 40 things).
+pub fn shelf_for(found: game.Found, made: u8, step: u8) -> Shelf {
+    let bits: u64 = 0
+    for i in 0..ISLAND_THING_COUNT {
+        let src = THING_SOURCES[i]
+        let has_a = found.has(src.first)
+        let has_b = src.second != stage.NOTHING && found.has(src.second)
+        if has_a || has_b {
+            bits = bits | (1u64 << i.to_u32())
+        }
+    }
+    if step > 1 {
+        let made_bits = (made & 0x0Fu8).to_u64()
+        bits = bits | (made_bits << ISLAND_THING_COUNT.to_u32())
+        // Bread on the island also puts Bread on the counter (docs/COOKING.md section 12).
+        if found.has(content.ITEM_BREAD) {
+            bits = bits | (1u64 << stage.THING_BREAD.to_u32())
+        }
+    } else {
+        bits = bits & STEP1_THINGS
+    }
+    Shelf { bits }
+}
+
+/// The counter of an island: from its finds, and `made` with a bit each for cheese, dough, pasta and bread.
+pub fn shelf(found: game.Found, made: u8) -> Shelf {
+    shelf_for(found, made, OPEN_STEP)
+}
+
+/// Deduplicates and sorts up to three valid ingredients into `out[0..n]`.
+/// Returns 0 when empty, invalid, or more than 3 distinct ingredients are given.
+priv fn normalize_mix(things: [u8], mut out: [u8; 3]) -> u64 {
+    let n: u64 = 0
+    for i in 0..things.len() {
+        let t = things[i]
+        if t == stage.NOTHING { continue }
+        if t.to_u64() >= stage.THING_COUNT { return 0 }
+        let dup = false
+        for j in 0..n {
+            if out[j] == t { dup = true }
+        }
+        if dup { continue }
+        if n >= 3 { return 0 }
+        out[n] = t
+        n += 1
+    }
+    // Insertion sort up to 3 elements ascending.
+    if n >= 2 && out[0] > out[1] {
+        let tmp = out[0]
+        out[0] = out[1]
+        out[1] = tmp
+    }
+    if n == 3 {
+        if out[1] > out[2] {
+            let tmp = out[1]
+            out[1] = out[2]
+            out[2] = tmp
+        }
+        if out[0] > out[1] {
+            let tmp = out[0]
+            out[0] = out[1]
+            out[1] = tmp
+        }
+    }
+    n
+}
+
+/// Looks up one exact sorted triple `(a, b, c)` in `MADE_RECIPES` and `MEAL_RECIPES`.
+priv fn lookup_exact(place_idx: u8, a: u8, b: u8, c: u8, step: u8) -> Outcome {
+    if step > 1 && c == stage.NOTHING {
+        for i in 0..MADE_RECIPES.len() {
+            let r = MADE_RECIPES[i]
+            if r.place == place_idx && r.a == a && r.b == b {
+                return .Made { thing: r.thing }
+            }
+        }
+    }
+    for i in 0..MEAL_RECIPES.len() {
+        let r = MEAL_RECIPES[i]
+        if r.place == place_idx && r.a == a && r.b == b && r.c == c {
+            if step == 1 && !is_step1_meal(r.meal) {
+                return .Nothing
+            }
+            return .Meal { meal: r.meal, way: r.way }
+        }
+    }
+    .Nothing
+}
+
+/// Looks up `arr[0..n]` directly in exact recipes.
+priv fn lookup_slice(place_idx: u8, arr: [u8; 3], n: u64, step: u8) -> Outcome {
+    if n == 1 {
+        lookup_exact(place_idx, arr[0], stage.NOTHING, stage.NOTHING, step)
+    } else if n == 2 {
+        lookup_exact(place_idx, arr[0], arr[1], stage.NOTHING, step)
+    } else if n == 3 {
+        lookup_exact(place_idx, arr[0], arr[1], arr[2], step)
+    } else {
+        .Nothing
+    }
+}
+
+/// Removes `drop` from sorted `src[0..n]` into `dst`, returning the new length (or `n` if absent).
+priv fn without_one(src: [u8; 3], n: u64, drop: u8, mut dst: [u8; 3]) -> u64 {
+    let m: u64 = 0
+    for i in 0..n {
+        if src[i] != drop {
+            dst[m] = src[i]
+            m += 1
+        }
+    }
+    m
+}
+
+/// Priority order for dropping optional seasonings (docs/COOKING.md section 3, rule 3).
+priv const SEASONING_ORDER: [u8; 4] = [stage.THING_SALT, stage.THING_HERBS, stage.THING_SPICE, stage.THING_CHILI]
+
+/// Resolves one, two or three ingredients in a place for a given build `step`.
+pub fn resolve_for(place: stage.Place, things: [u8], step: u8) -> Outcome {
+    let s: [u8; 3] = [stage.NOTHING; 3]
+    let n = normalize_mix(things, mut s)
+    if n == 0 { return .Nothing }
+
+    let place_idx = place.index()
+    if step == 1 {
+        if place != .Pan && place != .Pot { return .Nothing }
+        for i in 0..n {
+            if !is_step1_thing(s[i]) { return .Nothing }
+        }
+    }
+
+    // Rule 2: exact recipe first.
+    let direct = lookup_slice(place_idx, s, n, step)
+    if direct != .Nothing { return direct }
+
+    // Rule 3: strip optional seasonings one at a time in order: salt, herbs, spice, chili.
+    if n >= 2 {
+        for si in 0..SEASONING_ORDER.len() {
+            let sub: [u8; 3] = [stage.NOTHING; 3]
+            let m = without_one(s, n, SEASONING_ORDER[si], mut sub)
+            if m < n && m >= 1 {
+                let hit = lookup_slice(place_idx, sub, m, step)
+                if hit != .Nothing { return hit }
+            }
+        }
+    }
+    if n == 3 {
+        for si in 0..SEASONING_ORDER.len() {
+            let sub1: [u8; 3] = [stage.NOTHING; 3]
+            let m1 = without_one(s, 3, SEASONING_ORDER[si], mut sub1)
+            if m1 == 2 {
+                for sj in (si + 1)..SEASONING_ORDER.len() {
+                    let sub2: [u8; 3] = [stage.NOTHING; 3]
+                    let m2 = without_one(sub1, 2, SEASONING_ORDER[sj], mut sub2)
+                    if m2 == 1 {
+                        let hit = lookup_slice(place_idx, sub2, 1, step)
+                        if hit != .Nothing { return hit }
+                    }
+                }
+            }
+        }
+    }
+
+    // Rule 4: kind fallback on the non-seasoning ingredients (2 or 3 of the same kind).
+    let base: [u8; 3] = [stage.NOTHING; 3]
+    let bn: u64 = 0
+    for i in 0..n {
+        if !is_seasoning(s[i]) {
+            base[bn] = s[i]
+            bn += 1
+        }
+    }
+    let check_arr = if bn > 0 { base } else { s }
+    let check_n = if bn > 0 { bn } else { n }
+    if check_n >= 2 {
+        let kind = THING_KIND[check_arr[0].to_u64()]
+        let all_same = true
+        for i in 1..check_n {
+            if THING_KIND[check_arr[i].to_u64()] != kind {
+                all_same = false
+            }
+        }
+        if all_same {
+            for i in 0..KIND_RULES.len() {
+                let kr = KIND_RULES[i]
+                if kr.place == place_idx && kr.kind == kind {
+                    if step == 1 && !is_step1_meal(kr.meal) {
+                        return .Nothing
+                    }
+                    return .Meal { meal: kr.meal, way: 0 }
+                }
+            }
+        }
+    }
+
+    .Nothing
+}
+
+/// What one, two or three different things become in a place (using `OPEN_STEP`).
+pub fn resolve(place: stage.Place, things: [u8]) -> Outcome {
+    resolve_for(place, things, OPEN_STEP)
+}

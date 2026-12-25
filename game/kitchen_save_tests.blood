@@ -1,0 +1,197 @@
+/// Tests for cooking save/link encoding, log non-overlap, meal_count, made_things, and old-save parity.
+namespace game
+
+test "save and link log ranges never overlap across oddities, finds, meals, favourites, groups and missions" {
+    // Oddities: 0..39
+    for id in 0..content.ODDITY_COUNT {
+        let e = id.to_u16()
+        assert content.is_valid_oddity(e)
+        assert (e & 0xFF00u16) != 0x4000u16
+        assert !is_kitchen_entry(e)
+    }
+    // Finds: 0x4000..0x40FF
+    for item in 0..256u16 {
+        let e = 0x4000u16 + item
+        assert !content.is_valid_oddity(e)
+        assert !is_kitchen_entry(e)
+    }
+    // Meals & made things: 0x5000..0x57FF (way 0..7, star 0..1, meal 0..127)
+    for way in 0..8u8 {
+        for star_i in 0..2u8 {
+            let star = star_i == 1u8
+            for meal in 0..MAX_MEAL_SLOTS {
+                let e = meal_entry(meal, way, star)
+                assert is_meal_entry(e)
+                assert !is_favourite_entry(e)
+                assert !is_meal_group_entry(e)
+                assert !content.is_valid_oddity(e)
+                assert meal_of_entry(e) == meal
+                assert way_of_entry(e) == way
+                assert star_of_entry(e) == star
+            }
+        }
+    }
+    // Favourites: 0x5800..0x5FFF (place 0..15, meal 0..127)
+    for place in 0..16u8 {
+        for meal in 0..MAX_MEAL_SLOTS {
+            let e = favourite_entry(place, meal)
+            assert is_favourite_entry(e)
+            assert !is_meal_entry(e)
+            assert !is_meal_group_entry(e)
+            assert !content.is_valid_oddity(e)
+        }
+    }
+    // Link packed meal groups: 0x6000..0x6FFF (group 0..15, bits 0..255)
+    for g in 0..16u16 {
+        let lo = MEAL_GROUP_BASE + (g << 8u16)
+        let hi = lo + 255u16
+        assert is_meal_group_entry(lo) && is_meal_group_entry(hi)
+        assert !is_meal_entry(lo) && !is_favourite_entry(lo)
+        assert !is_meal_entry(hi) && !is_favourite_entry(hi)
+    }
+    // Missions (0x7000..0x7FFF) stay outside kitchen range.
+    assert !is_kitchen_entry(0x7000u16) && !is_kitchen_entry(0x7FFFu16)
+}
+
+test "game.cook, meal_count and made_things track first cook, later gold star and made ingredients" {
+    let s = SaveData.new(42u32)
+    assert meal_count(s) == 0 && made_things(s) == 0
+    assert !has_meal(s, 0) && !has_meal_star(s, 0)
+
+    // First cook of Fried egg (0), way 0, no star.
+    assert cook(mut s, 0u8, 0u8, false)
+    assert meal_count(s) == 1 && has_meal(s, 0) && !has_meal_star(s, 0)
+    assert s.generation == 1u32
+
+    // Cooking again without star returns false and does not bump generation.
+    assert !cook(mut s, 0u8, 2u8, false)
+    assert s.generation == 1u32
+    assert way_of_entry(s.meals[0]) == 0u8
+
+    // Cooking again WITH gold star returns false, adds the star, keeps original way, and bumps generation.
+    assert !cook(mut s, 0u8, 3u8, true)
+    assert has_meal_star(s, 0)
+    assert way_of_entry(s.meals[0]) == 0u8
+    assert s.generation == 2u32
+
+    // Cooking again without star never removes an earned star.
+    assert !cook(mut s, 0u8, 0u8, false)
+    assert has_meal_star(s, 0)
+    assert s.generation == 2u32
+
+    // Made ingredients (124..127) set made_things bits and do NOT increment meal_count.
+    assert cook(mut s, MADE_MEAL_BASE, 0u8, false) // cheese -> bit 0
+    assert cook(mut s, MADE_MEAL_BASE + 2u8, 0u8, false) // pasta -> bit 2
+    assert meal_count(s) == 1
+    assert made_things(s) == 0x05u8
+    assert !cook(mut s, MADE_MEAL_BASE, 0u8, false)
+
+    // Favourites do not increment meal_count or made_things.
+    s.meals.push(favourite_entry(3u8, 0u8))
+    assert meal_count(s) == 1 && made_things(s) == 0x05u8
+
+    // Out-of-range meal id is ignored.
+    assert !cook(mut s, 128u8, 0u8, true)
+}
+
+test "saves and links round-trip 100 meals, stars, made things, favourites and stay compact" {
+    let s = SaveData.new(2026u32)
+    s.found = Found.all_core()
+    s.era = content.LAST_ERA
+    s.celebrated_era = content.LAST_ERA
+    s.oddities = [2u16, 17]
+    s.unknown = [0x7001u16, 0x7044]
+
+    // Baseline without meals stays exact.
+    let plain_save = encode_save(s)
+    let plain_link = encode_link(s)
+
+    // Cook all 100 meals (alternating stars and ways 0..6) plus all 4 made things and 2 favourites.
+    for m in 0..100u8 {
+        assert cook(mut s, m, m % 7u8, (m % 2u8) == 1u8)
+    }
+    for k in 0..4u8 {
+        assert cook(mut s, MADE_MEAL_BASE + k, 0u8, false)
+    }
+    s.meals.push(favourite_entry(0u8, 13u8))
+    s.meals.push(favourite_entry(15u8, 99u8))
+
+    assert meal_count(s) == 100
+    assert made_things(s) == 0x0Fu8
+
+    // Full save round-trip preserves exact entries, ways, stars, made things, favourites and unknown missions.
+    let raw = encode_save(s)
+    assert raw.len() == plain_save.len() + 106 * 2
+    assert raw.len() < MAX_SAVE_BYTES
+    let .Ok(back) = decode_save(raw) else { assert false; return }
+    assert back == s
+    assert encode_save(back) == raw
+
+    // Shared link carries all 100 meals + 4 made things via packed 0x6000 groups plus the 6 newest meals,
+    // without stars, ways or favourites, and grows by <= 56 chars (14 groups + 6 newest = 40 B).
+    let link = encode_link(s)
+    assert link.len() <= plain_link.len() + 56
+    let .Ok(from_link) = decode_link(link) else { assert false; return }
+    assert meal_count(from_link) == 100
+    assert made_things(from_link) == 0x0Fu8
+    assert from_link.oddities == s.oddities
+    assert from_link.unknown == s.unknown
+    for m in 0..100u8 {
+        assert has_meal(from_link, m)
+        assert !has_meal_star(from_link, m)
+    }
+    let rec: Vec<u8> = []
+    last_meals(from_link, mut rec)
+    assert rec == [94u8, 95, 96, 97, 98, 99]
+
+    // Saving an island adopted from a link preserves all 100 meals and its 6 newest meals.
+    let .Ok(kept) = decode_save(encode_save(from_link)) else { assert false; return }
+    assert meal_count(kept) == 100 && made_things(kept) == 0x0Fu8
+    let rec2: Vec<u8> = []
+    last_meals(kept, mut rec2)
+    assert rec2 == [94u8, 95, 96, 97, 98, 99]
+}
+
+test "a link with meals and zero oddities opens cleanly, and an island without meals is byte-for-byte unchanged" {
+    let s = SaveData.new(99u32)
+    s.found = Found.all_core()
+    s.era = content.LAST_ERA
+    s.celebrated_era = content.LAST_ERA
+    let bare_save = encode_save(s)
+    let bare_link = encode_link(s)
+    // Link with 0 oddities and 0 meals is the exact 60-char Suns link.
+    assert bare_link.len() == 60
+
+    // Cook 1 meal with 0 oddities: link opens cleanly with oddities empty and meal_count == 1.
+    assert cook(mut s, 0u8, 0u8, true)
+    let .Ok(from_link) = decode_link(encode_link(s)) else { assert false; return }
+    assert from_link.oddities.is_empty()
+    assert meal_count(from_link) == 1 && has_meal(from_link, 0)
+
+    // Clearing meals brings back byte-for-byte identical save and link.
+    s.meals = []
+    s.generation = 0u32
+    assert encode_save(s) == bare_save
+    assert encode_link(s) == bare_link
+}
+
+test "a save that carried 0x6000 link groups from an older build unpacks cleanly without duplicates" {
+    let s = SaveData.new(55u32)
+    assert cook(mut s, 0u8, 0u8, false)
+    assert cook(mut s, 21u8, 0u8, false)
+    assert cook(mut s, 48u8, 0u8, false)
+    // Simulate an older build carrying the link's 0x6000 groups into a save as unknown entries.
+    let .Ok(from_link) = decode_link(encode_link(s)) else { assert false; return }
+    assert meal_count(from_link) == 3
+    let raw = encode_save(from_link)
+    let .Ok(back) = decode_save(raw) else { assert false; return }
+    assert meal_count(back) == 3
+    assert has_meal(back, 0) && has_meal(back, 21) && has_meal(back, 48)
+    // Raw 0x6000 entries inside a save are unpacked directly too.
+    let raw_groups = SaveData.new(55u32)
+    raw_groups.unknown = [MEAL_GROUP_BASE + 0x0003u16, meal_entry(1u8, 2u8, true)]
+    let .Ok(unpacked) = decode_save(encode_save(raw_groups)) else { assert false; return }
+    assert unpacked.unknown.is_empty()
+    assert meal_count(unpacked) == 2
+    assert has_meal(unpacked, 0) && has_meal(unpacked, 1) && has_meal_star(unpacked, 1)
+}

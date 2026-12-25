@@ -1,0 +1,778 @@
+/// The things that move in the kitchen: carried, thrown, lying in a dish, flying home; the meal's hop and its plate.
+/// Everything here is a point with a spring in it, so it costs next to nothing.
+namespace kitchen
+
+/// One step of the motion, in seconds.
+const TICK: f32 = 1.0 / 120.0
+const MOST_BODIES: u64 = 20
+
+// ---- What shapes the feeling ----------------------------------------------------------------------------------------
+/// How fast things fall, in units a second squared. Higher is heavier.
+const FALLS: f32 = 30.0
+/// A thing thrown at a place is there after this long at the least and at the most, in seconds.
+const FLIES_LEAST: f32 = 0.34
+/// Into the pot it takes a little longer, because it has to come over the rim.
+const FLIES_TO_POT: f32 = 0.6
+const FLIES_MOST: f32 = 0.62
+/// A throw rises over the straight line by this share of its way, and at least so much, in units. On a phone it goes over the oven.
+const RISES: f32 = 0.38
+const RISES_LEAST: f32 = 0.35
+/// A finger pulls what it holds: how stiff, how much it brakes, how far it swings behind.
+const HOLD_STIFF: f32 = 260.0
+const HOLD_DAMPING: f32 = 24.0
+const HOLD_SWINGS: f32 = 0.055
+/// How much of its speed a thing keeps when it bounces in a dish and on the counter, and below which speed it lies still.
+const BOUNCES: f32 = 0.34
+const BOUNCES_OFF: f32 = 0.45
+const LIES_STILL: f32 = 1.1
+/// A landing this fast is a hard one, in units a second.
+const HARD: f32 = 11.0
+/// How a thing springs back into shape.
+const SQUASH_STIFF: f32 = 260.0
+const SQUASH_DAMPING: f32 = 12.0
+/// From the rim into the pan the broken egg takes this long.
+const EGG_SLIPS: f32 = 0.2
+/// It strikes the rim so much more at the side than in front.
+const STRIKES_SIDE: f32 = 1.3
+/// The broken egg never reaches further from the pan's middle than this, or it would come through the pan.
+const EGG_WIDEST: f32 = 1.16
+/// The halves of the shell fly for this long.
+const SHELL_FLIES: f32 = 0.85
+/// What missed lies on the counter for this long. Then it flies home, this fast: 1/e of the way in 1/13 second.
+const MISSED_LIES: f32 = 0.75
+const HOMING: f32 = 13.0
+const HOPS_HOME: f32 = 7.0
+/// It goes home over what stands there: so much higher for each unit it still has to go.
+const HOME_ARC: f32 = 0.8
+/// How large a thing is in its crate, in the fingers, in a dish, and when it is done cooking.
+const IN_CRATE: f32 = 0.9
+const IN_HAND: f32 = 1.15
+const IN_DISH: f32 = 0.85
+/// Two of them have more room, and one alone has the whole dish.
+const TWO_IN_DISH: f32 = 0.98
+const ALONE_IN_DISH: f32 = 1.2
+const COOKED: f32 = 0.92
+/// The broken egg is this large in the pan, which has room for it, and its yolk wobbles: how stiff, how fast it stops.
+const EGG_WIDE: f32 = 1.0
+/// With others in the pan it is smaller and nearer the middle, or its white would come out through the side; they move out.
+const EGG_SHARES: f32 = 0.78
+const EGG_INWARD: f32 = 0.5
+const BESIDE_EGG: f32 = 1.3
+const YOLK_STIFF: f32 = 170.0
+const YOLK_DAMPING: f32 = 4.5
+/// From this heat on the white gets golden edges, and from that heat on it is golden all over.
+const EDGES_FROM: f32 = 0.35
+const GOLDEN_FROM: f32 = 0.78
+/// The plate floats before its place: so far toward the player and so high above the table. On a phone held upright it
+/// comes before the oven and the board, right behind the crates.
+const PLATE_NEAR: f32 = 2.7
+const PLATE_NEAR_TALL: f32 = 6.7
+const PLATE_HIGH: f32 = 0.5
+const PLATE_HIGH_TALL: f32 = 1.9
+/// A meal that is pressed flat on its plate gets no wider than this, or it would hang over the rim.
+const MEAL_WIDEST: f32 = 1.06
+/// The meal turns on its plate, in radians a second.
+const PLATE_TURNS: f32 = 0.5
+/// The water in the pot: its model, how high it stands, and how a thing floats in it.
+const POT_WATER: u16 = stage.FORM_KITCHEN + 18
+const WATER: f32 = 1.2
+const FLOATS: f32 = 0.08
+/// What stands in a crate stands on its floor, so thick.
+const CRATE_FLOOR: f32 = 0.08
+/// The middle of a meal is so high above its foot, and the well of a plate so high, at size 1.
+const MEAL_MIDDLE: f32 = 0.18
+const PLATE_WELL: f32 = 0.15
+/// A meal with a star shines for so many seconds, from so bright: more, and pale meals turn into a white patch.
+const STAR_SHINES: f32 = 0.8
+const STAR_GLOWS: f32 = 26.0
+/// The yolk stands on the white so high, at size 1.
+const YOLK_ON: f32 = 0.1
+/// The raw white is bluish, as if one could look into it.
+const RAW: math.Vec3 = math.Vec3 { x: 0.78, y: 0.86, z: 0.9 }
+const GOLD: math.Vec3 = math.Vec3 { x: 1.0, y: 0.86, z: 0.58 }
+
+@derive(Copy, Eq)
+enum How {
+    /// A finger has it.
+    Held
+    /// On its way into a dish. It gets there after `left`.
+    Aimed
+    /// The egg broke on the rim and slips into the pan.
+    Slips
+    /// It fell beside everything, or is a piece of shell.
+    Loose
+    /// Back to its crate.
+    Home
+    /// In a dish.
+    Lies
+}
+
+@derive(Copy, Eq)
+struct Body {
+    on: bool = false
+    how: How = .Held
+    thing: u8 = stage.NOTHING
+    /// The dish it flies to or lies in.
+    dish: u8 = 0
+    /// The middle of it.
+    at: math.Vec3 = math.Vec3.ZERO
+    speed: math.Vec3 = math.Vec3.ZERO
+    turn: math.Quat = math.Quat.IDENTITY
+    spin: math.Vec3 = math.Vec3.ZERO
+    goal: math.Vec3 = math.Vec3.ZERO
+    left: f32 = 0.0
+    /// How fast it falls in this flight, and how fast it goes, without the falling.
+    falls: f32 = FALLS
+    pace: f32 = 0.0
+    since: f32 = 0.0
+    size: f32 = 1.0
+    size_to: f32 = 1.0
+    /// 1 is its own height, less is flat.
+    squash: f32 = 1.0
+    squash_speed: f32 = 0.0
+    /// The egg is open.
+    broken: bool = false
+    /// The yolk in it by itself: how far it is off its middle, `y` how much higher than it should be. And as speeds.
+    yolk: math.Vec3 = math.Vec3.ZERO
+    yolk_speed: math.Vec3 = math.Vec3.ZERO
+    /// 1 or 2: half a shell.
+    shell: u8 = 0
+    told: bool = false
+}
+
+fn Body.springs(mut b: Body, time: f32) {
+    b.squash_speed = (b.squash_speed + (1.0 - b.squash) * SQUASH_STIFF * time) * std.f32.exp(-SQUASH_DAMPING * time)
+    b.squash = std.f32.clamp(b.squash + b.squash_speed * time, 0.45, 1.5)
+    b.size += (b.size_to - b.size) * std.f32.min(1.0, time * 14.0)
+}
+
+fn Body.moves(mut b: Body, time: f32) {
+    b.at = b.at.add(b.speed.scale(time))
+    b.turn = b.turn.integrate(b.spin, time).normalize_or_identity()
+}
+
+fn Body.uprights(mut b: Body, time: f32) {
+    b.spin = b.spin.scale(std.f32.exp(-9.0 * time))
+    b.turn = b.turn.slerp(math.Quat.IDENTITY, std.f32.min(1.0, time * 11.0))
+}
+
+/// It sets out for `goal` and is there after `takes` seconds, over a proper arc.
+fn Body.is_aimed(mut b: Body, goal: math.Vec3, takes: f32, falls: f32) {
+    let v = goal.sub(b.at).scale(1.0 / takes)
+    b.speed = math.Vec3 { x: v.x, y: v.y + 0.5 * falls * takes, z: v.z }
+    b.goal = goal
+    b.left = takes
+    b.falls = falls
+    b.pace = v.length()
+}
+
+/// How hard a landing at this speed is, 0 to 1.
+fn force_of(speed: f32) -> f32 { std.f32.clamp(speed / HARD, 0.25, 1.0) }
+
+fn half(size: f32) -> math.Vec3 { math.Vec3 { x: 0.0, y: 0.5 * size, z: 0.0 } }
+
+// ---- Coming and going -----------------------------------------------------------------------------------------------
+
+fn Cooking.free_body(c: Cooking) -> u64 {
+    for i in 0..c.bodies.len() { if !c.bodies[i].on { return i } }
+    MOST_BODIES
+}
+
+/// A thing leaves its crate, and a fresh one grows there.
+fn Cooking.comes_out(mut c: Cooking, thing: u8, how: How) -> u64 {
+    let n = c.free_body()
+    if n >= MOST_BODIES { return n }
+    let at = c.home_of(thing)
+    c.bodies[n] = Body { on: true, how, thing, at, goal: at, size: IN_CRATE, size_to: IN_HAND, squash: 1.18 }
+    c.grown[thing.to_u64()] = 0.0
+    c.growing[thing.to_u64()] = 0.0
+    c.tells(.Taken { thing, at })
+    n
+}
+
+/// It flies into a dish, `takes` seconds long. The egg strikes the pan's rim first, on the side it comes from.
+fn Cooking.throws(mut c: Cooking, n: u64, i: u64, at_best: f32, speed: f32) {
+    let takes = if i == 1 { std.f32.max(at_best, FLIES_TO_POT) } else { at_best }
+    let b = c.bodies[n]
+    let middle = spot(stage.PLACES[i], c.tall)
+    let off = b.at.sub(middle)
+    let flat = math.Vec3 { x: off.x, y: 0.0, z: off.z }.normalize_or_zero()
+    let goal = if breaks(b.thing, i) {
+        // More from the side than it really comes: there one sees the rim and the crack best.
+        let side: f32 = if off.x < -0.2 || b.at.x < middle.x { -1.0 } else { 1.0 }
+        let rim = math.Vec3 { x: side * STRIKES_SIDE, y: 0.0, z: 1.0 }.normalize_or_zero().scale(TO_RIM[i] + 0.12)
+        math.Vec3 { x: middle.x + rim.x, y: RIM[i] + 0.22, z: middle.z + rim.z }
+    } else {
+        math.Vec3 { x: middle.x + flat.x * 0.18, y: if i == 1 { RIM[1] } else { middle.y + 0.45 }, z: middle.z + flat.z * 0.18 }
+    }
+    c.bodies[n].how = .Aimed
+    c.bodies[n].dish = i.to_u8()
+    c.bodies[n].since = 0.0
+    c.bodies[n].size_to = IN_DISH
+    c.bodies[n].is_aimed(goal, takes, 8.0 * std.f32.max(RISES_LEAST, RISES * std.f32.hypot(goal.x - b.at.x, goal.z - b.at.z)) / (takes * takes))
+    // It tumbles forward, the way it flies.
+    let way = goal.sub(b.at)
+    let ahead = math.Vec3 { x: way.z, y: 0.0, z: -way.x }.normalize_or_zero()
+    c.bodies[n].spin = ahead.scale(5.0 / takes).add(math.Vec3 { x: 0.0, y: 1.5, z: 0.0 })
+    c.chosen = i.to_u8()
+    c.tells(.Thrown { thing: b.thing, speed, at: b.at })
+}
+
+fn breaks(thing: u8, i: u64) -> bool { thing == stage.THING_EGG && i == 0 }
+
+fn Cooking.goes_home(mut c: Cooking, n: u64) {
+    c.bodies[n].how = .Home
+    c.bodies[n].size_to = IN_CRATE
+    c.bodies[n].broken = false
+    c.bodies[n].speed = math.Vec3 { x: c.bodies[n].speed.x * 0.3, y: HOPS_HOME, z: c.bodies[n].speed.z * 0.3 }
+    c.tells(.PutBack { thing: c.bodies[n].thing })
+}
+
+/// All that lies in this dish flies home, and the dish is free again.
+fn Cooking.goes_home_from(mut c: Cooking, i: u64) {
+    for n in 0..c.bodies.len() { if c.bodies[n].on && c.bodies[n].how == .Lies && c.bodies[n].dish.to_u64() == i { c.goes_home(n) } }
+    c.lies[i] = [stage.NOTHING; 3]
+    c.goes_on(i, .Waits, 0.0)
+}
+
+/// The last thing that came into this dish flies home.
+fn Cooking.takes_back(mut c: Cooking, i: u64) {
+    let k = c.count(i)
+    if k == 0 || c.dishes[i].doing != .Waits { return }
+    let thing = c.lies[i][k - 1]
+    for n in 0..c.bodies.len() {
+        if c.bodies[n].on && c.bodies[n].how == .Lies && c.bodies[n].dish.to_u64() == i && c.bodies[n].thing == thing { c.goes_home(n) }
+    }
+    c.lies[i][k - 1] = stage.NOTHING
+    c.dishes[i].since = 0.0
+}
+
+fn Cooking.someone_holds(c: Cooking) -> bool {
+    for b in c.bodies { if b.on && b.how == .Held { return true } }
+    false
+}
+
+fn Cooking.someone_flies_to(c: Cooking, i: u64) -> bool {
+    for b in c.bodies { if b.on && (b.how == .Aimed || b.how == .Slips) && b.dish.to_u64() == i { return true } }
+    false
+}
+
+/// What lies in this dish is pressed flat for a moment.
+fn Cooking.squashes(mut c: Cooking, i: u64, to: f32) {
+    for b in mut c.bodies { if b.on && b.how == .Lies && b.dish.to_u64() == i { b.squash = to } }
+}
+
+fn Cooking.is_shaken(mut c: Cooking, force: f32) {
+    if c.calm { return }
+    c.shaken = std.f32.max(c.shaken, SHAKES * force)
+    c.freeze = std.f32.lerp(FREEZE, FREEZE_HARD, force)
+}
+
+// ---- Time -----------------------------------------------------------------------------------------------------------
+
+/// How large a thing lies there: alone it has the whole dish, three share it.
+fn lies_large(of: u64) -> f32 { if of <= 1 { ALONE_IN_DISH } else if of == 2 { TWO_IN_DISH } else { IN_DISH } }
+
+/// Where the k-th thing of these rests in dish `i`, from its middle, and how large it is there.
+fn place_of(lies: [u8; 3], k: u64, i: u64) -> (math.Vec3, f32) {
+    let of: u64 = 0
+    let egg = false
+    for t in lies { if t != stage.NOTHING {
+        of += 1
+        egg = egg || breaks(t, i)
+    } }
+    let at = rests(k, of).scale(BED[i])
+    if !egg { return (at, lies_large(of)) }
+    if breaks(lies[k], i) { (at.scale(EGG_INWARD), if of > 1 { EGG_SHARES } else { EGG_WIDE }) } else { (at.scale(BESIDE_EGG), lies_large(of)) }
+}
+
+/// Where the k-th of so many things rests in a dish, from its middle, at width 1.
+fn rests(k: u64, of: u64) -> math.Vec3 {
+    if of <= 1 { return math.Vec3.ZERO }
+    if of == 2 { return if k == 0 { math.Vec3 { x: -0.42, y: 0.0, z: -0.06 } } else { math.Vec3 { x: 0.42, y: 0.0, z: 0.08 } } }
+    if k == 0 { math.Vec3 { x: -0.44, y: 0.0, z: 0.22 } } else if k == 1 { math.Vec3 { x: 0.44, y: 0.0, z: 0.22 } } else { math.Vec3 { x: 0.0, y: 0.0, z: -0.44 } }
+}
+
+fn Cooking.step_bodies(mut c: Cooking, time: f32, view: stage.View, mut told: Vec<stage.Cooked>) {
+    for n in 0..c.bodies.len() {
+        if !c.bodies[n].on { continue }
+        c.bodies[n].since += time
+        c.bodies[n].springs(time)
+        match c.bodies[n].how {
+            .Held => c.bodies[n].is_carried(time)
+            .Aimed => c.flies(n, time, mut told)
+            .Slips => {
+                c.bodies[n].speed.y -= FALLS * time
+                c.bodies[n].moves(time)
+                c.bodies[n].uprights(time)
+                c.bodies[n].left -= time
+                if c.bodies[n].left <= 0.0 { c.lands(n) }
+            }
+            .Loose => c.is_loose(n, time, view, mut told)
+            .Home => c.flies_home(n, time)
+            .Lies => c.lies_there(n, time)
+        }
+    }
+}
+
+/// It follows the finger on a spring, and swings behind it.
+fn Body.is_carried(mut b: Body, time: f32) {
+    let pull = b.goal.sub(b.at).scale(HOLD_STIFF).sub(b.speed.scale(HOLD_DAMPING))
+    b.speed = b.speed.add(pull.scale(time))
+    b.at = b.at.add(b.speed.scale(time))
+    let lean = math.Quat.from_rotation_z(std.f32.clamp(-b.speed.x * HOLD_SWINGS, -0.6, 0.6)).mul(math.Quat.from_rotation_x(std.f32.clamp(b.speed.z * HOLD_SWINGS, -0.6, 0.6)))
+    b.turn = b.turn.slerp(lean, std.f32.min(1.0, time * 16.0))
+}
+
+fn Cooking.flies(mut c: Cooking, n: u64, time: f32, mut told: Vec<stage.Cooked>) {
+    c.bodies[n].speed.y -= c.bodies[n].falls * time
+    c.bodies[n].moves(time)
+    c.bodies[n].left -= time
+    if c.bodies[n].left > 0.0 { return }
+    let b = c.bodies[n]
+    let i = b.dish.to_u64()
+    // Another finger was quicker, or it cooks already: it springs off the rim and goes home.
+    if !c.takes(i, b.thing) {
+        c.dishes[i].is_hit(b.goal.sub(spot(stage.PLACES[i], c.tall)), 0.4)
+        c.bodies[n].squash = 0.75
+        return c.goes_home(n)
+    }
+    let speed = b.pace
+    let force = force_of(speed)
+    let off = b.goal.sub(spot(stage.PLACES[i], c.tall))
+    c.bodies[n].at = b.goal
+    c.dishes[i].is_hit(math.Vec3 { x: off.x, y: 0.0, z: off.z }, force)
+    c.is_shaken(force)
+    stage.add(mut told, .FellIn { thing: b.thing, place: stage.PLACES[i], speed, at: b.goal })
+    c.lies[i][c.count(i)] = b.thing
+    c.dishes[i].doing = .Waits
+    c.dishes[i].since = 0.0
+    // What lay there gives way with a small hop.
+    for o in 0..c.bodies.len() {
+        if o == n || !c.bodies[o].on || c.bodies[o].how != .Lies || c.bodies[o].dish != b.dish { continue }
+        c.bodies[o].speed.y = 2.6 * force
+        c.bodies[o].squash = 0.85
+    }
+    if breaks(b.thing, i) { c.cracks(n) } else { c.bodies[n].comes_to_lie(force) }
+}
+
+fn Body.comes_to_lie(mut b: Body, force: f32) {
+    b.how = .Lies
+    b.since = 0.0
+    b.squash = 1.0 - 0.42 * force
+    b.squash_speed = -3.0 * force
+}
+
+/// The egg breaks on the rim: the halves of its shell fly off, and the inside slips into the pan.
+fn Cooking.cracks(mut c: Cooking, n: u64) {
+    let b = c.bodies[n]
+    let middle = spot(stage.PLACES[0], c.tall)
+    let out = b.at.sub(middle)
+    let flat = math.Vec3 { x: out.x, y: 0.0, z: out.z }.normalize_or_zero()
+    let aside = math.Vec3 { x: flat.z, y: 0.0, z: -flat.x }
+    for k in 0..2u32 {
+        let s = c.free_body()
+        if s >= MOST_BODIES { break }
+        let way: f32 = if k == 0 { 1.0 } else { -1.0 }
+        c.bodies[s] = Body {
+            on: true, how: .Loose, shell: (k + 1).to_u8(), at: b.at, turn: b.turn, size: b.size, size_to: b.size
+            speed: flat.scale(2.2).add(aside.scale(way * 3.1)).add(math.Vec3 { x: 0.0, y: 6.4 + 0.9 * way, z: 0.0 })
+            spin: aside.scale(way * 9.0).add(flat.scale(way * 7.0))
+        }
+    }
+    c.bodies[n].broken = true
+    c.bodies[n].how = .Slips
+    c.bodies[n].turn = math.Quat.IDENTITY
+    c.bodies[n].spin = math.Vec3.ZERO
+    c.bodies[n].size = 0.45
+    c.bodies[n].size_to = EGG_WIDE
+    c.bodies[n].squash = 1.45
+    c.bodies[n].is_aimed(math.Vec3 { x: middle.x, y: middle.y + 0.3, z: middle.z }, EGG_SLIPS, FALLS)
+}
+
+/// The inside of the egg is in the pan: splat.
+fn Cooking.lands(mut c: Cooking, n: u64) {
+    c.bodies[n].at = c.bodies[n].goal.sub(math.Vec3 { x: 0.0, y: 0.3, z: 0.0 })
+    // The yolk goes on where the egg was going.
+    let on = c.bodies[n].speed.scale(0.45)
+    c.bodies[n].yolk_speed = math.Vec3 { x: std.f32.clamp(on.x, -2.4, 2.4), y: -5.0, z: std.f32.clamp(on.z, -2.4, 2.4) }
+    c.bodies[n].speed = math.Vec3.ZERO
+    // A small high blob runs out flat, a little too far, and back.
+    c.bodies[n].comes_to_lie(1.0)
+    c.bodies[n].size = EGG_WIDE * 0.5
+    c.bodies[n].squash = 1.4
+    c.bodies[n].squash_speed = -13.0
+    c.dishes[c.bodies[n].dish.to_u64()].is_hit(math.Vec3.ZERO, 0.7)
+}
+
+/// Falls, bounces, and flies home after a moment. A shell only falls, and is gone.
+fn Cooking.is_loose(mut c: Cooking, n: u64, time: f32, view: stage.View, mut told: Vec<stage.Cooked>) {
+    c.bodies[n].speed.y -= FALLS * time * (if c.bodies[n].shell > 0 { 0.8 } else { 1.0 })
+    c.bodies[n].moves(time)
+    if c.bodies[n].shell > 0 {
+        let part = c.bodies[n].since / SHELL_FLIES
+        if part > 0.6 { c.bodies[n].size_to = 0.0 }
+        if part >= 1.0 { c.bodies[n].on = false }
+        return
+    }
+    let low = 0.5 * c.bodies[n].size
+    if c.bodies[n].at.y < low {
+        let fell = -c.bodies[n].speed.y
+        c.bodies[n].at.y = low
+        if !c.bodies[n].told {
+            c.bodies[n].told = true
+            c.bodies[n].since = 0.0
+            stage.add(mut told, .Missed { thing: c.bodies[n].thing, at: c.bodies[n].at })
+        }
+        c.bodies[n].speed = math.Vec3 { x: c.bodies[n].speed.x * 0.6, y: if fell > LIES_STILL { fell * BOUNCES_OFF } else { 0.0 }, z: c.bodies[n].speed.z * 0.6 }
+        if fell > LIES_STILL { c.bodies[n].squash = 1.0 - 0.4 * force_of(fell) }
+        c.bodies[n].spin = c.bodies[n].spin.scale(0.6)
+    }
+    // Nothing leaves the picture.
+    let half_x = view.plane_width * 0.6
+    if std.f32.abs(c.bodies[n].at.x) > half_x { c.bodies[n].speed.x = -c.bodies[n].speed.x * 0.4; c.bodies[n].at.x = std.f32.clamp(c.bodies[n].at.x, -half_x, half_x) }
+    let back = behind(c.tall)
+    if c.bodies[n].at.z < back { c.bodies[n].at.z = back; c.bodies[n].speed.z = std.f32.abs(c.bodies[n].speed.z) * 0.4 }
+    if c.bodies[n].told && c.bodies[n].since > MISSED_LIES || c.bodies[n].since > 2.0 { c.goes_home(n) }
+}
+
+fn Cooking.flies_home(mut c: Cooking, n: u64, time: f32) {
+    let b = c.bodies[n]
+    let goal = c.home_of(b.thing)
+    let far = std.f32.hypot(b.at.x - goal.x, b.at.z - goal.z)
+    goal.y += HOME_ARC * far
+    let away = b.at.sub(goal)
+    let pull = b.speed.add(away.scale(HOMING))
+    let left = std.f32.exp(-HOMING * time)
+    c.bodies[n].at = goal.add(away.add(pull.scale(time)).scale(left))
+    c.bodies[n].speed = b.speed.sub(pull.scale(HOMING * time)).scale(left)
+    c.bodies[n].uprights(time)
+    if c.bodies[n].at.distance(goal) < 0.12 && b.since > 0.05 {
+        c.bodies[n].on = false
+        // The one in the crate gives.
+        c.grown[b.thing.to_u64()] = std.f32.max(0.82, c.grown[b.thing.to_u64()] * 0.82)
+        c.growing[b.thing.to_u64()] = 0.0
+    }
+}
+
+/// It rolls to its rest in the dish, bounces there, bobs in the pot, and shrinks a little while it cooks.
+fn Cooking.lies_there(mut c: Cooking, n: u64, time: f32) {
+    let i = c.bodies[n].dish.to_u64()
+    let k: u64 = 0
+    for t in 0..3u64 { if c.lies[i][t] == c.bodies[n].thing { k = t } }
+    let middle = spot(stage.PLACES[i], c.tall)
+    let place = place_of(c.lies[i], k, i)
+    let to = place.0
+    let b = c.bodies[n]
+    let pull = 90.0 * time
+    let stop = std.f32.exp(-13.0 * time)
+    let x = (b.speed.x + (middle.x + to.x - b.at.x) * pull) * stop
+    let z = (b.speed.z + (middle.z + to.z - b.at.z) * pull) * stop
+    let y = b.speed.y
+    if i == 1 {
+        // On the water: a cork.
+        let water = WATER + FLOATS + 0.05 * std.f32.sin(c.clock * 3.1 + k.to_f32() * 2.0) * (1.0 + 1.6 * c.dishes[i].trembles())
+        y = (y + (water - b.at.y) * 160.0 * time) * std.f32.exp(-6.5 * time)
+    } else {
+        y -= FALLS * time
+    }
+    c.bodies[n].speed = math.Vec3 { x, y, z }
+    c.bodies[n].moves(time)
+    // High in the air it tumbles; it comes to its feet again just over the pan.
+    if c.bodies[n].at.y < middle.y + 2.5 || c.dishes[i].doing != .Funny { c.bodies[n].uprights(time) }
+    let low = middle.y + (if b.broken { 0.0 } else { 0.5 * b.size })
+    if i != 1 && c.bodies[n].at.y < low {
+        let fell = -y
+        c.bodies[n].at.y = low
+        c.bodies[n].speed.y = if fell > LIES_STILL && !b.broken { fell * BOUNCES } else { 0.0 }
+        if fell > LIES_STILL && !b.broken {
+            c.bodies[n].squash = std.f32.min(c.bodies[n].squash, 1.0 - 0.35 * force_of(fell))
+            c.dishes[i].is_hit(to, 0.3 * force_of(fell))
+        }
+    }
+    let heat = c.heat(stage.PLACES[i])
+    if b.broken { c.bodies[n].yolk_wobbles(c.dishes[i], heat, time) }
+    c.bodies[n].size_to = if b.broken { place.1 } else { place.1 * std.f32.lerp(1.0, COOKED, heat) }
+    // Bubbles lift it a little, again and again, faster toward the end.
+    if heat > 0.0 && !c.calm {
+        let beat = std.f32.sin(c.clock * (13.0 + 16.0 * heat) + k.to_f32() * 2.3)
+        if beat > 0.96 { c.bodies[n].squash_speed += (if k == 1 { 26.0 } else { -26.0 }) * heat * time * 6.0 }
+    }
+}
+
+/// The yolk is heavy and soft: it comes after the pan, and sets as it cooks.
+fn Body.yolk_wobbles(mut b: Body, d: Dish, heat: f32, time: f32) {
+    let stop = std.f32.exp(-YOLK_DAMPING * (1.0 + 2.0 * heat) * time)
+    let to = math.Vec3 { x: d.side * 0.9, y: -d.dip_speed * 0.05, z: d.front * 0.9 }
+    b.yolk_speed = b.yolk_speed.add(to.sub(b.yolk).scale(YOLK_STIFF * time)).scale(stop)
+    b.yolk = b.yolk.add(b.yolk_speed.scale(time))
+    b.yolk = math.Vec3 { x: std.f32.clamp(b.yolk.x, -0.22, 0.22), y: std.f32.clamp(b.yolk.y, -0.5, 0.6), z: std.f32.clamp(b.yolk.z, -0.22, 0.22) }
+}
+
+/// A fresh thing grows in its crate, a little too large at first.
+fn Cooking.step_crates(mut c: Cooking, time: f32) {
+    for i in 0..40u64 {
+        if c.grown[i] == 1.0 && c.growing[i] == 0.0 { continue }
+        c.growing[i] = (c.growing[i] + (1.0 - c.grown[i]) * 150.0 * time) * std.f32.exp(-13.0 * time)
+        c.grown[i] = std.f32.max(0.0, c.grown[i] + c.growing[i] * time)
+        if std.f32.abs(1.0 - c.grown[i]) < 0.002 && std.f32.abs(c.growing[i]) < 0.02 {
+            c.grown[i] = 1.0
+            c.growing[i] = 0.0
+        }
+    }
+}
+
+// ---- The meal and its plate -----------------------------------------------------------------------------------------
+
+/// Where the plate of this place floats.
+fn Cooking.plate_at(c: Cooking, i: u64) -> math.Vec3 {
+    let p = spot(stage.PLACES[i], c.tall)
+    math.Vec3 { x: p.x, y: if c.tall { PLATE_HIGH_TALL } else { PLATE_HIGH }, z: p.z + (if c.tall { PLATE_NEAR_TALL } else { PLATE_NEAR }) }
+}
+
+/// Up it goes: what lay in the dish is one meal now, turns once in the air and comes down on the plate.
+fn Cooking.tosses(mut c: Cooking, i: u64, _view: stage.View) {
+    for n in 0..c.bodies.len() { if c.bodies[n].on && c.bodies[n].how == .Lies && c.bodies[n].dish.to_u64() == i { c.bodies[n].on = false } }
+    c.lies[i] = [stage.NOTHING; 3]
+    let from = spot(stage.PLACES[i], c.tall)
+    let meal = Body {
+        on: true, how: .Aimed, dish: i.to_u8(), at: math.Vec3 { x: from.x, y: from.y + 0.25, z: from.z }
+        size: MEAL_SIZE * 0.9, size_to: MEAL_SIZE, squash: 1.35, squash_speed: 2.0
+    }
+    let to = c.plate_at(i)
+    meal.is_aimed(math.Vec3 { x: to.x, y: to.y + (MEAL_MIDDLE + PLATE_WELL) * MEAL_SIZE, z: to.z }, TOSS, FALLS)
+    c.plates[i].meal = meal
+    // The pan follows the throw upward and tips.
+    c.dishes[i].dip_speed += 5.2
+    c.dishes[i].front_speed -= 2.6
+}
+
+fn Cooking.step_plates(mut c: Cooking, time: f32, view: stage.View, mut told: Vec<stage.Cooked>) {
+    for i in 0..OPEN_PLACES {
+        if !c.plates[i].on { continue }
+        c.plates[i].since += time
+        c.plates[i].dip_speed = (c.plates[i].dip_speed - c.plates[i].dip * 300.0 * time) * std.f32.exp(-9.0 * time)
+        c.plates[i].dip += c.plates[i].dip_speed * time
+        if c.plates[i].leaves {
+            if c.plates[i].since >= PLATE_LEAVES { c.plates[i].on = false }
+            continue
+        }
+        if !c.plates[i].meal.on { continue }
+        c.plates[i].meal.springs(time)
+        if c.plates[i].full {
+            if c.plates[i].since >= PLATE_STAYS { c.plate_leaves(i) }
+            continue
+        }
+        c.plates[i].meal.speed.y -= FALLS * time
+        c.plates[i].meal.moves(time)
+        c.plates[i].meal.left -= time
+        if !c.calm {
+            // One never sees it from below: there is nothing.
+            let part = std.f32.clamp(1.0 - c.plates[i].meal.left / TOSS, 0.0, 1.0)
+            c.plates[i].meal.turn = math.Quat.from_rotation_x(TOSS_TIPS * std.f32.sin(part * std.f32.PI)).mul(math.Quat.from_rotation_y(std.f32.TAU * part))
+        }
+        if c.plates[i].meal.left <= 0.0 { c.is_served(i, view, mut told) }
+    }
+}
+
+/// The meal is on its plate.
+fn Cooking.is_served(mut c: Cooking, i: u64, _view: stage.View, mut told: Vec<stage.Cooked>) {
+    let d = c.dishes[i]
+    c.plates[i].full = true
+    c.plates[i].since = 0.0
+    c.plates[i].dip_speed = -3.4
+    c.plates[i].meal.turn = math.Quat.IDENTITY
+    c.plates[i].meal.speed = math.Vec3.ZERO
+    c.plates[i].meal.squash = 0.74
+    c.plates[i].meal.squash_speed = -2.0
+    // What is new comes out larger.
+    if d.first { c.plates[i].meal.size = MEAL_SIZE * MEAL_POPS }
+    if d.doing == .Tossed { c.goes_on(i, .Served, 0.0) }
+    c.is_shaken(if d.first { 0.8 } else { 0.4 })
+    if !c.calm { c.freeze = FREEZE_PLATE }
+    let at = c.plate_at(i)
+    match d.came {
+        .Meal { meal, .. } => stage.add(mut told, .Ready { meal, place: stage.PLACES[i], first: d.first, star: d.star, at })
+        .Made { thing } => stage.add(mut told, .Made { thing, place: stage.PLACES[i], first: d.first, at })
+        .Nothing => {}
+    }
+}
+
+fn Cooking.plate_leaves(mut c: Cooking, i: u64) {
+    if !c.plates[i].full || c.plates[i].leaves { return }
+    c.plates[i].leaves = true
+    c.plates[i].since = 0.0
+}
+
+/// The pan throws its flat lump at the ceiling, and it comes back. The pot swells, hiccups twice and spits.
+fn Cooking.plays_funny(mut c: Cooking, i: u64, time: f32, _view: stage.View) {
+    let now = c.dishes[i].since
+    let before = now - time
+    if i == 0 {
+        for n in 0..c.bodies.len() {
+            if !c.bodies[n].on || c.bodies[n].how != .Lies || c.bodies[n].dish != 0 { continue }
+            c.bodies[n].squash = std.f32.min(c.bodies[n].squash, 0.7)
+            // Fast enough to stay away for most of the time.
+            if before < 0.35 && now >= 0.35 {
+                c.bodies[n].speed.y = 21.0
+                let way: f32 = if n % 2 == 0 { 1.0 } else { -1.0 }
+                if !c.calm { c.bodies[n].spin = math.Vec3 { x: 9.0 * way, y: 3.0, z: -7.0 * way } }
+            }
+        }
+        if before < 0.35 && now >= 0.35 { c.dishes[0].dip_speed += 5.0 }
+        return
+    }
+    for beat in [0.4f32, 1.0, 1.35] {
+        if before < beat && now >= beat {
+            c.dishes[i].dip_speed += 4.4
+            c.dishes[i].side_speed += if beat > 1.2 { -2.4 } else { 2.4 }
+            for b in mut c.bodies { if b.on && b.how == .Lies && b.dish.to_u64() == i { b.speed.y += 4.0 } }
+        }
+    }
+}
+
+// ---- What is drawn --------------------------------------------------------------------------------------------------
+
+/// The food: on the counter, in the air, in the places, on the plate. And pan, pot and plate, because they move with it.
+pub fn Cooking.things(c: Cooking, view: stage.View, mut things: Vec<stage.Thing>) {
+    for i in 0..OPEN_PLACES { c.dish_things(i, mut things) }
+    for thing in 0..40u8 {
+        if !c.shelf.has(thing) { continue }
+        let t = thing.to_u64()
+        let size = IN_CRATE * c.grown[t]
+        let foot = c.home_of(thing).sub(half(IN_CRATE))
+        // Slid out of the picture.
+        if std.f32.abs(foot.x) > view.plane_width { continue }
+        stage.put(mut things, stage.FORM_CRATE, foot.x, foot.y, foot.z, 0.0, 1.0, 1.0, 0xFFFFFF, 0, true)
+        if size < 0.02 { continue }
+        let marked = c.by_key && c.at == thing
+        let hop: f32 = if marked && !c.calm { 0.12 * std.f32.abs(std.f32.sin(c.clock * 4.0)) } else { 0.0 }
+        let pressed: f32 = if c.is_pressed(thing) { 0.86 } else { 1.0 }
+        let pale = c.is_pale(thing)
+        stage.put(mut things, stage.FORM_FOOD + thing.to_u16(), foot.x, foot.y + CRATE_FLOOR + hop, foot.z, 0.0, size * (2.0 - pressed), size * pressed, if pale { 0xA8A8B0 } else { 0xFFFFFF }, if marked { 90 } else { 0 }, true)
+    }
+    for b in c.bodies { if b.on { c.body_things(b, mut things) } }
+    for i in 0..OPEN_PLACES { if c.plates[i].on { c.plate_things(i, view, mut things) } }
+}
+
+/// How a dish leans now.
+fn Cooking.leans(c: Cooking, i: u64) -> math.Quat {
+    let d = c.dishes[i]
+    let far = if c.calm { 0.0 } else { std.f32.lerp(TREMBLES, TREMBLES_MOST, d.trembles()) * (if d.trembles() > 0.0 { 1.0 } else { 0.0 }) }
+    let x = d.front + far * std.f32.sin(c.clock * TREMBLE_BEAT)
+    let z = -d.side + far * std.f32.sin(c.clock * TREMBLE_BEAT * 0.83 + 1.0)
+    math.Quat.from_rotation_x(x).mul(math.Quat.from_rotation_z(z))
+}
+
+fn Cooking.dish_things(c: Cooking, i: u64, mut things: Vec<stage.Thing>) {
+    let p = spot(stage.PLACES[i], c.tall)
+    // The funny pot swells before each hiccup.
+    let swell: f32 = if i == 1 && c.dishes[i].doing == .Funny { 1.0 + 0.09 * std.f32.max(0.0, std.f32.sin(c.dishes[i].since * 9.0)) } else { 1.0 }
+    let turn = if i == 0 { c.leans(i).mul(math.Quat.from_rotation_y(PAN_TURNED)) } else { c.leans(i) }
+    stage.put_turned(mut things, if i == 0 { stage.FORM_PAN } else { stage.FORM_POT }, p.x, c.dishes[i].dip, p.z, turn, swell, swell, 0xFFFFFF, 0, true)
+    if i != 1 { return }
+    let boils = c.dishes[i].trembles()
+    let up = (WATER + 0.03 * std.f32.sin(c.clock * 2.2) + 0.04 * boils * std.f32.sin(c.clock * 23.0)) * swell
+    let top = turn.mul_vec3(math.Vec3 { x: 0.0, y: up, z: 0.0 })
+    stage.put_turned(mut things, POT_WATER, p.x + top.x, top.y + c.dishes[i].dip, p.z + top.z, turn, swell, swell, c.soup(), 0, true)
+}
+
+/// The water takes the colour of what cooks in it.
+fn Cooking.soup(c: Cooking) -> u32 {
+    let sum = math.Vec3.ZERO
+    for t in c.lies[1] {
+        sum = sum.add(match t {
+            stage.THING_TOMATO => math.Vec3 { x: 1.0, y: 0.36, z: 0.2 }
+            stage.THING_BERRIES => math.Vec3 { x: 0.62, y: 0.24, z: 0.6 }
+            stage.THING_CARROT => math.Vec3 { x: 1.0, y: 0.66, z: 0.3 }
+            stage.THING_POTATO | stage.THING_FLOUR => math.Vec3 { x: 1.0, y: 0.92, z: 0.66 }
+            stage.THING_FISH => math.Vec3 { x: 0.86, y: 0.9, z: 0.72 }
+            stage.NOTHING => math.Vec3.ZERO
+            _ => math.Vec3.ONE
+        })
+    }
+    let n = c.count(1)
+    if n == 0 { return 0xFFFFFF }
+    tint_of(math.Vec3.ONE.lerp(sum.scale(1.0 / n.to_f32()), std.f32.min(1.0, c.heat(.Pot) * 1.2)))
+}
+
+fn tint_of(c: math.Vec3) -> u32 { stage.rgb((c.x * 255.0).to_u8(), (c.y * 255.0).to_u8(), (c.z * 255.0).to_u8()) }
+
+fn Cooking.body_things(c: Cooking, b: Body, mut things: Vec<stage.Thing>) {
+    let wide = b.size / std.f32.sqrt(std.f32.max(0.25, b.squash))
+    let tall = b.size * b.squash
+    if b.shell > 0 {
+        // The cup is the lower half; the hat's break is just under the middle.
+        let foot = b.at.sub(b.turn.mul_vec3(half(b.size * (if b.shell == 1 { 1.0 } else { 0.12 }))))
+        stage.put_turned(mut things, if b.shell == 1 { stage.FORM_SHELL_CUP } else { stage.FORM_SHELL_HAT }, foot.x, foot.y, foot.z, b.turn, b.size, b.size, 0xFFFFFF, 0, true)
+        return
+    }
+    let i = b.dish.to_u64()
+    let lies = b.how == .Lies
+    let heat = if lies { c.heat(stage.PLACES[i]) } else { 0.0 }
+    let golden = lies && c.dishes[i].doing == .Golden
+    let glow: u8 = if golden { (70.0 + 60.0 * std.f32.sin(c.dishes[i].since * 12.0)).to_u8() } else { 0 }
+    let turn = b.turn
+    let at = b.at
+    if lies {
+        // It goes along with its dish.
+        let p = spot(stage.PLACES[i], c.tall)
+        let lean = c.leans(i)
+        let from = math.Vec3 { x: at.x - p.x, y: at.y, z: at.z - p.z }
+        let moved = lean.mul_vec3(from)
+        at = math.Vec3 { x: p.x + moved.x, y: moved.y + c.dishes[i].dip, z: p.z + moved.z }
+        turn = lean.mul(turn)
+    }
+    if b.broken {
+        let middle = spot(stage.PLACES[i], c.tall)
+        wide = std.f32.min(wide, std.f32.max(0.5, EGG_WIDEST - std.f32.hypot(b.at.x - middle.x, b.at.z - middle.z)))
+        if b.how == .Slips { return stage.put_turned(mut things, stage.FORM_EGG_FALLING, at.x, at.y, at.z, turn, wide, tall, 0xFFFFFF, 0, true) }
+        // The golden edges come out from under the raw white, then it is golden all over. When it flies up it is one piece.
+        if heat < GOLDEN_FROM { stage.put_turned(mut things, stage.FORM_WHITE_RAW, at.x, at.y, at.z, turn, wide, tall, tint_of(RAW.lerp(math.Vec3.ONE, std.f32.min(1.0, heat * 2.2))), 0, true) }
+        if heat > EDGES_FROM {
+            let done = std.f32.min(1.0, (heat - EDGES_FROM) / (GOLDEN_FROM - EDGES_FROM))
+            let w = wide * (0.98 + 0.08 * done)
+            stage.put_turned(mut things, stage.FORM_WHITE_GOLDEN, at.x, at.y, at.z, turn, w, tall * (if heat < GOLDEN_FROM { 0.9 } else { 1.0 }), 0xFFFFFF, glow, true)
+        }
+        let yolk = at.add(turn.mul_vec3(math.Vec3 { x: b.yolk.x * wide, y: YOLK_ON * tall, z: b.yolk.z * wide }))
+        let high = std.f32.max(0.4, 1.0 + b.yolk.y)
+        stage.put_turned(mut things, stage.FORM_YOLK, yolk.x, yolk.y, yolk.z, turn, EGG_WIDE / std.f32.sqrt(high), EGG_WIDE * high, 0xFFFFFF, glow / 2, true)
+        return
+    }
+    let foot = at.sub(turn.mul_vec3(half(tall)))
+    stage.put_turned(mut things, stage.FORM_FOOD + b.thing.to_u16(), foot.x, foot.y, foot.z, turn, wide, tall, tint_of(math.Vec3.ONE.lerp(GOLD, heat)), glow, true)
+}
+
+fn Cooking.plate_things(c: Cooking, i: u64, view: stage.View, mut things: Vec<stage.Thing>) {
+    let p = c.plates[i]
+    let to = c.plate_at(i)
+    let size = MEAL_SIZE
+    let at = to
+    let grows: f32 = 1.0
+    if p.leaves {
+        // To the count, top left.
+        let part = p.since / PLATE_LEAVES
+        let ease = part * part
+        at = to.lerp(view.hand_to_world(view.on_plane(view.edges.left + 90.0, view.edges.top + 40.0)), ease)
+        grows = 1.0 - 0.9 * ease
+    } else if !p.full {
+        // Up from the counter, a little too far, and back.
+        let part = std.f32.min(1.0, p.since / PLATE_COMES)
+        let ease = 1.0 - (1.0 - part) * (1.0 - part) * (1.0 - 2.2 * part)
+        at = to.sub(math.Vec3 { x: 0.0, y: 2.0 * (1.0 - ease), z: 0.0 })
+        grows = std.f32.min(1.0, part * 1.8)
+    }
+    at.y += p.dip + (if c.calm { 0.0 } else { 0.03 * std.f32.sin(c.clock * 2.4) })
+    let yaw: f32 = if p.full && !c.calm { p.since * PLATE_TURNS } else { 0.0 }
+    stage.put(mut things, stage.FORM_PLATE, at.x, at.y, at.z, yaw, size * grows, size * grows, 0xFFFFFF, 0, true)
+    if !p.meal.on { return }
+    let m = p.meal
+    let wide = m.size * grows * std.f32.min(MEAL_WIDEST, 1.0 / std.f32.sqrt(std.f32.max(0.25, m.squash)))
+    let tall = m.size * grows * m.squash
+    if p.full {
+        stage.put(mut things, p.form, at.x, at.y + PLATE_WELL * size * grows, at.z, yaw, wide, tall, 0xFFFFFF, if c.dishes[i].star && p.since < STAR_SHINES { (STAR_GLOWS * (1.0 - p.since / STAR_SHINES)).to_u8() } else { 0 }, true)
+    } else {
+        let foot = m.at.sub(m.turn.mul_vec3(math.Vec3 { x: 0.0, y: MEAL_MIDDLE * m.size, z: 0.0 }))
+        stage.put_turned(mut things, p.form, foot.x, foot.y, foot.z, m.turn, wide, tall, 0xFFFFFF, 30, true)
+    }
+}

@@ -1,0 +1,424 @@
+/// The picture inside the kitchen. The island is not drawn meanwhile.
+///
+/// The room and what lies outside its window are two meshes that never change; stove, pan, crates and food are one batch
+/// for each kind. All of it is sent once, piece by piece while the camera still flies (`Scene.prepares_room`), and again
+/// when the graphics were lost. The light is in `room_shader.blood`.
+namespace draw
+
+const PROGRAM_ROOM: u32 = 20
+const MESH_SHELL: u32 = 3240
+const MESH_OUTSIDE: u32 = 3241
+const MESH_SIDES: u32 = 3243
+/// A round cloud of steam, as solid as everything here.
+const MESH_STEAM: u32 = 3242
+const BATCH_ROOM: u32 = 3000
+const ROOM_FORMS: u64 = (stage.FORM_KITCHEN_END - stage.FORM_FOOD).to_u64()
+
+/// The sun comes over the left shoulder, through the open roof.
+const ROOM_SUN: math.Vec3 = math.Vec3 { x: -0.50, y: 0.76, z: 0.42 }
+const ROOM_SUN_COLOR: math.Vec3 = math.Vec3 { x: 1.20, y: 0.96, z: 0.65 }
+const ROOM_SKY: math.Vec3 = math.Vec3 { x: 0.68, y: 0.62, z: 0.56 }
+const ROOM_GROUND: math.Vec3 = math.Vec3 { x: 0.52, y: 0.41, z: 0.31 }
+const ROOM_WINDOW: math.Vec3 = math.Vec3 { x: 0.38, y: 0.42, z: 0.46 }
+const ROOM_FIRE: math.Vec3 = math.Vec3 { x: 2.2, y: 0.95, z: 0.26 }
+
+/// What `draw` knows of the kitchen.
+pub struct Inside {
+    /// Program, walls and what lies outside are on the chip, for this kind of window.
+    sent: u32 = 0
+    tall: bool = false
+    shell: u32 = 0
+    sides: u32 = 0
+    outside: u32 = 0
+    steam: u32 = 0
+    /// The triangles of each form, 0 while it is not on the chip.
+    forms: Vec<u32> = []
+    counts: Vec<u32> = []
+    /// The room was in the last picture, and not the island.
+    seen: bool = false
+    /// Seconds in here, for all that flickers.
+    time: f32 = 0.0
+    stoves: [Stove; 4] = [Stove {}; 4]
+}
+
+/// What one place shows by itself.
+@derive(Copy, Eq)
+struct Stove {
+    at: math.Vec3 = math.Vec3.ZERO
+    /// It cooks for so many seconds more, and is golden for so many.
+    cooks: f32 = 0.0
+    golden: f32 = 0.0
+    /// 0 to 1, following both.
+    heat: f32 = 0.0
+    glow: f32 = 0.0
+}
+
+/// Everything is to be sent again.
+fn Inside.forget(mut i: Inside) {
+    i.sent = 0
+    for n in mut i.forms { n = 0 }
+}
+
+/// The kinds that are there as soon as one comes in, so they are sent on the way.
+const SENT_FIRST: [u16; 13] = [3181, 3182, 3183, 3184, 3185, 3195, 3196, 3197, 3198, 3187, 3186, 3002, 3192]
+
+/// Sends the next piece of the kitchen, at most one in each frame, while the island is still in the picture.
+@inline(never)
+pub fn Scene.prepares_room(mut s: Scene, mut out: wire.Out, tall: bool) {
+    if s.flags & wire.FLAG_NO_GRAPHICS != 0 || s.inside.sent == 3 && s.inside.tall == tall && s.inside.forms[(SENT_FIRST[SENT_FIRST.len() - 1] - stage.FORM_FOOD).to_u64()] > 0 { return }
+    if s.room_shell(mut out, tall, false) { return }
+    for form in SENT_FIRST { if s.need_in_room(mut out, form) { return } }
+}
+
+/// Program, walls and outside. Answers whether it sent something; with `all` it goes on until nothing is missing.
+fn Scene.room_shell(mut s: Scene, mut out: wire.Out, tall: bool, all: bool) -> bool {
+    if s.inside.forms.len() == 0 {
+        s.inside.forms = Vec.filled(ROOM_FORMS, 0u32)
+        s.inside.counts = Vec.filled(ROOM_FORMS, 0u32)
+    }
+    if s.inside.tall != tall {
+        s.inside.tall = tall
+        s.inside.sent = std.num.min(s.inside.sent, 1u32)
+    }
+    let sent = false
+    if s.inside.sent == 0 {
+        if !s.programs_sent { s.send_programs(mut out) }
+        out.program(PROGRAM_ROOM, room_vertex(), room_fragment())
+        s.mesh.clear()
+        s.mesh.pen = forms.Pen { base: [226, 236, 246], tip: [255, 255, 255], tall: 1.0 }
+        s.mesh.ball(math.Vec3.ONE, 1)
+        s.mesh.send(mut out, MESH_STEAM)
+        s.inside.steam = s.mesh.triangles().to_u32()
+        s.inside.sent = 1
+        if !all { return true }
+        sent = true
+    }
+    if s.inside.sent == 1 {
+        s.mesh.kitchen_shell(tall)
+        s.mesh.send(mut out, MESH_SHELL)
+        s.inside.shell = s.mesh.triangles().to_u32()
+        once(mut out, BATCH_ROOM + MESH_SHELL, MESH_SHELL, 1.0)
+        s.mesh.kitchen_sides(tall)
+        s.mesh.send(mut out, MESH_SIDES)
+        s.inside.sides = s.mesh.triangles().to_u32()
+        once(mut out, BATCH_ROOM + MESH_SIDES, MESH_SIDES, 1.0)
+        s.inside.sent = 2
+        if !all { return true }
+        sent = true
+    }
+    if s.inside.sent == 2 {
+        s.mesh.kitchen_outside(tall)
+        s.mesh.send(mut out, MESH_OUTSIDE)
+        s.inside.outside = s.mesh.triangles().to_u32()
+        out.begin_batch(BATCH_ROOM + MESH_OUTSIDE, MESH_OUTSIDE)
+        out.instance(wire.Instance { x: 0.0, y: 0.0, z: 0.0, frost: 255 })
+        out.end()
+        s.inside.sent = 3
+        sent = true
+    }
+    sent
+}
+
+/// Sends a model that is not on the chip yet, and says whether it did.
+fn Scene.need_in_room(mut s: Scene, mut out: wire.Out, form: u16) -> bool {
+    let at = (form - stage.FORM_FOOD).to_u64()
+    if s.inside.forms[at] > 0 { return false }
+    s.mesh.clear()
+    if !s.mesh.kitchen(form, .Near) || s.mesh.triangles() == 0 {
+        // Nothing is ever missing altogether: a small stone stands in for it.
+        s.mesh.clear()
+        s.mesh.part(forms.Part { piece: .Box, size: [90, 60, 90], paint: .Pave }, .Near)
+    }
+    s.mesh.shade_foot()
+    s.mesh.send(mut out, form.to_u32())
+    s.inside.forms[at] = s.mesh.triangles().to_u32()
+    true
+}
+
+/// Puts this meal on the chip under the number of the sign's. False when there is no such model.
+@inline(never)
+pub fn Scene.sends_sign(mut s: Scene, mut out: wire.Out, meal: u8) -> bool {
+    s.mesh.clear()
+    if !s.mesh.kitchen(stage.FORM_MEAL + meal.to_u16(), .Near) || s.mesh.triangles() == 0 { return false }
+    s.mesh.shade_foot()
+    for detail in [forms.Detail.Near, forms.Detail.Far] {
+        let at = mesh_of(forms.FORM_SIGN_MEAL, detail)
+        s.shapes[at.to_u64()] = forms.Shape { foot: 0.0, half_wide: 1.0, half_tall: 0.5, triangles: s.mesh.triangles().to_u32() }
+        s.mesh.send(mut out, at)
+        s.built[at.to_u64()] = true
+    }
+    true
+}
+
+fn is_of_room(t: stage.Thing) -> bool { t.form >= stage.FORM_FOOD && t.form < stage.FORM_KITCHEN_END }
+
+/// How much a model shines, 0 to 255: copper most, then iron, china and what is wet.
+fn shine_of(form: u16) -> u8 {
+    match form {
+        3182 | 3188 => 210
+        3181 => 120
+        3186 => 90
+        3191 | 3192 | 3193 | 3194 | 3198 => 130
+        3185 => 70
+        3196 => 160
+        3183 | 3184 | 3187 | 3195 => 0
+        _ => if form < stage.FORM_KITCHEN { 46 } else { 0 }
+    }
+}
+
+/// One frame in the kitchen, in the room's own units. `cooked` brings steam and sparks.
+@inline(never)
+pub fn Scene.draw_room(mut s: Scene, mut out: wire.Out, view: stage.View, things: [stage.Thing], cooked: [stage.Cooked], seconds: f32) {
+    if s.flags & wire.FLAG_NO_GRAPHICS != 0 { return }
+    s.drawn = Drawn {}
+    s.send_sharpness(mut out)
+    let _ = s.room_shell(mut out, view.height > view.width, true)
+    s.inside.time = std.f32.rem_euclid(s.inside.time + seconds, CLOCK_ROUND)
+    s.changes_places(true)
+    for c in cooked { s.hears_cooking(c) }
+    s.stoves_go_on(seconds)
+    s.sprites.step(seconds)
+
+    for n in mut s.inside.counts { n = 0 }
+    for t in things {
+        if !is_of_room(t) { continue }
+        let _ = s.need_in_room(mut out, t.form)
+        s.inside.counts[(t.form - stage.FORM_FOOD).to_u64()] += 1
+    }
+    for i in 0..ROOM_FORMS {
+        if s.inside.counts[i] == 0 { continue }
+        let form = stage.FORM_FOOD + i.to_u16()
+        out.begin_batch(BATCH_ROOM + form.to_u32(), form.to_u32())
+        for t in things {
+            if t.form != form { continue }
+            out.instance(wire.Instance {
+                x: t.place.x, y: t.place.y, z: t.place.z
+                qx: t.turn.x, qy: t.turn.y, qz: t.turn.z, qw: t.turn.w
+                wide: t.wide, tall: t.tall, r: t.r, g: t.g, b: t.b, alpha: t.alpha
+                phase: shine_of(form), glow: t.glow
+            })
+        }
+        out.end()
+    }
+    let puffs = s.send_steam(mut out)
+    for group in 0..2u32 {
+        out.begin_batch(BATCH_SPRITES + group, MESH_SPRITE)
+        s.sprite_counts[group.to_u64()] = s.sprites.write(mut out, group)
+        out.end()
+    }
+    let reach = if s.inside.tall { ROOM_REACH_TALL } else { ROOM_REACH_WIDE }
+    s.room_uniforms(mut out, view, reach)
+
+    // The island's own shadow map is drawn anew when one comes out.
+    s.shadow_fresh = false
+    out.pass(wire.PASS_SHADOW, s.shadow_size(), wire.PASS_CLEAR_DEPTH, 0.0, 0.0, 0.0)
+    out.state(wire.DRAW_SOLID)
+    s.one(mut out, PROGRAM_SHADOW, BATCH_ROOM + MESH_SHELL, s.inside.shell)
+    for i in 0..ROOM_FORMS { if s.inside.counts[i] > 0 && casts_in_room(things, stage.FORM_FOOD + i.to_u16()) { s.draw_of_room(mut out, PROGRAM_SHADOW, i) } }
+
+    out.pass(wire.PASS_SCREEN, 0, wire.PASS_CLEAR_COLOR | wire.PASS_CLEAR_DEPTH, 0.55, 0.80, 0.96)
+    out.state(wire.DRAW_SOLID)
+    for i in 0..ROOM_FORMS { if s.inside.counts[i] > 0 { s.draw_of_room(mut out, PROGRAM_ROOM, i) } }
+    s.one(mut out, PROGRAM_ROOM, BATCH_ROOM + MESH_SHELL, s.inside.shell)
+    s.one(mut out, PROGRAM_ROOM, BATCH_ROOM + MESH_SIDES, s.inside.sides)
+    s.one(mut out, PROGRAM_ROOM, BATCH_ROOM + MESH_OUTSIDE, s.inside.outside)
+    if puffs > 0 {
+        out.state(wire.DRAW_SOLID | wire.DRAW_BLEND)
+        s.one(mut out, PROGRAM_ROOM, BATCH_ROOM + MESH_STEAM, s.inside.steam * puffs)
+    }
+    s.draw_sprites(mut out, 0)
+}
+
+fn Scene.draw_of_room(mut s: Scene, mut out: wire.Out, program: u32, i: u64) { s.one(mut out, program, BATCH_ROOM + stage.FORM_FOOD.to_u32() + i.to_u32(), s.inside.forms[i] * s.inside.counts[i]) }
+
+fn casts_in_room(things: [stage.Thing], form: u16) -> bool {
+    for t in things { if t.form == form && t.shadow { return true } }
+    false
+}
+
+/// The sun's camera sees a ball round this spot, so large.
+const ROOM_MIDDLE: math.Vec3 = math.Vec3 { x: 0.0, y: 0.4, z: 1.0 }
+const ROOM_REACH_TALL: f32 = 8.6
+const ROOM_REACH_WIDE: f32 = 10.5
+
+/// Writes the block of FRAME as the kitchen reads it (`room_shader.blood`).
+fn Scene.room_uniforms(s: Scene, mut out: wire.Out, view: stage.View, reach: f32) {
+    let sun = ROOM_SUN.normalize_or_zero()
+    let t = s.inside.time
+    let light = sun_camera(sun, ROOM_MIDDLE, reach)
+    let calm = s.flags & wire.FLAG_REDUCED_MOTION != 0
+    // The flames never burn quite alike.
+    let flicker: f32 = if calm { 1.0 } else { 1.0 + 0.10 * std.f32.sin(t * 11.0) + 0.07 * std.f32.sin(t * 17.3 + 1.0) }
+    out.begin(wire.OUT_UNIFORMS)
+    matrix(mut out, view.camera)
+    matrix(mut out, light)
+    matrix(mut out, light)
+    row(mut out, sun, reach * 5.0 / s.shadow_size().to_f32())
+    row(mut out, ROOM_SUN_COLOR, reach)
+    row(mut out, ROOM_SKY, 0.0)
+    row(mut out, ROOM_GROUND, 0.0)
+    // Room and island melt into the same haze, so nobody sees where they change places.
+    row(mut out, s.mood.haze.scale(s.brightness()), 0.0)
+    row(mut out, view.eye, t)
+    row(mut out, sun, 0.0)
+    row(mut out, if s.inside.tall { math.Vec3 { x: 4.15, y: -4.35, z: -3.0 } } else { math.Vec3 { x: 7.9, y: -1.95, z: -3.0 } }, 0.0)
+    row(mut out, if s.inside.tall { math.Vec3 { x: -1.78, y: 0.45, z: 2.2 } } else { math.Vec3 { x: 5.3, y: 0.5, z: 0.35 } }, flicker * (0.5 + 0.8 * s.inside.stoves[2].heat))
+    row(mut out, ROOM_FIRE, 0.0)
+    row(mut out, ROOM_WINDOW, 0.0)
+    row(mut out, ROOM_SKY, s.cover)
+    row(mut out, math.Vec3.ZERO, 0.0)
+    let o = s.inside.stoves
+    row(mut out, o[3].at.add(GLOW_OVER), o[3].glow)
+    row(mut out, o[0].at.add(GLOW_OVER), o[0].glow)
+    row(mut out, o[1].at.add(GLOW_OVER), o[1].glow)
+    row(mut out, o[2].at.add(GLOW_OVER), o[2].glow)
+    for _ in 0..3 { row(mut out, math.Vec3.ZERO, 0.0) }
+    out.end()
+}
+/// The golden light hangs over the food.
+const GLOW_OVER: math.Vec3 = math.Vec3 { x: 0.0, y: 0.9, z: 0.25 }
+
+/// The last picture was the kitchen's.
+pub fn Scene.is_inside(s: Scene) -> bool { s.inside.seen }
+
+/// No smoke of the island drifts on in here, and no spark of the kitchen out there.
+fn Scene.changes_places(mut s: Scene, inside: bool) {
+    if s.inside.seen == inside { return }
+    s.inside.seen = inside
+    s.sprites.all.clear()
+}
+
+// ---- Steam and sparks ---------------------------------------------------------------------------
+
+const GOLDEN_LIGHT: [u8; 3] = [255, 214, 96]
+/// How thick the haze over a hot place is; thinner where something falls in, so one sees the egg crack.
+const HAZE: f32 = 0.17
+const HAZE_FALLS: f32 = 0.06
+const STEAM_COLOR: [u8; 3] = [244, 246, 250]
+
+fn Scene.hears_cooking(mut s: Scene, c: stage.Cooked) {
+    match c {
+        .GoesIn | .GoesOut => s.inside.stoves = [Stove {}; 4]
+        .Begins { place, seconds, at } => {
+            let i = place.index().to_u64()
+            s.inside.stoves[i].at = at
+            s.inside.stoves[i].cooks = seconds
+            s.inside.stoves[i].golden = 0.0
+            s.hot_air(at, 5, 0.9, HAZE_FALLS)
+        }
+        .FellIn { speed, at, .. } => s.hot_air(at, 3, 0.5 + 0.03 * std.f32.min(speed, 20.0), HAZE_FALLS)
+        .Missed { at, .. } => s.hot_air(at, 5, 0.7, HAZE)
+        .Golden { place, seconds, at } => {
+            let i = place.index().to_u64()
+            s.inside.stoves[i].at = at
+            s.inside.stoves[i].golden = seconds
+            s.sprites.add(Sprite { look: .Hoop, place: at.add(GLOW_OVER.scale(0.4)), life: 0.55, size: 0.5, grown: 2.3, color: GOLDEN_LIGHT, strength: 0.8, in_hand: false })
+            s.twinkles(at, 14, 3.4)
+        }
+        .Ready { place, star, first, at, .. } => {
+            s.stove_rests(place)
+            s.sprites.add(Sprite { look: .Glow, place: at.add(GLOW_OVER.scale(0.5)), life: 0.7, size: 1.2, grown: 3.4, color: GOLDEN_LIGHT, strength: if star { 0.3 } else { 0.17 }, in_hand: false })
+            s.twinkles(at, (if star { 34u32 } else { 14 }) + (if first { 12u32 } else { 0 }), if star { 6.0 } else { 4.0 })
+        }
+        .Made { place, at, .. } => {
+            s.stove_rests(place)
+            s.twinkles(at, 16, 4.0)
+        }
+        .Funny { place, at, .. } => {
+            s.stove_rests(place)
+            s.hot_air(at, 14, 1.6, HAZE)
+        }
+        _ => {}
+    }
+}
+
+fn Scene.stove_rests(mut s: Scene, place: stage.Place) {
+    s.inside.stoves[place.index().to_u64()].cooks = 0.0
+    s.inside.stoves[place.index().to_u64()].golden = 0.0
+}
+
+/// A few soft clouds that rise.
+fn Scene.hot_air(mut s: Scene, at: math.Vec3, count: u32, wild: f32, strength: f32) {
+    for _ in 0..count {
+        let way = s.sprites.any_way()
+        let life = 0.7 + 0.5 * s.sprites.chance()
+        s.sprites.add(Sprite { look: .Dust, place: at.add(math.Vec3 { x: way.x * 0.4, y: 0.2, z: way.z * 0.4 }), speed: math.Vec3 { x: way.x * wild * 1.6, y: 1.6 + wild, z: way.z * wild * 1.6 }, life, size: 0.35, grown: 1.1, color: STEAM_COLOR, strength, in_hand: false })
+    }
+}
+
+fn Scene.twinkles(mut s: Scene, at: math.Vec3, count: u32, wild: f32) {
+    for _ in 0..count {
+        let way = s.sprites.any_way()
+        let life = 0.45 + 0.6 * s.sprites.chance()
+        s.sprites.add(Sprite { look: .Spark, place: at.add(way.scale(0.9)), speed: math.Vec3 { x: way.x * wild, y: std.f32.abs(way.y) * wild + 1.5, z: way.z * wild }, fall: 7.0, life, size: 0.16, grown: 0.04, color: GOLDEN_LIGHT, in_hand: false })
+    }
+}
+
+fn Scene.stoves_go_on(mut s: Scene, seconds: f32) {
+    let near = std.f32.min(1.0, seconds * 5.0)
+    for i in 0..4u64 {
+        let o = s.inside.stoves[i]
+        o.cooks = std.f32.max(0.0, o.cooks - seconds)
+        o.golden = std.f32.max(0.0, o.golden - seconds)
+        o.heat += ((if o.cooks > 0.0 || o.golden > 0.0 { 1.0 } else { 0.0 }) - o.heat) * near
+        o.glow += ((if o.golden > 0.0 { 1.0 } else { 0.0 }) - o.glow) * std.f32.min(1.0, near * 1.6)
+        s.inside.stoves[i] = o
+        if o.golden > 0.0 && s.sprites.chance() < seconds * 16.0 { s.twinkles(o.at.add(math.Vec3 { x: 0.0, y: 0.3, z: 0.0 }), 1, 1.8) }
+        if o.heat > 0.3 && s.sprites.chance() < seconds * 4.0 { s.hot_air(o.at, 1, 0.35, HAZE) }
+    }
+}
+
+/// Clouds with faces, as the sky has them, that rise out of what cooks and grow and melt away. They follow the clock alone,
+/// so nothing is kept of them. Answers how many.
+const STEAM_PUFFS: u32 = 7
+fn Scene.send_steam(s: Scene, mut out: wire.Out) -> u32 {
+    let n: u32 = 0
+    if s.flags & wire.FLAG_REDUCED_MOTION != 0 { return 0 }
+    for i in 0..4u64 {
+        let o = s.inside.stoves[i]
+        if o.heat < 0.05 { continue }
+        for k in 0..STEAM_PUFFS {
+            let own = k.to_f32() * 0.618 + i.to_f32() * 0.27
+            let t = std.f32.fract(s.inside.time * 0.42 + k.to_f32() / STEAM_PUFFS.to_f32())
+            let sway = std.f32.sin(own * 20.0 + t * 3.0)
+            let size = o.heat * (0.26 + 0.6 * t) * (0.75 + 0.5 * std.f32.fract(own * 7.3)) * std.f32.min(1.0, t * 8.0) * std.f32.min(1.0, (1.0 - t) * 3.0)
+            if size < 0.02 { continue }
+            if n == 0 { out.begin_batch(BATCH_ROOM + MESH_STEAM, MESH_STEAM) }
+            let turn = math.Quat.from_rotation_y(own * 9.0 + t).mul(math.Quat.from_rotation_x(own * 5.0 + t * 0.8))
+            out.instance(wire.Instance {
+                x: o.at.x + 0.4 * std.f32.sin(own * 6.283) + 0.25 * sway * t, y: o.at.y + 0.5 + 3.1 * t, z: o.at.z + 0.35 * std.f32.cos(own * 6.283)
+                qx: turn.x, qy: turn.y, qz: turn.z, qw: turn.w
+                wide: size, tall: size, alpha: (250.0 * std.f32.min(1.0, (1.0 - t) * 2.6)).to_u8(), glow: 70
+            })
+            n += 1
+        }
+    }
+    if n > 0 { out.end() }
+    n
+}
+
+// ---- The way there ------------------------------------------------------------------------------
+
+/// Right over the open roof so much of the island is seen across, in units: the house is 1.8 wide.
+const HOUSE_ACROSS: f32 = 2.9
+/// So steeply it looks down there, in radians, at this height over the foot of the house.
+const HOUSE_DOWN: f32 = 0.72
+const HOUSE_HIGH: f32 = 1.2
+
+/// Flies the camera from where the player looks to right over the house of the kitchen: `near` from 0 to 1. `foot` is where
+/// it stands and `yaw` how it is turned. `.None` gives the camera back. Call it before `look`.
+@inline(never)
+pub fn Scene.flies_to_kitchen(mut s: Scene, foot: math.Vec3, yaw: f32, near: Option<f32>, width: f32, height: f32) {
+    s.changes_places(false)
+    let .Some(part) = near else {
+        s.camera.street = .None
+        return
+    }
+    let above = s.camera.above(width, height)
+    let there = stage.Street { eye: math.Vec3.ZERO, yaw: yaw + std.f32.PI, pitch: -HOUSE_DOWN, lens: above.lens, far: HOUSE_ACROSS * 0.5 / (stage.tangent(above.lens * 0.5) * std.f32.min(width / height, 1.0)) }
+    there.eye = foot.add(math.Vec3 { x: 0.0, y: HOUSE_HIGH, z: 0.0 }).sub(there.ahead().scale(there.far))
+    let now = stage.Street.flight(above, there, part)
+    // It stays a view from above: nothing of what belongs to somebody on the street.
+    now.low = 0.0
+    s.camera.street = .Some(now)
+}

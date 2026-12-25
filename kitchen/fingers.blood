@@ -1,0 +1,387 @@
+/// What a finger, the mouse and the keys do in the kitchen: press a crate, pull a thing out, carry it, throw it, drop it, tap a
+/// place to cook and to take out.
+namespace kitchen
+
+// ---- What shapes the feeling: CSS pixels and seconds ----------------------------------------------------------------
+/// A finger holds things so far above itself, to see them.
+const LIFTS: f32 = 48.0
+/// A finger that slips less is still a tap, for so long.
+const SLIPS: f32 = 9.0
+const LONGEST_TAP: f32 = 1.5
+/// Let go faster than this it is a throw, slower a drop.
+const THROWS_FROM: f32 = 260.0
+/// A throw finds a place that lies this near its line: the cosine of 40 degrees.
+const NEAR_LINE: f32 = 0.77
+/// The speed of a finger is taken from its last moments.
+const LAST_MOMENTS: f32 = 0.09
+/// A tapped thing is on its way for so long, a dropped one for so long.
+const TAPPED_FLIES: f32 = 0.6
+const DROPPED_FLIES: f32 = 0.36
+/// Things are carried so high above the table, in units, and never farther behind the pan than this.
+const CARRY: f32 = 2.1
+const BEHIND: f32 = 1.7
+/// The counter slides only when it is longer than the picture. A flick goes on, and stops this fast.
+const SLIDE_STOPS: f32 = 4.0
+/// Dropped so near a place it still goes in, measured in halves of the place.
+const DROPS_NEAR: f32 = 1.8
+/// A crate and a place are at least this large under a finger.
+const CRATE_LEAST: f32 = 24.0
+const PLACE_LEAST: f32 = 60.0
+
+@derive(Copy, Eq)
+enum Means { Nothing, Crate { thing: u8 }, Dish { i: u8 }, Holds { body: u64 }, Slides }
+
+@derive(Copy, Eq)
+struct Finger {
+    on: bool = false
+    id: u32 = 0
+    means: Means = .Nothing
+    touch: bool = false
+    from_x: f32 = 0.0
+    from_y: f32 = 0.0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    down_at: u32 = 0
+    /// Its speed, in pixels a second, kept as a running middle.
+    vx: f32 = 0.0
+    vy: f32 = 0.0
+    moved_at: u32 = 0
+}
+
+fn seconds_between(a: u32, b: u32) -> f32 { b.wrapping_sub(a).to_f32() / 10000.0 }
+
+fn Finger.moves(mut f: Finger, e: wire.Event) {
+    let time = seconds_between(f.moved_at, e.time)
+    if time > 0.0005 {
+        // Older movement fades within the last moments.
+        let keep = std.f32.exp(-time / (LAST_MOMENTS * 0.4))
+        f.vx = f.vx * keep + (e.x - f.x) / time * (1.0 - keep)
+        f.vy = f.vy * keep + (e.y - f.y) / time * (1.0 - keep)
+        f.moved_at = e.time
+        f.x = e.x
+        f.y = e.y
+    }
+}
+
+fn Cooking.is_pressed(c: Cooking, thing: u8) -> bool {
+    for f in c.fingers { if f.on && f.means is .Crate { thing: t } && t == thing { return true } }
+    false
+}
+
+// ---- Where things are -----------------------------------------------------------------------------------------------
+
+/// The crate of a thing: they stand in the order of their numbers.
+fn Cooking.crate_of(c: Cooking, thing: u8) -> u64 { (c.shelf.bits & ((1u64 << thing.to_u32()) - 1)).popcount() }
+
+/// How many crates stand on the counter.
+fn Cooking.crates(c: Cooking) -> u64 { c.crate_of(40) }
+
+/// The middle of a thing in its crate.
+fn Cooking.home_of(c: Cooking, thing: u8) -> math.Vec3 {
+    let at = crate_at(c.crate_of(thing), c.crates(), c.tall).add(half(IN_CRATE))
+    at.x += c.slid
+    at
+}
+
+/// How far the counter can be slid: 0 when all of it is in the picture.
+fn Cooking.longest_slide(c: Cooking) -> f32 {
+    let row = (c.crates() + 1) / 2
+    if row <= ON_A_STEP { 0.0 } else { (row - ON_A_STEP).to_f32() * layout(c.tall).crates }
+}
+
+/// It goes on after a flick, and springs back when it was pulled too far.
+fn Cooking.step_counter(mut c: Cooking, time: f32) {
+    let most = c.longest_slide()
+    for f in c.fingers { if f.on && f.means == .Slides { return } }
+    if c.slid == 0.0 && c.sliding == 0.0 { return }
+    c.sliding = c.sliding * std.f32.exp(-SLIDE_STOPS * time)
+    c.slid += c.sliding * time
+    let goal = std.f32.clamp(c.slid, -most, 0.0)
+    if goal != c.slid {
+        c.sliding = c.sliding * std.f32.exp(-20.0 * time)
+        c.slid += (goal - c.slid) * std.f32.min(1.0, 14.0 * time)
+        if std.f32.abs(goal - c.slid) < 0.002 { c.slid = goal }
+    }
+    if std.f32.abs(c.sliding) < 0.01 { c.sliding = 0.0 }
+}
+
+/// Behind this nothing goes: there is the wall.
+fn behind(tall: bool) -> f32 { spot(.Pan, tall).z - BEHIND }
+
+/// How many pixels a unit is there.
+fn pixels(view: stage.View, at: math.Vec3) -> f32 {
+    let .Some(a) = view.on_screen(at) else { return 1.0 }
+    let .Some(b) = view.on_screen(at.add(view.right)) else { return 1.0 }
+    std.f32.max(1.0, std.f32.hypot(b.0 - a.0, b.1 - a.1))
+}
+
+fn Cooking.crate_under(c: Cooking, x: f32, y: f32, view: stage.View) -> u8 {
+    let best = stage.NOTHING
+    let nearest: f32 = 1.0
+    for thing in 0..40u8 {
+        if !c.shelf.has(thing) { continue }
+        let at = c.home_of(thing)
+        let .Some(s) = view.on_screen(at) else { continue }
+        let far = std.f32.hypot(s.0 - x, s.1 - y) / std.f32.max(CRATE_LEAST, 0.62 * pixels(view, at))
+        if far < nearest {
+            nearest = far
+            best = thing
+        }
+    }
+    best
+}
+
+/// The middle of a place's opening.
+fn Cooking.mouth(c: Cooking, i: u64) -> math.Vec3 {
+    let p = spot(stage.PLACES[i], c.tall)
+    math.Vec3 { x: p.x, y: RIM[i], z: p.z }
+}
+
+/// The place under a finger, or 4. `more` makes it larger.
+fn Cooking.dish_under(c: Cooking, x: f32, y: f32, more: f32, view: stage.View) -> u64 {
+    let best: u64 = 4
+    let nearest = more
+    for i in 0..OPEN_PLACES {
+        let at = c.mouth(i)
+        let .Some(s) = view.on_screen(at) else { continue }
+        let far = std.f32.hypot(s.0 - x, s.1 - y) / std.f32.max(PLACE_LEAST, TO_RIM[i] * 1.15 * pixels(view, at))
+        if far < nearest {
+            nearest = far
+            best = i
+        }
+    }
+    best
+}
+
+/// Where a finger carries a thing: on a level above the counter, and up along the back wall.
+fn carried_to(x: f32, y: f32, view: stage.View) -> math.Vec3 {
+    let back = behind(view.height > view.width)
+    let (eye, way) = view.ray(x, y)
+    if way.y < -0.02 {
+        let p = eye.add(way.scale((CARRY - eye.y) / way.y))
+        if p.z >= back { return p }
+    }
+    if way.z > -0.02 { return eye.add(way.scale(8.0)) }
+    let p = eye.add(way.scale((back - eye.z) / way.z))
+    math.Vec3 { x: p.x, y: std.f32.clamp(p.y, CARRY, 6.0), z: p.z }
+}
+
+// ---- Fingers --------------------------------------------------------------------------------------------------------
+
+/// Fingers, mouse, wheel and keys, only while the player is in the room.
+pub fn Cooking.touched(mut c: Cooking, e: wire.Event, view: stage.View) {
+    c.tall = view.height > view.width
+    match e.kind {
+        wire.IN_DOWN => c.comes_down(e, view)
+        wire.IN_MOVE => c.is_moved(e, view)
+        wire.IN_UP => c.goes_up(e, view)
+        wire.IN_CANCEL => c.is_lost(e.id)
+        wire.IN_HIDDEN => for k in 0..c.fingers.len() { if c.fingers[k].on { c.is_lost(c.fingers[k].id) } }
+        wire.IN_KEY => c.key(e)
+        _ => {}
+    }
+}
+
+fn Cooking.finger(c: Cooking, id: u32) -> u64 {
+    for k in 0..c.fingers.len() { if c.fingers[k].on && c.fingers[k].id == id { return k } }
+    c.fingers.len()
+}
+
+fn Cooking.comes_down(mut c: Cooking, e: wire.Event, view: stage.View) {
+    c.by_key = false
+    let k: u64 = 0
+    while k < c.fingers.len() && c.fingers[k].on { k += 1 }
+    if k == c.fingers.len() || c.finger(e.id) < c.fingers.len() { return }
+    c.fingers[k] = Finger { on: true, id: e.id, touch: e.a == 1, from_x: e.x, from_y: e.y, x: e.x, y: e.y, down_at: e.time, moved_at: e.time }
+    let dish = c.dish_under(e.x, e.y, 1.0, view)
+    let thing = c.crate_under(e.x, e.y, view)
+    if thing != stage.NOTHING { c.fingers[k].means = .Crate { thing } } else if dish < 4 {
+        c.fingers[k].means = .Dish { i: dish.to_u8() }
+        // Golden is one second: the finger that comes down counts, not the one that leaves.
+        if c.dishes[dish].doing == .Golden { c.taps_dish(dish) }
+    } else if c.longest_slide() > 0.0 && c.is_counter(e.y, view) { c.fingers[k].means = .Slides }
+    if c.longest_slide() > 0.0 { c.sliding = 0.0 }
+}
+
+/// Whether a finger at this height is on the counter.
+fn Cooking.is_counter(c: Cooking, y: f32, view: stage.View) -> bool {
+    let .Some(s) = view.on_screen(crate_at(0, c.crates(), c.tall)) else { return false }
+    y > s.1 - 40.0
+}
+
+fn Cooking.is_moved(mut c: Cooking, e: wire.Event, view: stage.View) {
+    let k = c.finger(e.id)
+    if k == c.fingers.len() { return }
+    let before = c.fingers[k].x
+    c.fingers[k].moves(e)
+    let f = c.fingers[k]
+    let across = std.f32.abs(e.x - f.from_x)
+    // Along the counter it slides, away from it something comes out.
+    if f.means is .Crate { .. } && c.longest_slide() > 0.0 && across > SLIPS && across > 1.4 * std.f32.abs(e.y - f.from_y) { c.fingers[k].means = .Slides }
+    if c.fingers[k].means == .Slides {
+        let u = 1.0 / pixels(view, crate_at(0, c.crates(), c.tall))
+        c.slid += (e.x - before) * u * (if c.slid > 0.0 || c.slid < -c.longest_slide() { 0.35 } else { 1.0 })
+        return
+    }
+    if f.means is .Crate { thing } && std.f32.hypot(e.x - f.from_x, e.y - f.from_y) > SLIPS {
+        let n = c.comes_out(thing, .Held)
+        if n >= MOST_BODIES { return }
+        c.fingers[k].means = .Holds { body: n }
+    }
+    if c.fingers[k].means is .Holds { body } { c.bodies[body].goal = carried_to(e.x, e.y - (if f.touch { LIFTS } else { 0.0 }), view) }
+}
+
+fn Cooking.goes_up(mut c: Cooking, e: wire.Event, view: stage.View) {
+    let k = c.finger(e.id)
+    if k == c.fingers.len() { return }
+    c.fingers[k].moves(e)
+    let f = c.fingers[k]
+    c.fingers[k].on = false
+    // A finger that rested before it left does not throw.
+    let fades = std.f32.exp(-seconds_between(f.moved_at, e.time) / LAST_MOMENTS)
+    let is_tap = seconds_between(f.down_at, e.time) <= LONGEST_TAP
+    match f.means {
+        .Crate { thing } => if is_tap { c.sends(thing) }
+        .Dish { i } => if is_tap && std.f32.hypot(e.x - f.from_x, e.y - f.from_y) <= SLIPS * 2.0 { c.taps_dish(i.to_u64()) }
+        .Holds { body } => c.lets_go(body, e.x, e.y, if f.touch { LIFTS } else { 0.0 }, f.vx * fades, f.vy * fades, view)
+        .Slides => { c.sliding = f.vx * fades / pixels(view, crate_at(0, c.crates(), c.tall)) }
+        .Nothing => {}
+    }
+}
+
+/// The browser took the finger away: what it held goes home.
+fn Cooking.is_lost(mut c: Cooking, id: u32) {
+    let k = c.finger(id)
+    if k == c.fingers.len() { return }
+    c.fingers[k].on = false
+    if c.fingers[k].means is .Holds { body } && c.bodies[body].on && c.bodies[body].how == .Held { c.goes_home(body) }
+}
+
+/// Let go here, with this speed in pixels a second: into a place, or beside it.
+fn Cooking.lets_go(mut c: Cooking, n: u64, x: f32, finger_y: f32, lifts: f32, vx: f32, vy: f32, view: stage.View) {
+    if !c.bodies[n].on || c.bodies[n].how != .Held { return }
+    let thing = c.bodies[n].thing
+    let y = finger_y - lifts
+    let speed = std.f32.hypot(vx, vy)
+    let at = view.on_screen(c.bodies[n].at) ?? (x, y)
+    let i: u64 = 4
+    let takes = DROPPED_FLIES
+    if speed < THROWS_FROM {
+        i = c.dish_under(x, y, DROPS_NEAR, view)
+        // The finger itself may be on the dish as well, below the thing it carries.
+        if i == 4 { i = c.dish_under(at.0, at.1, DROPS_NEAR, view) }
+    } else {
+        let best = NEAR_LINE
+        for k in 0..OPEN_PLACES {
+            let .Some(s) = view.on_screen(c.mouth(k)) else { continue }
+            let far = std.f32.max(1.0, std.f32.hypot(s.0 - at.0, s.1 - at.1))
+            let along = ((s.0 - at.0) * vx + (s.1 - at.1) * vy) / (far * speed)
+            // Right over a place any small flick means it.
+            if far < TO_RIM[k] * pixels(view, c.mouth(k)) { along = 1.0 }
+            if along > best {
+                best = along
+                i = k
+                takes = std.f32.clamp(far / speed * 1.25, FLIES_LEAST, FLIES_MOST)
+            }
+        }
+    }
+    let units = speed / pixels(view, c.bodies[n].at)
+    if i < 4 && c.takes(i, thing) { return c.throws(n, i, takes, units) }
+    if c.is_counter(finger_y, view) && speed < THROWS_FROM || vy > THROWS_FROM && i == 4 { return c.goes_home(n) }
+    // Beside everything: it falls, bounces, and goes home by itself.
+    let u = 1.0 / pixels(view, c.bodies[n].at)
+    c.bodies[n].how = .Loose
+    c.bodies[n].since = 0.0
+    c.bodies[n].speed = math.Vec3 { x: std.f32.clamp(vx * u, -9.0, 9.0), y: std.f32.clamp(-vy * u * 0.5, -4.0, 8.0), z: std.f32.clamp(vy * u * 0.7, -8.0, 8.0) }
+    c.bodies[n].spin = math.Vec3 { x: c.bodies[n].speed.z, y: 1.0, z: -c.bodies[n].speed.x }
+    c.tells(.Thrown { thing, speed: units, at: c.bodies[n].at })
+}
+
+/// A tap on a crate, or Enter: out it comes, and off to the chosen place. When that is busy, to the other one.
+pub fn Cooking.sends(mut c: Cooking, thing: u8) {
+    if !c.shelf.has(thing) { return }
+    let i = c.chosen.to_u64()
+    let doing = c.dishes[i].doing
+    if doing != .Waits && doing != .Served {
+        for k in 0..OPEN_PLACES { if c.takes(k, thing) { i = k } }
+    }
+    if !c.takes(i, thing) || c.someone_flies_same(i, thing) {
+        // No room for it: the one in the crate shakes its head.
+        c.growing[thing.to_u64()] = -2.4
+        c.grown[thing.to_u64()] = std.f32.min(c.grown[thing.to_u64()], 0.99)
+        return
+    }
+    let n = c.comes_out(thing, .Held)
+    if n < MOST_BODIES { c.throws(n, i, TAPPED_FLIES, 8.0) }
+}
+
+fn Cooking.someone_flies_same(c: Cooking, i: u64, thing: u8) -> bool {
+    for b in c.bodies { if b.on && (b.how == .Aimed || b.how == .Slips) && b.dish.to_u64() == i && b.thing == thing { return true } }
+    false
+}
+
+/// A tap on a place: begin, take out, or only choose it.
+pub fn Cooking.taps_dish(mut c: Cooking, i: u64) {
+    if i >= OPEN_PLACES { return }
+    c.chosen = i.to_u8()
+    let d = c.dishes[i]
+    match d.doing {
+        .Waits | .Served => if c.count(i) > 0 || c.someone_flies_to(i) { c.dishes[i].wanted = true } else { c.dishes[i].dip_speed += 1.2 }
+        .Cooks => if d.since > JUST_BEGUN { c.takes_out(i, false) }
+        .Golden => c.takes_out(i, true)
+        .Tossed | .Funny => {}
+    }
+}
+
+// ---- Keys -----------------------------------------------------------------------------------------------------------
+
+/// 1 to 4 the place, arrows along the counter, Enter throws, Space cooks and takes out, Backspace takes the last thing back.
+fn Cooking.key(mut c: Cooking, e: wire.Event) {
+    // With Ctrl, Cmd or Alt held it is meant for the browser.
+    if e.a & 6 != 0 { return }
+    c.by_key = true
+    if !c.shelf.has(c.at) { c.at = c.next_from(255, 1) }
+    match e.id {
+        wire.KEY_RIGHT => c.marks(c.next_from(c.at, 1))
+        wire.KEY_LEFT => c.marks(c.next_from(c.at, -1))
+        wire.KEY_DOWN => c.marks(c.next_from(c.at, c.row()))
+        wire.KEY_UP => c.marks(c.next_from(c.at, -c.row()))
+        wire.KEY_ENTER => c.sends(c.at)
+        wire.KEY_BACKSPACE => c.takes_back(c.chosen.to_u64())
+        32 => {
+            // Golden comes first, wherever it is.
+            let i = c.chosen.to_u64()
+            for k in 0..OPEN_PLACES { if c.dishes[k].doing == .Golden { i = k } }
+            c.taps_dish(i)
+        }
+        _ => if e.id >= '1' && e.id < '1' + OPEN_PLACES.to_u32() {
+            c.chosen = (e.id - '1').to_u8()
+            c.dishes[c.chosen.to_u64()].dip_speed += 1.2
+        }
+    }
+}
+
+/// So many crates stand on the back step, so the one before it on the front step is so many further.
+fn Cooking.row(c: Cooking) -> i32 { if c.crates() <= ONE_ROW { 40 } else { ((c.crates() + 1) / 2).to_i32() } }
+
+/// The keyboard is on this crate now, and the counter slides until one sees it.
+fn Cooking.marks(mut c: Cooking, thing: u8) {
+    c.at = thing
+    let most = c.longest_slide()
+    if most <= 0.0 { return }
+    let half_x = layout(c.tall).crates * (ON_A_STEP - 1).to_f32() * 0.5
+    let x = c.home_of(thing).x
+    if x > half_x { c.slid -= x - half_x } else if x < -half_x { c.slid -= x + half_x }
+    c.slid = std.f32.clamp(c.slid, -most, 0.0)
+    c.sliding = 0.0
+}
+
+/// So many crates further. It stops at both ends.
+fn Cooking.next_from(c: Cooking, thing: u8, by: i32) -> u8 {
+    let here: i32 = if thing == 255 { -1 } else { c.crate_of(thing).to_i32() }
+    let last: i32 = c.crates().to_i32() - 1
+    let to = here + by
+    if to < 0 || to > last { to = if by == 1 || by == -1 { std.num.clamp(to, 0, last) } else { here } }
+    for t in 0..40u8 { if c.shelf.has(t) && c.crate_of(t).to_i32() == to { return t } }
+    c.at
+}

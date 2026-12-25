@@ -1,0 +1,182 @@
+/// Tiny kitchen gate and meal-log helpers kept in `game/` so they work before the kitchen's own
+/// file is loaded. Whole numbers only; kept to a few bytes in the first download.
+namespace game
+
+/// Log entry ranges for the kitchen (docs/COOKING.md section 7, non-overlapping inside 0x5000..0x6FFF).
+/// Meals & made things (0..127): `0x5000 + way * 256 + star * 128 + meal` (`way` 0..7, `star` 0..1).
+pub const MEAL_LOG_BASE: u16 = 0x5000
+pub const MEAL_LOG_END: u16 = 0x57FF
+/// Favourites on up to 16 window sills: `0x5800 + place * 128 + meal` (`place` 0..15, `meal` 0..127).
+pub const FAVOURITE_LOG_BASE: u16 = 0x5800
+pub const FAVOURITE_LOG_END: u16 = 0x5FFF
+/// Packed groups of 8 meals in links: `0x6000 + group * 256 + bits` (`group` 0..15, `bits` 0..255).
+pub const MEAL_GROUP_BASE: u16 = 0x6000
+pub const MEAL_GROUP_END: u16 = 0x6FFF
+/// Gold-star bit inside a `0x5000..0x57FF` meal entry.
+pub const MEAL_STAR_BIT: u16 = 0x0080
+/// First slot of the four made ingredients: 124 cheese, 125 dough, 126 pasta, 127 bread.
+pub const MADE_MEAL_BASE: u8 = 124
+/// Total meal slots representable in 7 bits (0..99 meals, 100..123 spare, 124..127 made things).
+pub const MAX_MEAL_SLOTS: u8 = 128
+/// Number of newest meals carried explicitly in a shared link for the sign and café tables.
+pub const LINK_RECENT_MEALS: u64 = 6
+
+/// True when the island has people and at least four open kitchen ingredients, so the kitchen opens
+/// (docs/COOKING.md section 2). Matches `kitchen.shelf` for the open step.
+pub fn kitchen_opens(found: Found) -> bool {
+    if !found.has(content.ITEM_FOLK) {
+        return false
+    }
+    // Berries come with Folk (1). Step 1's other seven open ingredients:
+    // Milk, Egg, Potato (Farm; Egg also from Chicken), Flour (Grain or Mill),
+    // Tomato and Carrot (Garden), Fish (Boat or Fishing).
+    let have: u32 = 1
+    if found.has(content.ITEM_FARM) {
+        have += 3
+    } else if found.has(content.ITEM_CHICKEN) {
+        have += 1
+    }
+    if found.has(content.ITEM_GRAIN) || found.has(content.ITEM_MILL) {
+        have += 1
+    }
+    if found.has(content.ITEM_GARDEN) {
+        have += 2
+    }
+    if found.has(content.ITEM_BOAT) || found.has(content.ITEM_FISHING) {
+        have += 1
+    }
+    have >= 4
+}
+
+/// True when `entry` lies in the kitchen's log range (0x5000..0x6FFF).
+pub fn is_kitchen_entry(entry: u16) -> bool {
+    entry >= MEAL_LOG_BASE && entry <= MEAL_GROUP_END
+}
+
+/// True when `entry` is one cooked meal or made ingredient (`0x5000..0x57FF`).
+pub fn is_meal_entry(entry: u16) -> bool {
+    entry >= MEAL_LOG_BASE && entry <= MEAL_LOG_END
+}
+
+/// True when `entry` is one window-sill favourite (`0x5800..0x5FFF`).
+pub fn is_favourite_entry(entry: u16) -> bool {
+    entry >= FAVOURITE_LOG_BASE && entry <= FAVOURITE_LOG_END
+}
+
+/// True when `entry` is one packed link group of 8 meals (`0x6000..0x6FFF`).
+pub fn is_meal_group_entry(entry: u16) -> bool {
+    entry >= MEAL_GROUP_BASE && entry <= MEAL_GROUP_END
+}
+
+/// Packs one meal or made thing (0..127), recipe `way` (0..7) and `star` into `0x5000..0x57FF`.
+pub fn meal_entry(meal: u8, way: u8, star: bool) -> u16 {
+    MEAL_LOG_BASE
+        + ((way & 7u8).to_u16() << 8u16)
+        + (if star { MEAL_STAR_BIT } else { 0u16 })
+        + (meal & 127u8).to_u16()
+}
+
+/// Packs one window-sill favourite (`place` 0..15, `meal` 0..127) into `0x5800..0x5FFF`.
+pub fn favourite_entry(place: u8, meal: u8) -> u16 {
+    FAVOURITE_LOG_BASE + ((place & 15u8).to_u16() << 7u16) + (meal & 127u8).to_u16()
+}
+
+/// Meal or made-thing number (0..127) inside a `0x5000..0x57FF` entry.
+pub fn meal_of_entry(entry: u16) -> u8 { (entry & 0x7Fu16).to_u8() }
+
+/// Recipe variant (0..7) inside a `0x5000..0x57FF` entry.
+pub fn way_of_entry(entry: u16) -> u8 { ((entry >> 8u16) & 7u16).to_u8() }
+
+/// True when a `0x5000..0x57FF` entry carries a gold star.
+pub fn star_of_entry(entry: u16) -> bool { (entry & MEAL_STAR_BIT) != 0u16 }
+
+/// Records that `meal` (0..99, or 124..127 for cheese/dough/pasta/bread) was cooked by recipe `way` (0..7).
+/// Returns true the very first time; cooking it again can only add a gold `star` (never clears one or
+/// overwrites `way`).
+pub fn cook(mut s: SaveData, meal: u8, way: u8, star: bool) -> bool {
+    if meal >= MAX_MEAL_SLOTS {
+        return false
+    }
+    for i in 0..s.meals.len() {
+        let entry = s.meals[i]
+        if is_meal_entry(entry) && meal_of_entry(entry) == meal {
+            if star && !star_of_entry(entry) {
+                s.meals[i] = entry | MEAL_STAR_BIT
+                s.generation += 1u32
+            }
+            return false
+        }
+    }
+    content.add(mut s.meals, meal_entry(meal, way, star))
+    s.generation += 1u32
+    true
+}
+
+/// Number of distinct cooked meals (`0..123`, excluding the 4 made ingredients and favourites).
+pub fn meal_count(s: SaveData) -> u32 {
+    let seen: [bool; 124] = [false; 124]
+    let n: u32 = 0
+    for entry in s.meals {
+        if is_meal_entry(entry) {
+            let m = meal_of_entry(entry)
+            if m < MADE_MEAL_BASE && !seen[m.to_u64()] {
+                seen[m.to_u64()] = true
+                n += 1
+            }
+        }
+    }
+    n
+}
+
+/// 4-bit mask of made ingredients recorded on the island (bit 0 cheese, 1 dough, 2 pasta, 3 bread).
+pub fn made_things(s: SaveData) -> u8 {
+    let mask: u8 = 0
+    for entry in s.meals {
+        if is_meal_entry(entry) {
+            let m = meal_of_entry(entry)
+            if m >= MADE_MEAL_BASE && m < MAX_MEAL_SLOTS {
+                mask = mask | (1u8 << (m - MADE_MEAL_BASE))
+            }
+        }
+    }
+    mask
+}
+
+/// True when `meal` (0..127) has been cooked or made on this island.
+pub fn has_meal(s: SaveData, meal: u8) -> bool {
+    if meal >= MAX_MEAL_SLOTS { return false }
+    for entry in s.meals {
+        if is_meal_entry(entry) && meal_of_entry(entry) == meal {
+            return true
+        }
+    }
+    false
+}
+
+/// True when `meal` (0..127) has earned a gold star.
+pub fn has_meal_star(s: SaveData, meal: u8) -> bool {
+    if meal >= MAX_MEAL_SLOTS { return false }
+    for entry in s.meals {
+        if is_meal_entry(entry) && meal_of_entry(entry) == meal && star_of_entry(entry) {
+            return true
+        }
+    }
+    false
+}
+
+/// Appends up to the six newest cooked meal numbers (`0..123`), oldest-to-newest among them.
+pub fn last_meals(s: SaveData, mut out: Vec<u8>) {
+    let all: Vec<u8> = []
+    for entry in s.meals {
+        if is_meal_entry(entry) {
+            let m = meal_of_entry(entry)
+            if m < MADE_MEAL_BASE {
+                content.add(mut all, m)
+            }
+        }
+    }
+    let start = if all.len() > LINK_RECENT_MEALS { all.len() - LINK_RECENT_MEALS } else { 0 }
+    for i in start..all.len() {
+        content.add(mut out, all[i])
+    }
+}

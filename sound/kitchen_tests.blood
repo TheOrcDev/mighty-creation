@@ -1,0 +1,144 @@
+/// The kitchen, heard.
+namespace sound
+
+fn kitchen_view() -> stage.View { stage.View.looking(math.Vec3 { x: 0.0, y: 8.0, z: 13.0 }, math.Vec3.ZERO, 0.6, 9.0, 390.0, 844.0) }
+
+const PAN: math.Vec3 = math.Vec3 { x: -1.5, y: 0.2, z: -1.6 }
+
+/// In the kitchen, with everything made.
+fn in_kitchen() -> (Sound, wire.Out) {
+    let (s, out) = playing()
+    out.clear()
+    s.cooked(mut out, [.GoesIn], kitchen_view(), 0.016)
+    for _ in 0..90u32 {
+        out.clear()
+        s.cooked(mut out, [], kitchen_view(), 0.016)
+    }
+    (move s, move out)
+}
+
+/// So many of a sample, and the loudest, in these seconds.
+fn cooks_for(mut s: Sound, mut out: wire.Out, seconds: f32, sample: u32) -> (u32, f32) {
+    let count: u32 = 0
+    let loud: f32 = 0.0
+    let t: f32 = 0.0
+    while t < seconds {
+        out.clear()
+        s.cooked(mut out, [], kitchen_view(), 0.016)
+        for p in played(out) { if p.sample == sample { count += 1; loud = std.f32.max(loud, p.loudness) } }
+        t += 0.016
+    }
+    (count, loud)
+}
+
+fn has_sound(out: wire.Out, sample: u32) -> bool {
+    for p in played(out) { if p.sample == sample { return true } }
+    false
+}
+
+test "the kitchen's samples are all there after the flight, and the island's are counted as before" {
+    let (s, _) = in_kitchen()
+    for id in FIRST_COOKED..LAST_COOKED + 1 { assert s.have[id.to_u64()] }
+    assert s.is_complete()
+    assert LAST_BROUGHT < FIRST_COOKED && LAST_COOKED.to_u64() < MOST_SAMPLES
+}
+
+test "every sample of the kitchen fits on the bench, is heard and does not distort" {
+    let w = Work.new()
+    for id in FIRST_COOKED..LAST_COOKED + 1 {
+        w.begin_cooked(id)
+        assert w.recipe.layers.len() < MOST_LAYERS && w.recipe.length <= w.to.len()
+        while !w.is_done() { let _ = w.go_on(1000000000) }
+        let gain = w.gain()
+        assert w.closing.peak * gain <= 0.96 && w.closing.peak * gain > 0.05
+    }
+}
+
+test "an egg breaks and hisses, sizzles faster and faster, and one bell says when it is golden" {
+    let (s, out) = in_kitchen()
+    s.cooked(mut out, [.FellIn { thing: stage.THING_EGG, place: .Pan, speed: 8.0, at: PAN }], kitchen_view(), 0.016)
+    assert has_sound(out, SAMPLE_EGG) && has_sound(out, SAMPLE_HISS)
+    let (lies, _) = cooks_for(mut s, mut out, 1.0, SAMPLE_SPIT)
+    s.cooked(mut out, [.Begins { place: .Pan, seconds: 3.0, at: PAN }], kitchen_view(), 0.016)
+    let (first, _) = cooks_for(mut s, mut out, 1.0, SAMPLE_SPIT)
+    let (second, _) = cooks_for(mut s, mut out, 1.0, SAMPLE_SPIT)
+    let (third, _) = cooks_for(mut s, mut out, 1.0, SAMPLE_SPIT)
+    assert lies < first && first < second && second < third
+    assert third > first * 2
+    out.clear()
+    s.cooked(mut out, [.Golden { place: .Pan, seconds: 1.0, at: PAN }], kitchen_view(), 0.016)
+    assert has_sound(out, SAMPLE_BELL)
+    let (golden, loud) = cooks_for(mut s, mut out, 1.0, SAMPLE_SPIT)
+    assert golden > 15 && golden < 45 && loud < GOLDEN_BELL * 0.7
+    let (bells, _) = cooks_for(mut s, mut out, 1.0, SAMPLE_BELL)
+    assert bells == 0
+}
+
+test "ready: the pan falls silent, the plate rings, four notes, and two more for a new meal" {
+    for first in [true, false] {
+        let (s, out) = in_kitchen()
+        s.cooked(mut out, [.FellIn { thing: stage.THING_EGG, place: .Pan, speed: 8.0, at: PAN }, .Begins { place: .Pan, seconds: 3.0, at: PAN }], kitchen_view(), 0.016)
+        let (_, _) = cooks_for(mut s, mut out, 3.0, 0)
+        out.clear()
+        s.cooked(mut out, [.Ready { meal: stage.MEAL_FRIED_EGG, place: .Pan, first, star: false, at: PAN }], kitchen_view(), 0.016)
+        let notes: u32 = 0
+        for p in played(out) { if p.sample == SAMPLE_NOTE && p.loudness > 0.15 { notes += 1 } }
+        assert has_sound(out, SAMPLE_PLATE)
+        assert notes == (if first { 6 } else { 4 })
+        let stops = false
+        for r in wire.records(out.words) { if r.op == wire.OUT_STOP && out.words[r.at] == VOICE_COOKS { stops = true } }
+        assert stops
+        let (spits, _) = cooks_for(mut s, mut out, 1.0, SAMPLE_SPIT)
+        assert spits == 0
+    }
+}
+
+test "the same egg in the pot does not break: it splashes, and bubbles" {
+    let (s, out) = in_kitchen()
+    let pot = math.Vec3 { x: 1.5, y: 0.9, z: -1.6 }
+    s.cooked(mut out, [.FellIn { thing: stage.THING_EGG, place: .Pot, speed: 8.0, at: pot }, .Begins { place: .Pot, seconds: 3.0, at: pot }], kitchen_view(), 0.016)
+    assert !has_sound(out, SAMPLE_EGG) && !has_sound(out, SAMPLE_HISS) && has_sound(out, SAMPLE_SPLASH)
+    let (bubbles, _) = cooks_for(mut s, mut out, 3.0, SAMPLE_BUBBLE)
+    assert bubbles >= 10
+}
+
+test "the music goes on in the kitchen, quieter, and comes back outside" {
+    let (s, out) = in_kitchen()
+    let (_, _) = cooks_for(mut s, mut out, 4.0, 0)
+    assert s.score.level > 0.3 && s.score.level < 0.5
+    s.cooked(mut out, [.GoesOut], kitchen_view(), 0.016)
+    s.cooked(mut out, [.IsOut], kitchen_view(), 0.016)
+    for _ in 0..200u32 {
+        out.clear()
+        s.step(mut out, [], view(), 0.016)
+    }
+    assert s.score.level > 0.9 && !s.stove.inside
+}
+
+test "a thing that flies back leaves a silent pan" {
+    let (s, out) = in_kitchen()
+    s.cooked(mut out, [.FellIn { thing: stage.THING_TOMATO, place: .Pan, speed: 5.0, at: PAN }], kitchen_view(), 0.016)
+    let (_, _) = cooks_for(mut s, mut out, 1.0, 0)
+    assert s.stove.burners[0].runs
+    s.cooked(mut out, [.PutBack { thing: stage.THING_TOMATO }], kitchen_view(), 0.016)
+    let (spits, _) = cooks_for(mut s, mut out, 2.0, SAMPLE_SPIT)
+    assert spits == 0 && !s.stove.burners[0].runs
+}
+
+test "cooking takes no memory" {
+    let (s, out) = in_kitchen()
+    let round = 0u32
+    let before: u64 = 0
+    while round < 3 {
+        // The first round gives every list its size.
+        if round == 1 { before = std.perf.heap_allocs() }
+        s.cooked(mut out, [.FellIn { thing: stage.THING_EGG, place: .Pan, speed: 8.0, at: PAN }, .Begins { place: .Pan, seconds: 3.0, at: PAN }], kitchen_view(), 0.016)
+        for _ in 0..190u32 { out.clear(); s.cooked(mut out, [], kitchen_view(), 0.016) }
+        s.cooked(mut out, [.Golden { place: .Pan, seconds: 1.0, at: PAN }], kitchen_view(), 0.016)
+        for _ in 0..60u32 { out.clear(); s.cooked(mut out, [], kitchen_view(), 0.016) }
+        s.cooked(mut out, [.Ready { meal: 0, place: .Pan, first: true, star: true, at: PAN }], kitchen_view(), 0.016)
+        for _ in 0..60u32 { out.clear(); s.cooked(mut out, [], kitchen_view(), 0.016) }
+        round += 1
+    }
+    assert std.perf.heap_allocs() == before
+}

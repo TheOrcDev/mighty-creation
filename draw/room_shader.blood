@@ -1,0 +1,102 @@
+/// The light in the kitchen, as shader text. The room fills the whole screen and stands still, so it can have more light than
+/// the island: soft shadows, a fire that lights the stones round it, the window's light on the backs of things, and copper
+/// and iron that shine.
+///
+/// It reads the same uniform block as the island (`FRAME`), so sparks and shadows are drawn by the programs that are there
+/// already. What a row means in here, written by `Scene.room_uniforms`:
+// - `sun`, `sun_color`, `sky`, `ground`, `eye`: as outside
+// - `haze`: the light into which the picture melts on the way in and out; `hand_sky.w`: how much of it has
+// - `sea`: half the room's width, its back wall, the height of its floor
+// - `shallow`: the oven's fire: where it is; w: how strong
+// - `foam`: the colour of that fire; w stays 0, no wind blows in here
+// - `disc`, `glint`, `before`, `ebb`: a glow over pan, pot, oven and board: where, and how strong
+// - `hand_color`: the light of the window
+namespace draw
+
+// `i_extra.x`: how much it shines, `y`: its own light, `z`: it lies outside, in the open sun.
+fn room_vertex() -> str {
+    """
+    $FRAME$PLACE
+    out vec3 v_base;
+    out vec3 v_place;
+    out vec3 v_normal;
+    out vec3 v_shadow;
+    out vec4 v_own;
+    vec3 turn(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+    void main() {
+      vec4 q = normalize(i_turn);
+      vec3 p = turn(q, a_place / 256.0) * (i_size.xyx / 4096.0) + i_place;
+      vec3 c = a_color.rgb * i_tint.rgb;
+      v_base = c * c * (0.75 + 0.25 * c);
+      v_place = p;
+      v_normal = turn(q, a_normal);
+      v_shadow = (light * vec4(p + v_normal * sun.w, 1.0)).xyz * 0.5 + 0.5;
+      v_own = vec4(i_extra.x, a_color.a + i_extra.y, i_extra.z, i_tint.a);
+      gl_Position = camera * vec4(p, 1.0);
+    }
+    """
+}
+
+// Twelve looks round the spot, turned a little differently for each dot, make a shadow's edge soft.
+// Things are darker near the floor and in the corners, where less of the sky reaches them. The sunny wall on the right
+// gives some of its light to all that looks to the right, and dazzles less itself.
+fn room_fragment() -> str {
+    """
+    $FRAME
+    in vec3 v_base;
+    in vec3 v_place;
+    in vec3 v_normal;
+    in vec3 v_shadow;
+    in vec4 v_own;
+    uniform sampler2DShadow u_shadow;
+    out vec4 color;
+    float lit() {
+      float wide = 0.085 / sun_color.w;
+      float a = 6.2832 * fract(52.9829 * fract(dot(gl_FragCoord.xy, vec2(0.06711, 0.00584))));
+      float s = 0.0;
+      for (int i = 0; i < 12; i++) {
+        float r = sqrt((float(i) + 0.5) / 12.0) * wide;
+        s += texture(u_shadow, vec3(v_shadow.xy + r * vec2(cos(a), sin(a)), v_shadow.z - 0.0012));
+        a += 2.39996;
+      }
+      return s / 12.0;
+    }
+    vec3 glow(vec4 at, vec3 n) {
+      vec3 d = at.xyz - v_place;
+      float far = dot(d, d);
+      return at.w * max(dot(n, d) / sqrt(far + 0.01) * 0.6 + 0.4, 0.0) / (1.0 + 0.9 * far) * vec3(1.5, 0.95, 0.35);
+    }
+    void main() {
+      vec3 n = normalize(v_normal);
+      vec3 way = normalize(v_place - eye.xyz);
+      vec3 l;
+      if (v_own.z > 0.5) {
+        l = v_base * mix(mix(ground.rgb * 1.5, sky.rgb * 1.35, n.y * 0.5 + 0.5) + sun_color.rgb * max(dot(n, sun.xyz), 0.0), vec3(1.0), v_own.y);
+      } else {
+        float sunny = lit();
+        float deep = smoothstep(sea.z - 0.4, -0.2, v_place.y);
+        float corner = smoothstep(-0.2, 2.4, sea.x - abs(v_place.x)) * smoothstep(-0.6, 1.5, v_place.z - sea.y);
+        float open = mix(0.42, 1.0, deep) * mix(0.66, 1.0, corner);
+        vec3 around = mix(ground.rgb, sky.rgb, n.y * 0.5 + 0.5) * open;
+        around += vec3(0.36, 0.26, 0.14) * max(n.x, 0.0) * deep;
+        vec3 direct = sun_color.rgb * max(dot(n, sun.xyz), 0.0) * sunny * (1.0 - 0.5 * max(-n.x, 0.0));
+        vec3 window = hand_color.rgb * max(dot(n, normalize(vec3(0.0, 0.45, -0.9))), 0.0) * smoothstep(-1.5, 0.5, v_place.y);
+        vec3 d = shallow.xyz - v_place;
+        float far = dot(d, d);
+        vec3 fire = foam.rgb * shallow.w * max(dot(n, d) / sqrt(far + 0.01) * 0.7 + 0.3, 0.0) / (0.35 + far);
+        l = v_base * (around + direct + window + fire + glow(disc, n) + glow(glint, n) + glow(before, n) + glow(ebb, n));
+        if (v_own.x > 0.01) {
+          vec3 r = reflect(way, n);
+          vec3 seen = mix(ground.rgb * 0.7, sky.rgb * 1.1, smoothstep(-0.5, 0.8, r.y)) + hand_color.rgb * 2.4 * smoothstep(0.55, 0.9, -r.z) * smoothstep(-0.1, 0.25, r.y) + foam.rgb * shallow.w * 0.25 * smoothstep(0.3, 1.0, dot(r, normalize(d)));
+          float edge = 0.35 + 0.65 * pow(1.0 - max(-dot(way, n), 0.0), 3.0);
+          l = mix(l, l * 0.55 + seen * (v_base * 1.3 + 0.06), v_own.x * edge);
+          l += sun_color.rgb * sunny * v_own.x * pow(max(dot(r, sun.xyz), 0.0), 36.0) * 0.9;
+        }
+        l += v_base * v_own.y * 1.6;
+      }
+      l = mix(l, haze.rgb, hand_sky.w);
+      l = mix(l, 0.75 + 0.25 * (1.0 - exp(-4.0 * (l - 0.75))), step(0.75, l));
+      color = vec4(pow(l, vec3(1.0 / 2.2)), v_own.w);
+    }
+    """
+}

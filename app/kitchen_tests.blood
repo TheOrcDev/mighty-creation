@@ -1,0 +1,192 @@
+/// The kitchen in the whole game: the door, a frame inside, and the island that waits.
+namespace app
+
+/// A full island a moment after the start.
+fn at_home() -> Game {
+    let g = past_opening()
+    g.island = usual_in(content.ERA_BELLS)
+    g.shows_island(.Anew)
+    for _ in 0..240 { g.now_ms += 0.0; g.frame([], g.now_ms + 16.0) }
+    g
+}
+
+test "whoever asks for the kitchen waits at the door until its file is here, goes in, and comes out again" {
+    let g = at_home()
+    g.carry_out(.Cook { on: true })
+    for _ in 0..30 { g.frame([], g.now_ms + 16.0) }
+    assert g.asks_kitchen && !g.cooks()
+    g.kitchen_here = true
+    g.frame([], g.now_ms + 16.0)
+    assert g.cooks()
+    let island = g.scene.clock()
+    for _ in 0..200 { g.frame([], g.now_ms + 16.0) }
+    assert g.scene.clock() == island
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_KEY, id: wire.KEY_ESCAPE }]), g.now_ms + 16.0)
+    for _ in 0..200 { g.frame([], g.now_ms + 16.0) }
+    assert !g.cooks()
+    assert g.scene.clock() > island
+}
+
+test "a meal is saved once when the rules speak, and its gold star when it lies on the plate" {
+    let g = at_home()
+    g.kitchen_here = true
+    g.carry_out(.Cook { on: true })
+    for _ in 0..200 { g.frame([], g.now_ms + 16.0) }
+    assert g.cooks()
+    let egg: kitchen.Outcome = .Meal { meal: stage.MEAL_FRIED_EGG, way: 0 }
+    assert g.keeps_meal(egg)
+    assert !g.keeps_meal(egg)
+    assert game.meal_count(g.island) == 1 && !game.has_meal_star(g.island, stage.MEAL_FRIED_EGG)
+    g.cook.room[0].told.push(.Ready { meal: stage.MEAL_FRIED_EGG, place: .Pan, first: true, star: true, at: math.Vec3.ZERO })
+    g.frame([], g.now_ms + 16.0)
+    let saved = ""
+    for r in wire.records(g.out.words) { if r.op == wire.OUT_SAVE { saved = wire.text_of(g.out.words, r, 1)? } }
+    let .Ok(back) = game.decode_save_text(saved) else { assert false; return }
+    assert game.meal_count(back) == 1 && game.has_meal_star(back, stage.MEAL_FRIED_EGG)
+}
+
+test "a tap on the house asks for the kitchen, and a tap beside it does not" {
+    let g = at_home()
+    assert g.land.kitchen.on
+    let from = g.view.eye
+    let middle = g.land.kitchen.foot.add(math.Vec3 { x: 0.0, y: 1.0, z: 0.0 })
+    assert !g.kitchen_tapped(from, middle.add(math.Vec3 { x: 4.0, y: 0.0, z: 0.0 }).sub(from).normalize_or_zero())
+    assert !g.asks_kitchen
+    assert g.kitchen_tapped(from, middle.sub(from).normalize_or_zero())
+    assert g.asks_kitchen
+}
+
+test "another island begins outside, with an empty counter, though its button was pressed in the kitchen" {
+    let g = at_home()
+    g.kitchen_here = true
+    g.carry_out(.Cook { on: true })
+    for _ in 0..200 { g.frame([], g.now_ms + 16.0) }
+    assert g.cooks()
+    g.carry_out(.NewIsland)
+    assert !g.cooks()
+    for _ in 0..30 { g.frame([], g.now_ms + 16.0) }
+    assert game.meal_count(g.island) == 0 && !g.land.kitchen.on && !g.cooks()
+}
+
+test "Cook in the plain list makes the meal without a throw, and the island keeps it" {
+    let g = at_home()
+    g.kitchen_here = true
+    g.carry_out(.Cook { on: true })
+    for _ in 0..200 { g.frame([], g.now_ms + 16.0) }
+    g.carry_out(.CookMix { place: .Pot, things: [stage.THING_EGG, stage.NOTHING, stage.NOTHING] })
+    for _ in 0..700 { g.frame([], g.now_ms + 16.0) }
+    assert game.has_meal(g.island, stage.MEAL_BOILED_EGG) && game.meal_count(g.island) == 1
+}
+
+test "the last meal turns on the sign, also after the graphics were lost" {
+    let g = at_home()
+    g.second = true
+    let _ = game.cook(mut g.island, stage.MEAL_FRIED_EGG, 0, false)
+    for _ in 0..500 { g.frame([], g.now_ms + 16.0) }
+    assert g.asks_kitchen && !g.land.kitchen.meal
+    g.kitchen_here = true
+    for _ in 0..3 { g.frame([], g.now_ms + 16.0) }
+    assert g.land.kitchen.meal
+    let turned = g.land.kitchen.turned
+    for _ in 0..10 { g.frame([], g.now_ms + 16.0) }
+    assert g.land.kitchen.turned > turned
+    g.frame(wire.encode_events([wire.Event { kind: wire.IN_GRAPHICS_LOST }]), g.now_ms + 16.0)
+    for _ in 0..3 { g.frame([], g.now_ms + 16.0) }
+    assert g.land.kitchen.meal
+}
+
+test "whoever leaves sees the new meal on the sign already from the air" {
+    let g = at_home()
+    g.kitchen_here = true
+    g.carry_out(.Cook { on: true })
+    for _ in 0..200 { g.frame([], g.now_ms + 16.0) }
+    // The fried egg is built by code; the others need the kitchen's file, which is not loaded here.
+    let _ = g.keeps_meal(.Meal { meal: stage.MEAL_FRIED_EGG, way: 0 })
+    assert !g.land.kitchen.meal
+    g.carry_out(.Cook { on: false })
+    g.frame([], g.now_ms + 16.0)
+    assert g.cooks()
+    assert g.land.kitchen.meal
+}
+
+test "whoever plays the plain list takes the meal out while it is golden and gets the star" {
+    let g = at_home()
+    g.kitchen_here = true
+    g.carry_out(.Cook { on: true })
+    for _ in 0..200 { g.frame([], g.now_ms + 16.0) }
+    g.carry_out(.CookMix { place: .Pan, things: [stage.THING_EGG, stage.NOTHING, stage.NOTHING] })
+    let was_golden = false
+    for _ in 0..500 {
+        g.frame([], g.now_ms + 16.0)
+        if !was_golden && g.cook.room[0].cooking.heat(.Pan) >= 1.0 && g.page.kitchen_is_golden() {
+            was_golden = true
+            g.carry_out(.CookMix { place: .Pan, things: [stage.NOTHING; 3] })
+        }
+    }
+    assert was_golden && game.has_meal_star(g.island, stage.MEAL_FRIED_EGG)
+}
+
+test "an island says once for good that it has a kitchen, and not again when one comes back" {
+    let g = at_home()
+    g.second = true
+    let said: u32 = 0
+    let saved = ""
+    for _ in 0..900 {
+        g.frame([], g.now_ms + 16.0)
+        for r in wire.records(g.out.words) {
+            if r.op == wire.OUT_SAVE { saved = wire.text_of(g.out.words, r, 1)? }
+            if r.op == wire.OUT_REGION && wire.text_of(g.out.words, r, 1)?.contains("A kitchen has opened") { said += 1 }
+        }
+    }
+    assert said >= 1 && game.meal_count(g.island) == 0
+    let .Ok(back) = game.decode_save_text(saved) else { assert false; return }
+    assert back.settings.kitchen_told
+    let again = at_home()
+    again.second = true
+    again.island = back
+    for _ in 0..900 {
+        again.frame([], again.now_ms + 16.0)
+        for r in wire.records(again.out.words) {
+            if r.op == wire.OUT_REGION { assert !wire.text_of(again.out.words, r, 1)?.contains("A kitchen has opened") }
+        }
+    }
+    assert again.cook.said && again.land.kitchen.on
+}
+
+/// Plays so many frames and says whether any text of the page spoke of a kitchen, aloud or to the eye.
+fn speaks_of_kitchen(mut g: Game, frames: u32) -> bool fails { std.Malformed } {
+    let speaks = false
+    for _ in 0..frames {
+        g.frame([], g.now_ms + 16.0)
+        for r in wire.records(g.out.words) {
+            if r.op == wire.OUT_REGION && wire.text_of(g.out.words, r, 1)?.contains("itchen") { speaks = true }
+        }
+    }
+    speaks
+}
+
+test "on a young island nothing speaks of the kitchen and nothing opens it, until there are four things to cook with" {
+    for list in [false, true] {
+        let g = with_people([])
+        g.opening = Opening {}
+        assert g.load_pack(extra.build_pack())
+        g.kitchen_here = true
+        if list {
+            g.frame(wire.encode_events([wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_GEAR }]), g.now_ms + 16.0)
+            g.frame(wire.encode_events([wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_LIST }]), g.now_ms + 16.0)
+        }
+        assert !speaks_of_kitchen(mut g, 240)?
+        assert g.page.is_list() == list && !g.land.kitchen.on
+        g.carry_out(.Cook { on: true })
+        assert !speaks_of_kitchen(mut g, 60)?
+        assert !g.cooks() && !g.asks_kitchen
+        // The farm brings milk, eggs and potatoes to the berries.
+        g.island.found.insert(content.ITEM_FARM)
+        g.shows_island(.Anew)
+        assert speaks_of_kitchen(mut g, 240)?
+        assert g.land.kitchen.on
+        g.carry_out(.Cook { on: true })
+        for _ in 0..30 { g.frame([], g.now_ms + 16.0) }
+        assert g.cooks()
+    }
+}

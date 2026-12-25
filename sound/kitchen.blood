@@ -1,0 +1,384 @@
+/// What is heard in the kitchen. This is the file to edit when something there sounds wrong. The samples are made while
+/// one goes in. All of it lies in the kitchen's own file (`tools/later.blood`, `KITCHEN`).
+namespace sound
+
+/// The kitchen's samples stand behind those of the ages.
+const FIRST_COOKED: u32 = 118
+/// Fat that fries, round and round, and one drop of it that jumps.
+const SAMPLE_FRY: u32 = 118
+const SAMPLE_SPIT: u32 = 119
+/// Something wet meets the hot pan.
+const SAMPLE_HISS: u32 = 120
+/// An egg breaks, and what was in it lands.
+const SAMPLE_EGG: u32 = 121
+/// The small bell of the golden moment.
+const SAMPLE_BELL: u32 = 122
+/// A plate that is put down and rocks until it stands.
+const SAMPLE_PLATE: u32 = 123
+/// Water that boils, and one round bubble.
+const SAMPLE_BOIL: u32 = 124
+const SAMPLE_BUBBLE: u32 = 125
+const LAST_COOKED: u32 = 125
+/// The most important first: whoever is quick throws an egg before all are made.
+const COOKED_ORDER: [u32; 8] = [121, 120, 118, 119, 122, 123, 125, 124]
+
+const COOKED: [Make; 8] = [
+    Make { seconds: 2.7, slow: 2, level: 0.6, loops: true }
+    Make { seconds: 0.07, level: 0.6 }
+    Make { seconds: 1.8, level: 0.55 }
+    Make { seconds: 0.36, level: 0.85 }
+    Make { seconds: 2.2, slow: 2, level: 0.55 }
+    Make { seconds: 0.8, level: 0.55 }
+    Make { seconds: 2.6, slow: 2, level: 0.8, loops: true }
+    Make { seconds: 0.16, slow: 2, level: 0.9 }
+]
+
+/// The voices of the four places, from the pan's on: one each for what goes on without an end.
+const VOICE_COOKS: u32 = 8
+
+/// The music in here, beside how loud it is outside: it comes through the window. The sea is there too.
+const MUSIC_INSIDE: f32 = 0.42
+const SEA_INSIDE: f32 = 0.012
+
+/// How loud something fries that only lies there, that begins to cook, and that is golden.
+const FRY_LIES: f32 = 0.035
+const FRY_BEGINS: f32 = 0.075
+const FRY_GOLDEN: f32 = 0.11
+const SPIT_LOUDNESS: f32 = 0.17
+/// Drops that jump, in a second.
+const SPITS_LIES: f32 = 2.0
+const SPITS_BEGINS: f32 = 6.0
+const SPITS_GOLDEN: f32 = 26.0
+const HISS_LOUDNESS: f32 = 0.3
+const EGG_LOUDNESS: f32 = 0.5
+const GOLDEN_BELL: f32 = 0.34
+const PLATE_LOUDNESS: f32 = 0.36
+/// The notes when a meal is ready, in half tones from D. A new meal has the last two as well.
+const READY_NOTES: [i32; 6] = [0, 4, 7, 12, 16, 19]
+const READY_LOUDNESS: f32 = 0.36
+const READY_GAP: f32 = 0.105
+/// The plate is heard first.
+const READY_AFTER: f32 = 0.16
+
+/// One place to cook, as the ear knows it.
+@derive(Copy, Eq)
+struct Burner {
+    /// What lies there, a bit for each thing.
+    lies: u64 = 0
+    /// How long it cooks in all, how long it did, and how much is left of the golden moment, in seconds.
+    long: f32 = 0.0
+    since: f32 = 0.0
+    golden: f32 = 0.0
+    /// Seconds until the next drop or bubble.
+    next: f32 = 0.0
+    side: f32 = 0.0
+    /// Its endless sound is running.
+    runs: bool = false
+}
+
+@derive(Copy, Eq)
+struct Stove {
+    inside: bool = false
+    burners: [Burner; 4] = [Burner {}; 4]
+}
+
+/// How far it is, 0 when it begins and 1 when it is golden.
+fn Burner.done(b: Burner) -> f32 {
+    if b.golden > 0.0 { return 1.0 }
+    if b.long <= 0.0 { 0.0 } else { std.f32.clamp(b.since / b.long, 0.0, 1.0) }
+}
+
+/// Everything heard in the kitchen, once a frame instead of `step`.
+@inline(never)
+pub fn Sound.cooked(mut s: Sound, mut out: wire.Out, cooked: [stage.Cooked], view: stage.View, seconds: f32) {
+    if s.volume_stale {
+        s.volume_stale = false
+        out.record(wire.OUT_LOUDNESS, [0, (if s.muted { 0.0f32 } else { 1.0 }).to_bits(), (0.1f32).to_bits()])
+    }
+    if !s.stove.inside { s.window_closes(mut out) }
+    s.make_kitchen(seconds, mut out)
+    for c in cooked { s.kitchen_hears(c, view, mut out) }
+    for p in 0..4u64 { s.place_cooks(p, seconds, mut out) }
+    // The music goes on outside.
+    if s.stove.inside { s.score.aim = std.f32.min(s.score.aim, MUSIC_INSIDE) }
+    s.play_score(seconds, mut out)
+}
+
+/// The island grows quiet behind whoever goes in: only the sea is left, far off.
+fn Sound.window_closes(mut s: Sound, mut out: wire.Out) {
+    s.stove = Stove { inside: true }
+    for v in VOICE_GATHER..VOICE_RAIN + 1 {
+        let left: f32 = if v == VOICE_SEA { SEA_INSIDE } else { 0.0 }
+        out.record(wire.OUT_LOUDNESS, [v, left.to_bits(), (0.9f32).to_bits()])
+    }
+}
+
+/// Makes the kitchen's samples, and then goes on with the island's.
+fn Sound.make_kitchen(mut s: Sound, seconds: f32, mut out: wire.Out) {
+    let left = (std.f32.min(seconds, LONGEST_FRAME) * WORK_PER_SECOND).to_u64() + 1
+    for id in COOKED_ORDER {
+        if s.have[id.to_u64()] { continue }
+        if s.work.sample != id { s.work.begin_cooked(id) }
+        while left > 0 && !s.work.is_done() { left -= std.num.min(left, s.work.go_on(left)) }
+        if !s.work.is_done() { return }
+        let _ = s.send(mut out)
+    }
+    if !s.is_complete() { s.make_some(seconds, mut out) }
+}
+
+/// Like `play`, for the kitchen's own as well: what is not made yet is made now.
+fn Sound.cook(mut s: Sound, id: u32, pitch: f32, loud: f32, side: f32, delay: f32, mut out: wire.Out) {
+    if id >= FIRST_COOKED && !s.have[id.to_u64()] && s.is_heard() {
+        s.work.begin_cooked(id)
+        while !s.work.is_done() { let _ = s.work.go_on(1000000000) }
+        let _ = s.send(mut out)
+    }
+    s.play(id, pitch, loud, side, delay, mut out)
+}
+
+fn Sound.kitchen_hears(mut s: Sound, c: stage.Cooked, view: stage.View, mut out: wire.Out) {
+    match c {
+        // The latch, and the roof that lifts off.
+        .GoesIn => {
+            s.strike(.Wood, 0.3, 0.35, 0.0, 0.0, mut out)
+            s.play(SAMPLE_CREAK, 1.25, 0.09, 0.0, 0.12, mut out)
+            s.play(SAMPLE_GUST, 1.7, 0.08, 0.0, 0.1, mut out)
+        }
+        .IsIn => {}
+        .GoesOut => {
+            for b in mut s.stove.burners { b.lies = 0; b.long = 0.0; b.golden = 0.0 }
+            s.play(SAMPLE_CREAK, 1.05, 0.08, 0.0, 0.0, mut out)
+            s.strike(.Wood, 0.3, 0.3, 0.0, 0.5, mut out)
+        }
+        // The island's own `step` goes on from here, and brings its sounds back by itself.
+        .IsOut => {
+            s.stove.inside = false
+            s.score.aim = 1.0
+            s.around.look = 0.0
+        }
+        .Taken { thing, at } => s.strike(feels(thing), 0.16, 0.3, side_of(view, at), 0.0, mut out)
+        .PutBack { thing } => {
+            for b in mut s.stove.burners { b.lies = b.lies & ~(1u64 << (thing & 63).to_u32()) }
+            s.hit(feels(thing), .Wood, 0.12, 0.0, 0.0, mut out)
+        }
+        .Thrown { speed, at, .. } => s.play(edge_id(.Air), 0.7 + 0.4 * force_of(speed), 0.1 * force_of(speed), side_of(view, at), 0.0, mut out)
+        .FellIn { thing, place, speed, at } => s.falls_in(thing, place, std.f32.max(0.35, force_of(speed)), side_of(view, at), mut out)
+        .Missed { thing, at } => s.hit(feels(thing), .Wood, 0.3, side_of(view, at), 0.0, mut out)
+        .Begins { place, seconds, at } => {
+            let p = place.index().to_u64()
+            s.stove.burners[p].long = std.f32.max(0.3, seconds)
+            s.stove.burners[p].since = 0.0
+            s.stove.burners[p].golden = 0.0
+            s.stove.burners[p].side = side_of(view, at)
+            // The hand gives the pan a push, and the lid goes on the pot.
+            match place {
+                .Pan => s.strike(.Metal, 0.2, 0.12, side_of(view, at), 0.0, mut out)
+                .Pot => s.hit(.Metal, .Metal, 0.25, side_of(view, at), 0.0, mut out)
+                .Oven => s.hit(.Metal, .Stone, 0.4, side_of(view, at), 0.0, mut out)
+                .Board => for i in 0..3u32 { s.hit(.Wood, .Wood, 0.4, side_of(view, at), i.to_f32() * 0.17, mut out) }
+            }
+        }
+        .Golden { place, seconds, at } => {
+            s.stove.burners[place.index().to_u64()].golden = seconds
+            s.cook(SAMPLE_BELL, 1.0, GOLDEN_BELL, side_of(view, at) * 0.5, 0.0, mut out)
+        }
+        .Ready { place, first, star, at, .. } => s.is_ready(place, if first { 6u32 } else { 4 }, star, side_of(view, at), mut out)
+        .Made { place, first, at, .. } => {
+            s.play(SAMPLE_POP, 1.1, 0.5, side_of(view, at), 0.0, mut out)
+            s.is_ready(place, if first { 6u32 } else { 4 }, false, side_of(view, at), mut out)
+        }
+        .Funny { place, at, .. } => {
+            s.stove.burners[place.index().to_u64()] = Burner { runs: s.stove.burners[place.index().to_u64()].runs }
+            s.play(SAMPLE_BOING, 0.8, 0.3, side_of(view, at), 0.0, mut out)
+            s.play(SAMPLE_BOING, 0.55, 0.22, side_of(view, at), 0.3, mut out)
+        }
+    }
+}
+
+/// What a thing is made of, for the ear.
+fn feels(thing: u8) -> Material {
+    match thing {
+        stage.THING_MILK | stage.THING_HONEY | stage.THING_OLIVES => .Glass
+        stage.THING_EGG => .Stone
+        stage.THING_CARROT | stage.THING_COCONUT | stage.THING_POTATO | stage.THING_APPLE => .Wood
+        stage.THING_ICE => .Glass
+        _ => .Soft
+    }
+}
+
+fn Sound.falls_in(mut s: Sound, thing: u8, place: stage.Place, force: f32, side: f32, mut out: wire.Out) {
+    let b = s.stove.burners[place.index().to_u64()]
+    b.lies = b.lies | 1u64 << (thing & 63).to_u32()
+    b.side = side
+    b.next = 0.25
+    s.stove.burners[place.index().to_u64()] = b
+    let pitch = s.dice.between(0.96, 1.05)
+    let is_egg = thing == stage.THING_EGG
+    match place {
+        .Pan => {
+            // The pan itself is only just heard, under the splat. Then the fat takes it.
+            s.strike(.Metal, force, 0.13, side, 0.0, mut out)
+            if is_egg { s.cook(SAMPLE_EGG, pitch, EGG_LOUDNESS, side, 0.0, mut out) } else { s.strike(feels(thing), force, 0.6 * force, side, 0.0, mut out) }
+            s.cook(SAMPLE_HISS, pitch, HISS_LOUDNESS * (if thing == stage.THING_FLOUR { 0.4f32 } else { 1.0 }), side, if is_egg { 0.09 } else { 0.02 }, mut out)
+        }
+        .Pot => {
+            s.strike(.Water, force, 0.7 * force + 0.15, side, 0.0, mut out)
+            s.play(SAMPLE_SPLASH, 1.35 * pitch, 0.16 * force, side, 0.02, mut out)
+            // The shell comes to rest on the bottom.
+            if is_egg { s.strike(.Stone, 0.2, 0.12, side, 0.24, mut out) }
+        }
+        .Oven => s.hit(feels(thing), .Stone, force * 0.7, side, 0.0, mut out)
+        .Board => s.hit(feels(thing), .Wood, force * 0.7, side, 0.0, mut out)
+    }
+}
+
+/// A meal hops onto its plate: the place falls silent, the plate rings, and then the notes.
+fn Sound.is_ready(mut s: Sound, place: stage.Place, notes: u32, star: bool, side: f32, mut out: wire.Out) {
+    let p = place.index().to_u64()
+    s.stove.burners[p] = Burner { runs: s.stove.burners[p].runs }
+    s.cook(SAMPLE_PLATE, 1.0, PLATE_LOUDNESS, side * 0.6, 0.0, mut out)
+    for i in 0..notes {
+        // The last one of a new meal stays a little longer in the air.
+        let when = READY_AFTER + i.to_f32() * READY_GAP + (if i == 5 { 0.05f32 } else { 0.0 })
+        s.play(SAMPLE_NOTE, note_pitch(READY_NOTES[i.to_u64()]), READY_LOUDNESS * (1.0 - 0.07 * i.to_f32()), side * 0.6, when, mut out)
+    }
+    if star { s.play(SAMPLE_SHIMMER, 1.0, 0.2, 0.0, READY_AFTER + notes.to_f32() * READY_GAP, mut out) }
+}
+
+/// One place in this frame: its endless sound as loud as it should be, and the drops or bubbles over it.
+fn Sound.place_cooks(mut s: Sound, p: u64, seconds: f32, mut out: wire.Out) {
+    let b = s.stove.burners[p]
+    let cooks = b.long > 0.0
+    if cooks { b.since += seconds }
+    b.golden = std.f32.max(0.0, b.golden - seconds)
+    let done = b.done()
+    // It hurries more and more towards the end.
+    let hurry = done * done
+    let is_on = b.lies != 0 || cooks
+    let (endless, pitch, loud): (u32, f32, f32) = match p {
+        0 => (SAMPLE_FRY, 1.0, if cooks { std.f32.lerp(FRY_BEGINS, FRY_GOLDEN, hurry) } else { FRY_LIES })
+        1 => (SAMPLE_BOIL, 1.0, if cooks { std.f32.lerp(0.09, 0.17, hurry) } else { 0.05 })
+        2 => (SAMPLE_CRACKLE, 0.9, if cooks { 0.09 } else { 0.04 })
+        _ => (NO_SAMPLE, 1.0, 0.0)
+    }
+    if endless != NO_SAMPLE && (is_on || b.runs) && s.is_heard() && s.have[endless.to_u64()] {
+        let voice = VOICE_COOKS + p.to_u32()
+        if !b.runs { out.hold(endless, voice, pitch, 0.0, b.side, 0.0, true) }
+        b.runs = is_on
+        if is_on { out.record(wire.OUT_LOUDNESS, [voice, loud.to_bits(), (0.25f32).to_bits()]) } else { out.record(wire.OUT_STOP, [voice, (0.3f32).to_bits()]) }
+    }
+    if is_on && p < 2 {
+        b.next -= seconds
+        let drops: u32 = 0
+        while b.next <= 0.0 && drops < 4 {
+            drops += 1
+            let when = std.f32.max(0.0, seconds + b.next)
+            let side = std.f32.clamp(b.side + s.dice.between(-0.12, 0.12), -WIDEST, WIDEST)
+            if p == 0 {
+                b.next += s.dice.between(0.3, 1.7) / (if cooks { std.f32.lerp(SPITS_BEGINS, SPITS_GOLDEN, hurry) } else { SPITS_LIES })
+                // Drier and higher the more golden it is. Few are loud, most are small.
+                let force = s.dice.between(0.25, 1.0)
+                s.play_behind(SAMPLE_SPIT, s.dice.between(0.6, 1.15) + 0.35 * done, SPIT_LOUDNESS * force * force * (0.7 + 0.5 * done), side, when, mut out)
+            } else {
+                b.next += s.dice.between(0.3, 1.7) / (if cooks { std.f32.lerp(4.0, 13.0, hurry) } else { 1.5 })
+                s.play_behind(SAMPLE_BUBBLE, s.dice.between(0.65, 1.3) + 0.25 * done, 0.15 * s.dice.between(0.4, 1.0), side, when, mut out)
+                // The lid begins to rattle.
+                if done > 0.45 && s.dice.next() % 3 == 0 { s.play_behind(edge_id(.Metal), s.dice.between(0.85, 0.95), 0.035 * done, side, when, mut out) }
+            }
+        }
+        if b.next < 0.0 { b.next = 0.0 }
+    }
+    s.stove.burners[p] = b
+}
+
+/// Puts one of the kitchen's samples on the bench. Whatever was there is made again later.
+fn Work.begin_cooked(mut w: Work, sample: u32) {
+    let m = COOKED[(sample - FIRST_COOKED).to_u64()]
+    w.sample = sample
+    w.layer = 0
+    w.closing = Closing {}
+    w.recipe.layers.clear()
+    w.length = samples_in(m.seconds / m.slow.to_f32())
+    w.rate = RATE / m.slow
+    w.level = m.level
+    w.loops = m.loops
+    w.recipe.length = w.length + (if m.loops { LOOP_EXTRA } else { 0 })
+    for i in 0..w.recipe.length { w.to[i] = 0.0 }
+    let dice = Dice.new(0x51ED270B ^ (sample + 1) * 7919)
+    cooked_sample(sample, mut w.recipe, mut dice)
+}
+
+fn cooked_sample(sample: u32, mut to: Recipe, mut dice: Dice) {
+    match sample {
+        // A soft bed of fat, and small bubbles in it that burst: very many tiny ones and a few that one hears.
+        SAMPLE_FRY => {
+            slow_breath(mut to, mut dice, 2.0, 0.0, 5200.0, 5200.0, 0.5, 0.3, 0.001, 400.0)
+            slow_breath(mut to, mut dice, 2.0, 0.0, 2300.0, 2300.0, 0.7, 0.16, 0.001, 400.0)
+            for _ in 0..150 {
+                let loud = dice.between(0.15, 1.0)
+                let hz = dice.between(2400.0, 8600.0)
+                slow_slide(mut to, 2.0, dice.between(0.0, 2.85), hz, hz * dice.between(0.7, 1.2), loud * loud * loud, 0.0007, dice.between(0.004, 0.014))
+            }
+        }
+        SAMPLE_SPIT => {
+            breath(mut to, mut dice, 0.0, 4300.0, 6800.0, 0.8, 0.7, 0.0006, 0.022)
+            slide(mut to, 0.0, 3100.0, 4700.0, 0.35, 0.0005, 0.014)
+            breath(mut to, mut dice, 0.012, 6200.0, 4200.0, 0.7, 0.25, 0.003, 0.05)
+        }
+        // At once, and then it settles down into the pan.
+        SAMPLE_HISS => {
+            breath(mut to, mut dice, 0.0, 5200.0, 3500.0, 0.5, 0.75, 0.018, 2.4)
+            breath(mut to, mut dice, 0.0, 2500.0, 1500.0, 0.7, 0.5, 0.01, 1.2)
+            for _ in 0..70 {
+                let at = dice.between(0.0, 1.0)
+                let hz = dice.between(2600.0, 8800.0)
+                slide(mut to, at * at * 1.6, hz, hz * 0.85, dice.between(0.1, 0.8) * (1.0 - 0.75 * at), 0.0007, dice.between(0.005, 0.016))
+            }
+            shape(mut to, 60, 26000)
+        }
+        // The shell gives in two places, something slips out, and it lands flat and round.
+        SAMPLE_EGG => {
+            for c in [(0.0f32, 1.0f32), (0.021, 0.7), (0.034, 0.4)] {
+                breath(mut to, mut dice, c.0, 3600.0, 2100.0, 0.8, 1.7 * c.1, 0.0004, 0.016)
+                slide(mut to, c.0, 2300.0, 1500.0, 0.9 * c.1, 0.0004, 0.01)
+            }
+            slide(mut to, 0.075, 190.0, 118.0, 1.0, 0.004, 0.15)
+            slide(mut to, 0.075, 420.0, 230.0, 0.55, 0.003, 0.07)
+            breath(mut to, mut dice, 0.072, 1500.0, 480.0, 0.7, 0.7, 0.003, 0.09)
+            slide(mut to, 0.12, 330.0, 690.0, 0.3, 0.004, 0.06)
+        }
+        // Small, round and warm: D two octaves up, with the partials of a bell that is no larger than an egg.
+        SAMPLE_BELL => {
+            for h in [(1.0f32, 0.8f32, 2.1f32), (1.003, 0.35, 1.9), (2.0, 0.28, 1.2), (2.74, 0.2, 0.55), (4.1, 0.1, 0.25)] {
+                slow_swell(mut to, 2.0, 0.0, 2349.3 * h.0, h.1, 0.0015, h.2)
+            }
+            slow_swell(mut to, 2.0, 0.0, 1174.7, 0.3, 0.003, 1.3)
+        }
+        // China on wood: it is put down, and rocks faster and faster until it stands.
+        SAMPLE_PLATE => {
+            let at: f32 = 0.0
+            let gap: f32 = 0.105
+            for i in 0..7u32 {
+                let loud = stage.power(0.66, i.to_f32())
+                let hz = if i % 2 == 0 { 1760.0f32 } else { 1822.0 }
+                for h in [(1.0f32, 0.7f32, 0.34f32), (2.43, 0.4, 0.2), (4.3, 0.2, 0.09)] { ring(mut to, at, hz * h.0 * dice.between(0.995, 1.005), h.1 * loud, h.2) }
+                slide(mut to, at, 260.0, 170.0, 0.6 * loud, 0.001, 0.05)
+                at += gap
+                gap *= 0.74
+            }
+        }
+        // Many round bubbles, each a short tone that rises, over a low roll.
+        SAMPLE_BOIL => {
+            slow_breath(mut to, mut dice, 2.0, 0.0, 240.0, 240.0, 0.8, 0.35, 0.001, 400.0)
+            slow_breath(mut to, mut dice, 2.0, 0.0, 1100.0, 1100.0, 0.6, 0.07, 0.001, 400.0)
+            for _ in 0..80 {
+                let hz = dice.between(170.0, 620.0)
+                slow_slide(mut to, 2.0, dice.between(0.0, 2.75), hz, hz * dice.between(1.35, 1.9), dice.between(0.15, 0.7), 0.006, dice.between(0.04, 0.1))
+            }
+        }
+        _ => {
+            slow_slide(mut to, 2.0, 0.0, 330.0, 640.0, 1.0, 0.006, 0.1)
+            slow_slide(mut to, 2.0, 0.045, 760.0, 1300.0, 0.18, 0.003, 0.03)
+        }
+    }
+}
