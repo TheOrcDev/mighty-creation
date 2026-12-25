@@ -1,6 +1,9 @@
 /// Nobody walks alone: friends keep somebody company, two to four together. On the way they walk beside and behind
 /// them, and where one stops they stand in a small ring and talk.
 ///
+/// More than half of them have a place of their own instead (`haunts.blood`): before the market stall, on a pavement,
+/// on the beach.
+///
 /// They are where the player looks. Whoever is far off and out of sight finds new friends near the view, and so do
 /// people who live far away: they move into a house there and come out of its door. Nobody on the screen vanishes
 /// but through a door.
@@ -9,13 +12,23 @@ namespace world
 /// So many of them at most, on a phone and on a laptop. Never more people are in view than live there.
 const PHONE_COMPANY: u64 = 96
 const LAPTOP_COMPANY: u64 = 144
+/// With so many triangles in the picture a phone has enough to draw: the friends farthest from where the player looks are
+/// left out then, and come again when there are fewer than the second. Everybody else is always there.
+const PHONE_DRAWS: u32 = 328000
+const PHONE_HAS_ROOM: u32 = 312000
+/// What one of them costs with their shadow, and how fast they come again, in people a second.
+const FRIEND_COSTS: f32 = 440.0
+const COME_AGAIN: f32 = 6.0
+/// An island this young, in seconds, is full from the start.
+const ALL_AT_ONCE_UNTIL: f32 = 2.0
 /// So many go along with one, so far apart, in units.
 const FRIENDS: u8 = 3
 const FRIENDS_APART: f32 = 0.38
 /// The ring they stand in, from its middle, for two, three and four.
 const RING_OF_FRIENDS: [f32; 4] = [0.0, 0.21, 0.25, 0.30]
-/// Of those who work, play and act something out, this share is in view from close by. From high above it is all of them.
+/// Of those who work, play and act something out, this share is in view from close by. From high above it is most of them.
 const IN_VIEW: f32 = 0.4
+const IN_VIEW_MOST: f32 = 0.75
 /// Whoever keeps up walks at most so fast, in units a second, and from here on it is a run.
 const KEEPS_UP: f32 = 2.1
 const KEEPS_RUNNING: f32 = 1.45
@@ -43,6 +56,12 @@ struct Friend {
     /// Whom they keep company, or NOBODY_ELSE, and which place beside them is theirs.
     with: u8 = 255
     place: u8 = 0
+    /// With AT_HAUNT: which of the places. With GOES_HOME: which of the doors.
+    haunt: u16 = 0
+    /// They are there by now, and do what is done there.
+    settled: bool = false
+    /// Dressed for the beach.
+    bathes: bool = false
     /// Out on the island; else at home.
     out_now: bool = false
     /// How fast they went just now, in units a second, and for how long they have been left alone, in seconds.
@@ -50,6 +69,14 @@ struct Friend {
     alone: f32 = 0.0
 }
 const NOBODY_ELSE: u8 = 255
+const AT_HAUNT: u8 = 254
+const GOES_HOME: u8 = 253
+/// Of nine people so many have a place of their own.
+const HAVE_HAUNTS: u64 = 5
+/// They walk to it from a door this near, in units.
+const A_DOOR_WITHIN: f32 = 9.0
+/// Who gets no nearer for so long gives it up, in seconds.
+const STUCK_FOR: f32 = 4.0
 
 pub struct Company {
     folk: [Friend; 144] = [Friend {}; 144]
@@ -64,31 +91,57 @@ pub struct Company {
     /// Whose turn it is to look for a new home.
     turn: u64 = 0
     rng: u32 = 77
+    /// Where friends meet, and whether the island has changed since these were found.
+    haunts: Vec<Haunt> = []
+    stale: bool = true
+    /// It is the hour for each of them.
+    hour: f32 = 0.5
+    /// What the player saw in the last step.
+    sight: Sight = Sight {}
+    /// So many may come out now.
+    comes: f32 = 0.0
+    /// So many friends at most are in the picture of a phone.
+    room: f32 = 40.0
+    /// The player's camera, as soon as there is one.
+    pub camera: Option<math.Mat4> = .None
+}
+
+/// Another island: nobody of the old one is here.
+fn Company.begins_anew(mut c: Company) {
+    c.folk = [Friend {}; 144]
+    c.haunts.clear()
+    c.look_x = 1.0e6
 }
 
 /// What the player sees of the ground: from `eye`, the middle at `at`.
 @derive(Copy)
-struct Sight { x: f32, z: f32, ux: f32, uz: f32, far: f32, at_x: f32, at_z: f32, walks: bool, fresh: bool }
+struct Sight { x: f32 = 0.0, z: f32 = 0.0, ux: f32 = 0.0, uz: f32 = 1.0, far: f32 = 1.0, at_x: f32 = 0.0, at_z: f32 = 0.0, walks: bool = false, fresh: bool = true, camera: Option<math.Mat4> = .None }
 
 /// Whether this spot may be on the screen, or so close to its edge.
+@inline(never)
 fn Sight.sees(s: Sight, x: f32, z: f32, edge: f32) -> bool {
     if s.fresh { return false }
     let ahead = (x - s.x) * s.ux + (z - s.z) * s.uz
-    let side = std.f32.abs((x - s.x) * s.uz - (z - s.z) * s.ux)
-    // On foot the houses hide what is farther off.
-    if s.walks { return ahead > -edge && ahead < 26.0 && side < ahead * 1.05 + edge + 0.6 }
-    let drop = s.far * EYE_LEANS.2
-    let depth = ahead * EYE_LEANS.1 + drop * EYE_LEANS.0
-    let up = std.f32.abs(ahead * EYE_LEANS.0 - drop * EYE_LEANS.1)
-    side < depth * EYE_TAKES.0 + edge && up < depth * EYE_TAKES.1 + edge
+    if s.camera is .Some(m) {
+        // On foot the houses hide what is farther off.
+        if s.walks && ahead > 26.0 { return false }
+        let p = m.mul_vec4(math.Vec4 { x, y: 1.0, z, w: 1.0 })
+        let across = std.f32.sqrt(m.x_axis.x * m.x_axis.x + m.y_axis.x * m.y_axis.x + m.z_axis.x * m.z_axis.x)
+        let up = std.f32.sqrt(m.x_axis.y * m.x_axis.y + m.y_axis.y * m.y_axis.y + m.z_axis.y * m.z_axis.y)
+        return p.w > -edge && std.f32.abs(p.x) < p.w + (edge + 0.3) * across && std.f32.abs(p.y) < p.w + (edge + 1.0) * up
+    }
+    // Before the first picture: as far out as it may ever show.
+    s.off(x, z) < s.far * 0.75 + edge
 }
+@inline(never)
 fn Sight.off(s: Sight, x: f32, z: f32) -> f32 { std.f32.hypot(x - s.at_x, z - s.at_z) }
-/// From high above more is near.
-fn Sight.wide(s: Sight) -> f32 { std.f32.clamp(s.far / 26.0, 1.0, 3.0) }
+/// From high above more is near, and on foot it is the next few streets.
+fn Sight.wide(s: Sight) -> f32 { if s.walks { 0.62 } else { std.f32.clamp(s.far / 26.0, 1.0, 3.0) } }
 
 /// Whether somebody is out and about, so that others can go along.
+@inline(never)
 fn Crowd.takes_along(c: Crowd, i: u64) -> bool {
-    if i >= c.walkers.len() || i >= NOBODY_ELSE.to_u64() || !c.is_free(i) { return false }
+    if i >= c.walkers.len() || i >= GOES_HOME.to_u64() || !c.is_free(i) { return false }
     let w = c.walkers[i]
     if w.child || w.fun != NO_FUN || c.party.place[i] != NO_PLACE || (w.act >> 4) & 7 == stage.SIT && w.wait > 0.0 { return false }
     let s = c.errands[i].stop
@@ -96,6 +149,7 @@ fn Crowd.takes_along(c: Crowd, i: u64) -> bool {
 }
 
 /// The place of friend `k` of `many` beside a walker, and which way they look there.
+@inline(never)
 fn friend_place(w: Walker, k: u8, many: u8, stands: bool) -> (f32, f32, f32) {
     let ax = std.f32.sin(w.facing)
     let az = std.f32.cos(w.facing)
@@ -110,23 +164,39 @@ fn friend_place(w: Walker, k: u8, many: u8, stands: bool) -> (f32, f32, f32) {
     (w.x + az * side - ax * back, w.z - ax * side - az * back, w.facing)
 }
 
+@inline(never)
 fn World.stands_free(w: World, x: f32, z: f32) -> bool { w.height_grid.walkable_ground(x, z) && !w.obstacles.hits(x, z, 0.04) }
 
 @inline(never)
 fn World.step_company(mut w: World, seconds: f32) {
+    if w.crowd.walkers.len() == 0 { return }
+    if w.company.stale {
+        w.company.stale = false
+        w.know_haunts()
+    }
     let .Some(at) = w.crowd.fun.look else { return }
-    if w.crowd.walkers.len() == 0 || w.needs.hush() > 0.0 { return }
+    if w.needs.hush() > 0.0 {
+        // Everybody stands still and looks up.
+        for f in mut w.company.folk { f.speed = 0.0 }
+        return
+    }
+    w.company.hour = w.laws.current.hour
     let ex = w.crowd.meeting.eye_x
     let ez = w.crowd.meeting.eye_z
     let far = std.f32.max(0.5, std.f32.hypot(at.0 - ex, at.1 - ez))
-    let fresh = std.f32.hypot(at.0 - w.company.look_x, at.1 - w.company.look_z) > VIEW_JUMPS
+    // On an island that has been in the picture without them, as while their file was still on its way, they come out of
+    // the houses one after the other.
+    let late = w.company.look_x > 1.0e5 && w.crowd.time > ALL_AT_ONCE_UNTIL
+    let fresh = !late && std.f32.hypot(at.0 - w.company.look_x, at.1 - w.company.look_z) > VIEW_JUMPS
+    w.company.comes = if fresh { 1000.0 } else { std.f32.min(2.0, w.company.comes + COME_AGAIN * seconds) }
     w.company.look_x = at.0
     w.company.look_z = at.1
-    let sight = Sight { x: ex, z: ez, ux: (at.0 - ex) / far, uz: (at.1 - ez) / far, far, at_x: at.0, at_z: at.1, walks: w.visitor.is_some(), fresh }
+    let sight = Sight { x: ex, z: ez, ux: (at.0 - ex) / far, uz: (at.1 - ez) / far, far, at_x: at.0, at_z: at.1, walks: w.visitor.is_some(), fresh, camera: w.company.camera }
+    w.company.sight = Sight { fresh: false, ..sight }
     let phone = w.people_cap <= PHONE_PEOPLE_CAP
     let shown = w.pegs().walkers
     let elsewhere = std.num.min(w.plan.people, w.people_cap).to_u64() - shown
-    let taken = shown + (elsewhere.to_f32() * std.f32.min(1.0, IN_VIEW * sight.wide())).to_u64()
+    let taken = shown + (elsewhere.to_f32() * std.f32.min(IN_VIEW_MOST, IN_VIEW * sight.wide())).to_u64()
     w.company.count = std.num.min(w.plan.people.to_u64() - std.num.min(w.plan.people.to_u64(), taken), if phone { PHONE_COMPANY } else { LAPTOP_COMPANY })
     for _ in 0..(if fresh { shown } else { 3 }) { w.somebody_moves(sight, shown) }
 
@@ -134,8 +204,12 @@ fn World.step_company(mut w: World, seconds: f32) {
     for i in 0..w.company.folk.len() {
         let f = w.company.folk[i]
         // One too many goes when nobody looks.
-        if i >= w.company.count && f.out_now && !sight.sees(f.x, f.z, 1.2) { w.company.folk[i] = Friend {}; continue }
-        if f.with == NOBODY_ELSE { continue }
+        if i >= w.company.count && f.out_now && !sight.sees(f.x, f.z, 1.2) {
+            if f.with == AT_HAUNT { w.company.haunts[f.haunt.to_u64()].taken = false }
+            w.company.folk[i] = Friend {}
+            continue
+        }
+        if f.with >= GOES_HOME { continue }
         if f.with.to_u64() >= shown || !w.crowd.takes_along(f.with.to_u64()) {
             // Whoever they were with has gone in: they go in as well.
             let gone = f.with.to_u64() < shown && w.crowd.walkers[f.with.to_u64()].indoors
@@ -148,7 +222,7 @@ fn World.step_company(mut w: World, seconds: f32) {
         w.company.along[f.with.to_u64()] += 1
     }
     for i in 0..shown {
-        if i >= 255 { break }
+        if i >= GOES_HOME.to_u64() { break }
         let stops = w.crowd.walkers[i].wait > 0.4 && w.company.along[i] > 0 && w.crowd.errands[i].stop == NO_STOP
         if stops && !w.company.talks[i] && w.crowd.takes_along(i) { w.crowd.walkers[i].wait += TALKS_LONGER + (i % 7).to_f32() }
         w.company.talks[i] = w.crowd.walkers[i].wait > 0.0 && (stops || w.company.talks[i])
@@ -165,16 +239,17 @@ fn World.somebody_moves(mut w: World, sight: Sight, shown: u64) {
     let a = w.crowd.walkers[i]
     if sight.off(a.x, a.z) < MOVES_OUT * sight.wide() || sight.sees(a.x, a.z, 1.5) { return }
     let n = w.crowd.waypoints.len()
-    if n == 0 { return }
+    if n <= w.crowd.doors_from { return }
     for _ in 0..8 {
-        let k = next_u32(mut w.company.rng).to_u64() % n
+        let k = w.crowd.doors_from + next_u32(mut w.company.rng).to_u64() % (n - w.crowd.doors_from)
         let p = w.crowd.waypoints[k]
-        // Before the player's eyes only out of a door, and not right before them.
-        let is_door = k >= w.crowd.doors_from
-        if sight.off(p.x, p.z) > MOVES_IN * sight.wide() || sight.sees(p.x, p.z, 1.0) && (!is_door || std.f32.hypot(p.x - sight.x, p.z - sight.z) < 7.0) { continue }
+        // Not right before the player's eyes.
+        if sight.off(p.x, p.z) > MOVES_IN * sight.wide() || sight.sees(p.x, p.z, 1.0) && std.f32.hypot(p.x - sight.x, p.z - sight.z) < 7.0 { continue }
         a.x = p.x
         a.z = p.z
-        if is_door { a.home_x = p.x; a.home_z = p.z; a.home_plate = p.plate }
+        a.home_x = p.x
+        a.home_z = p.z
+        a.home_plate = p.plate
         a.going_out = true
         let goal = pick_goal(w.crowd.waypoints, p.plate, p.x, p.z, true, mut w.company.rng)
         a.tx = goal.0
@@ -191,23 +266,38 @@ fn World.step_friend(mut w: World, i: u64, sight: Sight, shown: u64, seconds: f3
     let f = w.company.folk[i]
     let seen = f.out_now && sight.sees(f.x, f.z, 1.2)
     let is_far = i % 5 >= STAY_OF_FIVE && sight.off(f.x, f.z) > MOVES_OUT * sight.wide()
-    if !f.out_now || !seen && (is_far || f.with == NOBODY_ELSE) {
+    if !f.out_now && w.company.comes < 1.0 { return }
+    if !f.out_now || !seen && (is_far || f.with == NOBODY_ELSE || f.with == GOES_HOME) {
+        if f.with == AT_HAUNT { w.company.haunts[f.haunt.to_u64()].taken = false } else if f.with < GOES_HOME && w.company.along[f.with.to_u64()] > 0 { w.company.along[f.with.to_u64()] -= 1 }
+        f.with = NOBODY_ELSE
+        let was_in = !f.out_now
         w.finds_friends(mut f, i, sight, shown)
+        if was_in && f.out_now { w.company.comes -= 1.0 }
         w.company.folk[i] = f
         if !f.out_now { return }
+    }
+    if f.with == AT_HAUNT || f.with == GOES_HOME {
+        w.step_to_haunt(mut f, i, seconds)
+        w.company.folk[i] = f
+        return
     }
     if f.with == NOBODY_ELSE {
         f.alone += seconds
         if f.alone > STANDS_ABOUT + (i % 5).to_f32() {
             f.alone -= 1.0
             let nearest = JOINS_WITHIN
-            for k in 0..std.num.min(shown, 255) {
+            for k in 0..std.num.min(shown, GOES_HOME.to_u64()) {
                 let far = std.f32.hypot(w.crowd.walkers[k].x - f.x, w.crowd.walkers[k].z - f.z)
                 if far < nearest && w.company.along[k] < FRIENDS && w.crowd.takes_along(k) { nearest = far; f.with = k.to_u8() }
             }
             if f.with != NOBODY_ELSE {
                 f.place = w.company.along[f.with.to_u64()]
                 w.company.along[f.with.to_u64()] += 1
+                f.bathes = false
+            } else if w.nearest_door(f.x, f.z) is .Some(door) {
+                f.with = GOES_HOME
+                f.haunt = door
+                f.alone = 0.0
             }
         }
         f.speed = 0.0
@@ -220,15 +310,22 @@ fn World.step_friend(mut w: World, i: u64, sight: Sight, shown: u64, seconds: f3
     if f.place >= many { f.place = many - 1 }
     let stands = a.wait > 0.0 && w.crowd.errands[j].stop == NO_STOP
     let to = friend_place(a, f.place, many, stands)
-    // Nobody stands on the road, in a wall or in the water: then on the other side, or behind.
-    if !w.stands_free(to.0, to.1) || !stands && !w.crowd.ways[j].crosses && w.crowd.pavements.on_carriageway(to.0, to.1) {
-        let s = std.f32.sin(a.facing)
-        let c = std.f32.cos(a.facing)
-        let side = if stands { FRIENDS_APART } else { 0.0 }
-        let back = if stands { 0.12 + 0.36 * f.place.to_f32() } else { 0.44 * (f.place + 1u8).to_f32() }
-        to = (a.x - c * side - s * back, a.z + s * side - c * back, a.facing)
-        if !w.stands_free(to.0, to.1) { to = (a.x - s * 0.36 * (f.place + 1u8).to_f32(), a.z - c * 0.36 * (f.place + 1u8).to_f32(), a.facing) }
+    // Nobody stands on the road, in a wall or in the water: then behind them.
+    if !w.stands_free(to.0, to.1) || !w.crowd.ways[j].crosses && w.crowd.pavements.on_carriageway(to.0, to.1) && !w.crowd.pavements.on_carriageway(a.x, a.z) {
+        let back = 0.40 * (f.place + 1u8).to_f32()
+        to = (a.x - std.f32.sin(a.facing) * back, a.z - std.f32.cos(a.facing) * back, a.facing)
     }
+    let far = w.walks_to(mut f, i, to, false, seconds)
+    // Left far behind, by a tram or a gate: they give it up.
+    if far > 9.0 { f.with = NOBODY_ELSE; f.alone = 0.0 }
+    w.company.folk[i] = f
+}
+
+/// One step of somebody toward a spot, who looks `to.2` once they are there. `wades`: also through water. Answers how
+/// far it was.
+@inline(never)
+fn World.walks_to(w: World, mut f: Friend, i: u64, goal: (f32, f32, f32), wades: bool, seconds: f32) -> f32 {
+    let to = goal
     // Whoever plays the island on foot is let through.
     if w.visitor is .Some(v) {
         let off = std.f32.hypot(to.0 - v.0, to.1 - v.1)
@@ -246,7 +343,7 @@ fn World.step_friend(mut w: World, i: u64, sight: Sight, shown: u64, seconds: f3
             let bear = std.f32.atan2(dx, dz) + lean
             let x = f.x + std.f32.sin(bear) * step
             let z = f.z + std.f32.cos(bear) * step
-            if w.crowd.crossings.moving_at(x, z).is_some() || !w.stands_free(x, z) && w.stands_free(f.x, f.z) { continue }
+            if !wades && (w.crowd.crossings.car_at(x, z).is_some() && w.crowd.crossings.car_at(f.x, f.z).is_none() || lean != 0.0 && w.crowd.pavements.on_carriageway(x, z) && !w.crowd.pavements.on_carriageway(f.x, f.z) || !w.stands_free(x, z) && w.stands_free(f.x, f.z)) { continue }
             f.x = x
             f.z = z
             went = true
@@ -257,23 +354,111 @@ fn World.step_friend(mut w: World, i: u64, sight: Sight, shown: u64, seconds: f3
     f.speed = if went { quick } else { 0.0 }
     f.phase = std.f32.rem_euclid(f.phase + (if went { step } else { 0.0 }) * (if quick <= KEEPS_RUNNING { STRIDE } else if i % 4 == 1 { stage.CHILD_RUN_STRIDE } else { stage.RUN_STRIDE }), std.f32.TAU)
     if f.speed <= 0.3 { f.facing = turn_to(f.facing, to.2, 6.0 * seconds) }
-    // Left far behind, by a tram or a gate: they give it up.
-    if far > 9.0 { f.with = NOBODY_ELSE; f.alone = 0.0 }
-    w.company.folk[i] = f
+    far
+}
+
+/// To their own place and about it, or home to the nearest door.
+fn World.step_to_haunt(mut w: World, mut f: Friend, i: u64, seconds: f32) {
+    if f.with == GOES_HOME {
+        if f.haunt.to_u64() >= w.crowd.waypoints.len() { f.with = NOBODY_ELSE; return }
+        let door = w.crowd.waypoints[f.haunt.to_u64()]
+        // Out of the sea first.
+        let far = w.walks_to(mut f, i, (door.x, door.z, f.facing), f.bathes, seconds)
+        f.alone = if f.speed > 0.3 { 0.0 } else { f.alone + seconds }
+        f.settled = false
+        if far < 0.3 { f = Friend { phase: f.phase } } else if f.alone > STUCK_FOR { f.with = NOBODY_ELSE; f.alone = -20.0 }
+        return
+    }
+    let h = w.company.haunts[f.haunt.to_u64()]
+    if !h.is_open(w.company.hour, has_bit(w.plan.laws, LAW_TIME), w.crowd.fun.stormy) || w.crowd.party.is_on() {
+        w.company.haunts[f.haunt.to_u64()].taken = false
+        f.with = NOBODY_ELSE
+        f.settled = false
+        f.alone = STANDS_ABOUT
+        return
+    }
+    let spot = h.now(w.crowd.time)
+    let moves = h.does == .Stroll || h.does == .Shore
+    if f.settled && !moves {
+        f.x = spot.x
+        f.z = spot.z
+        f.facing = turn_to(f.facing, spot.facing, 5.0 * seconds)
+        f.speed = 0.0
+        return
+    }
+    let to = (spot.x, spot.z, spot.facing)
+    let far = w.walks_to(mut f, i, to, h.does == .Swim || h.does == .Shore, seconds)
+    f.settled = far < (if h.does == .Swim { 0.4 } else { 0.12 })
+    if h.does.on_beach() && far < 3.0 { f.bathes = true }
+    f.alone = if far > 1.0 && f.speed < 0.1 { f.alone + seconds } else { 0.0 }
+    if f.alone > STUCK_FOR {
+        w.company.haunts[f.haunt.to_u64()].taken = false
+        f.with = NOBODY_ELSE
+        f.alone = 0.0
+    }
+}
+
+/// The number of the nearest door among the waypoints, if one is within reach.
+@inline(never)
+fn World.nearest_door(w: World, x: f32, z: f32) -> Option<u16> {
+    let best: Option<u16> = .None
+    let nearest = A_DOOR_WITHIN * 1.5
+    for k in w.crowd.doors_from..w.crowd.waypoints.len() {
+        let far = std.f32.hypot(w.crowd.waypoints[k].x - x, w.crowd.waypoints[k].z - z)
+        if far < nearest { nearest = far; best = .Some(k.to_u16()) }
+    }
+    best
+}
+
+/// Takes a free place near the view: there at once when nobody looks, or out of a door and on foot.
+@inline(never)
+fn World.finds_haunt(mut w: World, mut f: Friend, i: u64, sight: Sight) -> bool {
+    let n = w.company.haunts.len()
+    if n == 0 || i % 9 >= HAVE_HAUNTS || w.crowd.party.is_on() { return false }
+    // Of a few that are free the one nearest to the middle of the view.
+    let best = n
+    let nearest = MOVES_IN * sight.wide()
+    let found: u32 = 0
+    for _ in 0..(if sight.fresh { 40u32 } else { 6u32 }) {
+        // The beach, the squares and the wide streets come first in the list, and are chosen more often.
+        let luck = next_f32(mut w.company.rng)
+        let k = std.num.min(n - 1, (luck * luck * n.to_f32()).to_u64())
+        let h = w.company.haunts[k]
+        let off = sight.off(h.x, h.z)
+        if h.taken || off > nearest || !h.is_open(w.company.hour, has_bit(w.plan.laws, LAW_TIME), w.crowd.fun.stormy) { continue }
+        nearest = off
+        best = k
+        found += 1
+        if found == 3 { break }
+    }
+    if best == n { return false }
+    let h = w.company.haunts[best]
+    let at = h.now(w.crowd.time)
+    let start = (at.x, at.z)
+    let there = !sight.sees(at.x, at.z, 1.2)
+    if !there {
+        let .Some(door) = w.nearest_door(at.x, at.z) else { return false }
+        start = (w.crowd.waypoints[door.to_u64()].x, w.crowd.waypoints[door.to_u64()].z)
+    }
+    w.company.haunts[best].taken = true
+    f = Friend { x: start.0, z: start.1, facing: at.facing, phase: f.phase, with: AT_HAUNT, haunt: best.to_u16(), out_now: true, settled: there, bathes: there && h.does.on_beach() }
+    true
 }
 
 /// Turns from one bearing toward another by at most `most` radians.
+@inline(never)
 fn turn_to(from: f32, to: f32, most: f32) -> f32 {
     let off = std.f32.rem_euclid(to - from + std.f32.PI, std.f32.TAU) - std.f32.PI
     from + std.f32.clamp(off, -most, most)
 }
 
 /// Joins somebody near the view whom the player does not see just now, or who is only leaving their house.
+@inline(never)
 fn World.finds_friends(mut w: World, mut f: Friend, i: u64, sight: Sight, shown: u64) {
-    if shown == 0 { return }
+    if shown == 0 || w.finds_haunt(mut f, i, sight) { return }
     let stays = i % 5 < STAY_OF_FIVE
     for _ in 0..(if sight.fresh { 60u32 } else { 8u32 }) {
-        let k = next_u32(mut w.company.rng).to_u64() % std.num.min(shown, 255)
+        let k = next_u32(mut w.company.rng).to_u64() % std.num.min(shown, GOES_HOME.to_u64())
         let a = w.crowd.walkers[k]
         if w.company.along[k] >= FRIENDS || !stays && sight.off(a.x, a.z) > MOVES_OUT * sight.wide() || !w.crowd.takes_along(k) { continue }
         if sight.sees(a.x, a.z, 1.0) && std.f32.hypot(a.x - a.home_x, a.z - a.home_z) > 0.7 { continue }
@@ -287,14 +472,43 @@ fn World.finds_friends(mut w: World, mut f: Friend, i: u64, sight: Sight, shown:
     if !f.out_now || !sight.sees(f.x, f.z, 1.2) { f.out_now = f.out_now && !(sight.fresh && !stays) }
 }
 
+/// Hears how many triangles the last picture had, and how long ago that was, in seconds.
+pub fn World.has_drawn(mut w: World, triangles: u32, seconds: f32) {
+    if w.people_cap > PHONE_PEOPLE_CAP { return }
+    let room = w.company.room
+    if triangles > PHONE_DRAWS { room -= (triangles - PHONE_DRAWS).to_f32() / FRIEND_COSTS } else if triangles < PHONE_HAS_ROOM { room += COME_AGAIN * seconds }
+    w.company.room = std.f32.clamp(room, 0.0, LAPTOP_COMPANY.to_f32())
+}
+
+/// Whether a thing is a person.
+fn is_somebody(t: stage.Thing) -> bool { t.form >= FORM_PERSON_0 && t.form < FORM_PERSON_0 + 4 }
+
+/// Friends farther from the middle of the view than this are left out, in units.
+fn World.shows_within(w: World) -> f32 {
+    let all: f32 = 1.0e9
+    let s = w.company.sight
+    if w.people_cap > PHONE_PEOPLE_CAP || s.fresh { return all }
+    let within: f32 = 200.0
+    for _ in 0..48u32 {
+        let friends: u64 = 0
+        for f in w.company.folk { if f.out_now && s.off(f.x, f.z) < within && s.sees(f.x, f.z, 0.5) { friends += 1 } }
+        if friends <= w.company.room.to_u64() { return if within == 200.0 { all } else { within } }
+        within *= 0.92
+    }
+    within
+}
+
 @inline(never)
 fn World.things_of_company(w: World, mut things: Vec<stage.Thing>) {
+    if w.crowd.walkers.len() == 0 { return }
+    let within = w.shows_within()
+    let hush = w.needs.hush()
     let joy = w.needs.joy()
     let party = w.crowd.party.is_on()
     let family = has_bit(w.plan.lives, LIFE_FAMILY)
     for i in 0..w.company.folk.len() {
         let f = w.company.folk[i]
-        if !f.out_now { continue }
+        if !f.out_now || w.company.sight.off(f.x, f.z) > within { continue }
         // They talk by turns.
         let talk = std.f32.fract(w.crowd.time * 0.09 + i.to_f32() * 0.381)
         let act = if joy > 0.3 { stage.pose(stage.CHEER, stage.STAND) } else if f.speed > KEEPS_RUNNING { stage.pose(stage.HANG, stage.RUN) } else if f.speed > 0.3 {
@@ -304,6 +518,20 @@ fn World.things_of_company(w: World, mut things: Vec<stage.Thing>) {
         }
         let hop = if joy > 0.0 { std.f32.abs(std.f32.sin(w.crowd.time * 8.5 + i.to_f32() * 1.7)) * JOY_HOP * joy } else { 0.0 }
         let phase = if f.speed > 0.3 { f.phase } else { std.f32.rem_euclid(w.crowd.time * 2.2 + i.to_f32(), std.f32.TAU) }
-        stage.show(mut things, person(COMPANY_ID + i.to_u32(), w.crowd.era, family && i % 4 == 1, math.Vec3 { x: f.x, y: w.height_grid.height(f.x, f.z) + hop, z: f.z }, math.Quat.from_rotation_y(f.facing), act, phase))
+        let child = family && i % 4 == 1
+        let ground = w.height_grid.height(f.x, f.z)
+        // Into the water step by step, never deeper than the shoulders.
+        let y = if f.bathes { std.f32.max(ground, SEA_LEVEL - stage.SWIMS_LOWER * (if child { stage.CHILD_TALL } else { stage.PERSON_TALL })) } else { ground }
+        if f.settled && f.speed <= 0.3 && f.with == AT_HAUNT {
+            let spot = w.company.haunts[f.haunt.to_u64()].now(w.crowd.time)
+            y = if spot.afloat { SEA_LEVEL } else { y + spot.lift }
+            if joy <= 0.3 {
+                act = spot.act
+                if spot.afloat { phase = spot.beat * std.f32.TAU }
+            } else if spot.afloat || (spot.act >> 4) & 7 != stage.STAND { act = stage.pose(stage.CHEER, if spot.afloat { stage.SWIM } else { stage.SIT }); hop = 0.0 }
+        }
+        let t = person(COMPANY_ID + i.to_u32(), w.crowd.era, child, math.Vec3 { x: f.x, y: y + hop, z: f.z }, math.Quat.from_rotation_y(f.facing), act, phase)
+        if hush > 0.0 && (t.pose >> 4) & 7 == stage.STAND { t.turn = t.turn.mul(math.Quat.from_rotation_x(-0.5 * hush)) }
+        stage.show(mut things, if f.bathes { wearing(t, stage.WEAR_BEACH) } else { t })
     }
 }
