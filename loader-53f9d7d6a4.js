@@ -89,10 +89,10 @@ function listen() {
     wakeSound();
     const at = document.activeElement;
     const onPage = at && at !== document.body && at !== view;
-    if (e.isComposing || (onPage && /^(Enter|Tab|Arrow|Home| )/.test(e.key))) return; // buttons keep their keys
+    if (e.isComposing || (onPage && /^(Ent|Ta| )/.test(e.key))) return; // buttons keep their keys
     const id = number(e.key);
     if (id) tell(W.IN_KEY, id, 0, 0, e.shiftKey | (e.ctrlKey || e.metaKey) << 1 | e.altKey << 2);
-    if (onPage && !stopped) frame(clock()); // before Enter
+    if (onPage && !e.key[1] && !stopped) frame(clock()); // before Enter
   });
   addEventListener('keyup', (e) => number(e.key) && tell(W.IN_KEY_OFF, number(e.key)));
   addEventListener('blur', () => tell(W.IN_KEY_OFF));
