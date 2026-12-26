@@ -1,9 +1,10 @@
-// Starts the Blood program, forwards events, replays its outbox: wire/ops.blood.
+// Runs the Blood program: wire/ops.blood.
 
 /* wire:begin (written by ./mc pack, do not edit) */
 const W = { OUT_MESH: 1, OUT_MESH_FREE: 2, OUT_BATCH: 3, OUT_BATCH_FREE: 4, OUT_PROGRAM: 5, OUT_UNIFORMS: 6, OUT_PASS: 7, OUT_STATE: 8, OUT_DRAW: 9, OUT_SHARPNESS: 10, PASS_SCREEN: 0, PASS_CLEAR_COLOR: 1, PASS_CLEAR_DEPTH: 2, DRAW_DEPTH_TEST: 1, DRAW_DEPTH_WRITE: 2, DRAW_BLEND: 4, DRAW_ADD: 8, DRAW_CULL: 16, OUT_SAMPLE: 20, OUT_PLAY: 21, OUT_STOP: 22, OUT_LOUDNESS: 23, OUT_REGION: 40, OUT_LABEL_TEXT: 41, OUT_LABEL_AT: 42, OUT_FOCUS: 43, OUT_COPY: 44, OUT_PICTURE: 45, OUT_VIBRATE: 46, OUT_CANVAS: 47, OUT_SAVE: 60, OUT_FORGET: 61, OUT_REPORT: 62, OUT_LOSE_GRAPHICS: 63, EVENT_WORDS: 8, IN_DOWN: 1, IN_MOVE: 2, IN_CANCEL: 4, IN_WHEEL: 5, IN_KEY: 6, IN_CLICK: 7, IN_SIZE: 8, IN_HIDDEN: 9, IN_SHOWN: 10, IN_GRAPHICS_LOST: 11, IN_FLAGS: 12, IN_SOUND_READY: 13, IN_SAVE_FAILED: 14, IN_TIMING: 16, IN_EDGES: 17, IN_KEY_OFF: 18, KEY_ENTER: 0x110001, FLAG_REDUCED_MOTION: 1, FLAG_HIGH_CONTRAST: 2, FLAG_NO_GRAPHICS: 4, FLAG_TOUCH: 8, FLAG_SELF_TEST: 16, FLAG_BENCH: 32, FLAG_RECOVERED: 64, FLAG_NAMES_TEST: 128, VERTEX_WORDS: 4, INSTANCE_WORDS: 8, UNIFORM_FLOATS: 128, };
 /* wire:end */
 
+const root = document.documentElement;
 const $ = (id) => document.getElementById(id);
 const view = $('view');
 const on = view.addEventListener.bind(view);
@@ -11,13 +12,13 @@ const regions = Object.fromEntries([...document.querySelectorAll('[data-region]'
 const query = new URLSearchParams(location.search);
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const build = document.documentElement.dataset.build;
+const build = root.dataset.build;
 const clock = () => performance.now();
 const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const contrast = matchMedia('(prefers-contrast: more)');
 
 let program, game, state = 0n;
-let files = []; // still to come, in order
+let files = []; // to come
 const packs = []; // [module, bytes]
 const ROOM = 1 << 18;
 let inbox = 0, outbox = 0, room = ROOM;
@@ -71,7 +72,10 @@ function listen() {
   on('lostpointercapture', (e) => down.delete(e.pointerId) && tell(W.IN_CANCEL, e.pointerId));
   const no = (e) => e.cancelable && e.preventDefault();
   on('contextmenu', no);
-  on('touchstart', no, { passive: false });
+  const zoomed = () => root.toggleAttribute('data-zoomed', visualViewport.scale > 1.01);
+  zoomed();
+  visualViewport.onresize = zoomed;
+  on('touchstart', (e) => zoomed() || no(e), { passive: false }); // zoomed: the browser's, to undo it
   on('touchend', wakeSound);
   on('wheel', (e) => {
     const unit = [1, 16, innerHeight][e.deltaMode];
@@ -106,7 +110,7 @@ function listen() {
     const id = e.target.closest?.('[data-id]')?.dataset.id;
     if (!id || stopped) return;
     tell(W.IN_CLICK, id);
-    frame(); // copying only works inside a click
+    frame(); // or it cannot copy
   });
   addEventListener('resize', measure);
   new ResizeObserver(measure).observe($('labels'));
@@ -115,7 +119,7 @@ function listen() {
     tell(hidden ? W.IN_HIDDEN : W.IN_SHOWN);
     audio?.[hidden ? 'suspend' : 'resume']().catch(() => {});
     if (stopped) return;
-    if (hidden) frame(); // so it can save
+    if (hidden) frame(); // to save
     else if (gone || outdated()) reopen();
     revive();
   });
@@ -132,7 +136,7 @@ function fit() {
 function measure() {
   const e = $('labels'), style = getComputedStyle(e), edge = (side) => parseFloat(style['padding' + side]) || 0;
   wide = e.offsetWidth; high = e.offsetHeight;
-  tell(W.IN_SIZE, 0, wide, high, bits(devicePixelRatio), bits(parseFloat(getComputedStyle(document.documentElement).fontSize) || 16));
+  tell(W.IN_SIZE, 0, wide, high, bits(devicePixelRatio), bits(parseFloat(getComputedStyle(root).fontSize) || 16));
   tell(W.IN_EDGES, 0, edge('Left'), edge('Top'), bits(edge('Right')), bits(edge('Bottom')));
 }
 
@@ -206,7 +210,7 @@ function layout(batch, mesh) {
   at(8, 3, 'BYTE', 1); // normal
   at(11, 1, 'UNSIGNED_BYTE', 1); // sway
   at(12, 4, 'UNSIGNED_BYTE', 1); // colour, glow
-  at(0, 3, 'FLOAT', 0); // from here on once for each copy: place
+  at(0, 3, 'FLOAT', 0); // for each copy: place
   at(12, 4, 'SHORT', 1); // turn
   at(20, 2, 'UNSIGNED_SHORT', 0); // size, in 1/4096
   at(24, 4, 'UNSIGNED_BYTE', 1); // tint
@@ -339,11 +343,11 @@ function label(slot) {
 }
 
 const shelf = asks('selftest') ? 'mc-test' : 'mc'; // never a player's save
-const held = {}; // what storage would not take
+const held = {}; // storage refused
 const stored = (slot) => { try { return held[slot] ?? (localStorage.getItem(shelf + slot) || '').replace(/\s/g, ''); } catch { return ''; } };
 const saved = () => stored(0) || stored(1);
 const both = () => stored(0) + ' ' + stored(1);
-let known, visit; // as this tab left the slots, and its link
+let known, visit; // this tab's slots and link
 const outdated = () => saved() && both() !== known; // by another tab
 let gone; // a newer build is there
 function reopen() {
@@ -394,7 +398,7 @@ function carryOut(count) {
       }
       case W.OUT_BATCH_FREE: drop(batches, words[p]); break;
       case W.OUT_PROGRAM: {
-        const first = (p + 3) * 4, second = first + ((words[p + 1] + 3) & ~3); // each text fills whole words
+        const first = (p + 3) * 4, second = first + ((words[p + 1] + 3) & ~3); // whole words
         programs[words[p]] = compile(read(first, words[p + 1]), read(second, words[p + 2]));
         break;
       }
@@ -559,7 +563,7 @@ function trouble() {
   })[e.target.dataset.do]?.();
 }
 
-// A phone may never give a hidden tab's graphics back.
+// A phone may keep a hidden tab's graphics.
 const revive = () => setTimeout(() => {
   if (gl?.isContextLost() && !document.hidden && clock() > 2e4 && (saved() || visit)) reopen();
 }, 3000);
@@ -573,7 +577,7 @@ function loop(now) {
 const pause = (ms) => new Promise((go) => setTimeout(go, ms));
 
 let coming;
-const add = () => (coming ??= (async () => { // things and code for later
+const add = () => (coming ??= (async () => {
   try {
     const answer = await fetch(files[0], { signal: AbortSignal.timeout?.(6e4) });
     gone ||= answer.status === 404 && sessionStorage.gone !== build;
@@ -607,7 +611,7 @@ const add = () => (coming ??= (async () => { // things and code for later
     for (let wait = 500; files[0] && !stopped; await pause(wait)) {
       if (game.mc_wants(state) <= packs.length || await add()) continue;
       wait = Math.min(3e4, wait * 2);
-      if (gone && clock() - recent.at(-1)?.[6] / 10 > 3e4) reopen(); // nobody is playing
+      if (gone && clock() - recent.at(-1)?.[6] / 10 > 3e4) reopen(); // idle
     }
   } catch (error) {
     report = String(error?.stack || error);
