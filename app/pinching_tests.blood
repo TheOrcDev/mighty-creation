@@ -1,0 +1,395 @@
+/// Two fingers as a hand really sends them: one after the other, from anywhere, over everything there is.
+namespace app
+
+const LEFT_ID: u32 = 2_063_858_701
+const RIGHT_ID: u32 = 4_294_967_290
+
+/// What a pinch did.
+@derive(Copy, Eq)
+struct Pinched {
+    zoomed: u32 = 0
+    /// Something spoke, opened, was taken or was entered.
+    disturbed: u32 = 0
+    all: u32 = 0
+    /// Where the last one began that was disturbed.
+    x: f32 = 0.0
+    y: f32 = 0.0
+}
+
+fn glass(kind: u32, id: u32, x: f32, y: f32) -> wire.Event { wire.Event { kind, id, x, y, a: 1 } }
+
+/// Plays one frame and answers whether something came up in it.
+fn comes_up(mut g: Game, events: [wire.Event]) -> bool {
+    g.frame(wire.encode_events(events), g.now_ms + 16.6667)
+    for r in wire.records(g.out.words) { if r.op == wire.OUT_REGION && (wire.text_of(g.out.words, r, 1) ?? "").contains("class=\"line\"") { return true } }
+    for t in g.told { if t is .Taken { .. } || t is .Family { .. } { return true } }
+    g.walks() || g.cooks() || g.feasts() || g.page.is_covered()
+}
+
+/// One pinch: the first finger lands, `gap` frames later the second, both part, and they lift one after the other.
+fn pinches(mut g: Game, a: (f32, f32), b: (f32, f32), gap: u32, mut sum: Pinched) {
+    let long = std.f32.hypot(b.0 - a.0, b.1 - a.1)
+    let way = ((b.0 - a.0) / long, (b.1 - a.1) / long)
+    let span = g.scene.camera.span_goal
+    let up = comes_up(mut g, [glass(wire.IN_DOWN, LEFT_ID, a.0, a.1)])
+    for i in 1..gap { if comes_up(mut g, [glass(wire.IN_MOVE, LEFT_ID, a.0 - i.to_f32(), a.1)]) { up = true } }
+    if comes_up(mut g, [glass(wire.IN_DOWN, RIGHT_ID, b.0, b.1)]) { up = true }
+    for i in 1..=12u32 {
+        let by = i.to_f32() * 4.0
+        if comes_up(mut g, [glass(wire.IN_MOVE, LEFT_ID, a.0 - way.0 * by, a.1 - way.1 * by), glass(wire.IN_MOVE, RIGHT_ID, b.0 + way.0 * by, b.1 + way.1 * by)]) { up = true }
+    }
+    if comes_up(mut g, [glass(wire.IN_UP, RIGHT_ID, b.0 + way.0 * 48.0, b.1 + way.1 * 48.0)]) { up = true }
+    if comes_up(mut g, []) { up = true }
+    if comes_up(mut g, [glass(wire.IN_UP, LEFT_ID, a.0 - way.0 * 48.0, a.1 - way.1 * 48.0)]) { up = true }
+    for _ in 0..6 { if comes_up(mut g, []) { up = true } }
+    sum.all += 1
+    if g.scene.camera.span_goal < span * 0.9 { sum.zoomed += 1 }
+    if up {
+        sum.disturbed += 1
+        sum.x = a.0
+        sum.y = a.1
+    }
+    // As it was, for the next one.
+    if g.walks() { g.drop_walk() }
+    g.empty_hands()
+    g.scene.camera.span_goal = span
+    g.scene.camera.turn_goal = 0.0
+    rest(mut g, 30)
+}
+
+/// Pinches from every spot of a grid over the whole screen, sideways and up and down.
+fn over_the_screen(mut g: Game, gap: u32) -> Pinched {
+    let sum = Pinched {}
+    for row in 0..9u32 {
+        for column in 0..4u32 {
+            let x = 24.0 + column.to_f32() * 84.0
+            let y = 100.0 + row.to_f32() * 80.0
+            pinches(mut g, (x, y), (x + 70.0, y + 20.0), gap, mut sum)
+            pinches(mut g, (x + 10.0, y + 60.0), (x, y), gap, mut sum)
+        }
+    }
+    sum
+}
+
+test "on a full island two fingers zoom from everywhere, and nothing comes up" {
+    let g = town(0, true, 0)
+    // That a kitchen has opened is said once, with or without a finger.
+    g.cook.said = true
+    let sum = over_the_screen(mut g, 5)
+    assert sum == Pinched { zoomed: 72, all: 72 }
+}
+
+test "on a fresh island two fingers zoom from everywhere, and nothing comes up" {
+    let g = past_opening()
+    rest(mut g, 60)
+    let sum = over_the_screen(mut g, 2)
+    assert sum == Pinched { zoomed: 72, all: 72 }
+}
+
+/// Two fingers that part on the open island, and how much nearer the view comes.
+fn nearer(mut g: Game) -> f32 {
+    let span = g.scene.camera.span_goal
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 71, x: 150.0, y: 300.0, a: 1, b: 1 })
+    tell(mut g, glass(wire.IN_DOWN, 72, 220.0, 320.0))
+    for i in 1..=10u32 { tell(mut g, glass(wire.IN_MOVE, 72, 220.0 + i.to_f32() * 6.0, 320.0)) }
+    let now = g.scene.camera.span_goal
+    tell(mut g, glass(wire.IN_UP, 71, 150.0, 300.0))
+    tell(mut g, glass(wire.IN_UP, 72, 280.0, 320.0))
+    g.scene.camera.span_goal = span
+    rest(mut g, 20)
+    span / now
+}
+
+test "a finger whose end the browser lost is not on the glass for ever" {
+    let g = town(0, true, 0)
+    assert nearer(mut g) > 1.2
+    tell(mut g, glass(wire.IN_DOWN, 5, 200.0, 330.0))
+    tell(mut g, glass(wire.IN_MOVE, 5, 230.0, 330.0))
+    // Nothing more is heard of it, and the next one says that it is the first.
+    assert nearer(mut g) > 1.2
+    let turn = g.scene.camera.turn_goal
+    tell(mut g, glass(wire.IN_DOWN, 6, 120.0, 330.0))
+    for i in 1..=10u32 { tell(mut g, glass(wire.IN_MOVE, 6, 120.0 + i.to_f32() * 8.0, 330.0)) }
+    tell(mut g, glass(wire.IN_UP, 6, 200.0, 330.0))
+    assert std.f32.abs(g.scene.camera.turn_goal - turn) > 0.1
+}
+
+test "one finger on a button and one on the island zoom, and the button is not pressed by it" {
+    let g = town(0, true, 0)
+    let span = g.scene.camera.span_goal
+    let gear = wire.Event { kind: wire.IN_DOWN, id: 8, x: 350.0, y: 40.0, a: 1, b: FIRST_ON_GLASS | ON_BUTTON }
+    tell(mut g, gear)
+    tell(mut g, glass(wire.IN_DOWN, 9, 300.0, 200.0))
+    for i in 1..=10u32 { tell(mut g, glass(wire.IN_MOVE, 9, 300.0 - i.to_f32() * 8.0, 200.0 + i.to_f32() * 8.0)) }
+    assert g.scene.camera.span_goal < span * 0.8
+    tell(mut g, wire.Event { kind: wire.IN_UP, id: 8, x: 350.0, y: 40.0, a: 1, b: ON_BUTTON })
+    tell(mut g, glass(wire.IN_UP, 9, 220.0, 280.0))
+    tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_GEAR })
+    assert !g.page.is_covered()
+    // Alone the finger presses it, and the island has nothing of it.
+    rest(mut g, 40)
+    tell(mut g, gear)
+    tell(mut g, wire.Event { kind: wire.IN_UP, id: 8, x: 350.0, y: 40.0, a: 1, b: ON_BUTTON })
+    tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_GEAR })
+    assert g.page.is_covered()
+}
+
+test "two thumbs still take two things from the Ring, and carry them without a zoom" {
+    let g = town(0, true, 0)
+    let span = g.scene.camera.span_goal
+    let y = g.hand.ring.layout(g.view).token_y
+    tell(mut g, glass(wire.IN_DOWN, 1, 120.0, y))
+    tell(mut g, glass(wire.IN_DOWN, 2, 270.0, y))
+    for i in 1..=20u32 { tell(mut g, glass(wire.IN_MOVE, 1, 120.0, y - i.to_f32() * 10.0)) }
+    for i in 1..=20u32 { tell(mut g, glass(wire.IN_MOVE, 2, 270.0, y - i.to_f32() * 10.0)) }
+    assert g.hand.active_body_count() == 2
+    for i in 1..=10u32 { tell(mut g, glass(wire.IN_MOVE, 2, 270.0 - i.to_f32() * 3.0, y - 200.0)) }
+    assert g.scene.camera.span_goal == span
+    assert !g.pinching.on
+}
+
+test "whoever carries a thing keeps it when a second finger lands on the island" {
+    let g = town(0, true, 0)
+    let span = g.scene.camera.span_goal
+    let y = g.hand.ring.layout(g.view).token_y
+    tell(mut g, glass(wire.IN_DOWN, 1, 120.0, y))
+    for i in 1..=20u32 { tell(mut g, glass(wire.IN_MOVE, 1, 120.0, y - i.to_f32() * 10.0)) }
+    assert g.hand.active_body_count() == 1
+    tell(mut g, glass(wire.IN_DOWN, 2, 300.0, 250.0))
+    for i in 1..=10u32 { tell(mut g, glass(wire.IN_MOVE, 2, 300.0, 250.0 - i.to_f32() * 6.0)) }
+    assert g.scene.camera.span_goal == span
+    assert g.hand.tracker.find_slot(1).is_some()
+}
+
+test "a short pinch is no tap and no double tap, and the finger that stays turns the view" {
+    let g = town(0, true, 0)
+    let span = g.scene.camera.span_goal
+    tell(mut g, glass(wire.IN_DOWN, 1, 190.0, 300.0))
+    tell(mut g, glass(wire.IN_DOWN, 2, 215.0, 300.0))
+    tell(mut g, glass(wire.IN_UP, 1, 190.0, 300.0))
+    let turn = g.scene.camera.turn_goal
+    for i in 1..=10u32 { tell(mut g, glass(wire.IN_MOVE, 2, 215.0 + i.to_f32() * 8.0, 300.0)) }
+    assert std.f32.abs(g.scene.camera.turn_goal - turn) > 0.1
+    tell(mut g, glass(wire.IN_UP, 2, 295.0, 300.0))
+    rest(mut g, 5)
+    assert g.scene.camera.span_goal == span && !g.pinching.on
+    // The browser may take the first finger away when the second one comes.
+    tell(mut g, glass(wire.IN_DOWN, 3, 190.0, 300.0))
+    tell(mut g, glass(wire.IN_DOWN, 4, 250.0, 300.0))
+    tell(mut g, wire.Event { kind: wire.IN_CANCEL, id: 3 })
+    tell(mut g, wire.Event { kind: wire.IN_CANCEL, id: 4 })
+    assert nearer(mut g) > 1.2
+}
+
+test "a second finger that Safari sets down twice at once takes nothing from the Ring" {
+    let g = town(0, true, 0)
+    let span = g.scene.camera.span_goal
+    let y = g.hand.ring.layout(g.view).token_y
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 1, x: 120.0, y, a: 1, time: 50_000 })
+    let twice = [
+        wire.Event { kind: wire.IN_DOWN, id: 2, x: 190.0, y, a: 1, time: 51_000 }
+        wire.Event { kind: wire.IN_UP, id: 2, x: 190.0, y, a: 1, time: 51_010 }
+        wire.Event { kind: wire.IN_DOWN, id: 3, x: 190.0, y, a: 1, time: 51_020 }
+    ]
+    g.frame(wire.encode_events(twice), g.now_ms + 16.6667)
+    for i in 1..=10u32 { tell(mut g, wire.Event { kind: wire.IN_MOVE, id: 3, x: 190.0 + i.to_f32() * 8.0, y, a: 1, time: 51_020 + i * 166 }) }
+    assert g.hand.active_body_count() == 0
+    assert g.scene.camera.span_goal < span * 0.9
+    tell(mut g, wire.Event { kind: wire.IN_UP, id: 3, x: 270.0, y, a: 1, time: 54_000 })
+    tell(mut g, wire.Event { kind: wire.IN_UP, id: 1, x: 120.0, y, a: 1, time: 54_100 })
+    // A real tap beside a resting finger still takes one.
+    rest(mut g, 40)
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 4, x: 120.0, y, a: 1, time: 60_000 })
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 5, x: 270.0, y, a: 1, time: 61_000 })
+    tell(mut g, wire.Event { kind: wire.IN_UP, id: 5, x: 270.0, y, a: 1, time: 61_700 })
+    assert g.hand.active_body_count() == 1
+}
+
+test "a second finger that Safari only tells of when it moves zooms all the same" {
+    let g = town(0, true, 0)
+    let span = g.scene.camera.span_goal
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 1, x: 150.0, y: 300.0, a: 1, b: FIRST_ON_GLASS })
+    for i in 1..=10u32 { tell(mut g, glass(wire.IN_MOVE, 2, 220.0 + i.to_f32() * 6.0, 320.0)) }
+    assert g.scene.camera.span_goal < span * 0.9
+    tell(mut g, glass(wire.IN_UP, 1, 150.0, 300.0))
+    tell(mut g, glass(wire.IN_UP, 2, 280.0, 320.0))
+    assert !g.pinching.on && !g.pinching.fingers[0].is_down && !g.pinching.fingers[1].is_down
+}
+
+fn on_line(kind: u32, id: u32, x: f32, y: f32, a: u32) -> wire.Event { wire.Event { kind, id, x, y, a, b: FIRST_ON_GLASS | ON_BUTTON } }
+
+test "a sentence at the top is in nobody's way: a drag from it turns the island, a pinch zooms, and only a tap puts it away" {
+    let g = town(0, true, 0)
+    g.cook.said = true
+    g.page.line("Food for 46 of 60. The people would like a little more of it.")
+    rest(mut g, 2)
+    g.scene.camera.turn_goal = 0.0
+    tell(mut g, on_line(wire.IN_DOWN, 1, 120.0, 100.0, 1))
+    for i in 1..=12u32 { tell(mut g, on_line(wire.IN_MOVE, 1, 120.0 + i.to_f32() * 10.0, 100.0, 1)) }
+    tell(mut g, on_line(wire.IN_UP, 1, 240.0, 100.0, 1))
+    tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_LINE })
+    assert std.f32.abs(g.scene.camera.turn_goal) > 0.1
+    assert g.page.line != "" && !g.walks() && g.hand.active_body_count() == 0
+    rest(mut g, 30)
+    // A mouse that presses a button and leaves it has changed its mind, and nothing moves.
+    let still = g.scene.camera.turn_goal
+    tell(mut g, on_line(wire.IN_DOWN, 1, 120.0, 100.0, 0))
+    for i in 1..=12u32 { tell(mut g, wire.Event { kind: wire.IN_MOVE, id: 1, x: 120.0 + i.to_f32() * 10.0, y: 100.0 + i.to_f32() * 10.0, b: 1 }) }
+    tell(mut g, wire.Event { kind: wire.IN_UP, id: 1, x: 240.0, y: 220.0, b: 1 })
+    assert g.scene.camera.turn_goal == still && !g.pinching.fingers[0].is_down && !g.hand.tracker.fingers[0].active
+    for both in [false, true] {
+        let span = g.scene.camera.span_goal
+        tell(mut g, on_line(wire.IN_DOWN, 1, 120.0, 100.0, 1))
+        tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 2, x: 180.0, y: if both { 110.0 } else { 220.0 }, a: 1, b: if both { ON_BUTTON } else { 0 } })
+        for i in 1..=10u32 { tell(mut g, glass(wire.IN_MOVE, 2, 180.0 + i.to_f32() * 12.0, if both { 110.0 } else { 220.0 })) }
+        assert g.scene.camera.span_goal < span * 0.9
+        tell(mut g, on_line(wire.IN_UP, 1, 120.0, 100.0, 1))
+        tell(mut g, glass(wire.IN_UP, 2, 300.0, 110.0))
+        tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_LINE })
+        assert g.page.line != ""
+        g.scene.camera.span_goal = span
+        rest(mut g, 30)
+    }
+    let turn = g.scene.camera.turn_goal
+    tell(mut g, on_line(wire.IN_DOWN, 1, 120.0, 100.0, 1))
+    tell(mut g, on_line(wire.IN_MOVE, 1, 125.0, 102.0, 1))
+    tell(mut g, on_line(wire.IN_UP, 1, 125.0, 102.0, 1))
+    tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_LINE })
+    assert g.page.line == "" && g.scene.camera.turn_goal == turn
+}
+
+test "a finger in the settings scrolls them and turns no island" {
+    let g = town(0, true, 0)
+    tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_GEAR })
+    assert g.page.is_covered()
+    let turn = g.scene.camera.turn_goal
+    tell(mut g, on_line(wire.IN_DOWN, 1, 200.0, 300.0, 1))
+    for i in 1..=10u32 { tell(mut g, on_line(wire.IN_MOVE, 1, 200.0 + i.to_f32() * 10.0, 300.0, 1)) }
+    assert g.scene.camera.turn_goal == turn
+}
+
+test "two thumbs side by side on the Ring take, clash and turn before they zoom" {
+    let g = town(0, true, 0)
+    let span = g.scene.camera.span_goal
+    let y = g.hand.ring.layout(g.view).token_y
+    // One rests, the other pulls inwards and up, slowly and in one leap.
+    for step in [2.0f32, 30.0] {
+        tell(mut g, glass(wire.IN_DOWN, 1, 120.0, y))
+        tell(mut g, glass(wire.IN_DOWN, 2, 270.0, y))
+        for i in 1..=8u32 { tell(mut g, glass(wire.IN_MOVE, 1, 120.0 + i.to_f32() * step, y - i.to_f32() * step)) }
+        assert g.hand.active_body_count() == 1 && g.scene.camera.span_goal == span
+        tell(mut g, glass(wire.IN_UP, 1, 120.0 + 8.0 * step, y - 8.0 * step))
+        tell(mut g, wire.Event { kind: wire.IN_CANCEL, id: 2 })
+        g.empty_hands()
+        rest(mut g, 60)
+    }
+    let at = g.hand.ring.spinner.at
+    tell(mut g, glass(wire.IN_DOWN, 1, 120.0, y))
+    tell(mut g, glass(wire.IN_DOWN, 2, 270.0, y))
+    for i in 1..=5u32 { tell(mut g, glass(wire.IN_MOVE, 1, 120.0 - i.to_f32() * 2.5, y)) }
+    assert g.hand.ring.spinner.at != at && g.scene.camera.span_goal == span
+}
+
+test "whatever comes twice, too late or never, no finger is left on the glass" {
+    let g = town(0, true, 0)
+    let first = wire.Event { kind: wire.IN_DOWN, id: 1, x: 150.0, y: 300.0, a: 1, b: FIRST_ON_GLASS }
+    // The same finger lands twice.
+    tell(mut g, first)
+    tell(mut g, glass(wire.IN_DOWN, 1, 150.0, 300.0))
+    tell(mut g, glass(wire.IN_UP, 1, 150.0, 300.0))
+    assert !g.pinching.on && !g.pinching.fingers[0].is_down && !g.pinching.fingers[1].is_down
+    rest(mut g, 40)
+    // The first one is lost during a pinch and is told of once more: the pinch goes on.
+    let span = g.scene.camera.span_goal
+    tell(mut g, first)
+    tell(mut g, glass(wire.IN_DOWN, 2, 220.0, 320.0))
+    tell(mut g, wire.Event { kind: wire.IN_CANCEL, id: 1 })
+    tell(mut g, wire.Event { kind: wire.IN_MOVE, id: 1, x: 140.0, y: 300.0, a: 1, b: FIRST_ON_GLASS })
+    for i in 1..=10u32 { tell(mut g, glass(wire.IN_MOVE, 2, 220.0 + i.to_f32() * 6.0, 320.0)) }
+    assert g.pinching.on && g.scene.camera.span_goal < span * 0.9
+    tell(mut g, glass(wire.IN_UP, 1, 140.0, 300.0))
+    tell(mut g, glass(wire.IN_UP, 2, 280.0, 320.0))
+    assert !g.pinching.on
+    // The little person hangs on a finger that is lost. The next one finds everything free.
+    let at = g.waits_at()
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 7, x: at.0, y: at.1, a: 1, b: FIRST_ON_GLASS })
+    assert g.walking.held.is_some()
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 8, x: 150.0, y: 300.0, a: 1, b: FIRST_ON_GLASS })
+    assert g.walking.held.is_none() && g.hand.tracker.find_slot(8).is_some()
+}
+
+test "a pinch on the open island swallows no click, and one with a button swallows only its own" {
+    let g = town(0, true, 0)
+    let zoomed = nearer(mut g)
+    assert zoomed > 1.2
+    tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_GEAR })
+    assert g.page.is_covered()
+    tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_GEAR })
+    assert !g.page.is_covered()
+    tell(mut g, on_line(wire.IN_DOWN, 1, 350.0, 40.0, 1))
+    tell(mut g, glass(wire.IN_DOWN, 2, 200.0, 200.0))
+    tell(mut g, on_line(wire.IN_UP, 1, 350.0, 40.0, 1))
+    tell(mut g, glass(wire.IN_UP, 2, 200.0, 200.0))
+    // The next finger is down before Safari clicks.
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 3, x: 200.0, y: 300.0, a: 1, b: FIRST_ON_GLASS })
+    tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_GEAR })
+    assert !g.page.is_covered()
+}
+
+test "a drag from a button that becomes a pinch does not press the button" {
+    let g = town(0, true, 0)
+    let span = g.scene.camera.span_goal
+    tell(mut g, on_line(wire.IN_DOWN, 1, 350.0, 40.0, 1))
+    tell(mut g, on_line(wire.IN_MOVE, 1, 330.0, 40.0, 1))
+    tell(mut g, glass(wire.IN_DOWN, 2, 250.0, 150.0))
+    for i in 1..=10u32 { tell(mut g, glass(wire.IN_MOVE, 2, 250.0 - i.to_f32() * 8.0, 150.0 + i.to_f32() * 8.0)) }
+    assert g.scene.camera.span_goal < span * 0.9
+    tell(mut g, glass(wire.IN_UP, 2, 170.0, 230.0))
+    tell(mut g, on_line(wire.IN_UP, 1, 330.0, 40.0, 1))
+    tell(mut g, wire.Event { kind: wire.IN_CLICK, id: page.BUTTON_GEAR })
+    assert !g.page.is_covered()
+}
+
+test "the way a second finger went while Safari was busy counts" {
+    let g = town(0, true, 0)
+    let span = g.scene.camera.span_goal
+    for told_as in [wire.IN_DOWN, wire.IN_MOVE] {
+        tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 1, x: 150.0, y: 300.0, a: 1, b: FIRST_ON_GLASS, time: 50_000 })
+        // It is set down, lifted at once, and next it is somewhere else. All in one frame.
+        g.frame(wire.encode_events([
+            wire.Event { kind: wire.IN_DOWN, id: 2, x: 210.0, y: 300.0, a: 1, time: 51_000 }
+            wire.Event { kind: wire.IN_UP, id: 2, x: 210.0, y: 300.0, a: 1, time: 51_003 }
+            wire.Event { kind: told_as, id: 3, x: 300.0, y: 320.0, a: 1, time: 51_010 }
+            wire.Event { kind: wire.IN_UP, id: 1, x: 150.0, y: 300.0, a: 1, time: 51_020 }
+            wire.Event { kind: wire.IN_UP, id: 3, x: 300.0, y: 320.0, a: 1, time: 51_020 }
+        ]), g.now_ms + 16.6667)
+        rest(mut g, 1)
+        assert g.scene.camera.span_goal < span * 0.6
+        assert !g.pinching.on && !g.hand.tracker.fingers[0].active && !g.hand.tracker.fingers[1].active
+        g.scene.camera.span_goal = span
+        rest(mut g, 30)
+    }
+}
+
+test "neither a third finger nor a new first one is taken for the second that blinked" {
+    let g = town(0, true, 0)
+    let first = wire.Event { kind: wire.IN_DOWN, id: 1, x: 150.0, y: 300.0, a: 1, b: FIRST_ON_GLASS, time: 50_000 }
+    tell(mut g, first)
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 2, x: 210.0, y: 300.0, a: 1, time: 51_000 })
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 3, x: 330.0, y: 330.0, a: 1, time: 51_002 })
+    tell(mut g, wire.Event { kind: wire.IN_UP, id: 2, x: 210.0, y: 300.0, a: 1, time: 51_010 })
+    let span = g.scene.camera.span_goal
+    tell(mut g, wire.Event { kind: wire.IN_MOVE, id: 3, x: 331.0, y: 330.0, a: 1, time: 51_100 })
+    rest(mut g, 1)
+    assert std.f32.abs(g.scene.camera.span_goal - span) < span * 0.02
+    for id in [1u32, 3] { tell(mut g, wire.Event { kind: wire.IN_UP, id, x: 150.0, y: 300.0, a: 1, time: 52_000 }) }
+    assert !g.pinching.on
+    // The end of the first is lost, and a new first finger lands right after the second one blinked.
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 4, x: 150.0, y: 300.0, a: 1, b: FIRST_ON_GLASS, time: 60_000 })
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 5, x: 210.0, y: 300.0, a: 1, time: 61_000 })
+    tell(mut g, wire.Event { kind: wire.IN_UP, id: 5, x: 210.0, y: 300.0, a: 1, time: 61_010 })
+    tell(mut g, wire.Event { kind: wire.IN_DOWN, id: 6, x: 200.0, y: 330.0, a: 1, b: FIRST_ON_GLASS, time: 61_500 })
+    assert !g.pinching.on && g.pinching.slot_of(4).is_none() && g.pinching.slot_of(6).is_some()
+    tell(mut g, wire.Event { kind: wire.IN_UP, id: 6, x: 200.0, y: 330.0, a: 1, time: 63_000 })
+    assert !g.pinching.fingers[0].is_down && !g.pinching.fingers[1].is_down
+}

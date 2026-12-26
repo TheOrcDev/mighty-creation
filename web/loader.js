@@ -18,8 +18,8 @@ const calm = matchMedia('(prefers-reduced-motion: reduce)');
 const contrast = matchMedia('(prefers-contrast: more)');
 
 let program, game, state = 0n;
-let files = []; // to come
-const packs = []; // [module, bytes]
+let files = [];
+const packs = [];
 const ROOM = 1 << 18;
 let inbox = 0, outbox = 0, room = ROOM;
 let words, floats, bytes, stopped = false;
@@ -27,7 +27,7 @@ let words, floats, bytes, stopped = false;
 // -- What happened
 const INBOX_EVENTS = 256;
 const waiting = [];
-const recent = []; // for a report
+const recent = [];
 const box = new DataView(new ArrayBuffer(4));
 const bits = (f) => (box.setFloat32(0, f), box.getUint32(0));
 
@@ -55,27 +55,26 @@ function listen() {
   const kinds = { mouse: 0, touch: 1, pen: 2 };
   const down = new Set();
   const pointer = (kind) => (e) => {
-    const starts = kind === W.IN_DOWN;
-    if (kind !== W.IN_MOVE) {
-      if (e.button > 0) return;
-      down[starts ? 'add' : 'delete'](e.pointerId);
-      if (kind !== W.IN_CANCEL) wakeSound();
-    }
-    if (starts) {
-      try { view.setPointerCapture(e.pointerId); } catch {}
-      document.activeElement?.blur?.();
-    }
-    tell(kind, e.pointerId, e.clientX, e.clientY, kinds[e.pointerType] ?? 0);
+    const off = e.target !== view; // a button
+    if (kind !== W.IN_MOVE && e.button > 0) return;
+    tell(kind, e.pointerId, e.clientX, e.clientY, kinds[e.pointerType], e.isPrimary | off << 1);
+    if (off) return;
     e.preventDefault();
+    if (kind === W.IN_MOVE) return;
+    if (kind !== W.IN_CANCEL) wakeSound();
+    if (kind !== W.IN_DOWN) return down.delete(e.pointerId);
+    down.add(e.pointerId);
+    try { view.setPointerCapture(e.pointerId); } catch {}
+    document.activeElement?.blur?.();
   };
-  ['down', 'move', 'up', 'cancel'].forEach((name, i) => on('pointer' + name, pointer(W.IN_DOWN + i)));
+  ['down', 'move', 'up', 'cancel'].forEach((name, i) => addEventListener('pointer' + name, pointer(W.IN_DOWN + i)));
   on('lostpointercapture', (e) => down.delete(e.pointerId) && tell(W.IN_CANCEL, e.pointerId));
   const no = (e) => e.cancelable && e.preventDefault();
   on('contextmenu', no);
-  const zoomed = () => root.toggleAttribute('data-zoomed', visualViewport.scale > 1.01);
+  const zoomed = () => root.toggleAttribute('data-zoomed', visualViewport.scale > 1.1);
   zoomed();
   visualViewport.onresize = zoomed;
-  on('touchstart', (e) => zoomed() || no(e), { passive: false }); // zoomed: the browser's, to undo it
+  on('touchstart', (e) => zoomed() || no(e), { passive: false }); // the browser undoes it
   on('touchend', wakeSound);
   on('wheel', (e) => {
     const unit = [1, 16, innerHeight][e.deltaMode];
@@ -84,12 +83,12 @@ function listen() {
   }, { passive: false });
   for (const name of ['gesturestart', 'gesturechange']) addEventListener(name, no);
 
-  const named = ['Enter', 'Escape', 'Backspace', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'Tab']; // KEY_ENTER on
+  const named = ['Enter', 'Escape', 'Backspace', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'Tab'];
   const number = (key) => {
     const at = named.indexOf(key);
     return at < 0 ? ([...key].length === 1 ? key.codePointAt(0) : 0) : W.KEY_ENTER + at;
   };
-  let mouse; // was last
+  let mouse;
   addEventListener('keydown', (e) => {
     wakeSound();
     const at = document.activeElement;
@@ -112,6 +111,7 @@ function listen() {
     tell(W.IN_CLICK, id);
     frame(); // or it cannot copy
   });
+  $('page').onclick = clock; // or iOS clicks buttons only
   addEventListener('resize', measure);
   new ResizeObserver(measure).observe($('labels'));
   document.addEventListener('visibilitychange', () => {
@@ -119,7 +119,7 @@ function listen() {
     tell(hidden ? W.IN_HIDDEN : W.IN_SHOWN);
     audio?.[hidden ? 'suspend' : 'resume']().catch(() => {});
     if (stopped) return;
-    if (hidden) frame(); // to save
+    if (hidden) frame();
     else if (gone || outdated()) reopen();
     revive();
   });
@@ -342,17 +342,17 @@ function label(slot) {
   return (labels[slot] ??= Object.assign($('labels').appendChild(document.createElement('span')), { style: 'opacity:0' }));
 }
 
-const shelf = asks('selftest') ? 'mc-test' : 'mc'; // never a player's save
+const shelf = asks('selftest') ? 'mc-test' : 'mc'; // not a player's
 const held = {}; // storage refused
 const stored = (slot) => { try { return held[slot] ?? (localStorage.getItem(shelf + slot) || '').replace(/\s/g, ''); } catch { return ''; } };
 const saved = () => stored(0) || stored(1);
 const both = () => stored(0) + ' ' + stored(1);
-let known, visit; // this tab's slots and link
+let known, visit;
 const outdated = () => saved() && both() !== known; // by another tab
 let gone; // a newer build is there
 function reopen() {
   if (held[0] || held[1]) return; // or lose them
-  if (gone) sessionStorage.gone = build; // once a build
+  if (gone) sessionStorage.gone = build;
   visit ? (location.hash = visit) : location.reload();
 }
 
@@ -461,7 +461,7 @@ function look() {
   words = new Uint32Array(b); floats = new Float32Array(b); bytes = new Uint8Array(b);
 }
 
-function lend(size) { // bytes
+function lend(size) {
   const at = game.blood_alloc(size, 16) >>> 0;
   if (!at) throw Error('out of memory');
   return at;
@@ -527,7 +527,7 @@ function frame(now = clock()) {
       }
       look();
       carryOut(count);
-      if (size >= 0) break; // or more
+      if (size >= 0) break;
     }
     spent = [between - before, clock() - between];
   } catch (error) {
@@ -543,7 +543,7 @@ function crashed(error) {
   try { trap = [...new Uint32Array(game.memory.buffer, game.__blood_last_trap_ptr() >>> 0, 3)]; } catch {}
   report = JSON.stringify({ build, error: String(error?.stack || error), trap, events: recent });
   console.error(report);
-  if (now - crashes.at(-3) < 6e4 || !(error instanceof WebAssembly.RuntimeError)) return trouble(); // 3 a minute
+  if (now - crashes.at(-3) < 6e4 || !(error instanceof WebAssembly.RuntimeError)) return trouble();
   try {
     voices.forEach((_, voice) => hush(voice, 0.1));
     if (gl) graphics();
@@ -611,7 +611,7 @@ const add = () => (coming ??= (async () => {
     for (let wait = 500; files[0] && !stopped; await pause(wait)) {
       if (game.mc_wants(state) <= packs.length || await add()) continue;
       wait = Math.min(3e4, wait * 2);
-      if (gone && clock() - recent.at(-1)?.[6] / 10 > 3e4) reopen(); // idle
+      if (gone && clock() - recent.at(-1)?.[6] / 10 > 3e4) reopen();
     }
   } catch (error) {
     report = String(error?.stack || error);

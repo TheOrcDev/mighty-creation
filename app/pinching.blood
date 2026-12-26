@@ -1,0 +1,213 @@
+/// Two fingers on the glass zoom, whatever lies under them. On a full island a finger nearly always lands on something
+/// that keeps it: the Charm, the Keystone, the little person, an Oddity, the Ring, a sentence or a button. The camera then had only
+/// one finger left, and what was touched spoke. So this sits before all of them and hears every finger first.
+namespace app
+
+/// A finger that went this far with something in it carries it, and is no half of a pinch. In CSS pixels.
+const CARRIES: f32 = 16.0
+/// Two thumbs side by side on the Ring may each take a thing or turn it. Only coming together or parting by this much they
+/// zoom, in CSS pixels: later than the Ring makes up its mind.
+const PARTS: f32 = 14.0
+/// A finger that comes down on a button or on the sentence at the top and goes this far drags what lies under it, in CSS
+/// pixels. More than a tap may slip, or it would tap the island as well.
+const DRAGS_THROUGH: f32 = 14.0
+/// Safari may click the button under a finger after a pinch. So long after it no click counts, in milliseconds.
+const CLICKS_AFTER: f64 = 350.0
+
+/// When a second finger lands, Safari may lift it and set it down again at once. Nobody taps this shortly, in tenths of a
+/// millisecond.
+const NO_TAP: u32 = 200
+/// So soon after that it is the same finger, and it came down where it was lifted, in tenths of a millisecond.
+const SAME_FINGER: u32 = 1500
+
+/// What the loader says about a finger, in the `b` of its events.
+const FIRST_ON_GLASS: u32 = 1
+const ON_BUTTON: u32 = 2
+
+@derive(Copy)
+struct Touching {
+    is_down: bool = false
+    on_button: bool = false
+    /// It came down on a button and dragged on from there.
+    dragged: bool = false
+    id: u32 = 0
+    from_x: f32 = 0.0
+    from_y: f32 = 0.0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    since: u32 = 0
+    /// It was lifted at once, at `since`, and may be set down again.
+    blinked: bool = false
+}
+
+/// The fingers on the glass, and whether they zoom.
+@derive(Copy)
+struct Pinching {
+    fingers: [Touching; 2] = [Touching {}; 2]
+    /// From the second finger until both are gone.
+    on: bool = false
+    /// How far apart they came down.
+    apart: f32 = 0.0
+    ended_ms: f64 = -1000.0
+    /// Another finger that only rests on the glass.
+    third: Option<u32> = .None
+}
+
+fn Pinching.slot_of(p: Pinching, id: u32) -> Option<u64> {
+    for i in 0..2u64 { if p.fingers[i].is_down && p.fingers[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn Pinching.are_apart(p: Pinching) -> f32 { std.f32.hypot(p.fingers[1].x - p.fingers[0].x, p.fingers[1].y - p.fingers[0].y) }
+
+fn Pinching.are_two(p: Pinching) -> bool { p.fingers[0].is_down && p.fingers[1].is_down }
+
+fn Touching.says(f: Touching, kind: u32) -> wire.Event { wire.Event { kind, id: f.id, x: f.x, y: f.y, a: 1 } }
+
+/// Gives it every event before anyone else. True when nobody else may have it.
+fn Game.pinched(mut g: Game, e: wire.Event) -> bool {
+    if e.kind == wire.IN_HIDDEN { g.pinching = Pinching {} }
+    if e.kind == wire.IN_CLICK { return g.pinching.on || g.now_ms - g.pinching.ended_ms < CLICKS_AFTER }
+    if e.kind < wire.IN_DOWN || e.kind > wire.IN_CANCEL { return false }
+    let on_button = e.b & ON_BUTTON != 0
+    if g.pinching.on && e.a == 1 && e.b & FIRST_ON_GLASS == 0 && g.pinching.third != .Some(e.id) && (e.kind == wire.IN_DOWN || e.kind == wire.IN_MOVE) && g.pinching.slot_of(e.id).is_none() {
+        for i in 0..2u64 {
+            let f = g.pinching.fingers[i]
+            if f.is_down || !f.blinked || e.time.wrapping_sub(f.since) > SAME_FINGER { continue }
+            // It has come from there meanwhile, and that way counts.
+            let _ = g.lands(wire.Event { kind: wire.IN_MOVE, id: e.id, x: f.x, y: f.y, a: 1, b: e.b, time: e.time })
+            return g.pinched(wire.Event { kind: wire.IN_MOVE, id: e.id, x: e.x, y: e.y, a: 1, b: e.b, time: e.time })
+        }
+    }
+    if e.a == 1 && e.kind == wire.IN_DOWN { return g.lands(e) }
+    let .Some(i) = g.pinching.slot_of(e.id) else {
+        // Safari may keep to itself that a second finger landed. It moves, so it is there.
+        if e.a == 1 && e.kind == wire.IN_MOVE && g.pinching.fingers[0].is_down != g.pinching.fingers[1].is_down { return g.lands(e) }
+        return g.pinching.on || on_button
+    }
+    if e.kind == wire.IN_MOVE {
+        g.pinching.fingers[i].x = e.x
+        g.pinching.fingers[i].y = e.y
+        g.drags_through(i)
+        if !g.pinching.on && g.pinching.are_two() {
+            // The Ring hears it first: what a thumb has pulled out by now, it carries.
+            if !g.pinching.fingers[i].on_button { g.hears(e) }
+            if std.f32.abs(g.pinching.are_apart() - g.pinching.apart) > PARTS && g.may_pinch() && !g.holds_thing(0) && !g.holds_thing(1) { g.begin_pinch() }
+            return true
+        }
+    } else {
+        let blinks = g.pinching.are_two() && e.kind == wire.IN_UP && e.time.wrapping_sub(g.pinching.fingers[i].since) < NO_TAP
+        g.pinching.fingers[i].is_down = false
+        g.pinching.fingers[i].blinked = blinks
+        if blinks && !g.pinching.on && !g.pinching.fingers[i].on_button && g.may_pinch() {
+            g.hears(g.pinching.fingers[i].says(wire.IN_CANCEL))
+            return true
+        }
+    }
+    if !g.pinching.on {
+        // Where it ends is no click either.
+        if g.pinching.fingers[i].dragged && !g.pinching.fingers[i].is_down { g.pinching.ended_ms = g.now_ms }
+        return g.pinching.fingers[i].on_button
+    }
+    // Lifted it is no tap, so it goes gently.
+    g.hand.touched(if e.kind == wire.IN_MOVE { e } else { g.pinching.fingers[i].says(wire.IN_CANCEL) }, g.view)
+    g.opening.idle = 0.0
+    if !g.pinching.fingers[0].is_down && !g.pinching.fingers[1].is_down {
+        g.pinching.on = false
+        for f in g.pinching.fingers { if f.on_button || f.dragged { g.pinching.ended_ms = g.now_ms } }
+    }
+    true
+}
+
+/// A finger is new on the glass. True when nobody else may have it.
+fn Game.lands(mut g: Game, e: wire.Event) -> bool {
+    let on_button = e.b & ON_BUTTON != 0
+    if g.pinching.slot_of(e.id).is_some() { return g.pinching.on || on_button }
+    if e.kind == wire.IN_DOWN && e.b & FIRST_ON_GLASS != 0 || !g.pinching.fingers[0].is_down && !g.pinching.fingers[1].is_down { g.clears_glass() }
+    let i: u64 = if g.pinching.fingers[0].is_down { 1 } else { 0 }
+    // A third finger does nothing while two zoom.
+    if g.pinching.fingers[i].is_down {
+        g.pinching.third = .Some(e.id)
+        return g.pinching.on || on_button
+    }
+    g.pinching.fingers[i] = Touching { is_down: true, on_button, id: e.id, from_x: e.x, from_y: e.y, x: e.x, y: e.y, since: e.time }
+    if g.pinching.on {
+        // One of the two was lifted and comes again.
+        let _ = g.hand.tracker.on_event(g.pinching.fingers[i].says(wire.IN_DOWN))
+        return true
+    }
+    if !g.pinching.are_two() { return on_button }
+    g.pinching.apart = g.pinching.are_apart()
+    // One above the other they are no two thumbs.
+    let f = g.pinching.fingers[1 - i]
+    let side_by_side = std.f32.abs(e.x - f.x) >= std.f32.abs(e.y - f.y) || g.holds_thing(1 - i)
+    if !g.may_pinch() || side_by_side && g.takes_things(1 - i) && (g.takes_things(i) || g.hand.is_over(e, g.view)) { return on_button }
+    g.begin_pinch()
+    true
+}
+
+/// A finger that goes on from a button or a sentence is for what lies under it, as if nothing lay above. In a panel it
+/// scrolls, and in the kitchen everything that lies above is for reading.
+fn Game.drags_through(mut g: Game, i: u64) {
+    let f = g.pinching.fingers[i]
+    if !f.on_button || g.pinching.on || g.pinching.are_two() || g.page.is_covered() || g.cooks() { return }
+    if std.f32.hypot(f.x - f.from_x, f.y - f.from_y) < DRAGS_THROUGH { return }
+    g.pinching.fingers[i].on_button = false
+    g.pinching.fingers[i].dragged = true
+    g.hears(wire.Event { kind: wire.IN_DOWN, id: f.id, x: f.from_x, y: f.from_y, a: 1, time: f.since })
+}
+
+/// Whoever had one of the fingers lets go of it, and both belong to the camera.
+fn Game.begin_pinch(mut g: Game) {
+    g.pinching.on = true
+    for i in 0..2u64 {
+        let f = g.pinching.fingers[i]
+        if !f.on_button { g.hears(f.says(wire.IN_CANCEL)) }
+    }
+    // As a wheel that has not turned yet: it ends every look and ride of the camera.
+    g.hears(wire.Event { kind: wire.IN_WHEEL, x: g.pinching.fingers[0].x, y: g.pinching.fingers[0].y })
+    g.hand_is_empty()
+    for i in 0..2u64 { let _ = g.hand.tracker.on_event(g.pinching.fingers[i].says(wire.IN_DOWN)) }
+}
+
+/// Nobody else is on the glass. A browser may lose the end of a finger, and whoever has it would wait for it for ever: no
+/// drag and no pinch would come through any more.
+fn Game.clears_glass(mut g: Game) {
+    for i in 0..2u64 {
+        let f = g.pinching.fingers[i]
+        if f.is_down && !f.on_button { g.hears(f.says(wire.IN_CANCEL)) }
+    }
+    g.pinching = Pinching { ended_ms: g.pinching.ended_ms }
+    g.hand_is_empty()
+}
+
+/// No finger is left in the hand. A mouse that drags is none.
+fn Game.hand_is_empty(mut g: Game) {
+    for i in 0..2u64 { if g.hand.tracker.fingers[i].active && !g.hand.tracker.fingers[i].touch { return } }
+    if g.hand.tracker.fingers[0].active || g.hand.tracker.fingers[1].active { g.hand.touched(wire.Event { kind: wire.IN_HIDDEN }, g.view) }
+}
+
+/// Whether there is an island to zoom, and no finger carries something. Walking and cooking have two thumbs of their own.
+fn Game.may_pinch(g: Game) -> bool {
+    if g.cooks() || g.walks() || g.feasts() || g.bench.on || g.names.on || g.page.is_list() { return false }
+    if g.page.is_covered() && (g.pinching.fingers[0].on_button || g.pinching.fingers[1].on_button) { return false }
+    !g.carries(0) && !g.carries(1)
+}
+
+fn Game.carries(g: Game, i: u64) -> bool {
+    let f = g.pinching.fingers[i]
+    if std.f32.hypot(f.x - f.from_x, f.y - f.from_y) < CARRIES { return false }
+    g.holds_thing(i) || g.walking.held is .Some(held) && held.id == f.id || g.stone.is_held_by(f.id) || g.land.oddities.is_held_by(f.id)
+}
+
+/// Whether a thing in the air hangs on this finger.
+fn Game.holds_thing(g: Game, i: u64) -> bool {
+    let .Some(slot) = g.hand.tracker.find_slot(g.pinching.fingers[i].id) else { return false }
+    g.hand.tracker.fingers[slot].grabbed_body >= 0
+}
+
+/// Whether this finger came down to take something: from the Ring or out of the air.
+fn Game.takes_things(g: Game, i: u64) -> bool {
+    let f = g.pinching.fingers[i]
+    g.holds_thing(i) || !f.on_button && g.hand.ring.covers(f.from_x, f.from_y, g.view)
+}
