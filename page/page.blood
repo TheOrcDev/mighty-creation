@@ -4,15 +4,20 @@ namespace page
 
 /// Seconds without sound, after the player first touched the page, before the gear says so.
 const SILENCE: f32 = 4.0
-/// A line at the top stays this long, in seconds, and longer when there is more to read.
-const LINE_STAYS: f32 = 6.0
-const LINE_PER_LETTER: f32 = 0.07
+/// The one rule for every sentence that goes by itself: so many seconds to notice it, and so many for each word, within
+/// these bounds. Whoever plays looks at their fingers first, so it is more than reading alone takes.
+const LINE_NOTICED: f32 = 3.0
+const LINE_PER_WORD: f32 = 0.4
+const LINE_LEAST: f32 = 6.0
+const LINE_MOST: f32 = 12.0
 /// Seconds between two things read aloud. Sooner, and a screen reader may drop the first.
 const SPEAKING_GAP: f32 = 0.9
 /// Letters that may wait to be read aloud. What comes after that is old news by then.
 const MOST_WAITING: u64 = 420
 /// No button, but the picture itself.
 const FOCUS_VIEW: u32 = 0xFFFFFFFE
+/// The sentence at the top: a tap puts it away.
+pub const BUTTON_LINE: u32 = 352
 
 /// A clash is answered in less than this, in seconds. After it the list goes on in any case.
 const CLASH_HOLDS: f32 = 1.2
@@ -47,6 +52,11 @@ pub struct Page {
     /// The plain sentence at the top, and how long it stays.
     pub line: str
     line_left: f32 = 0.0
+    /// What the island says next, once the line has had its time: one sentence at most, or "". Whether it is said only once
+    /// for good, and whether it was not read aloud yet.
+    waits: str
+    waits_once: bool = false
+    waits_unread: bool = false
     /// The bar under its headline: how full it was and is, 0 to 1.
     fill: (f32, f32)
     line_stale: bool = false
@@ -79,7 +89,7 @@ pub struct Page {
 pub fn Page.new(flags: u32) -> Page {
     let p = Page {
         names: Names.new(), list: List.new(), corner: Corner {}, mixes: Mixes { pictures: [] }
-        say: "", line: "", fill: (0.0, 0.0), selected_items: Vec.with_capacity(8), html: ""
+        say: "", line: "", waits: "", fill: (0.0, 0.0), selected_items: Vec.with_capacity(8), html: ""
     }
     if flags & wire.FLAG_NO_GRAPHICS != 0 {
         p.corner.list = true
@@ -166,12 +176,47 @@ pub fn Page.beside_charm(mut p: Page, charm_ends: f32) {
 }
 
 /// One plain sentence near the top for a few seconds: what the Charm, the people or the Hint button say
-/// when they are tapped. A new one takes the place of the old. It is read aloud too.
+/// when they are tapped. The player asked for it, so it takes the place of the old one at once. It is read aloud too.
 pub fn Page.line(mut p: Page, words: str) {
-    p.line = words.clone()
-    p.line_left = std.f32.max(LINE_STAYS, words.len().to_f32() * LINE_PER_LETTER)
-    p.line_stale = true
+    // What waits is about a moment that is over.
+    if !p.waits_once { p.waits = "" }
+    p.shows_line(words)
     p.line_unread = true
+}
+
+/// The same for what the island says by itself: it waits until the line before it has had its time. Only the newest waits.
+/// What is said `once` for good is never dropped for what can be said again.
+pub fn Page.news(mut p: Page, words: str, once: bool) {
+    if p.line_left <= 0.0 { return p.line(words) }
+    if words == p.line || p.waits_once && !once { return }
+    p.waits = words.clone()
+    p.waits_once = once
+    // The ear does not wait.
+    p.waits_unread = true
+}
+
+fn Page.shows_line(mut p: Page, words: str) {
+    p.line = words.clone()
+    p.line_left = stands_for(words)
+    p.line_stale = true
+}
+
+/// Nothing said until now stays in the way.
+fn Page.clears_line(mut p: Page) {
+    p.waits_once = false
+    p.waits_unread = false
+    p.line("")
+    p.line_unread = false
+}
+
+/// How long a sentence stands, in seconds.
+fn stands_for(text: str) -> f32 {
+    if text == "" { return 0.0 }
+    let many: u64 = 1
+    // A space, a line break, or the first half of a space that holds two words together.
+    let raw: [u8] = text
+    for c in raw { if c == 32u8 || c == 10u8 || c == 0xC2u8 { many += 1 } }
+    std.f32.clamp(LINE_NOTICED + LINE_PER_WORD * many.to_f32(), LINE_LEAST, LINE_MOST)
 }
 
 /// How full the bar under the headline of the last line was and is, 0 to 1.
@@ -306,6 +351,7 @@ pub fn Page.touched(mut p: Page, e: wire.Event, mut asked: Vec<stage.Command>) {
 priv fn Page.pressed(mut p: Page, id: u32, mut asked: Vec<stage.Command>) {
     // Whoever presses something else after a walk is not taken back to its button.
     p.corner.finds_walk = false
+    if id == BUTTON_LINE { return p.line("") }
     if p.visit_pressed(id, mut asked) || p.mixes_pressed(id) { return }
     if p.visit.on && (id < BUTTON_FAMILY || id == BUTTON_SMASH) {
         // Nothing can be done here, and nobody should wonder why.
@@ -409,6 +455,9 @@ fn has_sub(hay: str, needle: str) -> bool {
     false
 }
 
+/// Whether the line at the top, or the one that waits, names this.
+fn Page.reads(p: Page, name: str) -> bool { has_sub(p.line, name) || has_sub(p.waits, name) }
+
 /// Call once a frame.
 pub fn Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels: [stage.Label], seconds: f32) {
     p.gap = std.f32.max(0.0, p.gap - seconds)
@@ -433,9 +482,9 @@ pub fn Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels
             continue
         }
         // The sentence at the top has just been read, and names it already.
-        if h is .NeedAsked { .. } && p.line_unread { continue }
-        if h is .Hinted { item } && has_sub(p.line, name_of(item)) { continue }
-        if h is .Odd { id, .. } && has_sub(p.line, content.oddity_name(id)) { continue }
+        if h is .NeedAsked { .. } && (p.line_unread || p.waits_unread) { continue }
+        if h is .Hinted { item } && p.reads(name_of(item)) { continue }
+        if h is .Odd { id, .. } && p.reads(content.oddity_name(id)) { continue }
         // From its button the Keystone strikes by itself: it is in nobody's hand.
         if h is .StoneSmashed { .. } { p.strikes_alone = false }
         if h is .StoneLifted { .. } && p.strikes_alone { continue }
@@ -450,6 +499,12 @@ pub fn Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels
         p.speak(words)
         p.gap = 0.0
     }
+    if p.waits_unread {
+        p.waits_unread = false
+        let words = p.waits.clone()
+        p.speak(words)
+        p.gap = 0.0
+    }
     if p.corner.list && p.holding == 0.0 { p.speak_news() }
     if p.line_left > 0.0 {
         p.line_left -= seconds
@@ -457,6 +512,12 @@ pub fn Page.step(mut p: Page, mut out: wire.Out, told: [stage.Happening], labels
             p.line = ""
             p.line_stale = true
         }
+    }
+    if p.line_left <= 0.0 && p.waits != "" {
+        let next = p.waits.clone()
+        p.waits = ""
+        p.waits_once = false
+        p.shows_line(next)
     }
     if p.synced {
         if !same_items(p.list.in_hand, p.selected_items) {
@@ -537,7 +598,7 @@ priv fn Page.write(mut p: Page, mut out: wire.Out) {
     if p.line_stale {
         p.html = ""
         if p.line != "" {
-            add(mut p.html, "<p class=\"line\">")
+            add(mut p.html, "<p class=\"line\" data-id=\"${content.number(BUTTON_LINE.to_u64())}\">")
             let raw: [u8] = p.line
             // A headline ends with a line break, and a bar follows it.
             let head = raw.len()

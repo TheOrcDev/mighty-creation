@@ -1,0 +1,125 @@
+/// The sentences at the top: each stands long enough to be read, and nothing but the player's own wish cuts it short.
+namespace page
+
+/// Runs a page for so long and says how many seconds `words` stood at the top.
+fn Page.stood(mut p: Page, words: str, seconds: f32, each: [wire.Event]) -> f32 {
+    let out = wire.Out.new()
+    let asked: Vec<stage.Command> = []
+    let time: f32 = 0.0
+    let past: f32 = 0.0
+    while past < seconds {
+        out.clear()
+        for e in each { p.touched(e, mut asked) }
+        p.step(mut out, [], [], FRAME)
+        past += FRAME
+        if p.line == words { time += FRAME }
+    }
+    time
+}
+
+/// Two fingers that come, zoom and go, a wheel, and a finger the browser took away.
+const FIDGETS: [wire.Event; 6] = [
+    wire.Event { kind: wire.IN_DOWN, id: 1, x: 100.0, y: 120.0 }, wire.Event { kind: wire.IN_CANCEL, id: 1 }
+    wire.Event { kind: wire.IN_DOWN, id: 2, x: 200.0, y: 420.0 }, wire.Event { kind: wire.IN_MOVE, id: 2, x: 260.0, y: 400.0 }
+    wire.Event { kind: wire.IN_UP, id: 2, x: 260.0, y: 400.0 }, wire.Event { kind: wire.IN_WHEEL, id: 1, x: 200.0, y: 420.0 }
+]
+
+const SHORT: str = "Try something with Fire."
+const LONG: str = "33 people, and no room for more. 4 more discoveries, and the Keystone is ready."
+
+test "a sentence stands longer the more there is to read, within bounds, and nothing stands for no words" {
+    assert stands_for("") == 0.0
+    assert stands_for("Fried egg.") == LINE_LEAST && stands_for(SHORT) == LINE_LEAST
+    assert std.f32.abs(stands_for(LONG) - 9.0) < 0.01
+    // The spaces that hold a number and its word together count as well.
+    assert stands_for("Food for\u{a0}3\u{a0}of\u{a0}15.\nThe Well brings water for\u{a0}21 more.") > 7.4
+    let many = ""
+    for _ in 0..60 { many.push("word ") }
+    assert stands_for(many) == LINE_MOST
+}
+
+test "a touch, a zoom and a turned wheel leave a line where it is until its time is over" {
+    for words in [SHORT, LONG] {
+        let p = Page.new(0)
+        p.line(words)
+        assert std.f32.abs(p.stood(words, 14.0, FIDGETS) - stands_for(words)) < 0.05
+        assert p.line == ""
+    }
+}
+
+test "what the island says by itself waits until the line before it is read, and then has its own time" {
+    let p = Page.new(0)
+    p.line(LONG)
+    let _ = p.stood(LONG, 1.0, [])
+    p.news(SHORT, false)
+    assert p.line == LONG
+    assert p.stood(LONG, 20.0, FIDGETS) > stands_for(LONG) - 1.05
+    p.line(LONG)
+    p.news(SHORT, false)
+    assert std.f32.abs(p.stood(SHORT, 24.0, []) - stands_for(SHORT)) < 0.05
+    // With nothing to read it comes at once.
+    p.news(SHORT, false)
+    assert p.line == SHORT
+}
+
+test "only the newest waits, and what is said once for good is kept" {
+    let p = Page.new(0)
+    p.line(LONG)
+    p.news("Old news.", false)
+    p.news(SHORT, false)
+    assert p.waits == SHORT
+    p.news("A kitchen has opened.", true)
+    p.news(SHORT, false)
+    assert p.waits == "A kitchen has opened."
+    // An answer to a tap comes at once. It drops what waited, but not what will never be said again.
+    p.line("One.")
+    assert p.line == "One." && p.waits == "A kitchen has opened."
+    let _ = p.stood("One.", LINE_LEAST + 0.1, [])
+    assert p.line == "A kitchen has opened."
+    p.news(SHORT, false)
+    p.line("Two.")
+    assert p.line == "Two." && p.waits == ""
+}
+
+test "a tap on the line puts it away" {
+    let d = desk(0)?
+    d.page.line(LONG)
+    d.frame([])?
+    assert line_text(d).contains("data-id=\"352\"")
+    d.page.touched(wire.Event { kind: wire.IN_CLICK, id: BUTTON_LINE }, mut d.asked)
+    d.frame([])?
+    assert line_text(d) == "" && d.asked.is_empty()
+}
+
+test "a line that waits is read aloud when it is news, and only once" {
+    let d = settled(FIRST_VILLAGE)?
+    d.page.line(LONG)
+    d.frame([])?
+    d.page.news("The Well brings water.", false)
+    d.frame([])?
+    assert spoken_text(d).contains("The Well brings water.")
+    let times: u32 = 0
+    let before = spoken_text(d)
+    for _ in 0..1200 {
+        d.frame([])?
+        let now = spoken_text(d)
+        if now != before { times += 1 }
+        before = move now
+    }
+    assert times == 0 && d.page.line == ""
+}
+
+test "a meal that comes out by itself wipes away no line, and one the player taps out does" {
+    let d = in_the_kitchen(false, FOUR)?
+    let egg = stage.Cooked.Ready { meal: stage.MEAL_FRIED_EGG, place: .Pan, first: true, star: false, at: NOWHERE }
+    let boiled = stage.Cooked.Ready { meal: stage.MEAL_BOILED_EGG, place: .Pot, first: true, star: false, at: NOWHERE }
+    d.cooks([egg], 1, FOUR)?
+    d.cooks([boiled], 2, FOUR)?
+    assert line_text(d).contains("Fried egg") && d.page.waits.contains("Boiled egg")
+    d.page.kitchen_asked(2)
+    d.cooks([boiled], 2, FOUR)?
+    assert line_text(d).contains("Boiled egg") && d.page.waits == ""
+    // Outside, nothing of the kitchen is left.
+    d.cooks([.GoesOut], 2, FOUR)?
+    assert line_text(d) == ""
+}
