@@ -56,8 +56,13 @@ function listen() {
   const down = new Set();
   const pointer = (kind) => (e) => {
     const off = e.target !== view; // a button
+    // What only is to be read lets everything through. The game hears that it lies there.
+    const reads = !off && kind === W.IN_DOWN && [...document.querySelectorAll('p[data-id]')].some((p) => {
+      const r = p.getBoundingClientRect();
+      return e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom;
+    });
     if (kind !== W.IN_MOVE && e.button > 0) return;
-    tell(kind, e.pointerId, e.clientX, e.clientY, kinds[e.pointerType], e.isPrimary | off << 1);
+    tell(kind, e.pointerId, e.clientX, e.clientY, kinds[e.pointerType], e.isPrimary | off << 1 | reads << 2);
     if (off) return;
     e.preventDefault();
     if (kind === W.IN_MOVE) return;
@@ -76,12 +81,22 @@ function listen() {
   visualViewport.onresize = zoomed;
   on('touchstart', (e) => zoomed() || no(e), { passive: false }); // the browser undoes it
   on('touchend', wakeSound);
-  on('wheel', (e) => {
+  // Over a button the picture still zooms, but what scrolls keeps its wheel.
+  const pictured = (e) => e.target.nodeType == 1 && getComputedStyle(e.target).touchAction == 'none';
+  addEventListener('wheel', (e) => {
+    if (!pictured(e)) return;
     const unit = [1, 16, innerHeight][e.deltaMode];
     tell(W.IN_WHEEL, e.ctrlKey, e.clientX, e.clientY, bits(e.deltaX * unit), bits(e.deltaY * unit));
     e.preventDefault();
   }, { passive: false });
-  for (const name of ['gesturestart', 'gesturechange']) addEventListener(name, no);
+  // Safari on a Mac tells of a trackpad's pinch only so: here it becomes the wheel that other browsers make of it.
+  // On a phone the fingers are told of as well, and zoom by themselves.
+  let grip;
+  for (const name of ['gesturestart', 'gesturechange']) addEventListener(name, (e) => {
+    zoomed() || no(e);
+    if (grip && name[7] == 'c' && !navigator.maxTouchPoints && pictured(e)) tell(W.IN_WHEEL, 1, e.clientX, e.clientY, 0, bits(-100 * Math.log(e.scale / grip)));
+    grip = e.scale;
+  });
 
   const named = ['Enter', 'Escape', 'Backspace', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'Tab'];
   const number = (key) => {
