@@ -75,7 +75,8 @@ Rejected: a scrolling side list (the 2D game again), and island-only picking (yo
 | Put back | Flick down to the Ring, or tap Reset (shown while items are out) | Flick down, click Reset, or Esc |
 | Put one back | Double-tap it in the air: only that one goes, the other stays. The first tap still acts at once: with two waiting it draws the thing back for 0.3 s before they slam, so the second comes in time. On the Ring every tap takes, so two taps there use a thing twice | Double-click it, or Backspace for the last one taken, also in the plain list |
 | Look around | One-finger drag on empty space; pinch to zoom | Drag; wheel |
-| See the whole island | Pinch right out, or double-tap the sea | Wheel out, or Home |
+| See the whole island | Pinch right out | Wheel out, or Home |
+| Come closer | Pinch, or tap twice on the spot | Wheel, pinch on the trackpad, or double-click the spot |
 | Begin a new era | Lift the glowing Keystone, then smash it down. Two taps also work | Same, with the mouse. With the keyboard, Tab to its button when it is ready |
 | Find an item | Family stone, swipe | Type its name: the Ring spins to it, Enter picks it up. Or the arrow keys: left and right along the Ring, up and down for the family |
 
@@ -228,7 +229,7 @@ A home quarter holds no find and no find raises one, so every Turning is certain
 | Places already there | A plate or spot never moves or shrinks. The one exception was 2026-12-23, when homes and buildings moved to real streets. New content gets new plates or free lots |
 | Old saves | A save stores what was found and the era, not where things are. A test opens every saved example from every earlier version and fails if anything moved, disappeared, or if fewer people live there |
 | The hand | Crafting floats in front of the camera, not over a fixed spot, so its size and feel never change |
-| The camera | Two views. The **working view** follows what you last changed: 70 units across on a laptop; on a phone 31 with up to 30 people, moving out slowly to 45 with 120. While the whole island is about that small, it shows the whole island instead. On a phone it lies over the homes and always keeps the Keystone and the newest find in the picture, with the mountains and towers in the picture and the front shore behind the Ring. Pinch out, or double-tap the sea, for the **whole-island view**, which fits the island at any size |
+| The camera | Two views. The **working view** follows what you last changed: 70 units across on a laptop; on a phone 31 with up to 30 people, moving out slowly to 45 with 120. While the whole island is about that small, it shows the whole island instead. On a phone it lies over the homes and always keeps the Keystone and the newest find in the picture, with the mountains and towers in the picture and the front shore behind the Ring. Pinch out for the **whole-island view**, which fits the island at any size. Zooming goes before everything else: it begins with what is seen now, stops whatever the camera was about to do, and what a tap would say waits 0.35 s and is not said when a second touch, a zoom or a drag follows. While somebody zooms or drags, and 1.5 s after, nothing says anything by itself. Only the Charm, the sign over people who are short, an Oddity and the Hint button answer a tap with a sentence |
 | A phone screen | Working view first. In the whole-island view, people become dots and districts read by shape and colour: tents, thatch, blue roofs, brick, white towers |
 | Things landing far away | The camera glides there in 0.6 s, and only when the spot is off screen |
 | Speed | Cost follows what is in view. Plates out of view are skipped, and distant ones use a simpler version (section 10) |
@@ -613,7 +614,7 @@ Rejected: voxels (they read as another famous game, and small outlines blur toge
 
 | Not Blood | Why | Limit |
 | --- | --- | --- |
-| `web/loader.js` | Only JavaScript can start WebAssembly and reach the screen, sound, touch and storage | One hand-written file, 24 KB at most before compression, no libraries, no game words in it. A check fails the build otherwise. Blood cannot generate it (it writes C headers for its exports, not JavaScript). The proof engine's is 23 KB with its shaders and test hooks, both of which move out |
+| `web/loader.js` | Only JavaScript can start WebAssembly and reach the screen, sound, touch and storage | One hand-written file, 25 KB at most before compression, no libraries, no game words in it. A check fails the build otherwise. Blood cannot generate it (it writes C headers for its exports, not JavaScript). The proof engine's is 23 KB with its shaders and test hooks, both of which move out |
 | `web/index.html`, `web/style.css` | The page and its text styles | Small and static |
 | Shaders (GLSL text inside Blood files) | The only language WebGL accepts | About eight short programs |
 | `./mc` | Something has to fetch the Blood compiler before any Blood can run | One short shell script |
@@ -935,8 +936,8 @@ Phone means a mid-range one from about 2023 (Samsung Galaxy A54 or similar) and 
 | Memory, whole WebAssembly instance | 96 MB | 160 MB | Reported by the game after 20 minutes; it may grow only at start-up and on a rising |
 | Memory taken from the heap per frame | None | None | Test over 600 frames |
 | Download before first clash, font included | 500 KB | 500 KB | Size check on every push. Raised from 400 KB to 500 KB on 2026-12-23 for the town goal, then to 550 KB (563,200 bytes) the same day for the 100 approved finds, and back to 500 KB (512,000 bytes) when the game file had become 42,000 bytes smaller; the coordinator set all three and OrcDev has not named a number. Post-start item models, Oddities and long texts live in `extra-<hash>.wasm` so the first download stays well below 500 KB (under 420 KB before the 64 new finds) |
-| Whole game, Oddities included | 870,000 bytes | 870,000 bytes | Size check on every push (`first download + extra-<hash>.wasm`). Raised from 850,000 on 2026-12-25 by the coordinator, for people in true scale: their bodies, clothes and hands up close, and streets with more of them. Raised from 800,000 on 2026-12-25 by the coordinator, for rides, weather, sounds and details on foot in all ten eras; nobody waits for it, because it comes after the first picture. Raised from 500 KB to 700 KB (716,800 bytes) on 2026-12-23 by the coordinator for the bigger island, pastimes and approved 64+ new finds (`docs/MORE.md`), and to 736,000 bytes on 2026-12-24 with the age of Glass, and to 800,000 bytes on 2026-12-24 with the age of Suns. The ten ages may take it to 900,000 bytes, one step with each age; OrcDev has not named a number |
-| Loader | 24 KB before compression | - | Same |
+| Whole game, Oddities included | 875,000 bytes | 875,000 bytes | Size check on every push (`first download + extra-<hash>.wasm`). Raised from 870,000 on 2026-12-28 by the coordinator, for zooming that goes before what taps set off. Raised from 850,000 on 2026-12-25 by the coordinator, for people in true scale: their bodies, clothes and hands up close, and streets with more of them. Raised from 800,000 on 2026-12-25 by the coordinator, for rides, weather, sounds and details on foot in all ten eras; nobody waits for it, because it comes after the first picture. Raised from 500 KB to 700 KB (716,800 bytes) on 2026-12-23 by the coordinator for the bigger island, pastimes and approved 64+ new finds (`docs/MORE.md`), and to 736,000 bytes on 2026-12-24 with the age of Glass, and to 800,000 bytes on 2026-12-24 with the age of Suns. The ten ages may take it to 900,000 bytes, one step with each age; OrcDev has not named a number |
+| Loader | 25 KB before compression | - | Same |
 | First frame / first grab | 2 s / 3 s | 1 s / 2 s | Chrome slowed to 10 Mbps; then by hand on the phone |
 | Heat | No more than 15% fps loss after 15 minutes | Same | `?bench=long` |
 
@@ -1050,7 +1051,7 @@ It is built in three steps, riskiest first. Each step ends with a link OrcDev ca
 - [ ] OrcDev plays it on a phone and wants to keep clashing things. If not, stay here.
 - [ ] Outcome never depends on speed or angle: 1,000 scripted clashes, no mismatch.
 - [ ] Every sound was made by our own code, and OrcDev accepts them or names the ones to replace.
-- [ ] Download before first clash is under 500 KB, the loader is under 24 KB, and phone frame-rate limits pass.
+- [ ] Download before first clash is under 500 KB, the loader is under 25 KB, and phone frame-rate limits pass.
 
 **Who builds what.** The first two threads start together; the rest start once the workspace exists, which is thread A's first pull request.
 

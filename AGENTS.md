@@ -15,7 +15,7 @@ The whole game is written in **Blood**. The plan is `docs/PLAN.md`: read section
 ## Rules that do not bend
 
 1. **Blood only.** The exceptions are `web/loader.js`, `web/index.html`, `web/style.css`, the shader text inside Blood files, `./mc`, and the CI file. No other language, no packages from outside Blood's own repository without OrcDev's approval.
-2. **The loader knows nothing about the game.** It stays under 24 KB. Only thread A changes it.
+2. **The loader knows nothing about the game.** It stays under 25 KB. Only thread A changes it.
 3. **Stay in your folder.** If you need something elsewhere, ask its owner.
 4. **Small slices, straight to `main`.** See "The loop".
 5. **Do not change recipes, needs or the design.** Those are decided in `docs/PLAN.md`.

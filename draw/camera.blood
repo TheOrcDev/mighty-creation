@@ -77,7 +77,7 @@ pub struct Camera {
     pub turn_goal: f32 = 0.0
     pub span_goal: f32 = 24.0
     pub focus_goal: math.Vec3 = math.Vec3.ZERO
-    /// What a second double-tap comes back to.
+    /// What the key comes back to from the whole island.
     pub span_home: f32 = 24.0
     /// Width and depth of the island, in units.
     pub island: math.Vec2 = math.Vec2 { x: 20.0, y: 20.0 }
@@ -118,7 +118,14 @@ pub struct Camera {
     /// How far it has set out on its own again after a flight, from 0 to 1.
     sets_out: f32 = 1.0
     /// After a flight it is still on its way back to where the player looks.
-    returns: bool = false
+    pub returns: bool = false
+    /// Somebody else set out for where it goes now: a flight that ended, a new island, the way to the whole of it. Whoever
+    /// zooms then begins with what they see, and not with where it was going.
+    pub carried: bool = false
+    /// A finger rests on the glass or has just tapped: on the way back from a flight it waits for what comes of it.
+    pub waits: bool = false
+    /// The player zoomed while land rose, so they look where they want until it stands.
+    let_go: bool = false
     /// Set while the camera flies a path of its own.
     pub gaze: Option<stage.Gaze> = .None
     /// Set while land rises: the whole island is in the picture until it stands.
@@ -181,6 +188,17 @@ pub fn Camera.take_over(mut c: Camera) {
     c.focus = last.target
     c.sets_out = 0.0
     c.returns = true
+    c.carried = true
+}
+
+/// It stays where it is now.
+fn Camera.stays(mut c: Camera) {
+    c.span_goal = c.span
+    c.focus_goal = c.focus
+    c.turn_goal = std.f32.clamp(c.turn, -TURN_MOST, TURN_MOST)
+    c.returns = false
+    c.sets_out = 1.0
+    c.carried = false
 }
 
 /// Somebody else moves it: a flight, or the way back from one.
@@ -203,14 +221,16 @@ pub fn Camera.turn_by(mut c: Camera, angle: f32) {
     c.turn_goal = std.f32.clamp(c.turn_goal + angle, -TURN_MOST, TURN_MOST)
 }
 
-/// `factor` above 1 takes in more. On an island that is too big for the working view, coming closer goes to the
-/// spot under the fingers, and moving out goes back over the middle.
+/// `factor` above 1 takes in more. Coming closer goes to the spot under the fingers, and moving out goes back over the
+/// middle. Both begin with what is seen now.
 pub fn Camera.zoom_by(mut c: Camera, factor: f32, at: Option<math.Vec3> = .None) {
+    if c.carried || c.showing && !c.let_go { c.stays() }
+    c.let_go = c.showing
     let old = c.span_goal
     c.wide = false
     let whole = c.whole_view(c.aspect)
-    c.span_goal = std.f32.clamp(old * factor, SPAN_LEAST, std.f32.max(SPAN_MOST, whole.across))
-    if whole.across <= c.span_home * FITS { return }
+    // An upright picture is seen from farther away, so there it may come closer.
+    c.span_goal = std.f32.clamp(old * factor, SPAN_LEAST * std.f32.clamp(c.aspect, 0.5, 1.0), std.f32.max(SPAN_MOST, whole.across))
     if c.span_goal < old {
         if at is .Some(p) { c.focus_goal = c.on_island(p).lerp(c.focus_goal, c.span_goal / old) }
     } else if c.span_goal > old {
@@ -218,8 +238,6 @@ pub fn Camera.zoom_by(mut c: Camera, factor: f32, at: Option<math.Vec3> = .None)
         c.focus_goal = c.focus_goal.lerp(c.round_middle(whole.target, c.turn), std.f32.clamp((c.span_goal - old) / std.f32.max(0.1, whole.across - old), 0.0, 1.0))
     }
 }
-/// An island this much larger than the working view still counts as fitting into it.
-const FITS: f32 = 1.05
 
 /// The spot of the island that is nearest to `p`, on the ground of the camera.
 fn Camera.on_island(c: Camera, p: math.Vec3) -> math.Vec3 {
@@ -228,33 +246,28 @@ fn Camera.on_island(c: Camera, p: math.Vec3) -> math.Vec3 {
 
 pub fn Camera.go_to(mut c: Camera, focus: math.Vec3, span: f32) {
     c.wide = false
+    c.carried = true
     c.focus_goal = focus
     c.span_goal = std.f32.clamp(span, SPAN_LEAST, SPAN_WORLD)
 }
 
-/// Does what the fingers asked: turn, zoom, and the whole island or back. `at` is the spot under them.
+/// Does what the fingers asked: turn and zoom, `at` the spot under them. And the whole island or back, for a key.
 pub fn Camera.follow(mut c: Camera, look: stage.Look, aspect: f32, at: Option<math.Vec3> = .None) {
     c.aspect = aspect
     if look.turn != 0.0 { c.turn_by(look.turn) }
     if look.zoom != 1.0 { c.zoom_by(look.zoom, at) }
     if look.whole {
-        // Whoever has everything starts with the whole world, so there a double tap goes down to the spot first.
-        if c.sees_all && at.is_some() && c.span_goal > c.span_home * 0.9 {
+        if c.span_goal > c.far_out() {
             c.wide = false
-            c.span_goal = std.f32.min(c.span_home, if aspect < 1.0 { SPAN_PHONE } else { SPAN_LAPTOP })
-            if at is .Some(p) { c.focus_goal = c.on_island(p) }
-        } else if c.span_goal > c.far_out() {
-            c.wide = false
+            c.carried = true
             c.span_goal = c.span_home
-            // From high above, down to the spot they tapped.
-            if at is .Some(p) { c.focus_goal = c.on_island(p) }
         } else {
             c.see_whole()
         }
     }
 }
 
-/// Seen from farther out than this, a double tap comes back to the working view. The start of a wide screen with all the
+/// Seen from farther out than this, the key comes back to the working view. The start of a wide screen with all the
 /// ages is so far out itself that the whole world is only a little farther.
 fn Camera.far_out(mut c: Camera) -> f32 {
     let far = c.span_home * 1.2
@@ -267,6 +280,7 @@ pub fn Camera.see_whole(mut c: Camera) { c.see_whole_on(c.aspect) }
 
 fn Camera.see_whole_on(mut c: Camera, aspect: f32) {
     c.wide = true
+    c.carried = true
     let whole = c.whole_view(aspect)
     c.span_goal = whole.across
     c.focus_goal = c.round_middle(whole.target, c.turn)
@@ -435,6 +449,7 @@ const KEEPS_INSIDE: f32 = 0.84
 /// island is seen from as far as that goes, on a phone from the plan's size, over the middle of its homes.
 pub fn Camera.come_home(mut c: Camera, aspect: f32) {
     c.wide = false
+    c.carried = true
     let whole = c.whole_view(aspect)
     let phone = aspect < 1.0
     let usual = if phone { c.phone_span() } else { SPAN_LAPTOP }
@@ -605,7 +620,10 @@ pub fn Camera.lean_to(mut c: Camera, place: math.Vec3) {
     let way = math.Vec3 { x: place.x - c.focus_goal.x, y: 0.0, z: place.z - c.focus_goal.z }
     let far = way.length()
     let near = c.span_goal * LEAN
-    if far > near { c.focus_goal = c.focus_goal.add(way.scale(1.0 - near / far)) }
+    if far > near {
+        c.carried = true
+        c.focus_goal = c.focus_goal.add(way.scale(1.0 - near / far))
+    }
 }
 /// How far from the middle a spot may be, as a share of what is seen across.
 const LEAN: f32 = 0.27
@@ -615,13 +633,15 @@ const PULL_BACK: f32 = 2.2
 const SETTLES: f32 = 2.0
 
 pub fn Camera.step(mut c: Camera, seconds: f32) {
+    if c.returns && c.waits { return }
+    if !c.showing { c.let_go = false }
     c.sets_out = std.f32.min(1.0, c.sets_out + seconds / SETS_OUT)
     let t: f32 = 1.0 - std.f32.exp(-FOLLOW * c.sets_out * seconds)
     c.turns((c.turn_goal - c.turn) * t)
     let goal = c.steep_goal()
     c.steep = if !c.sees_all { -1.0 } else if c.steep > goal { std.f32.max(goal, c.steep - seconds * 2.0) } else { std.f32.min(goal, c.steep + seconds) }
     c.free += (c.free_goal - c.free) * (1.0 - std.f32.exp(-SETTLES * seconds))
-    if c.showing {
+    if c.showing && !c.let_go {
         let slow: f32 = 1.0 - std.f32.exp(-PULL_BACK * seconds)
         let whole = c.whole_view(c.aspect)
         c.span += (std.f32.max(c.span_goal, whole.across) - c.span) * slow

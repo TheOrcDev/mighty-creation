@@ -19,16 +19,23 @@ const CLICKS_AFTER: f64 = 350.0
 const NO_TAP: u32 = 200
 /// So soon after that it is the same finger, and it came down where it was lifted, in tenths of a millisecond.
 const SAME_FINGER: u32 = 1500
+/// This near to the finger that stayed it is that one, in CSS pixels: Safari has mixed up the two.
+const MIXED_UP: f32 = 14.0
 
 /// What the loader says about a finger, in the `b` of its events.
 const FIRST_ON_GLASS: u32 = 1
 const ON_BUTTON: u32 = 2
+/// It came down on the sentence at the top, which only a clean tap puts away.
+const ON_LINE: u32 = 4
 
 @derive(Copy)
 struct Touching {
     is_down: bool = false
     on_button: bool = false
-    /// It came down on a button and dragged on from there.
+    on_line: bool = false
+    /// 1 for a finger, 0 for a mouse.
+    kind: u32 = 1
+    /// It came down on a button or the sentence and dragged on from there.
     dragged: bool = false
     id: u32 = 0
     from_x: f32 = 0.0
@@ -62,24 +69,32 @@ fn Pinching.are_apart(p: Pinching) -> f32 { std.f32.hypot(p.fingers[1].x - p.fin
 
 fn Pinching.are_two(p: Pinching) -> bool { p.fingers[0].is_down && p.fingers[1].is_down }
 
-fn Touching.says(f: Touching, kind: u32) -> wire.Event { wire.Event { kind, id: f.id, x: f.x, y: f.y, a: 1 } }
+fn Touching.says(f: Touching, kind: u32) -> wire.Event { wire.Event { kind, id: f.id, x: f.x, y: f.y, a: f.kind } }
 
 /// Gives it every event before anyone else. True when nobody else may have it.
 fn Game.pinched(mut g: Game, e: wire.Event) -> bool {
     if e.kind == wire.IN_HIDDEN { g.pinching = Pinching {} }
     if e.kind == wire.IN_CLICK { return g.pinching.on || g.now_ms - g.pinching.ended_ms < CLICKS_AFTER }
     if e.kind < wire.IN_DOWN || e.kind > wire.IN_CANCEL { return false }
-    let on_button = e.b & ON_BUTTON != 0
+    let on_button = e.b & (ON_BUTTON | ON_LINE) != 0
     if g.pinching.on && e.a == 1 && e.b & FIRST_ON_GLASS == 0 && g.pinching.third != .Some(e.id) && (e.kind == wire.IN_DOWN || e.kind == wire.IN_MOVE) && g.pinching.slot_of(e.id).is_none() {
         for i in 0..2u64 {
             let f = g.pinching.fingers[i]
             if f.is_down || !f.blinked || e.time.wrapping_sub(f.since) > SAME_FINGER { continue }
+            let o = g.pinching.fingers[1 - i]
+            if o.is_down && std.f32.hypot(e.x - o.x, e.y - o.y) < std.f32.min(MIXED_UP, std.f32.hypot(e.x - f.x, e.y - f.y)) {
+                // The other one goes on from where this one was.
+                g.pinching.fingers[1 - i].x = f.x
+                g.pinching.fingers[1 - i].y = f.y
+                let _ = g.hand.tracker.on_event(g.pinching.fingers[1 - i].says(wire.IN_MOVE))
+                return g.lands(e)
+            }
             // It has come from there meanwhile, and that way counts.
             let _ = g.lands(wire.Event { kind: wire.IN_MOVE, id: e.id, x: f.x, y: f.y, a: 1, b: e.b, time: e.time })
             return g.pinched(wire.Event { kind: wire.IN_MOVE, id: e.id, x: e.x, y: e.y, a: 1, b: e.b, time: e.time })
         }
     }
-    if e.a == 1 && e.kind == wire.IN_DOWN { return g.lands(e) }
+    if (e.a == 1 || e.b & ON_LINE != 0) && e.kind == wire.IN_DOWN { return g.lands(e) }
     let .Some(i) = g.pinching.slot_of(e.id) else {
         // Safari may keep to itself that a second finger landed. It moves, so it is there.
         if e.a == 1 && e.kind == wire.IN_MOVE && g.pinching.fingers[0].is_down != g.pinching.fingers[1].is_down { return g.lands(e) }
@@ -107,6 +122,7 @@ fn Game.pinched(mut g: Game, e: wire.Event) -> bool {
     if !g.pinching.on {
         // Where it ends is no click either.
         if g.pinching.fingers[i].dragged && !g.pinching.fingers[i].is_down { g.pinching.ended_ms = g.now_ms }
+        if g.pinching.fingers[i].on_line && g.pinching.fingers[i].on_button && e.kind == wire.IN_UP && std.f32.hypot(e.x - g.pinching.fingers[i].from_x, e.y - g.pinching.fingers[i].from_y) < DRAGS_THROUGH { g.puts_line_away(e) }
         return g.pinching.fingers[i].on_button
     }
     // Lifted it is no tap, so it goes gently.
@@ -121,7 +137,7 @@ fn Game.pinched(mut g: Game, e: wire.Event) -> bool {
 
 /// A finger is new on the glass. True when nobody else may have it.
 fn Game.lands(mut g: Game, e: wire.Event) -> bool {
-    let on_button = e.b & ON_BUTTON != 0
+    let on_button = e.b & (ON_BUTTON | ON_LINE) != 0
     if g.pinching.slot_of(e.id).is_some() { return g.pinching.on || on_button }
     if e.kind == wire.IN_DOWN && e.b & FIRST_ON_GLASS != 0 || !g.pinching.fingers[0].is_down && !g.pinching.fingers[1].is_down { g.clears_glass() }
     let i: u64 = if g.pinching.fingers[0].is_down { 1 } else { 0 }
@@ -130,7 +146,7 @@ fn Game.lands(mut g: Game, e: wire.Event) -> bool {
         g.pinching.third = .Some(e.id)
         return g.pinching.on || on_button
     }
-    g.pinching.fingers[i] = Touching { is_down: true, on_button, id: e.id, from_x: e.x, from_y: e.y, x: e.x, y: e.y, since: e.time }
+    g.pinching.fingers[i] = Touching { is_down: true, on_button, on_line: e.b & ON_LINE != 0, kind: e.a, id: e.id, from_x: e.x, from_y: e.y, x: e.x, y: e.y, since: e.time }
     if g.pinching.on {
         // One of the two was lifted and comes again.
         let _ = g.hand.tracker.on_event(g.pinching.fingers[i].says(wire.IN_DOWN))
@@ -154,7 +170,14 @@ fn Game.drags_through(mut g: Game, i: u64) {
     if std.f32.hypot(f.x - f.from_x, f.y - f.from_y) < DRAGS_THROUGH { return }
     g.pinching.fingers[i].on_button = false
     g.pinching.fingers[i].dragged = true
-    g.hears(wire.Event { kind: wire.IN_DOWN, id: f.id, x: f.from_x, y: f.from_y, a: 1, time: f.since })
+    g.hears(wire.Event { kind: wire.IN_DOWN, id: f.id, x: f.from_x, y: f.from_y, a: f.kind, time: f.since })
+}
+
+/// A clean tap on the sentence at the top. It may be the first of two, which come closer to what lies under it.
+fn Game.puts_line_away(mut g: Game, e: wire.Event) {
+    g.page.puts_line_away()
+    g.page.heard(e)
+    g.taps.last = .Some(Tap { finger: e.id, x: e.x, y: e.y, at_ms: g.now_ms, time: e.time })
 }
 
 /// Whoever had one of the fingers lets go of it, and both belong to the camera.

@@ -1,0 +1,166 @@
+/// Zooming goes before everything a tap sets off. What a tap says, or where it takes the view, waits a moment: a second
+/// touch, a zoom or a drag may follow, and then nobody asked for it. A second tap in the same place comes closer there,
+/// whatever lies under it. And while somebody zooms or drags, nothing says anything by itself.
+namespace app
+
+/// So long a tap waits for a second one, in milliseconds. After a zoom no tap says anything for as long: it was a finger
+/// of the pinch.
+const WAITS: f64 = 350.0
+/// The second one comes down this near to the first, in CSS pixels.
+const TWICE_NEAR: f32 = 36.0
+/// Two taps leave this much of what was seen across.
+const TWICE_CLOSER: f32 = 0.5
+/// So long after a zoom, a drag or a tap on the island nothing says anything by itself, in milliseconds.
+const CALM_AFTER: f64 = 1500.0
+/// A browser may lose the end of a finger. After so long, in milliseconds, nobody waits for it any more.
+const RESTS_MOST: f64 = 10000.0
+
+/// What a tap asks for, once it is clear that it was only a tap.
+@derive(Copy, Eq)
+enum Wish {
+    /// The Charm, or the people under their sign, say what is short.
+    Shortage
+    /// The Oddity that was let go says its name.
+    Oddity
+    Hint
+    /// Into the kitchen or to the Festival, and out to the whole island for the satellite's picture.
+    Kitchen
+    Festival
+    Whole
+}
+
+@derive(Copy)
+struct Taps {
+    /// A finger or mouse that came down and may still be a tap, and whether it is the second one.
+    down: Option<Tap> = .None
+    second: bool = false
+    /// Where and when the last tap ended.
+    last: Option<Tap> = .None
+    wish: Option<Wish> = .None
+    wished_ms: f64 = 0.0
+    /// When somebody last zoomed, and when they last did anything to the view.
+    zoomed_ms: f64 = -5000.0
+    moved_ms: f64 = -5000.0
+    /// The press that is on the glass, and whether it has moved too far for a tap.
+    pressed: Option<Tap> = .None
+    dragged: bool = false
+}
+
+/// Hears everything first and only listens.
+fn Game.watches(mut g: Game, e: wire.Event) {
+    if e.kind == wire.IN_HIDDEN { g.taps = Taps {} }
+    if e.kind == wire.IN_DOWN {
+        g.taps.wish = .None
+        // A ride that the tap before began, and that nobody has seen yet.
+        if g.taps.last is .Some(t) { if g.now_ms - t.at_ms < WAITS { g.land.leave_gaze() } }
+        g.taps.pressed = .Some(Tap { finger: e.id, x: e.x, y: e.y, at_ms: g.now_ms })
+        g.taps.dragged = false
+    }
+    if e.kind == wire.IN_UP || e.kind == wire.IN_CANCEL {
+        if g.taps.pressed is .Some(p) { if p.finger == e.id { g.taps.pressed = .None } }
+    }
+    if e.kind == wire.IN_MOVE {
+        if g.taps.pressed is .Some(p) { if p.finger == e.id && std.f32.hypot(e.x - p.x, e.y - p.y) > TAP_SLACK { g.taps.dragged = true } }
+        if g.taps.pressed.is_some() && g.taps.dragged { g.taps.moved_ms = g.now_ms }
+    }
+    if e.kind == wire.IN_WHEEL || g.pinching.on { g.zooms() }
+}
+
+/// Somebody zooms: what a tap before it asked for is off.
+fn Game.zooms(mut g: Game) {
+    g.taps.wish = .None
+    g.taps.last = .None
+    g.taps.zoomed_ms = g.now_ms
+    g.taps.moved_ms = g.now_ms
+}
+
+/// Whether somebody zooms or drags, or did a moment ago.
+fn Game.is_moving(g: Game) -> bool { g.now_ms - g.taps.moved_ms < CALM_AFTER }
+
+/// Whether a finger or a mouse button is down.
+fn Game.rests(g: Game) -> bool { if g.taps.pressed is .Some(p) { g.now_ms - p.at_ms < RESTS_MOST } else { false } }
+
+/// Whether the camera, on its way back from a look at something, stays where it is: a finger rests on the glass or has
+/// just tapped, and more may come.
+fn Game.may_zoom_next(g: Game) -> bool {
+    if g.pinching.on { return true }
+    if g.rests() { return !g.taps.dragged }
+    if g.taps.last is .Some(t) { g.now_ms - t.at_ms < WAITS } else { false }
+}
+
+/// Milliseconds from then to this event.
+fn Game.since(g: Game, t: Tap, e: wire.Event) -> f64 { if e.time != 0 && t.time != 0 { e.time.wrapping_sub(t.time).to_f64() / 10.0 } else { g.now_ms - t.at_ms } }
+
+/// A tap asks for this. It is done when nothing has followed.
+fn Game.wishes(mut g: Game, wish: Wish) {
+    // Its button hears of no finger that pinched (`Game.pinched`).
+    if wish != .Hint && g.now_ms - g.taps.zoomed_ms < WAITS { return }
+    g.taps.wish = .Some(wish)
+    g.taps.wished_ms = g.now_ms
+}
+
+/// Once a frame, after everything that happened in it.
+fn Game.step_wish(mut g: Game) {
+    // Whoever cooks, walks or is at the Festival drags all the time, and there is nothing to zoom.
+    g.page.stays_calm(!g.cooks() && !g.walks() && !g.feasts() && (g.is_moving() || g.rests()))
+    g.scene.camera.waits = g.may_zoom_next()
+    let .Some(wish) = g.taps.wish else { return }
+    if g.now_ms - g.taps.wished_ms < WAITS { return }
+    g.taps.wish = .None
+    match wish {
+        .Hint => g.asks_for_hint()
+        .Oddity => if g.odd_line != "" { g.page.line(g.odd_line) }
+        _ => {}
+    }
+    if g.walks() || g.cooks() || g.feasts() || g.page.is_list() { return }
+    match wish {
+        .Shortage => g.asks.help()
+        .Kitchen => g.begin_cooking()
+        .Festival => if g.missions_here { g.enter_mission() }
+        .Whole => g.scene.camera.see_whole()
+        _ => {}
+    }
+}
+
+/// Two quick taps in one place come closer there. True when the event was the end of the second one, which then is
+/// nobody's tap. Until then it may still become a drag, so everybody hears it come down.
+fn Game.taps_twice(mut g: Game, e: wire.Event) -> bool {
+    if e.kind == wire.IN_KEY { g.taps.last = .None }
+    if e.kind == wire.IN_DOWN {
+        let last = g.taps.last
+        g.taps.last = .None
+        g.taps.down = .None
+        if !g.comes_closer_by_tap(e) { return false }
+        g.taps.second = if last is .Some(t) { g.since(t, e) <= WAITS && std.f32.hypot(e.x - t.x, e.y - t.y) <= TWICE_NEAR } else { false }
+        g.taps.down = .Some(Tap { finger: e.id, x: e.x, y: e.y, at_ms: g.now_ms, time: e.time })
+        return false
+    }
+    let .Some(tap) = g.taps.down else { return false }
+    if e.id != tap.finger || e.kind != wire.IN_MOVE && e.kind != wire.IN_UP && e.kind != wire.IN_CANCEL { return false }
+    let on_the_spot = std.f32.hypot(e.x - tap.x, e.y - tap.y) <= TAP_SLACK && g.since(tap, e) < TAP_MS
+    if e.kind == wire.IN_CANCEL || !on_the_spot { g.taps.down = .None }
+    if e.kind != wire.IN_UP || !on_the_spot { return false }
+    g.taps.down = .None
+    let ends = Tap { finger: e.id, x: tap.x, y: tap.y, at_ms: g.now_ms, time: e.time }
+    g.taps.moved_ms = g.now_ms
+    if !g.taps.second {
+        g.taps.last = .Some(ends)
+        return false
+    }
+    g.hears(wire.Event { kind: wire.IN_CANCEL, id: e.id, x: tap.x, y: tap.y, a: e.a, time: e.time })
+    // A wheel that has not turned ends every look and ride of the camera, as when a pinch begins.
+    g.hears(wire.Event { kind: wire.IN_WHEEL, x: tap.x, y: tap.y })
+    g.zooms()
+    g.hand.comes_closer(tap.x, tap.y, TWICE_CLOSER)
+    // And one more tap comes closer still.
+    g.taps.last = .Some(ends)
+    true
+}
+
+/// Whether two taps zoom here. A thing in the air goes back to the Ring with them, the Ring gives a thing with every tap,
+/// and a Keystone that is ready is lifted with the first and struck with the second.
+fn Game.comes_closer_by_tap(g: Game, e: wire.Event) -> bool {
+    if g.walks() || g.cooks() || g.feasts() || g.bench.on || g.names.on || g.page.is_list() || g.walking.held.is_some() { return false }
+    if g.stone.in_the_air() || g.asks.asking().ready && g.stone.is_under(e.x, e.y, g.view) { return false }
+    !g.hand.is_over(e, g.view) && !g.hand.ring.covers(e.x, e.y, g.view)
+}

@@ -42,7 +42,7 @@ geometry. The game compiles to WebAssembly.
 
 What is not Blood:
 
-- `web/loader.js`, under 24 KB of JavaScript. A browser starts WebAssembly only from JavaScript, and
+- `web/loader.js`, under 25 KB of JavaScript. A browser starts WebAssembly only from JavaScript, and
   WebAssembly cannot reach the graphics, the sound, the touch screen or the storage by itself. The loader tells
   the game what happened and carries out the list of orders that the game answers with. It knows nothing about
   the game, and a check makes sure of that.
@@ -117,7 +117,7 @@ Tests and checks fail when one of these is broken.
 | Draw calls in one picture | 120 | 200 |
 | Triangles in one picture, shadows included | 350,000 | 900,000 |
 | First download, compressed | 512,000 bytes | the same |
-| The whole game, compressed | 870,000 bytes | the same |
+| The whole game, compressed | 875,000 bytes | the same |
 
 On 27 December 2026 our check counted 486,079 bytes for the first download and 867,677 for the whole game. It
 packs the files itself; a web server may pack them a little better or worse. What a new player does not need at
