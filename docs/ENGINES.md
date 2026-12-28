@@ -64,6 +64,8 @@ wait $browser
 # webkit <profile folder> <address>: opens one page in WebKit, Safari's engine, without a window.
 here=$(dirname "$(readlink -f "$0")"); mkdir -p "$1"
 export GST_PLUGIN_PATH=$here/parts/sound GST_REGISTRY=$1/sounds.reg WEBKIT_FORCE_COMPLEX_TEXT=1
+# Never heard: no real way out for the sound, which runs all the same.
+export GST_PLUGIN_FEATURE_RANK=pulsesink:NONE,pipewiresink:NONE,alsasink:NONE,jackaudiosink:NONE,osssink:NONE,oss4sink:NONE,openalsink:NONE
 exec "$here/parts/webkit/minibrowser-wpe/MiniBrowser" --headless --user-data-dir="$1" "$2"
 ```
 
